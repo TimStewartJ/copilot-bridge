@@ -1641,6 +1641,8 @@ export class CopilotBackend implements AgentBackend {
       events: request.events,
       ...(request.validateOnly ? { validateOnly: true } : {}),
       ...(request.previousResult ? { previousResult: request.previousResult } : {}),
+      ...(request.classifiers ? { classifiers: request.classifiers } : {}),
+      ...(request.judge ? { judge: request.judge } : {}),
     };
     // The guard only stops waiting; aborting also tells the runtime to stop the billed judge calls.
     const controller = new AbortController();

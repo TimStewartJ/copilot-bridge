@@ -526,8 +526,42 @@ function tokenTotals(result: AgentTrajectoryClassifyResult): Pick<ChatGrade, "in
   return { inputTokens, outputTokens, cachedInputTokens };
 }
 
+type TokenTotals = ReturnType<typeof tokenTotals>;
+
+const sumTokens = (left: TokenTotals, right: TokenTotals): TokenTotals => ({
+  inputTokens: left.inputTokens + right.inputTokens,
+  outputTokens: left.outputTokens + right.outputTokens,
+  cachedInputTokens: left.cachedInputTokens + right.cachedInputTokens,
+});
+
 const hasRetryableRows = (result: AgentTrajectoryClassifyResult): boolean =>
   result.classifications.some((row) => row.status === "failed" || row.status === "abandoned");
+
+/** Judged one user message at a time, so another judge cannot move task boundaries. */
+const JUDGE_FALLBACK_CLASSIFIER = "user_message_sentiment";
+/** The runtime's decline kind when a classifier's own judge is not in the account's catalog. */
+const MODEL_NOT_OFFERED = "model_not_offered";
+
+const isJudgeless = (row: AgentTrajectoryClassification): boolean =>
+  row.classifier === JUDGE_FALLBACK_CLASSIFIER && row.errorKind === MODEL_NOT_OFFERED && Boolean(row.anchorEventId);
+
+/** The judge the runtime chose for the other classifiers, when sentiment had none of its own. */
+function fallbackJudgeFor(result: AgentTrajectoryClassifyResult): string | undefined {
+  if (!result.classifications.some(isJudgeless)) return undefined;
+  return result.classifications.find((row) => row.status === "success" && row.model && row.classifier !== JUDGE_FALLBACK_CLASSIFIER)?.model;
+}
+
+/** Swaps in only the judgeless rows, matched by message and version, so no success is lost. */
+function withFallbackJudgedRows(result: AgentTrajectoryClassifyResult, extra: AgentTrajectoryClassifyResult): AgentTrajectoryClassifyResult {
+  const key = (row: AgentTrajectoryClassification): string => `${row.classifierVersion}\u0000${row.anchorEventId}`;
+  const judged = new Map(extra.classifications
+    .filter((row) => row.classifier === JUDGE_FALLBACK_CLASSIFIER && row.anchorEventId)
+    .map((row) => [key(row), row]));
+  return {
+    ...result,
+    classifications: result.classifications.map((row) => (isJudgeless(row) ? judged.get(key(row)) ?? row : row)),
+  };
+}
 
 /** One run at a time, a few chats at once; in memory: a restart ends it, saved grades stay. */
 export function createChatGrader(deps: ChatGraderDeps) {
@@ -546,12 +580,34 @@ export function createChatGrader(deps: ChatGraderDeps) {
     });
   }
 
+  async function judgeWithFallback(
+    sessionId: string,
+    events: unknown[],
+    result: AgentTrajectoryClassifyResult,
+  ): Promise<{ result: AgentTrajectoryClassifyResult; extra: AgentTrajectoryClassifyResult } | undefined> {
+    const model = fallbackJudgeFor(result);
+    if (!model) return undefined;
+    try {
+      const extra = await deps.classify({ events, classifiers: [JUDGE_FALLBACK_CLASSIFIER], judge: { model } });
+      const sameLog = Boolean(result.trajectoryFingerprint) && extra.trajectoryFingerprint === result.trajectoryFingerprint;
+      if ((extra.validation && !extra.validation.valid) || !sameLog) throw new Error("the runtime judged a different log");
+      return { result: withFallbackJudgedRows(result, extra), extra };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      logger.warn(`[chat-grading] [${sessionId.slice(0, 8)}] Could not judge ${JUDGE_FALLBACK_CLASSIFIER} with ${model}: ${message}`);
+      return undefined;
+    }
+  }
+
   async function gradeChat(sessionId: string, previous: ChatGrade | undefined): Promise<void> {
     const base = { sessionId, inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 };
     // A regrade that cannot grade the chat now keeps the grade it had.
     const keptGrade = previous?.status === "graded" && previous.result ? previous : undefined;
     const skip = (reason: ChatGradeSkipReason, eventCount: number, detail?: string): void => {
-      if (keptGrade) return;
+      if (keptGrade) {
+        if (reason === "invalid") logger.warn(`[chat-grading] [${sessionId.slice(0, 8)}] Kept the earlier grade: ${detail ?? reason}`);
+        return;
+      }
       deps.store.save({ ...base, status: "skipped", reason, ...(detail ? { detail: detail.slice(0, MAX_DETAIL_CHARS) } : {}), gradedAt: now().toISOString(), eventCount });
     };
 
@@ -561,22 +617,31 @@ export function createChatGrader(deps: ChatGraderDeps) {
     const eventCount = read.events.length;
     try {
       let previousResult: AgentTrajectoryClassifyResult | undefined;
+      let unchanged: AgentTrajectoryClassifyResult | undefined;
       const events = read.events.map(asGradedEvent);
       if (keptGrade?.trajectoryFingerprint) {
         // Validation is free: an unchanged log keeps its grade and retries only failed classifiers.
         const check = await deps.classify({ events, validateOnly: true });
         if (check.validation && !check.validation.valid) return skip("invalid", eventCount, check.validation.errors.join("; "));
         if (check.trajectoryFingerprint === keptGrade.trajectoryFingerprint) {
-          if (!hasRetryableRows(keptGrade.result!)) return;
-          previousResult = keptGrade.result;
+          const saved = keptGrade.result!;
+          // The runtime replays only a validated analysis, and saved grades leave that part out.
+          if (hasRetryableRows(saved)) previousResult = { ...saved, ...(check.validation ? { validation: check.validation } : {}) };
+          else if (fallbackJudgeFor(saved)) unchanged = saved;
+          else return;
         }
       }
-      const result = await deps.classify({ events, ...(previousResult ? { previousResult } : {}) });
-      if (result.validation && !result.validation.valid) return skip("invalid", eventCount, result.validation.errors.join("; "));
+      const graded = unchanged ?? await deps.classify({ events, ...(previousResult ? { previousResult } : {}) });
+      if (graded.validation && !graded.validation.valid) return skip("invalid", eventCount, graded.validation.errors.join("; "));
+      const judged = await judgeWithFallback(sessionId, events, graded);
+      if (unchanged && !judged) return;
+      const result = judged?.result ?? graded;
+      // The extra call judges every message; the declined rows it replaces had cost nothing.
+      const tokens = judged ? sumTokens(tokenTotals(graded), tokenTotals(judged.extra)) : tokenTotals(result);
       const { validation: _validation, ...kept } = result;
       deps.store.save({
         ...base,
-        ...tokenTotals(result),
+        ...tokens,
         status: "graded",
         gradedAt: now().toISOString(),
         ...(result.trajectoryFingerprint ? { trajectoryFingerprint: result.trajectoryFingerprint } : {}),

@@ -110,6 +110,10 @@ export interface AgentTrajectoryClassifyRequest {
   validateOnly?: boolean;
   /** An earlier result for the identical log; only its failed rows run again. */
   previousResult?: AgentTrajectoryClassifyResult;
+  /** Classifiers to run; all of them when omitted. */
+  classifiers?: string[];
+  /** One catalog model to judge with instead of each classifier's own; billed. */
+  judge?: { model: string };
 }
 
 export interface AgentSlashCommandInvocation {

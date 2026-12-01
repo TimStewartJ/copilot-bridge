@@ -311,11 +311,50 @@ describe("chat grader", () => {
 
     const fullRuns = classify.mock.calls.map(([request]) => request).filter((request) => !request.validateOnly);
     expect(fullRuns).toEqual(expect.arrayContaining([
-      { events: [{ type: "user.message", id: "e0" }], previousResult: previous.result },
+      {
+        events: [{ type: "user.message", id: "e0" }],
+        previousResult: { ...previous.result, validation: { valid: true, inputBytes: 40, errors: [] } },
+      },
       { events: [{ type: "user.message", id: "e1" }] },
     ]));
     expect(fullRuns).toHaveLength(2);
     // chat-3 had no log and nothing to keep, so the regrade records why.
     expect(byId(["chat-3"]).get("chat-3")).toMatchObject({ status: "skipped", reason: "missing" });
+  });
+
+  it("judges sentiment the runtime declined for want of a model with the judge it used elsewhere", async () => {
+    const sentiment = (anchorEventId: string, overrides: Partial<AgentTrajectoryClassification>) => row({
+      classifier: "user_message_sentiment", scope: "prompt", unitId: `unit-${anchorEventId}`, anchorEventId, classifierVersion: 7, ...overrides,
+    });
+    const outcome = row({ labels: { outcome: "succeeded" }, model: "judge-a" });
+    const firstPrompt = sentiment("e0", { status: "declined", errorKind: "nothing_to_classify" });
+    const judgeless = sentiment("e1", { status: "declined", errorKind: "model_not_offered" });
+    const judged = sentiment("e1", { unitId: "fresh-unit", labels: { sentiment: "frustrated" }, model: "judge-a", inputTokens: 500, outputTokens: 50 });
+    const chatOf = (request: AgentTrajectoryClassifyRequest) => (request.events[0] as { chat: string }).chat;
+    const { store, grader, classify, writeEvents, byId } = setup(async (request) => {
+      const trajectoryFingerprint = `fp-${chatOf(request)}`;
+      if (request.validateOnly) return { classifications: [], trajectoryFingerprint, validation: { valid: true, inputBytes: 40, errors: [] } };
+      if (!request.judge) return { classifications: [outcome, firstPrompt, judgeless], trajectoryFingerprint };
+      if (chatOf(request) === "chat-3") throw new Error("judge unavailable");
+      return { classifications: [sentiment("e0", { status: "failed", errorKind: "http", inputTokens: 100 }), judged], trajectoryFingerprint };
+    });
+    store.save(graded("chat-2", [outcome, firstPrompt, judgeless]));
+    for (const chat of CHATS) writeEvents(chat, `{"type":"user.message","id":"e0","chat":"${chat}"}\n`);
+
+    expect(grader.start(CHATS, { regrade: true })).toBe("started");
+    await grader.settled();
+
+    const requests = classify.mock.calls.map(([request]) => request);
+    expect(requests.filter((request) => request.judge).map((request) => ({ ...request, events: chatOf(request) }))
+      .sort((left, right) => left.events.localeCompare(right.events))).toEqual(CHATS.map((chat) => ({
+      events: chat, classifiers: ["user_message_sentiment"], judge: { model: "judge-a" },
+    })));
+    // chat-2's log is unchanged, so only its declined rows are judged again.
+    expect(requests.filter((request) => chatOf(request) === "chat-2" && !request.validateOnly && !request.judge)).toEqual([]);
+    const grades = byId(CHATS);
+    for (const chat of ["chat-1", "chat-2"]) expect(grades.get(chat)?.result?.classifications).toEqual([outcome, firstPrompt, judged]);
+    // Tokens count the whole extra call, including the row it did not keep.
+    expect(grades.get("chat-1")).toMatchObject({ inputTokens: 600, outputTokens: 50 });
+    expect(grades.get("chat-3")).toMatchObject({ status: "graded", result: { classifications: [outcome, firstPrompt, judgeless] } });
   });
 });
