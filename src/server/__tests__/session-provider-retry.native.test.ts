@@ -43,10 +43,14 @@ afterAll(async () => {
 });
 
 /** `completeTasks`: the fake model calls task_complete whenever it has the tool. */
-async function fixture(signal: AbortSignal, responseStatus = (index: number) => index === 0 ? 400 : 200, completeTasks = false) {
+async function fixture(
+  signal: AbortSignal,
+  responseStatus: (index: number) => 200 | 400 | "missing_finish_reason" = (index) => index === 0 ? 400 : 200,
+  completeTasks = false,
+) {
   if (!runtime) throw new Error("CLI runtime did not start");
   const { home, backend } = runtime;
-  const requests: Array<{ at: number; body: string; status: number }> = [];
+  const requests: Array<{ at: number; body: string; status: 200 | 400 | "missing_finish_reason" }> = [];
   const server = createServer((request, response) => {
     let body = "";
     request.setEncoding("utf8");
@@ -66,6 +70,13 @@ async function fixture(signal: AbortSignal, responseStatus = (index: number) => 
         return;
       }
       response.setHeader("Content-Type", "text/event-stream");
+      if (status === "missing_finish_reason") {
+        response.end(`data: ${JSON.stringify({
+          id: `fixture-${requests.length}`, object: "chat.completion.chunk", created: 0, model: input.model,
+          choices: [{ index: 0, delta: { role: "assistant", content: "Abandoned partial." }, finish_reason: null }],
+        })}\n\ndata: [DONE]\n\n`);
+        return;
+      }
       const tools = Array.isArray(input.tools) ? input.tools : [];
       const messages = Array.isArray(input.messages) ? input.messages : [];
       const last = messages.at(-1);
@@ -215,6 +226,29 @@ describe("native provider retry", () => {
       expect(f.telemetryStore.querySpans({ name: "session.provider.error", sessionId: f.sessionId })[0]?.metadata)
         .toMatchObject({ statusCode: 400, category: "internal_server_error" });
     } finally { await f.cleanup(); }
+  });
+
+  it("recovers from a real CLI missing_finish_reason stream with one continuation and clears partial text", async ({ signal }) => {
+    // The CLI retries an incomplete stream once internally before emitting session.error.
+    const f = await fixture(signal, (index) => index < 2 ? "missing_finish_reason" : 200);
+    let waitingSnapshotStreamingContent: string | undefined;
+    const unsubscribe = f.bus.subscribe((event) => {
+      if (event.type === "provider_retry" && isRecord(event.providerRetry) && event.providerRetry.phase === "waiting") {
+        waitingSnapshotStreamingContent = f.bus.getSnapshot().streamingContent;
+      }
+    });
+    try {
+      const run = f.runner.startWorkRun(f.sessionId, "Return the fixture answer.");
+      await run.completion;
+      await f.runner.waitForWatchdogIdle(f.sessionId);
+      expect(waitingSnapshotStreamingContent).toBe("");
+      expect(f.bus.getTerminalState()).toMatchObject({ terminalType: "done", finalContent: "Recovered response." });
+      expect(f.requests.map((r) => r.status)).toEqual(["missing_finish_reason", "missing_finish_reason", 200]);
+      expect(f.requests[2].at - f.requests[1].at).toBeGreaterThanOrEqual(PROVIDER_RETRY_DELAY_MS);
+      expect(f.requests[2].body).toContain(PROVIDER_RETRY_PROMPT);
+      expect(f.telemetryStore.querySpans({ name: "session.provider.error", sessionId: f.sessionId })[0]?.metadata)
+        .toMatchObject({ category: "incomplete_stream", incompleteStreamReason: "missing_finish_reason" });
+    } finally { unsubscribe(); await f.cleanup(); }
   });
 
   it("cancels the real CLI cooldown without making a second provider request", async ({ signal }) => {

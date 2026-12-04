@@ -18,11 +18,17 @@ describe("event-bus", () => {
   });
 
   describe("emit + snapshot", () => {
-    it("replays provider retry state on reconnect and clears it at turn and terminal boundaries", () => {
+    it("replays provider retry state on reconnect and clears abandoned deltas at retry and turn boundaries", () => {
       const bus = getOrCreateBus("provider-retry-snapshot");
       const providerRetry = { phase: "waiting", retryAt: "2026-10-13T00:00:05Z" };
+      bus.emit({ type: "delta", content: "abandoned partial" });
+      bus.emit({ type: "reasoning_delta", content: "abandoned thought" });
       bus.emit({ type: "provider_retry", providerRetry });
-      expect(bus.getSnapshot().providerRetry).toEqual(providerRetry);
+      expect(bus.getSnapshot()).toMatchObject({
+        providerRetry,
+        streamingContent: "",
+        liveReasoning: [],
+      });
       bus.emit({ type: "thinking" });
       expect(bus.getSnapshot().providerRetry).toBeUndefined();
       bus.emit({ type: "provider_retry", providerRetry });

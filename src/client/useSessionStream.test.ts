@@ -492,16 +492,23 @@ describe("useSessionStream EventSource lifecycle", () => {
 });
 
 describe("useSessionStream ephemeral state", () => {
-  it("restores provider retry state on snapshot, updates it live, and clears it when the next turn starts", async () => {
+  it("restores provider retry state on snapshot, clears abandoned partial deltas, and clears retry on next turn", async () => {
     await withHarness(async ({ getState, getSource, act }) => {
       await act(async () => getState().reconnect("session-1"));
       const source = getSource();
       const waiting = { phase: "waiting", retryAt: "2026-10-13T00:00:05Z" };
-      await emitAndWait(act, source, snapshot({ providerRetry: waiting }), () => getState().providerRetry?.phase === "waiting");
+      await emitAndWait(act, source, snapshot({ streamingContent: "abandoned partial" }),
+        () => getState().streamingContent === "abandoned partial");
+      await emitAndWait(act, source, { type: "provider_retry", providerRetry: waiting },
+        () => getState().providerRetry?.phase === "waiting");
       expect(getState().providerRetry).toEqual(waiting);
+      expect(getState().streamingContent).toBe("");
       await emitAndWait(act, source, { type: "provider_retry", providerRetry: { ...waiting, phase: "retrying" } },
         () => getState().providerRetry?.phase === "retrying");
-      await emitAndWait(act, source, { type: "thinking", turnId: "retry-turn" }, () => getState().providerRetry === undefined);
+      await emitAndWait(act, source, { type: "delta", content: "stale before turn" },
+        () => getState().streamingContent === "stale before turn");
+      await emitAndWait(act, source, { type: "thinking", turnId: "retry-turn" },
+        () => getState().providerRetry === undefined && getState().streamingContent === "");
       await emitAndWait(act, source, { type: "provider_retry", providerRetry: waiting }, () => Boolean(getState().providerRetry));
       await emitAndWait(act, source, { type: "aborted", content: "" }, () => !getState().isStreaming);
       expect(getState().providerRetry).toBeUndefined();

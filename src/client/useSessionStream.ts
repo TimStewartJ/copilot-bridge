@@ -823,7 +823,15 @@ export function useSessionStream(
       }
 
       if (eventType === "provider_retry") {
-        setStreamState((current) => ({ ...current, providerRetry: normalizeProviderRetryState(event.providerRetry) }));
+        const providerRetry = normalizeProviderRetryState(event.providerRetry);
+        setStreamState((current) => ({
+          ...current,
+          providerRetry,
+          ...(providerRetry ? {
+            streamingContent: "",
+            liveReasoning: current.liveReasoning.filter((block) => Boolean(block.sourceEventId)),
+          } : {}),
+        }));
         return;
       }
 
@@ -846,6 +854,7 @@ export function useSessionStream(
           const endingTurnInstanceId = current.activeTurnInstanceId;
           return {
             ...current,
+            streamingContent: "",
             liveAssistantSegments: retireSegmentsAtTurnBoundary(current.liveAssistantSegments, endingTurnInstanceId),
             streamStatus: "thinking",
             isStreaming: true,

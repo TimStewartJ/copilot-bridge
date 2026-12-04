@@ -483,6 +483,73 @@ describe("SessionManager run state", () => {
     });
   });
 
+  it("retries an incomplete-stream error once across assistant.turn_end and intervening nonterminal errors", async () => {
+    const run = await startDeliveredRun("provider-incomplete-stream");
+    recordRetryPrompt(run);
+    run.session.getActivity.mockResolvedValue({ processing: false });
+    const emit = run.getHandler()!;
+    emit({ type: "assistant.turn_start", data: { turnId: "0" } });
+    emit({ type: "assistant.message_delta", data: { deltaContent: "partial before drop" } });
+    emit({ type: "model.call_failure", data: { source: "top_level", incompleteStreamReason: "missing_finish_reason" } });
+    emit({ type: "session.error", agentId: "sub-1", data: { errorType: "query", message: "subagent failed" } });
+    emit({ type: "session.error", data: { errorType: "persistence", message: "disk busy" } });
+    emit({ type: "assistant.turn_end", data: { turnId: "0" } });
+    emit({
+      id: "incomplete-1",
+      type: "session.error",
+      timestamp: new Date().toISOString(),
+      data: {
+        errorType: "query",
+        message: "Execution failed: The model's response ended without completing (missing_finish_reason). Try again, or switch to a different model.",
+      },
+    });
+    expect(run.bus.getSnapshot()).toMatchObject({ providerRetry: { phase: "waiting" }, streamingContent: "" });
+    expect(latestSpanMetadata(run.telemetryStore, "session.provider.error", run.sessionId)).toMatchObject({
+      category: "incomplete_stream",
+      incompleteStreamReason: "missing_finish_reason",
+    });
+    await vi.advanceTimersByTimeAsync(PROVIDER_RETRY_DELAY_MS);
+    await flushMicrotasks();
+    expect(run.session.send).toHaveBeenCalledTimes(2);
+    expect(run.session.send).toHaveBeenLastCalledWith({ prompt: PROVIDER_RETRY_PROMPT, source: "system" });
+    run.getReleaseSend()?.();
+    emit({ type: "model.call_failure", data: { source: "top_level", incompleteStreamReason: "missing_finish_reason" } });
+    emit({
+      id: "incomplete-2",
+      type: "session.error",
+      timestamp: new Date().toISOString(),
+      data: {
+        errorType: "query",
+        message: "The model's response ended without completing (missing_finish_reason).",
+      },
+    });
+    await flushMicrotasks();
+    expect(run.bus.getTerminalState().terminalType).toBe("error");
+    expect(run.session.send).toHaveBeenCalledTimes(2);
+  });
+
+  it("clears a prior incomplete-stream marker after a non-incomplete failure or successful turn call", async () => {
+    const run = await startDeliveredRun("provider-incomplete-cleared");
+    recordRetryPrompt(run);
+    const emit = run.getHandler()!;
+    emit({ type: "assistant.turn_start", data: { turnId: "0" } });
+    emit({ type: "model.call_failure", data: { source: "top_level", incompleteStreamReason: "missing_finish_reason" } });
+    emit({ type: "model.call_finished", data: { turnId: "0", outcome: "success" } });
+    emit({
+      id: "later-error",
+      type: "session.error",
+      timestamp: new Date().toISOString(),
+      data: {
+        errorType: "query",
+        message: "The model's response ended without completing (missing_finish_reason).",
+      },
+    });
+    await flushMicrotasks();
+    await vi.advanceTimersByTimeAsync(PROVIDER_RETRY_DELAY_MS * 2);
+    expect(run.session.send).toHaveBeenCalledTimes(1);
+    expect(run.bus.getTerminalState().terminalType).toBe("error");
+  });
+
   it("does not launch the retry while the failed send is still unsettled", async () => {
     const created = createManager({ telemetry: true });
     const made = makeSession();

@@ -879,6 +879,10 @@ export class SessionEventBus {
     switch (event.type) {
       case "provider_retry":
         this.providerRetry = normalizeProviderRetryState(event.providerRetry);
+        if (this.providerRetry) {
+          this.streamingContent = "";
+          this.liveReasoning = this.liveReasoning.filter((block) => Boolean(block.sourceEventId));
+        }
         break;
       case "delta":
         this.streamingContent += event.content ?? "";

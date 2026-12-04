@@ -93,10 +93,13 @@ import {
 import { getParentToolCallId, isStampedAgentTurnEvent, showsAgentTurnsAreStamped } from "./agent-event-ownership.js";
 import { TranscriptAgentFold } from "./transcript-agent-fold.js";
 import {
+  formatProviderRetryReason,
   isRetryableProviderError,
+  normalizeIncompleteStreamReason,
   providerErrorMetadata,
   PROVIDER_RETRY_DELAY_MS,
   PROVIDER_RETRY_PROMPT,
+  type ProviderErrorContext,
 } from "./session-provider-retry.js";
 
 
@@ -1393,6 +1396,8 @@ export class SessionRunner {
     const contextTelemetryProvider = this.client?.id ?? "copilot";
     const contextTelemetryProviderSessionId = sessionId;
     let currentBridgeTurnId: string | undefined;
+    let currentProviderTurnId: string | undefined;
+    let lastIncompleteStreamReason: string | undefined;
     /** A `task_complete` call no event has yet put in the transcript. */
     let pendingTerminalCompletion: TerminalCompletion | undefined;
     /** This run's latest completion that an event has put in the transcript. */
@@ -1522,6 +1527,8 @@ export class SessionRunner {
       lastAssistantSourceEventId = undefined;
       pendingTerminalCompletion = undefined;
       recordedTerminalCompletion = undefined;
+      currentProviderTurnId = undefined;
+      lastIncompleteStreamReason = undefined;
       activeExternalTools.clear();
       resetRunTelemetryState();
       acceptingSessionEvents = true;
@@ -1694,13 +1701,17 @@ export class SessionRunner {
         ...metadata,
       }, now);
     };
-    const completeSessionError = (event: SessionErrorEvent, context: SessionEventHandlingContext) => {
+    const completeSessionError = (
+      event: SessionErrorEvent,
+      context: SessionEventHandlingContext,
+      errorContext?: ProviderErrorContext,
+    ) => {
       if (runController.isCompleted()) return;
       const data = event.data;
       console.error(`[sdk] [${sid}] ❌ Error: ${data?.message ?? "unknown"}`);
       endCurrentContextTurn(event);
       recordRunCompletion(event, context, "error", {
-        ...providerErrorMetadata(data),
+        ...providerErrorMetadata(data, errorContext),
         errorMessagePresent: typeof data?.message === "string",
         errorMessageLength: typeof data?.message === "string" ? data.message.length : undefined,
       });
@@ -2076,6 +2087,8 @@ export class SessionRunner {
           }
           console.log(`[sdk] [${sid}] ⏳ Turn started`);
           currentBridgeTurnId = getSdkTurnId(event) ?? `turn-${randomUUID()}`;
+          currentProviderTurnId = getProviderTurnIdFromEvent(event);
+          lastIncompleteStreamReason = undefined;
           const turnInstanceId = getAssistantTurnInstanceId(
             event,
             `turn-instance-${randomUUID()}`,
@@ -2163,6 +2176,9 @@ export class SessionRunner {
               ...(getSdkEventId(event) ? { sourceEventId: getSdkEventId(event) } : {}),
             });
             break;
+          }
+          if (!getSdkAgentId(event) && !data?.parentToolCallId) {
+            lastIncompleteStreamReason = undefined;
           }
           if (data?.content) {
             console.log(`[sdk] [${sid}] ✅ Response (${data.content.length} chars)`);
@@ -2487,6 +2503,24 @@ export class SessionRunner {
           }
           break;
         }
+        case "model.call_failure": {
+          if (!getSdkAgentId(event) && data?.source === "top_level") {
+            lastIncompleteStreamReason = normalizeIncompleteStreamReason(data.incompleteStreamReason);
+          }
+          break;
+        }
+        case "model.call_finished": {
+          if (
+            !getSdkAgentId(event)
+            && data?.outcome === "success"
+            && (currentProviderTurnId === undefined
+              || typeof data?.turnId !== "string"
+              || data.turnId === currentProviderTurnId)
+          ) {
+            lastIncompleteStreamReason = undefined;
+          }
+          break;
+        }
         case "assistant.turn_end": {
           turnHadSideEffects = true;
           endCurrentContextTurn(event);
@@ -2523,8 +2557,12 @@ export class SessionRunner {
             }, eventAt);
             break;
           }
+          const errorContext: ProviderErrorContext = {
+            incompleteStreamReason: lastIncompleteStreamReason,
+          };
+          lastIncompleteStreamReason = undefined;
           recordRunSpan("session.provider.error", 0, {
-            ...providerErrorMetadata(data),
+            ...providerErrorMetadata(data, errorContext),
             model: this.deps.sessionContextStore?.getSummary(sessionId)?.currentModel ?? resumeConfig.model,
           });
           if (pendingProviderRetry && getSdkEventId(event)
@@ -2535,10 +2573,10 @@ export class SessionRunner {
             && !customStopped()
             && originalPromptRecorded
             && providerRetryCount === 0
-            && isRetryableProviderError(data)
+            && isRetryableProviderError(data, errorContext)
           ) {
             endCurrentContextTurn(event);
-            scheduleProviderRetry(event, context);
+            scheduleProviderRetry(event, context, errorContext);
             break;
           }
           if (
@@ -2564,7 +2602,7 @@ export class SessionRunner {
             }
             break;
           }
-          completeSessionError(event, context);
+          completeSessionError(event, context, errorContext);
           break;
         }
         case "abort": {
@@ -2850,7 +2888,11 @@ export class SessionRunner {
       });
     });
 
-    const scheduleProviderRetry = (event: SessionErrorEvent, context: SessionEventHandlingContext) => {
+    const scheduleProviderRetry = (
+      event: SessionErrorEvent,
+      context: SessionEventHandlingContext,
+      errorContext?: ProviderErrorContext,
+    ) => {
       const pending = { event, context };
       pendingProviderRetry = pending;
       providerRetryCount += 1;
@@ -2858,11 +2900,12 @@ export class SessionRunner {
       const failedSendSettled = sendSettled;
       bus.emit({ type: "provider_retry", providerRetry: { phase: "waiting", retryAt } });
       recordRunSpan("session.provider.retry", 0, {
-        ...providerErrorMetadata(event.data),
+        ...providerErrorMetadata(event.data, errorContext),
         outcome: "scheduled",
         retryAt,
       });
-      console.warn(`[sdk] [${sid}] Provider internal server error — retrying once in 5 seconds`);
+      const retryReason = formatProviderRetryReason(event.data, errorContext);
+      console.warn(`[sdk] [${sid}] Provider ${retryReason} — retrying once in 5 seconds`);
       cancelProviderRetryWait = () => {
         pendingProviderRetry = undefined;
         this.providerRetryWaits.delete(sessionId);
@@ -2883,7 +2926,7 @@ export class SessionRunner {
           pendingProviderRetry = undefined;
           this.providerRetryWaits.delete(sessionId);
           recordRunSpan("session.provider.retry", 0, { outcome: "not_ready" });
-          completeSessionError(event, context);
+          completeSessionError(event, context, errorContext);
           return;
         }
         const claimSend = () => {
