@@ -144,4 +144,51 @@ describe("ComposerAttachmentTray", () => {
       await harness.cleanup();
     }
   });
+
+  it("renders the Original image toggle with size savings and calls onToggle", async () => {
+    const harness = await createReactDomHarness();
+    const onToggle = vi.fn();
+    const attachments: Attachment[] = [
+      { type: "blob", data: "aGVsbG8=", mimeType: "image/jpeg", displayName: "photo.jpg" },
+    ];
+    try {
+      await harness.render(createElement(mod.ComposerAttachmentTray, {
+        attachments,
+        uploadingCount: 0,
+        onRemove: () => {},
+        imageQuality: {
+          useOriginal: false,
+          currentBytes: 700_000,
+          originalBytes: 6_500_000,
+          onToggle,
+        },
+      }));
+      expect(harness.dom.container.textContent).toContain("Original");
+      expect(harness.dom.container.textContent).toContain("684 KB · was 6.2 MB");
+
+      const toggle = findAllByTag(harness.dom.container, "INPUT").find((node) => node.getAttribute?.("role") === "switch");
+      expect(toggle).toBeDefined();
+      await harness.act(async () => {
+        getReactProps(toggle)?.onChange?.({ target: { checked: true } });
+      });
+      expect(onToggle).toHaveBeenCalledWith(true);
+
+      await harness.render(createElement(mod.ComposerAttachmentTray, {
+        attachments,
+        uploadingCount: 0,
+        onRemove: () => {},
+        imageQuality: {
+          useOriginal: false,
+          currentBytes: 700_000,
+          originalBytes: 12_000_000,
+          disabled: true,
+          disabledReason: "Original > 10 MB",
+          onToggle,
+        },
+      }));
+      expect(harness.dom.container.textContent).toContain("Original > 10 MB");
+    } finally {
+      await harness.cleanup();
+    }
+  });
 });

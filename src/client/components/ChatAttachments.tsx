@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { API_BASE, type Attachment } from "../api";
 import { DS, cx } from "../design/tokens";
+import { Switch } from "../design/primitives";
 import { fileExtension, filePreviewKind, fileTabUrl, imageTabUrl, isVectorImage, showFile, type PreviewFile } from "./file-preview";
 import type { ViewerImage } from "./image-viewer";
 
@@ -415,58 +416,102 @@ export function MessageAttachments({
   );
 }
 
+export interface ComposerImageQualityState {
+  /** True when sending full-resolution originals rather than compressed copies. */
+  useOriginal: boolean;
+  /** Current total size of the images that can switch between compressed and original. */
+  currentBytes: number;
+  /** Total size of those images before compression. */
+  originalBytes: number;
+  /** Disabled while switching or when an original exceeds the per-file upload limit. */
+  disabled?: boolean;
+  /** Short reason shown when originals cannot be sent. */
+  disabledReason?: string;
+  onToggle: (useOriginal: boolean) => void;
+}
+
 interface ComposerAttachmentTrayProps {
   attachments: Attachment[];
   uploadingCount: number;
   /** Omitted while the attachments cannot be changed, such as during a voice recording. */
   onRemove?: (index: number) => void;
+  /** Shown when attached images were compressed and can optionally switch to original quality. */
+  imageQuality?: ComposerImageQualityState;
 }
 
 /** What is about to be sent, inside the composer: thumbnails for images, cards for files. */
-export function ComposerAttachmentTray({ attachments, uploadingCount, onRemove }: ComposerAttachmentTrayProps) {
+export function ComposerAttachmentTray({ attachments, uploadingCount, onRemove, imageQuality }: ComposerAttachmentTrayProps) {
   if (attachments.length === 0 && uploadingCount === 0) return null;
+  const currentLabel = imageQuality ? formatFileSize(imageQuality.currentBytes) : null;
+  const originalLabel = imageQuality ? formatFileSize(imageQuality.originalBytes) : null;
+  const sizeSummary = imageQuality
+    ? imageQuality.disabledReason
+      ? `${currentLabel ?? ""} · ${imageQuality.disabledReason}`
+      : imageQuality.useOriginal
+        ? originalLabel ?? currentLabel
+        : currentLabel && originalLabel && imageQuality.originalBytes > imageQuality.currentBytes
+          ? `${currentLabel} · was ${originalLabel}`
+          : currentLabel
+    : null;
   return (
-    <div className="flex flex-wrap gap-2 px-3 pb-1 pt-3" aria-label="Attachments">
-      {attachments.map((att, index) => {
-        const name = attachmentName(att);
-        const src = attachmentImageSrc(att);
-        const removeButton = onRemove && (
-          <button
-            type="button"
-            onClick={() => onRemove(index)}
-            className={TILE_CORNER_BUTTON}
-            aria-label={`Remove attachment ${name}`}
-            title={`Remove ${name}`}
+    <div className="flex flex-col gap-1.5 px-3 pb-1 pt-3" aria-label="Attachments">
+      <div className="flex flex-wrap gap-2">
+        {attachments.map((att, index) => {
+          const name = attachmentName(att);
+          const src = attachmentImageSrc(att);
+          const removeButton = onRemove && (
+            <button
+              type="button"
+              onClick={() => onRemove(index)}
+              className={TILE_CORNER_BUTTON}
+              aria-label={`Remove attachment ${name}`}
+              title={`Remove ${name}`}
+            >
+              <X size={12} strokeWidth={2.5} aria-hidden />
+            </button>
+          );
+          return (
+            <div key={`${name}-${index}`} className="group relative">
+              {src ? (
+                <img
+                  src={src}
+                  alt={name}
+                  title={name}
+                  className="block h-14 w-14 rounded-xl border border-surface-edge bg-surface-inset object-cover"
+                />
+              ) : (
+                <FileCard name={name} {...attachmentMeta(att)} compact />
+              )}
+              {removeButton}
+            </div>
+          );
+        })}
+        {Array.from({ length: uploadingCount }, (_, index) => (
+          <div
+            key={`uploading-${index}`}
+            className="flex h-14 w-14 items-center justify-center rounded-xl border border-surface-edge bg-surface-inset text-text-faint"
+            role="status"
+            aria-label="Uploading attachment"
           >
-            <X size={12} strokeWidth={2.5} aria-hidden />
-          </button>
-        );
-        return (
-          <div key={`${name}-${index}`} className="group relative">
-            {src ? (
-              <img
-                src={src}
-                alt={name}
-                title={name}
-                className="block h-14 w-14 rounded-xl border border-surface-edge bg-surface-inset object-cover"
-              />
-            ) : (
-              <FileCard name={name} {...attachmentMeta(att)} compact />
-            )}
-            {removeButton}
+            <Loader2 size={18} className="animate-spin motion-reduce:animate-none" aria-hidden />
           </div>
-        );
-      })}
-      {Array.from({ length: uploadingCount }, (_, index) => (
-        <div
-          key={`uploading-${index}`}
-          className="flex h-14 w-14 items-center justify-center rounded-xl border border-surface-edge bg-surface-inset text-text-faint"
-          role="status"
-          aria-label="Uploading attachment"
-        >
-          <Loader2 size={18} className="animate-spin motion-reduce:animate-none" aria-hidden />
+        ))}
+      </div>
+      {imageQuality && (
+        <div className="flex w-full items-center justify-between gap-2 pt-0.5">
+          <span className="min-w-0 truncate text-xs tabular-nums text-text-faint">{sizeSummary}</span>
+          <div className="flex shrink-0 items-center gap-2">
+            <span className="text-xs text-text-secondary">Original</span>
+            <Switch
+              checked={imageQuality.useOriginal}
+              disabled={imageQuality.disabled}
+              aria-label="Send original image quality"
+              title={imageQuality.disabledReason ?? "Send uncompressed original images"}
+              onChange={(event) => imageQuality.onToggle(event.target.checked)}
+            />
+          </div>
         </div>
-      ))}
+      )}
     </div>
   );
 }

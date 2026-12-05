@@ -10,9 +10,20 @@ import {
 import ChatInput from "./ChatInput";
 
 const useVoiceInputMock = vi.hoisted(() => vi.fn());
+const compressImageFileMock = vi.hoisted(() => vi.fn(async (file: File) => ({
+  file,
+  originalFile: file,
+  compressed: false,
+  originalSize: file.size,
+  finalSize: file.size,
+})));
 
 vi.mock("../hooks/useVoiceInput", () => ({
   useVoiceInput: (...args: unknown[]) => useVoiceInputMock(...args),
+}));
+
+vi.mock("../lib/image-compression", () => ({
+  compressImageFile: (file: File) => compressImageFileMock(file),
 }));
 
 // The test DOM has no canvas; the recording line is drawn by the browser alone.
@@ -1243,5 +1254,103 @@ describe("ChatInput voice retry", () => {
     });
 
     expect(getHarness().dom.container.textContent).not.toContain("Set an autopilot objective");
+  });
+
+  it("compresses attached images by default, toggles Original transactionally, and caches variants", async () => {
+    const originalFile = new File([new Uint8Array(6_000_000)], "photo.jpg", { type: "image/jpeg" });
+    const compressedFile = new File([new Uint8Array(500_000)], "photo.jpg", { type: "image/jpeg" });
+    compressImageFileMock.mockResolvedValueOnce({
+      file: compressedFile,
+      originalFile,
+      compressed: true,
+      originalSize: originalFile.size,
+      finalSize: compressedFile.size,
+    });
+
+    const uploadedSizes: number[] = [];
+    let failNextUpload = false;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === "/api/upload") {
+        if (failNextUpload) {
+          failNextUpload = false;
+          return {
+            ok: false,
+            status: 500,
+            statusText: "Internal Server Error",
+            json: async () => ({ error: "disk full" }),
+          } as Response;
+        }
+        const form = init?.body as FormData;
+        const file = form.get("file") as File;
+        uploadedSizes.push(file.size);
+        return {
+          ok: true,
+          json: async () => ({ displayName: file.name, mimeType: file.type, size: file.size }),
+        } as Response;
+      }
+      throw new Error(`Unexpected fetch URL: ${String(input)}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const createObjectURL = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:preview");
+    const revokeObjectURL = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+
+    try {
+      const onSend = vi.fn();
+      await renderChatInput({ onSend, sessionId: "11111111-1111-4111-8111-111111111111" });
+
+      const fileInput = findAllByTag(getHarness().dom.container, "INPUT").find((node) => (
+        node.getAttribute?.("type") === "file" || getReactProps(node)?.type === "file"
+      ));
+      expect(fileInput).toBeDefined();
+      await getHarness().act(async () => {
+        await getReactProps(fileInput)?.onChange?.({ target: { files: [originalFile], value: "photo.jpg" } });
+      });
+
+      expect(uploadedSizes).toEqual([500_000]);
+      expect(getHarness().dom.container.textContent).toContain("Original");
+
+      const findSwitch = () => findAllByTag(getHarness().dom.container, "INPUT").find((node) => (
+        node.getAttribute?.("role") === "switch" || getReactProps(node)?.role === "switch"
+      ));
+      expect(getReactProps(findSwitch())?.checked).toBe(false);
+
+      // A failed Original upload keeps the compressed attachment intact and reports an alert.
+      failNextUpload = true;
+      await getHarness().act(async () => {
+        await getReactProps(findSwitch())?.onChange?.({ target: { checked: true } });
+      });
+      expect(getReactProps(findSwitch())?.checked).toBe(false);
+      expect(getHarness().dom.container.textContent).toContain("Could not switch image quality.");
+
+      // Toggling Original ON uploads the original; OFF and ON again reuses cached variants.
+      await getHarness().act(async () => {
+        await getReactProps(findSwitch())?.onChange?.({ target: { checked: true } });
+      });
+      expect(uploadedSizes).toEqual([500_000, 6_000_000]);
+      expect(getReactProps(findSwitch())?.checked).toBe(true);
+
+      await getHarness().act(async () => {
+        await getReactProps(findSwitch())?.onChange?.({ target: { checked: false } });
+      });
+      expect(getReactProps(findSwitch())?.checked).toBe(false);
+      await getHarness().act(async () => {
+        await getReactProps(findSwitch())?.onChange?.({ target: { checked: true } });
+      });
+      expect(uploadedSizes).toEqual([500_000, 6_000_000]);
+
+      const sendButton = findButtonByAriaLabel(getHarness().dom.container, "Send message");
+      await getHarness().act(async () => {
+        getReactProps(sendButton.parentNode)?.onClick?.();
+      });
+      expect(onSend).toHaveBeenCalledWith(
+        "(attachment)",
+        [{ type: "uploaded", displayName: "photo.jpg", mimeType: "image/jpeg", size: 6_000_000 }],
+        "interactive",
+      );
+    } finally {
+      createObjectURL.mockRestore();
+      revokeObjectURL.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -29,7 +29,8 @@ import type { Draft } from "../useDrafts";
 import { DEFAULT_SEND_MODE, isAutopilot, type SendMode } from "../../shared/send-mode.js";
 import CustomAutopilotDialog, { formatMinimums } from "./chat/CustomAutopilotDialog";
 import ContextMenu, { CtxDivider, CtxItem, type ContextMenuPosition } from "./ContextMenu";
-import { ComposerAttachmentTray } from "./ChatAttachments";
+import { ComposerAttachmentTray, type ComposerImageQualityState } from "./ChatAttachments";
+import { compressImageFile } from "../lib/image-compression";
 import { VoiceRecordingWave } from "./VoiceRecordingWave";
 import { VoiceReviewLine } from "./chat/VoiceReviewLine";
 import { DS, cx } from "../design/tokens";
@@ -89,14 +90,33 @@ function attachmentListKey(items: readonly Attachment[] | undefined): string {
   return (items ?? []).map((item) => item.type === "file"
     ? `file:${item.path}`
     : item.type === "blob"
-      ? `blob:${item.displayName ?? ""}:${item.data.length}`
-      : `uploaded:${item.displayName}:${item.size}`).join("|");
+      ? `blob:${item.displayName ?? ""}:${item.mimeType}:${item.data.length}:${item.data.slice(0, 16)}`
+      : `uploaded:${item.displayName}:${item.mimeType}:${item.size}`).join("|");
 }
 
 function revokePreviewUrls(items: Attachment[]): void {
   for (const item of items) {
     if (item.type === "uploaded" && item.previewUrl) {
       URL.revokeObjectURL(item.previewUrl);
+    }
+  }
+}
+
+interface ImageVariantRecord {
+  originalFile: File;
+  compressedFile: File;
+  originalSize: number;
+  compressedSize: number;
+  compressedAttachment?: Attachment;
+  originalAttachment?: Attachment;
+}
+
+function revokeVariantUrls(record: ImageVariantRecord): void {
+  const seen = new Set<string>();
+  for (const att of [record.compressedAttachment, record.originalAttachment]) {
+    if (att?.type === "uploaded" && att.previewUrl && !seen.has(att.previewUrl)) {
+      seen.add(att.previewUrl);
+      URL.revokeObjectURL(att.previewUrl);
     }
   }
 }
@@ -206,7 +226,8 @@ export default function ChatInput({
 }: ChatInputProps) {
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
-  const [uploading, setUploading] = useState(0);
+  const [, setBusyTick] = useState(0);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const dragDepthRef = useRef(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -219,7 +240,16 @@ export default function ChatInput({
   const finishRecordingRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef(input);
   const attachmentsRef = useRef<Attachment[]>(attachments);
+  const busyByComposerRef = useRef<Map<string, number>>(new Map());
+  const uploading = busyByComposerRef.current.get(composerKey) ?? 0;
   const uploadingRef = useRef(uploading);
+  uploadingRef.current = uploading;
+  const mountedRef = useRef(true);
+  const composerKeyRef = useRef(composerKey);
+  composerKeyRef.current = composerKey;
+  const variantsByComposerRef = useRef<Map<string, Map<Attachment, ImageVariantRecord>>>(new Map());
+  const attachmentQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const qualityToggleOpRef = useRef(0);
   const sendBlockedRef = useRef(Boolean(disabled));
   const agentBusyRef = useRef(Boolean(onAbort));
   /** Send mode for an auto-sent transcript, so dictating with Autopilot on starts Autopilot. */
@@ -292,17 +322,41 @@ export default function ChatInput({
     });
   }, [adjustTextareaHeight, updateDraft]);
 
+  const adjustBusyAttachments = useCallback((targetKey: string, delta: number) => {
+    const current = busyByComposerRef.current.get(targetKey) ?? 0;
+    const next = Math.max(0, current + delta);
+    if (next === 0) busyByComposerRef.current.delete(targetKey);
+    else busyByComposerRef.current.set(targetKey, next);
+    if (composerKeyRef.current === targetKey) uploadingRef.current = next;
+    if (mountedRef.current) setBusyTick((tick) => tick + 1);
+  }, []);
+
+  const enqueueAttachmentOp = useCallback(<T,>(work: () => Promise<T>): Promise<T> => {
+    const next = attachmentQueueRef.current.then(work, work);
+    attachmentQueueRef.current = next.then(() => undefined, () => undefined);
+    return next;
+  }, []);
+
+  const clearComposerVariants = useCallback((key: string) => {
+    const map = variantsByComposerRef.current.get(key);
+    if (!map) return;
+    for (const record of new Set(map.values())) revokeVariantUrls(record);
+    variantsByComposerRef.current.delete(key);
+  }, []);
+
   const clearComposer = useCallback(() => {
+    clearComposerVariants(composerKeyRef.current);
     revokePreviewUrls(attachmentsRef.current);
     inputRef.current = "";
     attachmentsRef.current = [];
     setInput("");
     setAttachments([]);
+    setAttachmentError(null);
     lastHeightRef.current = 0;
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto";
     }
-  }, []);
+  }, [clearComposerVariants]);
 
   const clearAcceptedFlash = useCallback(() => {
     acceptedFlashJobIdRef.current = null;
@@ -414,8 +468,14 @@ export default function ChatInput({
   };
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       clearAcceptedFlash();
+      for (const map of variantsByComposerRef.current.values()) {
+        for (const record of new Set(map.values())) revokeVariantUrls(record);
+      }
+      variantsByComposerRef.current.clear();
       revokePreviewUrls(attachmentsRef.current);
     };
   }, [clearAcceptedFlash]);
@@ -515,18 +575,25 @@ export default function ChatInput({
     if (restoredForRef.current === composerKey) return;
     restoredForRef.current = composerKey;
     composingRef.current = false;
+    setAttachmentError(null);
 
     if (draft) {
-      revokePreviewUrls(attachmentsRef.current);
       inputRef.current = draft.text;
       attachmentsRef.current = draft.attachments ?? [];
       setInput(draft.text);
       setAttachments(draft.attachments ?? []);
       requestAnimationFrame(() => adjustTextareaHeight());
     } else {
-      clearComposer();
+      inputRef.current = "";
+      attachmentsRef.current = [];
+      setInput("");
+      setAttachments([]);
+      lastHeightRef.current = 0;
+      if (textareaRef.current) {
+        textareaRef.current.style.height = "auto";
+      }
     }
-  }, [composerKey, draft, adjustTextareaHeight, clearComposer]);
+  }, [composerKey, draft, adjustTextareaHeight]);
 
   useEffect(() => {
     if (restoredForRef.current !== composerKey) return;
@@ -568,55 +635,178 @@ export default function ChatInput({
     el.setSelectionRange?.(end, end);
   }, [focusRequest]);
 
-  const addFiles = useCallback(async (files: File[]) => {
-    if (files.length === 0) return;
-
-    for (const file of files) {
-      if (file.size > MAX_ATTACHMENT_SIZE) {
-        console.warn(`Skipping ${file.name}: exceeds 10 MB limit`);
-        continue;
+  const prepareAttachmentFile = useCallback(async (
+    file: File,
+    targetSessionId: string | null | undefined,
+  ): Promise<Attachment> => {
+    if (targetSessionId) {
+      const uploaded = await uploadFile(targetSessionId, file);
+      if (file.type.startsWith("image/")) {
+        uploaded.previewUrl = URL.createObjectURL(file);
       }
+      return uploaded;
+    }
+    const data = await readFileAsBase64(file);
+    const blob: BlobAttachment = {
+      type: "blob",
+      data,
+      mimeType: file.type || "application/octet-stream",
+      displayName: file.name,
+    };
+    return blob;
+  }, []);
 
-      if (sessionId) {
-        setUploading((count) => count + 1);
+  const addFiles = useCallback((files: File[]) => {
+    if (files.length === 0) return Promise.resolve();
+
+    const targetComposerKey = composerKeyRef.current;
+    const targetSessionId = sessionId;
+    setAttachmentError(null);
+    adjustBusyAttachments(targetComposerKey, files.length);
+
+    return enqueueAttachmentOp(async () => {
+      for (const file of files) {
         try {
-          const uploaded = await uploadFile(sessionId, file);
-          if (file.type.startsWith("image/")) {
-            uploaded.previewUrl = URL.createObjectURL(file);
+          if (!mountedRef.current || composerKeyRef.current !== targetComposerKey) continue;
+          const existingVariants = variantsByComposerRef.current.get(targetComposerKey);
+          const existingPairs = existingVariants
+            ? attachmentsRef.current.flatMap((att) => {
+                const rec = existingVariants.get(att);
+                return rec ? [[att, rec] as const] : [];
+              })
+            : [];
+          const preferOriginal = existingPairs.length > 0
+            && existingPairs.every(([att, rec]) => att === rec.originalAttachment);
+
+          const compressed = await compressImageFile(file);
+          const chosenFile = preferOriginal ? compressed.originalFile : compressed.file;
+          if (chosenFile.size > MAX_ATTACHMENT_SIZE) {
+            console.warn(`Skipping ${chosenFile.name}: exceeds 10 MB limit`);
+            if (mountedRef.current && composerKeyRef.current === targetComposerKey) {
+              setAttachmentError(`${chosenFile.name} exceeds 10 MB limit.`);
+            }
+            continue;
           }
+
+          const prepared = await prepareAttachmentFile(chosenFile, targetSessionId);
+          if (!mountedRef.current || composerKeyRef.current !== targetComposerKey) {
+            if (prepared.type === "uploaded" && prepared.previewUrl) {
+              URL.revokeObjectURL(prepared.previewUrl);
+            }
+            continue;
+          }
+
+          if (compressed.compressed) {
+            let map = variantsByComposerRef.current.get(targetComposerKey);
+            if (!map) {
+              map = new Map();
+              variantsByComposerRef.current.set(targetComposerKey, map);
+            }
+            const record: ImageVariantRecord = {
+              originalFile: compressed.originalFile,
+              compressedFile: compressed.file,
+              originalSize: compressed.originalSize,
+              compressedSize: compressed.finalSize,
+              ...(preferOriginal ? { originalAttachment: prepared } : { compressedAttachment: prepared }),
+            };
+            map.set(prepared, record);
+          }
+
           setAttachments((prev) => {
-            const next = [...prev, uploaded];
+            const next = [...prev, prepared];
             attachmentsRef.current = next;
             updateDraft(inputRef.current, next);
             return next;
           });
         } catch (err) {
-          console.error(`Failed to upload ${file.name}:`, err);
+          console.error(`Failed to attach ${file.name}:`, err);
+          if (mountedRef.current && composerKeyRef.current === targetComposerKey) {
+            setAttachmentError(`Could not attach ${file.name}.`);
+          }
         } finally {
-          setUploading((count) => count - 1);
+          adjustBusyAttachments(targetComposerKey, -1);
         }
-      } else {
-        const data = await readFileAsBase64(file);
-        const blob: BlobAttachment = {
-          type: "blob",
-          data,
-          mimeType: file.type || "application/octet-stream",
-          displayName: file.name,
-        };
+      }
+    });
+  }, [adjustBusyAttachments, enqueueAttachmentOp, prepareAttachmentFile, sessionId, updateDraft]);
+
+  const handleToggleOriginal = useCallback((nextOriginal: boolean) => {
+    const targetComposerKey = composerKeyRef.current;
+    const targetSessionId = sessionId;
+    const opId = ++qualityToggleOpRef.current;
+    setAttachmentError(null);
+    adjustBusyAttachments(targetComposerKey, 1);
+
+    return enqueueAttachmentOp(async () => {
+      const newlyCreated: Attachment[] = [];
+      try {
+        if (!mountedRef.current || composerKeyRef.current !== targetComposerKey) return;
+        const map = variantsByComposerRef.current.get(targetComposerKey);
+        if (!map) return;
+
+        const pairs = attachmentsRef.current.flatMap((att) => {
+          const rec = map.get(att);
+          return rec ? [[att, rec] as const] : [];
+        });
+        if (pairs.length === 0) return;
+
+        if (nextOriginal && pairs.some(([, rec]) => rec.originalSize > MAX_ATTACHMENT_SIZE)) {
+          setAttachmentError("Original exceeds 10 MB limit.");
+          return;
+        }
+
+        const replacements = new Map<Attachment, Attachment>();
+        for (const [att, rec] of pairs) {
+          const target = nextOriginal ? rec.originalAttachment : rec.compressedAttachment;
+          if (target) {
+            replacements.set(att, target);
+            continue;
+          }
+          const sourceFile = nextOriginal ? rec.originalFile : rec.compressedFile;
+          const prepared = await prepareAttachmentFile(sourceFile, targetSessionId);
+          if (!mountedRef.current || composerKeyRef.current !== targetComposerKey || qualityToggleOpRef.current !== opId) {
+            if (prepared.type === "uploaded" && prepared.previewUrl) URL.revokeObjectURL(prepared.previewUrl);
+            return;
+          }
+          newlyCreated.push(prepared);
+          if (nextOriginal) rec.originalAttachment = prepared;
+          else rec.compressedAttachment = prepared;
+          map.set(prepared, rec);
+          replacements.set(att, prepared);
+        }
+
+        if (!mountedRef.current || composerKeyRef.current !== targetComposerKey || qualityToggleOpRef.current !== opId) {
+          revokePreviewUrls(newlyCreated);
+          return;
+        }
         setAttachments((prev) => {
-          const next = [...prev, blob];
+          const next = prev.map((att) => replacements.get(att) ?? att);
           attachmentsRef.current = next;
           updateDraft(inputRef.current, next);
           return next;
         });
+      } catch (err) {
+        console.error("Failed to switch image quality:", err);
+        if (mountedRef.current && composerKeyRef.current === targetComposerKey) {
+          setAttachmentError("Could not switch image quality.");
+        }
+      } finally {
+        adjustBusyAttachments(targetComposerKey, -1);
       }
-    }
-  }, [sessionId, updateDraft]);
+    });
+  }, [adjustBusyAttachments, enqueueAttachmentOp, prepareAttachmentFile, sessionId, updateDraft]);
 
   const removeAttachment = useCallback((index: number) => {
+    setAttachmentError(null);
     setAttachments((prev) => {
       const removed = prev[index];
-      if (removed?.type === "uploaded" && removed.previewUrl) {
+      const map = variantsByComposerRef.current.get(composerKeyRef.current);
+      const record = removed ? map?.get(removed) : undefined;
+      if (record && map) {
+        revokeVariantUrls(record);
+        if (record.compressedAttachment) map.delete(record.compressedAttachment);
+        if (record.originalAttachment) map.delete(record.originalAttachment);
+      } else if (removed?.type === "uploaded" && removed.previewUrl) {
         URL.revokeObjectURL(removed.previewUrl);
       }
       const next = prev.filter((_, i) => i !== index);
@@ -727,7 +917,7 @@ export default function ChatInput({
   }, [chooseSendMode, heldSendMode]);
 
   const handleSend = useCallback((mode: SendMode = nextSendMode) => {
-    if (disabled || uploading > 0 || manualSendBlockedByVoiceJob) return;
+    if (disabled || uploading > 0 || uploadingRef.current > 0 || manualSendBlockedByVoiceJob) return;
 
     const text = inputRef.current.trim();
     const currentAttachments = attachmentsRef.current;
@@ -817,6 +1007,26 @@ export default function ChatInput({
 
   const hasContent = input.trim().length > 0 || attachments.length > 0;
   const canSend = hasContent && uploading === 0 && !disabled && !manualSendBlockedByVoiceJob;
+  const composerVariants = variantsByComposerRef.current.get(composerKey);
+  const variantPairs = composerVariants
+    ? attachments.flatMap((att) => {
+        const rec = composerVariants.get(att);
+        return rec ? [[att, rec] as const] : [];
+      })
+    : [];
+  const useOriginalImages = variantPairs.length > 0
+    && variantPairs.every(([att, rec]) => att === rec.originalAttachment);
+  const anyOriginalOverLimit = variantPairs.some(([, rec]) => rec.originalSize > MAX_ATTACHMENT_SIZE);
+  const imageQuality: ComposerImageQualityState | undefined = !recordingView && variantPairs.length > 0
+    ? {
+        useOriginal: useOriginalImages,
+        currentBytes: variantPairs.reduce((sum, [, rec]) => sum + (useOriginalImages ? rec.originalSize : rec.compressedSize), 0),
+        originalBytes: variantPairs.reduce((sum, [, rec]) => sum + rec.originalSize, 0),
+        disabled: uploading > 0 || (!useOriginalImages && anyOriginalOverLimit),
+        disabledReason: !useOriginalImages && anyOriginalOverLimit ? "Original > 10 MB" : undefined,
+        onToggle: (next) => { void handleToggleOriginal(next); },
+      }
+    : undefined;
   const voiceUi = deriveVoiceUiState({
     browserSupported: voice.browserSupported,
     statusAvailable: voice.status?.available === true,
@@ -949,6 +1159,12 @@ export default function ChatInput({
     <div className="shrink-0" onKeyDown={handleRecordingEscape}>
       <div className={COMPOSER_RAIL_CLASS}>
 
+        {attachmentError && !recordingView && (
+          <div className="mb-2 truncate text-xs text-error" role="alert" title={attachmentError}>
+            {attachmentError}
+          </div>
+        )}
+
         {voiceMessage && (
           <div
             className={cx(
@@ -1073,6 +1289,7 @@ export default function ChatInput({
             attachments={attachments}
             uploadingCount={uploading}
             onRemove={recordingView ? undefined : removeAttachment}
+            imageQuality={imageQuality}
           />
           <div
             ref={recordingRowRef}
