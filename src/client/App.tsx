@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useCallback, useRef, lazy, Suspense } from "react";
-import { Navigate, Routes, Route, useNavigate, useParams } from "react-router-dom";
+import { Navigate, Routes, Route, useLocation, useNavigate, useParams } from "react-router-dom";
 import { useQueryClient, type QueryKey } from "@tanstack/react-query";
 import { queryKeys } from "./queryClient";
 import {
@@ -30,6 +30,7 @@ import {
   fetchReadState,
   getTaskDeletionPreview,
   ApiError,
+  AttachmentUploadError,
   API_BASE,
   type ChecklistItem,
   type EnrichedTaskData,
@@ -2670,8 +2671,12 @@ function SessionRoute({
   onStartSuggestedChat?: (taskId: string, starter: TaskStarter) => boolean;
 }) {
   const { sessionId: rawSessionId, taskId } = useParams<{ sessionId: string; taskId: string }>();
+  const location = useLocation();
+  const currentPathnameRef = useRef(location.pathname);
+  currentPathnameRef.current = location.pathname;
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const [inFlightFirstSendSessions, setInFlightFirstSendSessions] = useState<ReadonlySet<string>>(() => new Set());
   const [launchMode, setLaunchModeState] = useState<SendMode>(DEFAULT_SEND_MODE);
   /** Counts launch-mode choices, so a late voice first message never undoes a newer one. */
   const launchModeChoiceRef = useRef(0);
@@ -2999,12 +3004,15 @@ function SessionRoute({
     const path = taskId
       ? `/tasks/${taskId}/sessions/${newSessionId}`
       : `/sessions/${newSessionId}`;
+    const normalizePath = (p: string) => (p.length > 1 ? p.replace(/\/+$/, "") : p);
+    const isViewingCreatedPath = () => normalizePath(currentPathnameRef.current) === normalizePath(path);
     // Keep any unsent recording attached to the conversation it was made for.
     migrateVoiceRecording(composerKey, newSessionId);
     // Release the shared draft now: after delivery it would show in, then wipe, the next new chat.
     releaseDraft(composerKey, sentDraft);
     resetLaunchOptions();
     const launchModeChoice = launchModeChoiceRef.current;
+    setInFlightFirstSendSessions((prev) => new Set(prev).add(newSessionId));
     const delivery = sendMaterializedFirstPrompt({
       sessionId: newSessionId,
       prompt,
@@ -3016,11 +3024,28 @@ function SessionRoute({
         if (launchModeChoiceRef.current === launchModeChoice) setLaunchMode(sentLaunchMode);
         await cleanupFailedFirstSendSession(newSessionId, taskId);
         migrateVoiceRecording(newSessionId, composerKey);
-        navigate(taskId ? getTaskDraftSessionPath(taskId) : "/sessions/new", { replace: true });
+        if (isViewingCreatedPath()) {
+          navigate(taskId ? getTaskDraftSessionPath(taskId) : "/sessions/new", { replace: true });
+        }
       },
     });
     navigate(path, { replace: true });
-    await delivery;
+    try {
+      await delivery;
+    } catch (error) {
+      // Restore only on pre-`/api/chat` upload failure after leaving the chat.
+      if (error instanceof AttachmentUploadError && sentDraft && !isViewingCreatedPath()) {
+        restoreDraft(newSessionId, sentDraft);
+      }
+      throw error;
+    } finally {
+      setInFlightFirstSendSessions((prev) => {
+        if (!prev.has(newSessionId)) return prev;
+        const next = new Set(prev);
+        next.delete(newSessionId);
+        return next;
+      });
+    }
   }, [
     abTestLaunch,
     cleanupFailedFirstSendSession,
@@ -3151,8 +3176,10 @@ function SessionRoute({
         externallyInUse={activeSession?.externallyInUse}
         backgroundAgents={activeSession?.backgroundAgents}
         onForkSession={onForkSession}
-        newWorkDisabled={launchConfigurationLoading}
-        newWorkDisabledHint={launchConfigurationLoading ? "Loading model defaults…" : undefined}
+        newWorkDisabled={launchConfigurationLoading || (sessionId !== null && inFlightFirstSendSessions.has(sessionId))}
+        newWorkDisabledHint={launchConfigurationLoading
+          ? "Loading model defaults…"
+          : (sessionId !== null && inFlightFirstSendSessions.has(sessionId) ? "Starting chat…" : undefined)}
         composerFocusRequest={composerFocusRequest}
         composerAccessory={chatHandsFree.accessory}
         composerTool={chatHandsFree.composerTool ?? undefined}

@@ -841,6 +841,14 @@ export class ApiError extends Error {
   }
 }
 
+/** Raised when a draft attachment upload fails before `/api/chat` is sent. */
+export class AttachmentUploadError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "AttachmentUploadError";
+  }
+}
+
 /** Rejects with an `ApiError` on any non-OK response, so a 4xx/5xx never counts as removed. */
 async function requestDelete(path: string): Promise<void> {
   const res = await fetch(`${API_BASE}${path}`, { method: "DELETE" });
@@ -853,14 +861,26 @@ async function requestDelete(path: string): Promise<void> {
   throw new ApiError(message || res.statusText, res.status, details);
 }
 
-export async function uploadFile(sessionId: string, file: File): Promise<UploadedAttachment> {
+export async function uploadFile(
+  sessionId: string,
+  file: File | Blob,
+  filename?: string,
+): Promise<UploadedAttachment> {
   const form = new FormData();
   form.append("sessionId", sessionId);
-  form.append("file", file);
+  if (filename !== undefined) {
+    form.append("file", file, filename);
+  } else {
+    form.append("file", file);
+  }
   const res = await fetch(`${API_BASE}/api/upload`, { method: "POST", body: form });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ error: "Upload failed" }));
-    throw new Error(err.error || "Upload failed");
+    const err = await res.json().catch(() => null);
+    const message = err && typeof err === "object" && "error" in err && typeof err.error === "string"
+      ? err.error
+      : res.statusText || "Upload failed";
+    const details = err && typeof err === "object" && "details" in err ? err.details : undefined;
+    throw new ApiError(message, res.status, details);
   }
   const data = await res.json();
   return {
@@ -869,6 +889,62 @@ export async function uploadFile(sessionId: string, file: File): Promise<Uploade
     mimeType: data.mimeType,
     size: data.size,
   };
+}
+
+function base64ToBlob(data: string, mimeType: string): Blob {
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mimeType || "application/octet-stream" });
+}
+
+// Reuses successful uploads per session so retrying a failed message does not create duplicates.
+const uploadedBlobCache = new WeakMap<BlobAttachment, Map<string, UploadedAttachment>>();
+
+async function prepareChatAttachments(
+  sessionId: string,
+  attachments?: Attachment[],
+): Promise<Attachment[] | undefined> {
+  if (!attachments?.length) return undefined;
+
+  const prepared: Attachment[] = [];
+  for (const att of attachments) {
+    if (att.type === "blob") {
+      let bySession = uploadedBlobCache.get(att);
+      const cached = bySession?.get(sessionId);
+      if (cached) {
+        prepared.push(cached);
+        continue;
+      }
+      const blob = base64ToBlob(att.data, att.mimeType);
+      let uploaded: UploadedAttachment;
+      try {
+        uploaded = await uploadFile(sessionId, blob, att.displayName || "attachment");
+      } catch (error) {
+        if (error instanceof ApiError) throw error;
+        const message = error instanceof Error ? error.message : "Upload failed";
+        throw new AttachmentUploadError(message, { cause: error });
+      }
+      if (!bySession) {
+        bySession = new Map();
+        uploadedBlobCache.set(att, bySession);
+      }
+      bySession.set(sessionId, uploaded);
+      prepared.push(uploaded);
+    } else if (att.type === "uploaded") {
+      prepared.push({
+        type: "uploaded",
+        displayName: att.displayName,
+        mimeType: att.mimeType,
+        size: att.size,
+      });
+    } else {
+      prepared.push(att);
+    }
+  }
+  return prepared;
 }
 
 const conditionalGetCache = new ConditionalGetCache();
@@ -1404,10 +1480,11 @@ export async function sendChatMessage(
   mode?: SendMode,
   options?: ChatMessageSendOptions,
 ): Promise<ChatMessageAcceptedResponse> {
+  const preparedAttachments = await prepareChatAttachments(sessionId, attachments);
   return apiFetch<ChatMessageAcceptedResponse>("/api/chat", {
     sessionId,
     prompt,
-    ...(attachments?.length ? { attachments } : {}),
+    ...(preparedAttachments?.length ? { attachments: preparedAttachments } : {}),
     ...(mode ? { mode } : {}),
     ...(options?.waitForDelivery ? { waitForDelivery: true } : {}),
     ...(options?.clientMessageId ? { clientMessageId: options.clientMessageId } : {}),

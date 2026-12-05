@@ -403,20 +403,28 @@ export default function HelmView({
     void refreshHelm();
   }, [onMessageSent, refreshHelm]);
 
+  const currentSessionIdRef = useRef<string | null>(current?.sessionId ?? null);
+  currentSessionIdRef.current = current?.sessionId ?? null;
+
   const onCreateAndSend = useCallback(async (
     prompt: string,
     attachments?: Attachment[],
     mode?: SendMode,
     clientMessageId?: string,
+    onSessionCreated?: (sessionId: string) => void,
   ): Promise<void> => {
     const sentDraft = readDraft(HELM_DRAFT_COMPOSER_KEY);
     const newSessionId = await ensureConversation();
+    onSessionCreated?.(newSessionId);
     // Release now: waiting for delivery would wipe text typed in a fresh Helm started meanwhile.
     releaseDraft(HELM_DRAFT_COMPOSER_KEY, sentDraft);
     try {
       await sendMaterializedFirstPrompt({ sessionId: newSessionId, prompt, attachments, mode, clientMessageId });
     } catch (error) {
-      if (sentDraft) restoreDraft(HELM_DRAFT_COMPOSER_KEY, sentDraft);
+      if (sentDraft) {
+        const switchedElsewhere = currentSessionIdRef.current !== null && currentSessionIdRef.current !== newSessionId;
+        restoreDraft(switchedElsewhere ? newSessionId : HELM_DRAFT_COMPOSER_KEY, sentDraft);
+      }
       throw error;
     }
   }, [ensureConversation, readDraft, releaseDraft, restoreDraft]);

@@ -70,6 +70,100 @@ describe("sendChatMessage", () => {
       prompt: "hello",
     });
   });
+
+  it("uploads blob attachments via /api/upload before /api/chat and reuses them on retry", async () => {
+    const uploadedNames: string[] = [];
+    let failSecondOnce = true;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/upload") {
+        const form = init?.body as FormData;
+        const file = form.get("file") as File;
+        uploadedNames.push(file.name);
+        if (file.name === "empty.txt" && failSecondOnce) {
+          failSecondOnce = false;
+          throw new TypeError("network reset");
+        }
+        return jsonResponse({
+          displayName: file.name,
+          mimeType: file.type || "application/octet-stream",
+          size: file.size,
+        });
+      }
+      if (url === "/api/chat") {
+        return jsonResponse({ status: "accepted" });
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+    vi.spyOn(globalThis, "fetch").mockImplementation(fetchMock);
+
+    const { AttachmentUploadError, sendChatMessage } = await import("./api.js");
+    const firstBlob = {
+      type: "blob" as const,
+      data: btoa("hello"),
+      mimeType: "image/jpeg",
+      displayName: "photo.jpg",
+    };
+    const emptyBlob = {
+      type: "blob" as const,
+      data: "",
+      mimeType: "text/plain",
+      displayName: "empty.txt",
+    };
+    const uploadedWithPreview = {
+      type: "uploaded" as const,
+      displayName: "already.png",
+      mimeType: "image/png",
+      size: 42,
+      previewUrl: "blob:preview-1",
+    };
+
+    const uploadFailure = sendChatMessage("session-1", "check these", [firstBlob, emptyBlob, uploadedWithPreview]);
+    await expect(uploadFailure).rejects.toBeInstanceOf(AttachmentUploadError);
+    await expect(uploadFailure).rejects.toThrow("network reset");
+    expect(uploadedNames).toEqual(["photo.jpg", "empty.txt"]);
+    expect(fetchMock.mock.calls.some(([url]) => String(url) === "/api/chat")).toBe(false);
+
+    // Retrying with the same blob objects skips the already-uploaded photo.jpg.
+    await sendChatMessage("session-1", "check these", [firstBlob, emptyBlob, uploadedWithPreview]);
+    expect(uploadedNames).toEqual(["photo.jpg", "empty.txt", "empty.txt"]);
+
+    const chatCall = fetchMock.mock.calls.find(([url]) => String(url) === "/api/chat");
+    expect(JSON.parse(String(chatCall?.[1]?.body))).toEqual({
+      sessionId: "session-1",
+      prompt: "check these",
+      attachments: [
+        { type: "uploaded", displayName: "photo.jpg", mimeType: "image/jpeg", size: 5 },
+        { type: "uploaded", displayName: "empty.txt", mimeType: "text/plain", size: 0 },
+        { type: "uploaded", displayName: "already.png", mimeType: "image/png", size: 42 },
+      ],
+    });
+  });
+
+  it("throws ApiError and skips /api/chat when /api/upload rejects with an HTTP error", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === "/api/upload") {
+        return {
+          ok: false,
+          status: 400,
+          statusText: "Bad Request",
+          json: async () => ({ error: "File too large" }),
+        } as Response;
+      }
+      throw new Error(`Unexpected fetch URL: ${String(input)}`);
+    });
+    vi.spyOn(globalThis, "fetch").mockImplementation(fetchMock);
+
+    const { ApiError, sendChatMessage } = await import("./api.js");
+
+    await expect(
+      sendChatMessage("session-1", "hi", [{ type: "blob", data: btoa("x"), mimeType: "image/png" }]),
+    ).rejects.toMatchObject({ name: "ApiError", status: 400, message: "File too large" });
+    await expect(
+      sendChatMessage("session-1", "hi", [{ type: "blob", data: btoa("x"), mimeType: "image/png" }]),
+    ).rejects.toBeInstanceOf(ApiError);
+    expect(fetchMock.mock.calls.some(([url]) => String(url) === "/api/chat")).toBe(false);
+  });
 });
 
 describe("chat history client API", () => {

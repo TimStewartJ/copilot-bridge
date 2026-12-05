@@ -2108,7 +2108,7 @@ describe("ChatView draft materialization", () => {
       onSessionCreated?.("created-session");
       return delivery.promise;
     });
-    const { dom, act, cleanup, render } = await renderChatView({
+    const { dom, act, cleanup, render, sendMessageMock } = await renderChatView({
       composerKey: "draft:quickchat",
       sessionId: null,
       onCreateAndSend,
@@ -2129,6 +2129,25 @@ describe("ChatView draft materialization", () => {
       });
 
       expect(dom.container.textContent).toContain("first message");
+      // The composer stays gated while the first send (including draft uploads) is still in flight.
+      const adoptedProps = chatInputMock.mock.calls.at(-1)?.[0] as {
+        disabled?: boolean;
+        disabledHint?: string;
+        onSend: (prompt: string) => Promise<void>;
+      };
+      expect(adoptedProps.disabled).toBe(true);
+      expect(adoptedProps.disabledHint).toBe("Starting chat…");
+      await act(async () => {
+        await adoptedProps.onSend("second message too early");
+      });
+      expect(sendMessageMock).not.toHaveBeenCalled();
+
+      await act(async () => {
+        delivery.resolve();
+        await waitTick();
+      });
+      const settledProps = chatInputMock.mock.calls.at(-1)?.[0] as { disabled?: boolean };
+      expect(settledProps.disabled).toBe(false);
     } finally {
       delivery.resolve();
       await cleanup();

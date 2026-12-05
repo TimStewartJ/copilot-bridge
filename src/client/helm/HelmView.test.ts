@@ -168,8 +168,16 @@ describe("HelmView", () => {
     await render();
     expect(state.chatViewProps).toMatchObject({ sessionId: null, composerKey: HELM_DRAFT_COMPOSER_KEY });
 
-    await harness.act(() => state.chatViewProps!.onCreateAndSend("what needs me?", undefined, "interactive", "client-1"));
+    const onSessionCreated = vi.fn();
+    await harness.act(() => state.chatViewProps!.onCreateAndSend(
+      "what needs me?",
+      undefined,
+      "interactive",
+      "client-1",
+      onSessionCreated,
+    ));
     expect(api.createHelmConversation).toHaveBeenCalledOnce();
+    expect(onSessionCreated).toHaveBeenCalledWith(SESSION_B);
     // The server picks Helm's model, so the tier's effort and context apply.
     expect(api.createHelmConversation).toHaveBeenCalledWith();
     expect(api.sendMaterializedFirstPrompt).toHaveBeenCalledWith({

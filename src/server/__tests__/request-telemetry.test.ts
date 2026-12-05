@@ -418,4 +418,56 @@ describe("request telemetry middleware", () => {
       parseError: true,
     });
   });
+
+  it("returns structured JSON 413 and records telemetry when a JSON body exceeds the limit", async () => {
+    const { app, ctx } = createTestApp();
+    const oversized = JSON.stringify({
+      sessionId: "11111111-1111-4111-8111-111111111111",
+      prompt: "x".repeat(21 * 1024 * 1024),
+    });
+
+    const res = await request(app)
+      .post("/api/chat")
+      .set("Content-Type", "application/json")
+      .send(oversized);
+
+    expect(res.status).toBe(413);
+    expect(res.headers["x-request-id"]).toBeTruthy();
+    expect(res.body).toEqual({ error: "Request body is too large." });
+
+    const spans = ctx.telemetryStore!.querySpans({ name: "http.request.failed" });
+    expect(spans).toHaveLength(1);
+    expect(spans[0].metadata).toMatchObject({
+      method: "POST",
+      path: "/api/chat",
+      statusCode: 413,
+      payloadTooLarge: true,
+    });
+  });
+
+  it("accepts an exact 10 MiB multipart upload, preserves Unicode names, and rejects 10 MiB + 1 byte", async () => {
+    const { app } = createTestApp();
+    const sessionId = "11111111-1111-4111-8111-111111111111";
+
+    const okRes = await request(app)
+      .post("/api/upload")
+      .field("sessionId", sessionId)
+      .attach("file", Buffer.alloc(10 * 1024 * 1024, 0x61), "exact.bin");
+    expect(okRes.status).toBe(200);
+    expect(okRes.body).toMatchObject({ displayName: "exact.bin", size: 10 * 1024 * 1024 });
+
+    const unicodeRes = await request(app)
+      .post("/api/upload")
+      .field("sessionId", sessionId)
+      .attach("file", Buffer.from("hello"), "사진-1.jpg");
+    expect(unicodeRes.status).toBe(200);
+    expect(unicodeRes.body).toMatchObject({ displayName: "사진-1.jpg", size: 5 });
+
+    const tooBigRes = await request(app)
+      .post("/api/upload")
+      .field("sessionId", sessionId)
+      .attach("file", Buffer.alloc(10 * 1024 * 1024 + 1, 0x61), "over.bin");
+    expect(tooBigRes.status).toBe(400);
+    expect(tooBigRes.body.error).toContain("File too large");
+  });
 });

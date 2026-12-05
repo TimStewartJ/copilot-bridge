@@ -603,6 +603,8 @@ export default function ChatView({
   const [listedUnsentIds, setListedUnsentIds] = useState<ReadonlySet<string>>(NO_IDS);
   /** The chat a first send in this view created; its sends come along when the view moves to it. */
   const adoptedDraftSessionRef = useRef<string | null>(null);
+  /** Owns `creating` even if history retires `pendingSends` before HTTP settles. */
+  const activeCreateSendIdRef = useRef<string | null>(null);
   const [retryingRun, setRetryingRun] = useState(false);
   const [retryRunError, setRetryRunError] = useState<string | null>(null);
   const retryingRunRef = useRef(false);
@@ -1082,17 +1084,19 @@ export default function ChatView({
     setUndoingEventId(null);
     setLoadMoreError(null);
     // A first send that created this chat comes along with the view; anything else stays behind.
-    if (sessionId === null || adoptedDraftSessionRef.current !== sessionId) {
+    const adoptingDraft = sessionId !== null && adoptedDraftSessionRef.current === sessionId;
+    if (!adoptingDraft) {
       adoptedDraftSessionRef.current = null;
+      activeCreateSendIdRef.current = null;
       pendingSendsRef.current = [];
       setPendingSends([]);
+      setCreating(false);
     }
     if (prevSession !== sessionId) {
       setUnsentMessages(NO_UNSENT_MESSAGES);
       setDiscardedUnsentIds(NO_IDS);
       setListedUnsentIds(NO_IDS);
     }
-    setCreating(false);
     setShowJumpToLatest(false);
     cancelFollowScroll();
     clearProgrammaticScroll();
@@ -1603,8 +1607,15 @@ export default function ChatView({
       } else {
         updateOptimisticMessageDelivery(messageId, ownerSessionId, undefined);
       }
-      if (ownerSessionId === null && sessionIdRef.current) {
-        historyRef.current.refresh({ reach: "window" });
+      if (ownerSessionId === null) {
+        if (activeCreateSendIdRef.current === messageId) {
+          adoptedDraftSessionRef.current = null;
+          activeCreateSendIdRef.current = null;
+          setCreating(false);
+        }
+        if (sessionIdRef.current) {
+          historyRef.current.refresh({ reach: "window" });
+        }
       }
     } catch (error) {
       // A busy chat refuses minimums with 409 too; that one must show, not count as resent.
@@ -1622,8 +1633,10 @@ export default function ChatView({
         ...(mode === undefined ? {} : { mode }),
         error: errorMessage,
       });
-      // Every new chat has no session id yet, so only a send this view still shows owns `creating`.
-      if (ownerSessionId === null && pendingSendsRef.current.some((send) => send.id === messageId)) {
+      // Every new chat has no session id yet, so only the active draft send owns `creating`.
+      if (ownerSessionId === null && activeCreateSendIdRef.current === messageId) {
+        adoptedDraftSessionRef.current = null;
+        activeCreateSendIdRef.current = null;
         setCreating(false);
       }
     }
@@ -1639,7 +1652,10 @@ export default function ChatView({
       ownerSessionId,
       createSendingDelivery(currentSend.delivery.mode),
     );
-    if (ownerSessionId === null) setCreating(true);
+    if (ownerSessionId === null) {
+      activeCreateSendIdRef.current = currentSend.id;
+      setCreating(true);
+    }
     await deliverOptimisticMessage(
       currentSend.id,
       ownerSessionId,
@@ -1714,6 +1730,7 @@ export default function ChatView({
     if (!sessionId && onCreateAndSend) {
       const draftMode = mode ?? DEFAULT_SEND_MODE;
       const draftMessageId = createClientMessageId();
+      activeCreateSendIdRef.current = draftMessageId;
       setCreating(true);
       updatePendingSends(() => [{
         id: draftMessageId,
@@ -2439,16 +2456,18 @@ export default function ChatView({
   const historySyncDetail = showHistorySync && cachedHistoryAt && Date.now() - cachedHistoryAt >= 60_000
     ? `Showing messages from ${timeAgo(new Date(cachedHistoryAt).toISOString())} while checking for new ones`
     : "Showing cached messages while checking for new ones";
-  const composerDisabled = newWorkDisabled || warming || loading || Boolean(undoingEventId);
+  const composerDisabled = newWorkDisabled || warming || loading || creating || Boolean(undoingEventId);
   const composerDisabledHint = newWorkDisabled
     ? newWorkDisabledHint
     : loading
       ? "Loading history…"
-      : warming
-        ? "Reconnecting…"
-        : undoingEventId
-          ? "Undoing chat history…"
-          : undefined;
+      : creating
+        ? "Starting chat…"
+        : warming
+          ? "Reconnecting…"
+          : undoingEventId
+            ? "Undoing chat history…"
+            : undefined;
   const forkFromHereDisabled = loading
     || isStreaming
     || creating

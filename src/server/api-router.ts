@@ -816,7 +816,12 @@ export function createApiRouter(
       cb(null, `${stem} (${i})${ext}`);
     },
   });
-  const upload = multer({ storage: uploadStorage, limits: { fileSize: 10 * 1024 * 1024 } });
+  // Busboy rejects at >= fileSize; +1 lets an exact 10 MiB file match the client limit.
+  const upload = multer({
+    storage: uploadStorage,
+    limits: { fileSize: 10 * 1024 * 1024 + 1 },
+    defParamCharset: "utf8",
+  });
   const transcribeUpload = multer({
     storage: multer.diskStorage({
       destination: (req, _file, cb) => {

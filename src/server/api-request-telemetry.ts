@@ -165,6 +165,14 @@ function headerToString(value: string | string[] | number | undefined): string |
   return typeof value === "string" && value ? value : undefined;
 }
 
+function isTrackedPayloadTooLargeError(err: unknown): err is Error & { status?: number; statusCode?: number; type?: string; expose?: boolean } {
+  if (!err || typeof err !== "object") return false;
+  const candidate = err as { status?: number; statusCode?: number; type?: string; expose?: boolean };
+  return candidate.type === "entity.too.large"
+    || candidate.status === 413
+    || candidate.statusCode === 413;
+}
+
 function isTrackedParseError(err: unknown): err is Error & { status?: number; statusCode?: number; type?: string; expose?: boolean } {
   if (!err || typeof err !== "object") return false;
   const candidate = err as { status?: number; statusCode?: number; type?: string; expose?: boolean };
@@ -689,11 +697,15 @@ export function createRequestTelemetryMiddleware(
 
 export function createApiJsonErrorHandler(): ErrorRequestHandler {
   return (err, _req, res, next) => {
-    if (!isTrackedParseError(err)) {
+    const isTooLarge = isTrackedPayloadTooLargeError(err);
+    const isParseError = !isTooLarge && isTrackedParseError(err);
+    if (!isTooLarge && !isParseError) {
       next(err);
       return;
     }
 
+    const statusCode = isTooLarge ? 413 : 400;
+    const errorType = err.type ?? (isTooLarge ? "entity.too.large" : "entity.parse.failed");
     const ctx = (res.locals as Record<string, unknown>)[REQUEST_TELEMETRY_KEY] as RequestTelemetryContext | undefined;
     const requestId = ctx?.metadataBase.requestId;
     if (typeof requestId === "string" && !res.getHeader("X-Request-Id")) {
@@ -707,9 +719,9 @@ export function createApiJsonErrorHandler(): ErrorRequestHandler {
           duration: Math.max(0, ctx.now() - ctx.startedAt),
           metadata: {
             ...ctx.metadataBase,
-            statusCode: 400,
-            parseError: true,
-            errorType: err.type ?? "entity.parse.failed",
+            statusCode,
+            ...(isTooLarge ? { payloadTooLarge: true } : { parseError: true }),
+            errorType,
             headersSent: res.headersSent,
           },
           source: "server",
@@ -721,7 +733,9 @@ export function createApiJsonErrorHandler(): ErrorRequestHandler {
     }
 
     if (!res.headersSent) {
-      res.status(400).json({ error: "Malformed JSON request body" });
+      res.status(statusCode).json({
+        error: isTooLarge ? "Request body is too large." : "Malformed JSON request body",
+      });
       return;
     }
 
