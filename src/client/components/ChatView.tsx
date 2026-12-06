@@ -95,6 +95,7 @@ import { useSessionStream, type LiveReasoningBlock } from "../useSessionStream";
 import { useOverlayParam } from "../hooks/useOverlayParam";
 import { holdPageReload } from "../lib/voice-capture-guard";
 import { useMcpStatusSnapshotQuery } from "../hooks/queries/useMcpStatus";
+import { useSessionAttachmentsQuery } from "../hooks/queries/useSessionAttachments";
 import { useSessionUsageMetricsQuery } from "../hooks/queries/useSessionUsageMetrics";
 import useLongPressMenu from "../hooks/useLongPressMenu";
 import { queryKeys } from "../queryClient";
@@ -125,6 +126,7 @@ import AutopilotRunLine from "./chat/AutopilotRunLine";
 import { DS, cx } from "../design/tokens";
 import { AutopilotIcon, Button, Notice } from "../design/primitives";
 import ChatInput, { type ComposerTool } from "./ChatInput";
+import ChatAttachmentsView from "./ChatAttachmentsView";
 import PlanSheet from "./PlanSheet";
 import McpStatusBar from "./McpStatusBar";
 import ModelComparisonBar from "./ModelComparisonBar";
@@ -133,7 +135,7 @@ import { ModelHiddenContext } from "./chat/model-hidden-context";
 import { isModelHidden, useModelComparisonQuery } from "../hooks/queries/useModelComparison";
 import { recentToolFailures, statusLineHasProblem } from "./mcp-status-display";
 import SessionAgentsBar from "./SessionAgentsBar";
-import { ArrowDown, ArrowLeft, Check, CircleAlert, CircleSlash, ClipboardList, Copy, Terminal } from "lucide-react";
+import { ArrowDown, ArrowLeft, Check, CircleAlert, CircleSlash, ClipboardList, Copy, Paperclip, Terminal } from "lucide-react";
 import { LoadingSkeletonRegion, Skeleton, SkeletonText } from "./shared/Skeleton";
 import { prefersReducedMotion } from "../lib/motion";
 import { isRecord } from "../../shared/is-record.js";
@@ -209,6 +211,8 @@ interface ChatViewProps {
   statusLineTarget?: HTMLElement | null;
   /** Whether the status line has a problem, so a host that folds it away can mark its opener. */
   onStatusLineProblemChange?: (problem: boolean) => void;
+  /** Called when a header action (Plan or Attachments) is invoked, e.g. to close a host menu. */
+  onStatusLineAction?: () => void;
 }
 
 function useThrottledText(value: string, intervalMs: number): string {
@@ -574,6 +578,7 @@ export default function ChatView({
   composerFocusRequest,
   statusLineTarget,
   onStatusLineProblemChange,
+  onStatusLineAction,
 }: ChatViewProps) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -588,11 +593,14 @@ export default function ChatView({
   const requestedMatchOffset = parseNonNegativeInteger(routeSearchParams.get("matchOffset"));
   const returnToSearch = safeInternalPath(routeSearchParams.get("from"));
   const historicalMode = Boolean(sessionId && (targetSourceEventId || historyOnlyMode));
+  const attachmentsOverlay = useOverlayParam("attachments");
+  const showAttachments = Boolean(sessionId && attachmentsOverlay.isOpen);
+  const visibleReadThrough = showAttachments ? undefined : onRenderedReadThrough;
   const keepViewportRef = useRef(false);
   const {
     entries, entriesRef, agentRecords, applyAgentRecords, hasMore, firstItemIndex,
     historyFetchedAtRef, sessionIdRef, applyHistory,
-  } = useChatHistoryWindow({ sessionId, keepViewportRef, onRenderedReadThrough });
+  } = useChatHistoryWindow({ sessionId, keepViewportRef, onRenderedReadThrough: visibleReadThrough });
   /** Optimistic sends, in flight or failed; kept out of `entries` so that stays disk-derived. */
   const [pendingSends, setPendingSends] = useState<PendingSend[]>([]);
   /** Messages the agent never got, as the last history read had them. */
@@ -625,6 +633,7 @@ export default function ChatView({
   const openAgentsSheet = useCallback(() => planOverlay.open("agents"), [planOverlay.open]);
   const [creating, setCreating] = useState(false);
   const mcpStatusQuery = useMcpStatusSnapshotQuery(historicalMode ? null : sessionId);
+  const sessionAttachmentsQuery = useSessionAttachmentsQuery(sessionId);
   const sessionUsageMetricsQuery = useSessionUsageMetricsQuery(historicalMode ? null : sessionId);
   const sessionCostLoading = Boolean(
     sessionId
@@ -952,7 +961,7 @@ export default function ChatView({
   }, [entries, isCommittedByWatermark, liveCompletion]);
 
   useLayoutEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || showAttachments) return;
     let liveReadThrough: string | undefined;
     for (const segment of uncommittedAssistantSegments) {
       liveReadThrough = maxActivityTimestamp(liveReadThrough, segment.timestamp);
@@ -961,7 +970,90 @@ export default function ChatView({
       liveReadThrough = maxActivityTimestamp(liveReadThrough, message.timestamp);
     }
     if (liveReadThrough) onRenderedReadThrough?.(sessionId, liveReadThrough);
-  }, [onRenderedReadThrough, sessionId, uncommittedAssistantSegments, userMessageMerge.liveEntries]);
+  }, [onRenderedReadThrough, sessionId, showAttachments, uncommittedAssistantSegments, userMessageMerge.liveEntries]);
+
+  const attachmentsScrollRef = useRef<{
+    sessionId: string;
+    stickToBottom: boolean;
+    scrollTop: number;
+    anchorKey?: string;
+    offset: number;
+  } | null>(null);
+  const wasShowingAttachmentsRef = useRef(showAttachments);
+  const lastAttachmentsRefreshSignalRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    attachmentsScrollRef.current = null;
+    lastAttachmentsRefreshSignalRef.current = null;
+  }, [sessionId]);
+
+  useEffect(() => {
+    if (!sessionId) return;
+    const signal = `${sessionId}:${historyEpoch}:${liveVisuals.length}:${isStreaming ? "1" : "0"}`;
+    const previous = lastAttachmentsRefreshSignalRef.current;
+    lastAttachmentsRefreshSignalRef.current = signal;
+    if (previous && previous.startsWith(`${sessionId}:`) && previous !== signal) {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.sessionAttachments(sessionId), exact: true });
+    }
+  }, [historyEpoch, isStreaming, liveVisuals.length, queryClient, sessionId]);
+
+  useEffect(() => {
+    if (showAttachments && sessionId) {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.sessionAttachments(sessionId), exact: true });
+    }
+  }, [queryClient, sessionId, showAttachments]);
+
+  const captureScrollBeforeAttachments = useCallback(() => {
+    if (!sessionId) return;
+    const scroller = scrollContainerRef.current;
+    if (!scroller) return;
+    const top = scroller.getBoundingClientRect().top;
+    const anchor = [...messageElementRefs.current].find(([, element]) => element.getBoundingClientRect().bottom > top);
+    attachmentsScrollRef.current = {
+      sessionId,
+      stickToBottom: stickToBottomRef.current,
+      scrollTop: getSafeScrollTop(scroller),
+      anchorKey: anchor?.[0],
+      offset: anchor ? anchor[1].getBoundingClientRect().top - top : 0,
+    };
+  }, [messageElementRefs, scrollContainerRef, sessionId, stickToBottomRef]);
+
+  useLayoutEffect(() => {
+    const wasShowing = wasShowingAttachmentsRef.current;
+    wasShowingAttachmentsRef.current = showAttachments;
+    if (!wasShowing || showAttachments) return;
+    const saved = attachmentsScrollRef.current;
+    attachmentsScrollRef.current = null;
+    const scroller = scrollContainerRef.current;
+    if (!saved || saved.sessionId !== sessionId || !scroller) return;
+    if (saved.stickToBottom) {
+      scrollToLatest({ immediate: true, force: true });
+      return;
+    }
+    cancelFollowScroll();
+    stickToBottomRef.current = false;
+    anchoredMessageKeyRef.current = null;
+    const anchor = saved.anchorKey ? messageElementRefs.current.get(saved.anchorKey) : null;
+    programmaticScrollRef.current = true;
+    scroller.scrollTop = anchor
+      ? getSafeScrollTop(scroller) + anchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top - saved.offset
+      : saved.scrollTop;
+    lastScrollTopRef.current = getSafeScrollTop(scroller);
+    setShowJumpToLatest(getDistanceFromBottom(scroller) > FOLLOW_BOTTOM_THRESHOLD_PX);
+    settleProgrammaticScroll();
+  }, [
+    anchoredMessageKeyRef,
+    cancelFollowScroll,
+    messageElementRefs,
+    programmaticScrollRef,
+    scrollContainerRef,
+    scrollToLatest,
+    sessionId,
+    setShowJumpToLatest,
+    settleProgrammaticScroll,
+    showAttachments,
+    stickToBottomRef,
+  ]);
 
   useEffect(() => {
     if (!sessionId || historicalMode || loading || creating) {
@@ -1521,14 +1613,14 @@ export default function ChatView({
 
   useEffect(() => {
     const el = scrollContainerRef.current;
-    if (!el || loading || loadMoreError) return;
+    if (!el || loading || loadMoreError || showAttachments) return;
     if (!shouldFillFromTop({
       clientHeight: el.clientHeight,
       maxScrollTop: getMaxScrollTop(el),
       scrollTop: getSafeScrollTop(el),
     })) return;
     void loadOlderMessages();
-  }, [entries, loadMoreError, loadOlderMessages, loading]);
+  }, [entries, loadMoreError, loadOlderMessages, loading, showAttachments]);
 
   /** Ref and state move together so sync callers (a double-clicked retry) see the latest state. */
   const updatePendingSends = useCallback((
@@ -2272,6 +2364,7 @@ export default function ChatView({
 
   // Auto-scroll during streaming until the newest message itself reaches the viewport top.
   useEffect(() => {
+    if (showAttachments) return;
     if (!isStreaming && !creating && !hasPendingInteractions) return;
     if (loadAnchoredMessageKeyRef.current
       && anchoredMessageKeyRef.current === loadAnchoredMessageKeyRef.current) {
@@ -2297,6 +2390,7 @@ export default function ChatView({
     pendingShellAuthRequests.length,
     runHeaderState?.phase,
     scrollToLatest,
+    showAttachments,
   ]);
 
   const handleRetryRun = useCallback(async () => {
@@ -2927,11 +3021,56 @@ export default function ChatView({
     messageMenuUndoBoundary && undoingEventId === messageMenuUndoBoundary,
   );
 
+  const handleToggleAttachments = useCallback(() => {
+    onStatusLineAction?.();
+    if (showAttachments) {
+      attachmentsOverlay.close();
+      return;
+    }
+    captureScrollBeforeAttachments();
+    attachmentsOverlay.open("1");
+  }, [attachmentsOverlay, captureScrollBeforeAttachments, onStatusLineAction, showAttachments]);
+
+  const attachmentsCount = sessionAttachmentsQuery.data?.counts.total ?? 0;
+  const attachmentsButton = sessionId ? (
+    <Button
+      size="sm"
+      variant="ghost"
+      aria-pressed={showAttachments}
+      aria-label={attachmentsCount > 0 ? `Attachments (${attachmentsCount})` : "Attachments"}
+      title={showAttachments ? "Return to chat" : "View chat attachments"}
+      className={cx("gap-1 px-2 md:h-6", showAttachments && DS.surface.selected)}
+      icon={<Paperclip size={13} aria-hidden="true" />}
+      onClick={handleToggleAttachments}
+    >
+      <span className="hidden sm:inline">Attachments</span>
+      {attachmentsCount > 0 && (
+        <span className="tabular-nums text-text-faint">{attachmentsCount}</span>
+      )}
+    </Button>
+  ) : null;
+
   const planButton = (
-    <Button size="sm" variant="ghost" icon={<ClipboardList size={13} />} onClick={() => planOverlay.open("plan")} title="Open this session's plan">
+    <Button
+      size="sm"
+      variant="ghost"
+      icon={<ClipboardList size={13} />}
+      onClick={() => {
+        onStatusLineAction?.();
+        planOverlay.open("plan");
+      }}
+      title="Open this session's plan"
+    >
       Plan
     </Button>
   );
+
+  const headerActions = (attachmentsButton || hasPlan) ? (
+    <div className="flex shrink-0 items-center gap-0.5">
+      {attachmentsButton}
+      {hasPlan && planButton}
+    </div>
+  ) : undefined;
 
   return (
     <ModelHiddenContext.Provider value={modelHidden}>
@@ -2957,6 +3096,7 @@ export default function ChatView({
               {targetSourceEventId && <Button variant="ghost" icon={copiedMessageLink ? <Check size={13} /> : <Copy size={13} />} onClick={handleCopyMessageLink}>
                 {copiedMessageLink ? "Copied" : "Copy link"}
               </Button>}
+              {attachmentsButton}
               {hasPlan && planButton}
               <Button onClick={handleExitHistoricalMode}>Jump to latest</Button>
             </div>
@@ -2975,7 +3115,7 @@ export default function ChatView({
       {/* One line of chrome: what this session is, what it runs on, and how it is doing. */}
       {!historicalMode && statusLineTarget !== null && placeStatusLine(<McpStatusBar
         leading={sessionModelSummary}
-        actions={hasPlan ? planButton : undefined}
+        actions={headerActions}
         records={sessionId ? <ModelComparisonRecord sessionId={sessionId} /> : undefined}
         chatEntries={displayEntries}
         context={sessionContext}
@@ -3019,6 +3159,20 @@ export default function ChatView({
           <span>Open in another Copilot client.</span>
         </div>
       )}
+      {showAttachments && sessionId && (
+        <ChatAttachmentsView
+          data={sessionAttachmentsQuery.data}
+          loading={sessionAttachmentsQuery.isLoading}
+          fetching={sessionAttachmentsQuery.isFetching}
+          error={sessionAttachmentsQuery.error instanceof Error
+            ? sessionAttachmentsQuery.error.message
+            : sessionAttachmentsQuery.error ? String(sessionAttachmentsQuery.error) : null}
+          onRefresh={() => { void sessionAttachmentsQuery.refetch(); }}
+          onClose={attachmentsOverlay.close}
+        />
+      )}
+      {/* Keep transcript and composer mounted so uploads and voice survive. */}
+      <div className={cx("flex min-h-0 flex-1 flex-col", showAttachments && "hidden")}>
       {loading && displayEntries.length === 0 ? (
         <LoadingSkeletonRegion
           isLoading
@@ -3194,6 +3348,7 @@ export default function ChatView({
         placeholder={composerPlaceholder}
         focusRequest={composerFocusRequest}
       />}
+      </div>
       {/* Plan sheet overlay */}
       {showPlan && sessionId && (
         <PlanSheet

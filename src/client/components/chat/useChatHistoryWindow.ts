@@ -78,10 +78,11 @@ export function useChatHistoryWindow({
   }, [keepViewportRef, queryClient]);
 
   useLayoutEffect(() => {
+    if (!onRenderedReadThrough) return;
     const pending = pendingReadThrough.current;
     if (!pending || pending.sessionId !== sessionId) return;
     pendingReadThrough.current = null;
-    onRenderedReadThrough?.(pending.sessionId, pending.readThroughActivityAt);
+    onRenderedReadThrough(pending.sessionId, pending.readThroughActivityAt);
   }, [entries, onRenderedReadThrough, sessionId]);
 
   return {

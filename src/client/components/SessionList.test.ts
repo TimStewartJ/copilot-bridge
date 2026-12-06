@@ -18,6 +18,8 @@ const apiMocks = vi.hoisted(() => ({
   refreshModels: vi.fn(),
   fetchSessionModelState: vi.fn(),
   patchSessionModel: vi.fn(),
+  fetchPlaybooks: vi.fn(),
+  putSessionPlaybook: vi.fn(),
   fetchSettings: vi.fn(),
   patchSettings: vi.fn(),
 }));
@@ -68,6 +70,11 @@ beforeEach(() => {
   apiMocks.refreshModels.mockResolvedValue([]);
   apiMocks.fetchSessionModelState.mockResolvedValue({ source: "unknown" });
   apiMocks.patchSessionModel.mockResolvedValue({ model: "gpt-5.6" });
+  apiMocks.fetchPlaybooks.mockResolvedValue([
+    { id: "feature", label: "Feature", family: "build", description: "Build a feature" },
+    { id: "bug-fix", label: "Bug fix", family: "build", description: "Fix a bug" },
+  ]);
+  apiMocks.putSessionPlaybook.mockResolvedValue({ playbook: "feature", label: "Feature", source: "user" });
   apiMocks.fetchSettings.mockResolvedValue({ mcpServers: {} });
   apiMocks.patchSettings.mockImplementation(async (updates: Partial<AppSettings>) => ({
     mcpServers: {},
@@ -965,6 +972,38 @@ describe("SessionList change model dialog", () => {
           modelPresets: { preset1: { model: "gpt-5.6" } },
           lastModelPreset: "preset1",
         });
+      } finally {
+        await harness.cleanup();
+      }
+    });
+
+    it("saves a playbook-only change without switching the model", async () => {
+      const harness = await openModelDialog(
+        { model: "gpt-5.6", reasoningEffort: "low", contextTier: "default", source: "live" },
+        [TIERED_MODEL],
+      );
+      try {
+        await waitUntilAct(
+          harness.act,
+          () => (harness.dom.container.textContent ?? "").includes("Playbook"),
+          { label: "playbook field" },
+        );
+        const select = findAllByTag(harness.dom.container, "SELECT")
+          .find((candidate) => candidate.getAttribute("id") === "session-playbook");
+        expect(select).toBeDefined();
+        await harness.act(async () => {
+          (getReactProps(select!)?.onChange as (event: { target: { value: string } }) => void)({ target: { value: "feature" } });
+        });
+        await clickButton(harness, "Save");
+        await waitUntilAct(harness.act, () => apiMocks.putSessionPlaybook.mock.calls.length > 0, {
+          label: "playbook put",
+        });
+
+        expect(apiMocks.putSessionPlaybook).toHaveBeenCalledWith("session-1", "feature");
+        expect(apiMocks.patchSessionModel).not.toHaveBeenCalled();
+        expect(queryClient.getQueryData<SessionModelState>(queryKeys.sessionModel("session-1"))?.playbook)
+          .toEqual({ playbook: "feature", label: "Feature", source: "user" });
+        expect(harness.dom.container.textContent).not.toContain("Change model");
       } finally {
         await harness.cleanup();
       }

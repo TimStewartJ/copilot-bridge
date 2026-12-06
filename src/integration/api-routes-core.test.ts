@@ -661,6 +661,39 @@ describe("Attachment routes", () => {
       expect(res.status, label).toBe(status);
     }
   });
+
+  it("GET /api/sessions/:id/attachments lists outbound attachments, visuals and user uploads", async () => {
+    const copilotHome = ctx.copilotHome!;
+    const published = publishOutboundAttachment({
+      copilotHome,
+      sessionId,
+      content: "col1,col2\n1,2\n",
+      displayName: "summary.csv",
+    });
+    expect(published.ok).toBe(true);
+    const filesDir = join(copilotHome, "session-state", sessionId, "files");
+    mkdirSync(filesDir, { recursive: true });
+    writeFileSync(join(filesDir, "receipt.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    writeFileSync(
+      join(copilotHome, "session-state", sessionId, "events.jsonl"),
+      `${JSON.stringify({
+        id: "evt-upload-1",
+        type: "user.message",
+        timestamp: "2026-12-03T12:00:00.000Z",
+        data: { content: "See receipt", attachments: [{ type: "blob", mimeType: "image/png", displayName: "receipt.png" }] },
+      })}\n`,
+      "utf8",
+    );
+
+    const invalid = await request(app).get("/api/sessions/not-a-session/attachments");
+    expect(invalid.status).toBe(400);
+
+    const res = await request(app).get(`/api/sessions/${sessionId}/attachments`);
+    expect(res.status).toBe(200);
+    expect(res.body.sessionId).toBe(sessionId);
+    expect(res.body.counts).toEqual({ total: 2, assistant: 1, user: 1 });
+    expect(res.body.items.map((item: { name: string }) => item.name).sort()).toEqual(["receipt.png", "summary.csv"]);
+  });
 });
 
 describe("Telemetry routes", () => {

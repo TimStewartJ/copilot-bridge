@@ -65,6 +65,20 @@ export type { BrowserHandoffView, BrowserLiveTicket, BrowserSavedLogin } from ".
 import { encodeSendMode, type CustomAutopilot, type SendMode } from "../shared/send-mode.js";
 import type { BridgeSearchRequest, BridgeSearchResponse } from "../shared/search.js";
 import type { AgentInstruction } from "../shared/subagent.js";
+import type {
+  SessionAttachmentItem,
+  SessionAttachmentKind,
+  SessionAttachmentOrigin,
+  SessionAttachmentSource,
+  SessionAttachmentsResponse,
+} from "../shared/session-attachments.js";
+export type {
+  SessionAttachmentItem,
+  SessionAttachmentKind,
+  SessionAttachmentOrigin,
+  SessionAttachmentSource,
+  SessionAttachmentsResponse,
+} from "../shared/session-attachments.js";
 import type { SessionContextResponse } from "../shared/session-context.js";
 import type { SessionHistoryCoverage } from "../shared/session-stream.js";
 import type {
@@ -2224,6 +2238,17 @@ export interface PlanData {
 
 export async function fetchPlan(sessionId: string): Promise<PlanData> {
   return apiFetch<PlanData>(`/api/sessions/${sessionId}/plan`);
+}
+
+export async function fetchSessionAttachments(
+  sessionId: string,
+  options?: { signal?: AbortSignal },
+): Promise<SessionAttachmentsResponse> {
+  return apiFetch<SessionAttachmentsResponse>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/attachments`,
+    undefined,
+    options,
+  );
 }
 
 // ── Enriched Task API ─────────────────────────────────────────────

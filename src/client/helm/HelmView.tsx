@@ -604,6 +604,7 @@ export default function HelmView({
         composerPlaceholder={handsFreeHere ? "Type to Helm. Replies are read back…" : "Ask Helm…"}
         statusLineTarget={phone ? statusLineTarget : undefined}
         onStatusLineProblemChange={phone ? setStatusLineProblem : undefined}
+        onStatusLineAction={phone ? () => setMenuOpen(false) : undefined}
       />
       {phone && menuOpen && (
         <Sheet

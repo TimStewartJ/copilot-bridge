@@ -66,6 +66,7 @@ import {
 } from "./api-request-telemetry.js";
 import { readCachedGitWorktreeStatus, readGitWorktreeStatus } from "./git-worktree-status.js";
 import { readLauncherLogTail } from "./launcher-log.js";
+import { listSessionAttachments } from "./session-attachments.js";
 import {
   isCanonicalSessionId,
   isActiveDocumentAttachment,
@@ -1721,6 +1722,18 @@ export function createApiRouter(
     const name = String(value ?? "").trim();
     return name && basename(name) === name && !name.includes("..") ? name : undefined;
   }
+
+  router.get("/sessions/:id/attachments", async (req, res) => {
+    if (!isCanonicalSessionId(req.params.id)) {
+      return res.status(400).json({ error: "Valid sessionId is required" });
+    }
+    try {
+      const payload = await listSessionAttachments(getCopilotHome(ctx), req.params.id);
+      return res.json(payload);
+    } catch (error) {
+      return res.status(500).json({ error: error instanceof Error ? error.message : String(error) });
+    }
+  });
 
   router.get("/sessions/:id/attachments/:attachmentId", (req, res) => {
     if (!isCanonicalSessionId(req.params.id)) {

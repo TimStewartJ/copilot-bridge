@@ -90,7 +90,6 @@ import type { ModelRoleChoice } from "../shared/model-roles.js";
 import { modelUsesDynamicSelection, type CopilotContextTier } from "../shared/copilot-context.js";
 import { useTasksQuery } from "./hooks/queries/useTasks";
 import { usePlaybooksQuery } from "./hooks/queries/usePlaybooks";
-import SessionPlaybookChip from "./components/SessionPlaybookChip";
 import { useActiveTask } from "./hooks/queries/useActiveTask";
 import { useTaskGroupsQuery } from "./hooks/queries/useTaskGroups";
 import { addOptimisticSessionToCache, mergeActiveAndArchivedSessions, patchSessionQueryData, useSessionsQuery } from "./hooks/queries/useSessions";
@@ -3122,6 +3121,7 @@ function SessionRoute({
           sessionId={modelDialogSessionId}
           sessionSummary={modelDialogSession?.summary}
           busy={!!modelDialogSession && isSessionActive(modelDialogSession)}
+          inTask={Boolean(taskId)}
           onClose={closeModelDialog}
         />
       )}
@@ -3131,7 +3131,7 @@ function SessionRoute({
         sessionId={sessionId}
         hasPlan={hasPlan}
         routedModel={modelUsesDynamicSelection(modelsQuery.data?.find((model) => model.id === sessionModelQuery.data?.model))}
-        sessionModelSummary={sessionId ? (<>
+        sessionModelSummary={sessionId ? (
           <SessionModelSummary
             title={activeSession?.summary || activeSession?.intentText || "Chat"}
             state={sessionModelQuery.data}
@@ -3147,14 +3147,7 @@ function SessionRoute({
               : undefined}
             modelHidden={modelHidden}
           />
-          {sessionModelQuery.data && (
-            <SessionPlaybookChip
-              sessionId={sessionId}
-              view={sessionModelQuery.data.playbook}
-              inTask={Boolean(taskId)}
-            />
-          )}
-        </>) : undefined}
+        ) : undefined}
         onMessageSent={handleMessageSent}
         onRenderedReadThrough={onRenderedReadThrough}
         draft={draft}

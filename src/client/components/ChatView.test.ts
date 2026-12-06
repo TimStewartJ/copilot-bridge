@@ -31,6 +31,11 @@ const fetchOlderMessagesFastMock = vi.hoisted(() => vi.fn());
 const fetchMessagesFastMock = vi.hoisted(() => vi.fn());
 const searchBridgeMock = vi.hoisted(() => vi.fn());
 const fetchMcpStatusMock = vi.hoisted(() => vi.fn());
+const fetchSessionAttachmentsMock = vi.hoisted(() => vi.fn(async (sessionId: string) => ({
+  sessionId,
+  items: [],
+  counts: { total: 0, assistant: 0, user: 0 },
+})));
 const fetchSessionContextMock = vi.hoisted(() => vi.fn());
 const warmSessionMock = vi.hoisted(() => vi.fn());
 const reportTimingMock = vi.hoisted(() => vi.fn());
@@ -53,6 +58,7 @@ vi.mock("../api", async (importOriginal) => {
     searchBridge: (...args: unknown[]) => searchBridgeMock(...args),
     fetchMcpStatus: (...args: unknown[]) => fetchMcpStatusMock(...args),
     fetchMcpStatusSnapshot: async (...args: unknown[]) => ({ servers: await fetchMcpStatusMock(...args), toolReadiness: null }),
+    fetchSessionAttachments: (...args: unknown[]) => fetchSessionAttachmentsMock(...(args as [string])),
     fetchSessionContext: (...args: unknown[]) => fetchSessionContextMock(...args),
     warmSession: (...args: unknown[]) => warmSessionMock(...args),
     reportTiming: (...args: unknown[]) => reportTimingMock(...args),
@@ -4831,6 +4837,47 @@ describe("ChatView disk-authoritative synchronization", () => {
       await waitUntilAct(act, () => dom.container.textContent?.includes("network unavailable") ?? false);
       expect(getReactProps(findButtonByAriaLabel(dom.container, "Retry failed response"))?.disabled).toBe(false);
       expect(dom.container.textContent).toContain("upstream failed");
+    } finally {
+      await cleanup();
+    }
+  });
+});
+
+describe("ChatView attachments view", () => {
+  it("renders attachments view, keeps composer mounted, and defers read-through until returning to chat", async () => {
+    const onRenderedReadThrough = vi.fn();
+    const { dom, act, cleanup } = await renderChatView({
+      routeEntry: "/sessions/session-1?attachments=1",
+      onRenderedReadThrough,
+      fetchMessagesFastResult: {
+        messages: [{
+          id: "entry-1",
+          role: "assistant",
+          content: "Here is the file",
+          timestamp: "2026-12-05T12:00:00.000Z",
+        }],
+        runState: "idle",
+        total: 1,
+        warm: true,
+        hasMore: false,
+        lastVisibleActivityAt: "2026-12-05T12:00:00.000Z",
+      },
+      streamOverrides: { isStreaming: false, streamStatus: "idle" },
+    });
+
+    try {
+      await waitUntilAct(
+        act,
+        () => findAllByTag(dom.container, "DIV").some((el) => el.getAttribute?.("data-attachments-view") === "true"),
+      );
+      expect(chatInputMock).toHaveBeenCalled();
+      expect(onRenderedReadThrough).not.toHaveBeenCalled();
+
+      await act(async () => {
+        clickButton(findButtonContainingText(dom.container, "Back to chat"));
+      });
+      await waitUntilAct(act, () => onRenderedReadThrough.mock.calls.length > 0);
+      expect(onRenderedReadThrough).toHaveBeenCalledWith("session-1", "2026-12-05T12:00:00.000Z");
     } finally {
       await cleanup();
     }

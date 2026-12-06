@@ -979,6 +979,7 @@ export default function SessionList({
           sessionId={modelDialogSessionId}
           sessionSummary={modelDialogSession?.summary}
           busy={!!modelDialogSession && isSessionActive(modelDialogSession)}
+          inTask={Boolean(tasks && findTaskForSession(tasks, modelDialogSessionId))}
           onClose={closeModelDialog}
         />
       )}

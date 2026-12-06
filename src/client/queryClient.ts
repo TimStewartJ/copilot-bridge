@@ -71,6 +71,7 @@ export const queryKeys = {
     ["session-workspace", sessionId, taskId ?? null] as const,
   sessionModel: (sessionId: string) => ["session-model", sessionId] as const,
   sessionUsageMetrics: (sessionId: string) => ["session-usage-metrics", sessionId] as const,
+  sessionAttachments: (sessionId: string) => ["chat", sessionId, "attachments"] as const,
   chatMessages: (sessionId: string) =>
     ["chat", sessionId, "messages"] as const,
   mcpStatus: (sessionId: string) => ["chat", sessionId, "mcp"] as const,

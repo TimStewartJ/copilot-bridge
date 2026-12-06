@@ -3,6 +3,7 @@ import { Loader2, RotateCw } from "lucide-react";
 import {
   fetchModels,
   patchSessionModel,
+  putSessionPlaybook,
   refreshModels,
   type CopilotContextTier,
   type ModelInfo,
@@ -10,12 +11,15 @@ import {
   type SessionModelCompactionDecision,
   type SessionModelState,
   type SessionModelSwitchConfirmation,
+  type SessionPlaybookView,
 } from "../api";
 import { queryClient, queryKeys } from "../queryClient";
 import { DS } from "../design/tokens";
+import { FormRow } from "../design/primitives";
 import { useModalDialog } from "./shared/useModalDialog";
 import { LaunchOptionRow } from "./shared/LaunchOptionControls";
 import ModelPresetPicker from "./shared/ModelPresetPicker";
+import PlaybookSelect from "./shared/PlaybookSelect";
 import {
   buildContextTierOptions,
   buildReasoningEffortOptions,
@@ -23,6 +27,9 @@ import {
 } from "../lib/new-session-launch";
 import type { ModelPresetSelection } from "../lib/model-presets";
 import { useModelPresets } from "../hooks/useModelPresets";
+import { usePlaybooksQuery } from "../hooks/queries/usePlaybooks";
+import { projectSessionPlaybook } from "../hooks/queries/session-events";
+import { canClearChatPlaybook, PLAYBOOK_SOURCE_LABELS, playbookViewLabel } from "../lib/playbooks";
 import type { ModelPresetSlot } from "../../shared/model-presets.js";
 import { modelSupportsLongContext } from "../../shared/copilot-context.js";
 import { formatReasoningEffortLabel } from "../reasoning-effort";
@@ -72,11 +79,16 @@ export function canKeepCurrentReasoningEffortForModel({
   return supportedReasoningEfforts.includes(currentReasoningEffort);
 }
 
+function playbookDraftFromView(view?: SessionPlaybookView): string {
+  return canClearChatPlaybook(view) ? (view?.playbook ?? "") : "";
+}
+
 /** Mount only while open: its drafts start from the session's cached state on each mount. */
 export default function SessionModelDialog({
   sessionId,
   sessionSummary,
   busy,
+  inTask = false,
   onClose,
 }: {
   sessionId: string;
@@ -84,6 +96,8 @@ export default function SessionModelDialog({
   sessionSummary?: string;
   /** A working session cannot switch models; Save stays disabled until it is idle. */
   busy: boolean;
+  /** Clearing a chat's playbook override falls back to its task's pin when inside a task. */
+  inTask?: boolean;
   onClose: () => void;
 }) {
   const initialState = queryClient.getQueryData<SessionModelState>(queryKeys.sessionModel(sessionId));
@@ -94,10 +108,12 @@ export default function SessionModelDialog({
   const [modelPresetDraft, setModelPresetDraft] = useState<ModelPresetSlot | undefined>();
   const [reasoningDraft, setReasoningDraft] = useState<"" | ReasoningEffort>("");
   const [contextTierDraft, setContextTierDraft] = useState<"" | CopilotContextTier>(initialState?.contextTier ?? "");
+  const [playbookDraft, setPlaybookDraft] = useState(() => playbookDraftFromView(initialState?.playbook));
   const [modelSwitchSaving, setModelSwitchSaving] = useState(false);
   const [modelSwitchError, setModelSwitchError] = useState<string | null>(null);
   const [modelSwitchConfirmation, setModelSwitchConfirmation] = useState<PendingModelSwitchConfirmation | null>(null);
   const modelDialogTouchedRef = useRef(false);
+  const playbookTouchedRef = useRef(false);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -108,6 +124,19 @@ export default function SessionModelDialog({
   }, []);
 
   const modelDialogQuery = useSessionModelQuery(sessionId);
+  const playbooksQuery = usePlaybooksQuery();
+  const currentPlaybookView = modelDialogQuery.data?.playbook ?? initialState?.playbook;
+  const currentPlaybookDraft = playbookDraftFromView(currentPlaybookView);
+  const playbookChanged = playbookDraft !== currentPlaybookDraft;
+  const inheritedPlaybookLabel = !canClearChatPlaybook(currentPlaybookView)
+    ? playbookViewLabel(currentPlaybookView, playbooksQuery.data)
+    : undefined;
+  const playbookEmptyLabel = inTask
+    ? (inheritedPlaybookLabel ? `Follow task (${inheritedPlaybookLabel})` : "Follow task")
+    : (inheritedPlaybookLabel ? `Automatic (${inheritedPlaybookLabel})` : "Automatic");
+  const playbookSourceLabel = currentPlaybookView?.playbook && currentPlaybookView.source
+    ? PLAYBOOK_SOURCE_LABELS[currentPlaybookView.source]
+    : undefined;
   const availableModels = getSelectableModels(modelOptions ?? []);
   const selectedDialogModel = modelOptions?.find((model) => model.id === modelDraft);
   const selectedDialogModelSupportsLongContext = modelSupportsLongContext(selectedDialogModel);
@@ -176,11 +205,16 @@ export default function SessionModelDialog({
   }, [applyDialogSelection, modelPresetMemory]);
 
   const canSaveModelSwitch =
-    !!modelDraft.trim()
-    && !modelSwitchSaving
-    && !modelOptionsLoading
+    !modelSwitchSaving
     && !busy
-    && (canKeepCurrentReasoningEffort || reasoningDraftCanBeSubmitted || !supportedReasoningEfforts);
+    && (
+      (
+        !!modelDraft.trim()
+        && !modelOptionsLoading
+        && (canKeepCurrentReasoningEffort || reasoningDraftCanBeSubmitted || !supportedReasoningEfforts)
+      )
+      || playbookChanged
+    );
 
   const loadModelOptions = useCallback(async (forceRefresh = false) => {
     setModelOptionsLoading(true);
@@ -204,10 +238,14 @@ export default function SessionModelDialog({
 
   useEffect(() => {
     if (!modelDialogQuery.data) return;
-    if (modelDialogTouchedRef.current) return;
-    setModelDraft(modelDialogQuery.data.model ?? "");
-    setModelPresetDraft(undefined);
-    setContextTierDraft(modelDialogQuery.data.contextTier ?? "");
+    if (!modelDialogTouchedRef.current) {
+      setModelDraft(modelDialogQuery.data.model ?? "");
+      setModelPresetDraft(undefined);
+      setContextTierDraft(modelDialogQuery.data.contextTier ?? "");
+    }
+    if (!playbookTouchedRef.current) {
+      setPlaybookDraft(playbookDraftFromView(modelDialogQuery.data.playbook));
+    }
   }, [modelDialogQuery.data]);
 
   useEffect(() => {
@@ -294,6 +332,10 @@ export default function SessionModelDialog({
           contextTier: nextContextTier,
         });
       }
+      if (playbookChanged) {
+        const nextPlaybook = await putSessionPlaybook(sessionId, playbookDraft || null);
+        projectSessionPlaybook(queryClient, sessionId, nextPlaybook);
+      }
       closeAfterSave = true;
     } catch (error) {
       if (mountedRef.current) setModelSwitchError(getErrorMessage(error));
@@ -309,21 +351,46 @@ export default function SessionModelDialog({
     dialogPresetSlot,
     modelPresetMemory,
     onClose,
+    playbookChanged,
+    playbookDraft,
     selectedDialogDisablesReasoning,
   ]);
 
   const handleSaveModelSwitch = useCallback(async () => {
     const model = modelDraft.trim();
-    if (!model) return;
-
     const submittedReasoningEffort = reasoningDraftCanBeSubmitted
       ? reasoningDraft
       : !canKeepCurrentReasoningEffort
         ? preferredReasoningEffort
-      : undefined;
+        : undefined;
     const submittedContextTier = selectedDialogModelSupportsLongContext
       ? (contextTierDraft || "default")
       : undefined;
+    const currentModel = modelDialogQuery.data?.model ?? "";
+    const currentContext = modelDialogQuery.data?.contextTier ?? "";
+    const modelChanged =
+      model !== currentModel
+      || (submittedReasoningEffort !== undefined && submittedReasoningEffort !== currentReasoningEffort)
+      || (submittedContextTier !== undefined && submittedContextTier !== (currentContext || "default"));
+
+    if (playbookChanged && (!model || !modelChanged)) {
+      setModelSwitchSaving(true);
+      setModelSwitchError(null);
+      let closeAfterSave = false;
+      try {
+        const nextPlaybook = await putSessionPlaybook(sessionId, playbookDraft || null);
+        projectSessionPlaybook(queryClient, sessionId, nextPlaybook);
+        closeAfterSave = true;
+      } catch (error) {
+        if (mountedRef.current) setModelSwitchError(getErrorMessage(error));
+      } finally {
+        if (mountedRef.current) setModelSwitchSaving(false);
+      }
+      if (closeAfterSave && mountedRef.current) onClose();
+      return;
+    }
+
+    if (!model) return;
     await submitModelSwitch({
       model,
       reasoningEffort: submittedReasoningEffort,
@@ -331,12 +398,19 @@ export default function SessionModelDialog({
     });
   }, [
     contextTierDraft,
+    currentReasoningEffort,
+    modelDialogQuery.data?.contextTier,
+    modelDialogQuery.data?.model,
     modelDraft,
+    onClose,
+    playbookChanged,
+    playbookDraft,
     reasoningDraft,
     reasoningDraftCanBeSubmitted,
     canKeepCurrentReasoningEffort,
     preferredReasoningEffort,
     selectedDialogModelSupportsLongContext,
+    sessionId,
     submitModelSwitch,
   ]);
 
@@ -471,6 +545,26 @@ export default function SessionModelDialog({
               disabled={modelSwitchSaving}
             />
           )}
+
+          <FormRow
+            label="Playbook"
+            htmlFor="session-playbook"
+            help={!playbookChanged && playbookSourceLabel ? `Set by ${playbookSourceLabel}` : undefined}
+          >
+            <PlaybookSelect
+              id="session-playbook"
+              inputSize="sm"
+              playbooks={playbooksQuery.data ?? []}
+              value={playbookDraft}
+              emptyLabel={playbookEmptyLabel}
+              includeDirect
+              disabled={modelSwitchSaving}
+              onValueChange={(value) => {
+                playbookTouchedRef.current = true;
+                setPlaybookDraft(value);
+              }}
+            />
+          </FormRow>
         </div>
 
         {modelSwitchError && (

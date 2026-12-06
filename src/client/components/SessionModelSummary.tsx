@@ -2,6 +2,7 @@ import { ChevronDown, RotateCw } from "lucide-react";
 import type { ReactNode } from "react";
 import type { ModelInfo, SessionModelState } from "../api";
 import { formatSessionModelSummaryLabel } from "../lib/session-model";
+import { playbookViewLabel } from "../lib/playbooks";
 import { DS, cx } from "../design/tokens";
 
 /** What a chat is and runs on, as quiet words; it draws no bar, the header owns the line. */
@@ -74,6 +75,12 @@ export default function SessionModelSummary({
     );
   }
 
+  const playbookLabel = state ? playbookViewLabel(state.playbook) : undefined;
+  const editTitle = disabledReason
+    ?? (playbookLabel
+      ? `Change model, effort, context, and playbook (Playbook: ${playbookLabel})`
+      : "Change model, effort, context, and playbook for this chat");
+
   return line(
     <span
       className="inline-flex min-w-0 items-center gap-2 md:shrink-0"
@@ -86,7 +93,7 @@ export default function SessionModelSummary({
           type="button"
           onClick={onEdit}
           disabled={!!disabledReason}
-          title={disabledReason ?? "Change model, effort, and context for this chat"}
+          title={editTitle}
           aria-label={`Change model, effort, and context: ${label}`}
           className={cx(
             "-mx-1.5 inline-flex h-10 min-w-0 items-center gap-1 rounded-md px-1.5 text-left transition-colors md:h-6",
