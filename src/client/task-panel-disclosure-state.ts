@@ -1,6 +1,8 @@
 export const TASK_PANEL_DISCLOSURE_STORAGE_KEY = "bridge-task-panel-disclosures";
 
-export type TaskPanelDisclosureId = "work-items" | "pull-requests" | "docs" | "triggers";
+const TASK_PANEL_DISCLOSURE_IDS = ["work-items", "pull-requests", "docs", "triggers", "chats"] as const;
+
+export type TaskPanelDisclosureId = (typeof TASK_PANEL_DISCLOSURE_IDS)[number];
 
 type DisclosureStore = Record<string, Partial<Record<TaskPanelDisclosureId, boolean>>>;
 
@@ -21,7 +23,7 @@ function readDisclosureStore(): DisclosureStore {
       if (!isRecord(value)) continue;
 
       const taskState: Partial<Record<TaskPanelDisclosureId, boolean>> = {};
-      for (const disclosureId of ["work-items", "pull-requests", "docs", "triggers"] as const) {
+      for (const disclosureId of TASK_PANEL_DISCLOSURE_IDS) {
         if (typeof value[disclosureId] === "boolean") {
           taskState[disclosureId] = value[disclosureId];
         }

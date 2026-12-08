@@ -4,6 +4,7 @@ import { queryKeys } from "../queryClient";
 import type { BatchAction, Session, Task } from "../api";
 import { unlinkResource } from "../api";
 import { sortTaskSessions } from "../task-panel-preview";
+import { getTaskPanelDisclosureExpanded, setTaskPanelDisclosureExpanded } from "../task-panel-disclosure-state";
 import SessionList from "./SessionList";
 import { useTaskArchivedSessionsQuery } from "../hooks/queries/useTaskArchivedSessions";
 
@@ -57,6 +58,13 @@ export default function TaskSessionList({
 }: TaskSessionListProps) {
   const queryClient = useQueryClient();
   const [archivedRequestedTaskId, setArchivedRequestedTaskId] = useState<string | null>(null);
+  const [chatExpansion, setChatExpansion] = useState(() => ({
+    taskId: task.id,
+    expanded: getTaskPanelDisclosureExpanded(task.id, "chats"),
+  }));
+  const showAllActive = chatExpansion.taskId === task.id
+    ? chatExpansion.expanded
+    : getTaskPanelDisclosureExpanded(task.id, "chats");
   const archivedRequested = archivedRequestedTaskId === task.id;
   const archivedQuery = useTaskArchivedSessionsQuery(task.id, archivedRequested);
   const archivedPages = archivedQuery.data?.pages;
@@ -133,6 +141,11 @@ export default function TaskSessionList({
       }}
       showNewButton={showNewButton}
       activeLimit={activeLimit}
+      showAllActive={activeLimit !== undefined ? showAllActive : undefined}
+      onShowAllActiveChange={activeLimit !== undefined ? (expanded) => {
+        setTaskPanelDisclosureExpanded(task.id, "chats", expanded);
+        setChatExpansion({ taskId: task.id, expanded });
+      } : undefined}
       className={className}
     />
   );

@@ -235,6 +235,9 @@ interface SessionListProps {
   showNewButton?: boolean;
   /** Draw only this many active sessions until asked for the rest; the open one always shows. */
   activeLimit?: number;
+  /** Controlled expansion for `activeLimit`; omit to keep the toggle local to this list. */
+  showAllActive?: boolean;
+  onShowAllActiveChange?: (expanded: boolean) => void;
 }
 
 export default function SessionList({
@@ -271,10 +274,17 @@ export default function SessionList({
   onRetryArchived,
   showNewButton = true,
   activeLimit,
+  showAllActive: controlledShowAllActive,
+  onShowAllActiveChange,
 }: SessionListProps) {
   const s = styles[variant];
   const [showArchived, setShowArchived] = useState(false);
-  const [showAllActive, setShowAllActive] = useState(false);
+  const [uncontrolledShowAllActive, setUncontrolledShowAllActive] = useState(false);
+  const showAllActive = controlledShowAllActive ?? uncontrolledShowAllActive;
+  const setShowAllActive = (next: boolean) => {
+    if (controlledShowAllActive === undefined) setUncontrolledShowAllActive(next);
+    onShowAllActiveChange?.(next);
+  };
   const [archivedRenderLimit, setArchivedRenderLimit] = useState(ARCHIVED_SESSION_RENDER_PAGE);
   const { bind: bindLongPress, menu: ctxMenu, closeMenu: rawCloseMenu, isTarget } = useLongPressMenu<string>();
   const [copied, setCopied] = useState(false);
@@ -323,11 +333,14 @@ export default function SessionList({
   const activeSessions = sessions.filter((sess) => !sess.archived && !archivingIds?.has(sess.sessionId));
   const archivedSessions = sessions.filter((sess) => sess.archived);
   // Select mode draws every active session so a bulk action never hits rows the user cannot see.
-  const limitActive = activeLimit !== undefined && !showAllActive && !selectMode && activeSessions.length > activeLimit;
-  const visibleActiveSessions = limitActive
+  const collapsedActiveSessions = activeLimit !== undefined && !selectMode && activeSessions.length > activeLimit
     ? activeSessions.filter((sess, index) => index < activeLimit || sess.sessionId === activeSessionId)
     : activeSessions;
-  const hiddenActiveCount = activeSessions.length - visibleActiveSessions.length;
+  const collapsedHiddenCount = activeSessions.length - collapsedActiveSessions.length;
+  const canToggleActiveLimit = collapsedHiddenCount > 0;
+  const visibleActiveSessions = canToggleActiveLimit && !showAllActive
+    ? collapsedActiveSessions
+    : activeSessions;
   const archivedCount = Math.max(archivedTotal ?? 0, archivedSessions.length);
   const archivedRemaining = Math.max(0, archivedCount - Math.min(archivedRenderLimit, archivedSessions.length));
   const ctxModelQuery = useSessionModelQuery(ctxSession?.sessionId);
@@ -677,13 +690,14 @@ export default function SessionList({
           <div className={s.listGap}>
             {visibleActiveSessions.map(renderItem)}
           </div>
-          {hiddenActiveCount > 0 && (
+          {canToggleActiveLimit && (
             <button
               type="button"
-              onClick={() => setShowAllActive(true)}
+              aria-expanded={showAllActive}
+              onClick={() => setShowAllActive(!showAllActive)}
               className={`w-full px-3 py-1.5 text-left text-xs text-text-muted hover:text-text-secondary transition-colors ${DS.row.touch}`}
             >
-              Show {hiddenActiveCount} more
+              {showAllActive ? "Show fewer" : `Show ${collapsedHiddenCount} more`}
             </button>
           )}
           {!selectMode && (archivedSessions.length > 0 || archivedLoading || (onRequestArchived && !archivedLoaded)) && (

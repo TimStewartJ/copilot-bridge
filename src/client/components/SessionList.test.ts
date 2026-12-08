@@ -1,6 +1,7 @@
 import { createElement } from "react";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AppSettings, ModelInfo, Session, SessionModelState } from "../api";
+import type { AppSettings, ModelInfo, Session, SessionModelState, Task } from "../api";
 import {
   advanceTimersByTimeAct,
   createReactDomHarness,
@@ -11,6 +12,7 @@ import {
 import { installSelectAwareDomShim } from "../test-dom-shim";
 import { queryClient, queryKeys } from "../queryClient";
 import { formatSessionModelLabel } from "../lib/session-model";
+import { TASK_PANEL_DISCLOSURE_STORAGE_KEY } from "../task-panel-disclosure-state";
 import { canKeepCurrentReasoningEffortForModel } from "./SessionList";
 
 const apiMocks = vi.hoisted(() => ({
@@ -85,6 +87,7 @@ beforeEach(() => {
 afterEach(() => {
   queryClient.clear();
   vi.useRealTimers();
+  vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
 
@@ -267,7 +270,50 @@ describe("SessionList archived paging", () => {
 });
 
 describe("SessionList active limit", () => {
-  it("lists the first chats and the open one, then the rest on request", async () => {
+  function stubLocalStorage(initial: Record<string, string> = {}) {
+    const store = new Map(Object.entries(initial));
+    const storage: Storage = {
+      get length() {
+        return store.size;
+      },
+      clear: vi.fn(() => store.clear()),
+      getItem: vi.fn((key: string) => store.get(key) ?? null),
+      key: vi.fn((index: number) => Array.from(store.keys())[index] ?? null),
+      removeItem: vi.fn((key: string) => {
+        store.delete(key);
+      }),
+      setItem: vi.fn((key: string, value: string) => {
+        store.set(key, String(value));
+      }),
+    };
+    vi.stubGlobal("localStorage", storage);
+    return storage;
+  }
+
+  function createTask(id: string, sessionCount: number): Task {
+    return {
+      id,
+      title: `Task ${id}`,
+      status: "active",
+      kind: "task",
+      muted: false,
+      deferred: false,
+      notes: "",
+      priority: 0,
+      order: 0,
+      workItems: [],
+      pullRequests: [],
+      tags: [],
+      activeSessionIds: [],
+      sessionCount,
+      archivedSessionCount: 0,
+      sessionLinksRevision: "rev-0",
+      createdAt: "2026-04-27T12:00:00.000Z",
+      updatedAt: "2026-04-27T12:00:00.000Z",
+    };
+  }
+
+  it("lists the first chats and the open one, then toggles between all and fewer", async () => {
     const harness = await createReactDomHarness();
     const { default: SessionList } = await import("./SessionList");
     try {
@@ -284,12 +330,106 @@ describe("SessionList active limit", () => {
         .map((candidate) => candidate.textContent?.trim() ?? "")
         .filter((text) => /^Chat \d/.test(text))
         .map((text) => text.slice(0, 6));
+      const button = (label: string) => findAllByTag(harness.dom.container, "BUTTON")
+        .find((candidate) => candidate.textContent === label);
+
       expect(rows()).toEqual(["Chat 0", "Chat 1", "Chat 2", "Chat 6"]);
-      const more = findAllByTag(harness.dom.container, "BUTTON").find((candidate) => candidate.textContent === "Show 4 more");
+      const more = button("Show 4 more");
+      expect(getReactProps(more)?.["aria-expanded"]).toBe(false);
       await harness.act(async () => { getReactProps(more)?.onClick?.({}); });
       expect(rows()).toHaveLength(8);
+
+      const fewer = button("Show fewer");
+      expect(getReactProps(fewer)?.["aria-expanded"]).toBe(true);
+      await harness.act(async () => { getReactProps(fewer)?.onClick?.({}); });
+      expect(rows()).toEqual(["Chat 0", "Chat 1", "Chat 2", "Chat 6"]);
+      expect(button("Show 4 more")).toBeDefined();
+
+      // When the open chat is the only row past the limit, collapsing hides nothing.
+      await harness.render(createElement(SessionList, {
+        variant: "compact",
+        sessions: Array.from({ length: 4 }, (_, index) => createSession({ sessionId: `chat-${index}`, summary: `Chat ${index}` })),
+        activeSessionId: "chat-3",
+        onSelectSession: vi.fn(),
+        onNewSession: vi.fn(),
+        showNewButton: false,
+        activeLimit: 3,
+        showAllActive: true,
+      }));
+      expect(button("Show fewer")).toBeUndefined();
+      expect(findAllByTag(harness.dom.container, "BUTTON").find((candidate) => /^Show \d+ more$/.test(candidate.textContent ?? ""))).toBeUndefined();
     } finally {
       await harness.cleanup();
+    }
+  });
+
+  it("remembers Show more chats per task across remounts and collapses cleanly", async () => {
+    const storage = stubLocalStorage();
+    const { default: TaskSessionList } = await import("./TaskSessionList");
+    const sessions = Array.from({ length: 5 }, (_, index) => createSession({
+      sessionId: `chat-${index}`,
+      summary: `Chat ${index}`,
+      modifiedTime: `2026-04-27T12:0${5 - index}:00.000Z`,
+    }));
+    const renderForTask = async (
+      harness: Awaited<ReturnType<typeof createReactDomHarness>>,
+      taskId: string,
+    ) => {
+      await harness.render(createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(TaskSessionList, {
+          task: createTask(taskId, sessions.length),
+          linkedSessions: sessions,
+          activeSessionId: null,
+          onSelectSession: vi.fn(),
+          onNewSession: vi.fn(),
+          showNewButton: false,
+          activeLimit: 3,
+        }),
+      ));
+    };
+    const rowsIn = (container: { children: unknown[] }) => findAllByTag(container, "BUTTON")
+      .map((candidate) => candidate.textContent?.trim() ?? "")
+      .filter((text) => /^Chat \d/.test(text));
+    const buttonIn = (container: { children: unknown[] }, label: string) => findAllByTag(container, "BUTTON")
+      .find((candidate) => candidate.textContent === label);
+
+    const first = await createReactDomHarness();
+    try {
+      await renderForTask(first, "task-1");
+      expect(rowsIn(first.dom.container)).toHaveLength(3);
+      await first.act(async () => {
+        getReactProps(buttonIn(first.dom.container, "Show 2 more"))?.onClick?.({});
+      });
+      expect(rowsIn(first.dom.container)).toHaveLength(5);
+      expect(buttonIn(first.dom.container, "Show fewer")).toBeDefined();
+      expect(JSON.parse(storage.getItem(TASK_PANEL_DISCLOSURE_STORAGE_KEY) ?? "{}")).toEqual({
+        "task-1": { chats: true },
+      });
+    } finally {
+      await first.cleanup();
+    }
+
+    // Remounting (as when returning from a mobile chat) restores expanded state for task-1 only.
+    const second = await createReactDomHarness();
+    try {
+      await renderForTask(second, "task-1");
+      expect(rowsIn(second.dom.container)).toHaveLength(5);
+      expect(buttonIn(second.dom.container, "Show fewer")).toBeDefined();
+
+      await renderForTask(second, "task-2");
+      expect(rowsIn(second.dom.container)).toHaveLength(3);
+      expect(buttonIn(second.dom.container, "Show 2 more")).toBeDefined();
+
+      await renderForTask(second, "task-1");
+      await second.act(async () => {
+        getReactProps(buttonIn(second.dom.container, "Show fewer"))?.onClick?.({});
+      });
+      expect(rowsIn(second.dom.container)).toHaveLength(3);
+      expect(JSON.parse(storage.getItem(TASK_PANEL_DISCLOSURE_STORAGE_KEY) ?? "{}")).toEqual({});
+    } finally {
+      await second.cleanup();
     }
   });
 });
