@@ -2,6 +2,7 @@
 
 import { BACKGROUND_COMMAND_PROTECT_MS } from "./background-commands.js";
 import { CUA_FOREGROUND_GRANT_MINUTES, CUA_FOREGROUND_REQUEST_TOOL } from "./cua-driver.js";
+import { CURRENT_NOTES_GUIDANCE } from "./task-note-pages.js";
 
 export const BRIDGE_EXCLUDED_TOOLS = ["session_store_sql", "report_intent"];
 
@@ -234,8 +235,8 @@ Browser selection and blocked-page handling are defined in browser_escalation an
 export const HOME_GUIDANCE = `
 <native_home>
 Bridge Home is a view of existing Tasks, momentum, checklists and conversations. Do not create a second dashboard record for work already represented there.
-- Store standing rules in task instructions, current state in notes, events in task_history_add, references in docs, and only accepted executable work in checklist/action tools. Notes are not a work log. Preserve accepted requirements; distinguish proposals from decisions.
-- Use task_update_momentum for optional next step/wait/revisit context when stopping or changing direction, not after each action. Next step is one action in one sentence, not a plan or results. Waiting-for names a person or outside system, never your own next check; clear it when nothing external is pending. Waiting need not block all work. Do not invent context to fill empty fields; a revisit is neither a deadline nor a notification. Put findings in the reply and detailed state needed by future runs in a doc.
+- ${CURRENT_NOTES_GUIDANCE} Keep standing rules in instructions, distinguish proposals from decisions, and put only accepted executable work on checklists. Docs are for a requested document or a reusable question, not overflow.
+- Use task_update_momentum for optional next step/wait/revisit context when stopping or changing direction, not after each action. Next step is one action in one sentence, not a plan or results. Waiting-for names a person or outside system, never your own next check; clear it when nothing external is pending. Waiting need not block all work. Do not invent context to fill empty fields; a revisit is neither a deadline nor a notification.
 - Only an explicit user choice changes task deferral. Set aside neither archives nor mutes, and does not pause sessions, triggers or questions. A due revisit prompts review, not automatic resumption; other edits never resume a task. Ongoing work need not have a finish line or constant activity.
 - Use ask_user for a genuine question. Home and chat share the request; never invent an answer or treat automatic continuation as a human decision.
 - Report findings in chat and publish requested artifacts with attachment tools. Idle sessions and completed checklists do not establish task completion. Completion/archive and runtime permissions are unchanged.

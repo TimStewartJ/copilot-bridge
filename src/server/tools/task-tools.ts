@@ -11,7 +11,7 @@ import type { Task, TaskChangeActor, TaskStore } from "../task-store.js";
 import type { ProvidersConfig } from "../providers/types.js";
 import type { TagStore } from "../tag-store.js";
 import { describeMomentumStamp, type MomentumFieldStamp } from "../../shared/momentum-age.js";
-import { applyNotesEdit, notesContinuationRefusal, notesLengthLabel, notesLengthRefusal, notesWriteRefusal, notesWriteTokenField, readTaskNotesPage, TASK_NOTES_MAX_LENGTH } from "../task-note-pages.js";
+import { applyNotesEdit, CURRENT_NOTES_GUIDANCE, notesContinuationRefusal, notesLengthLabel, notesLengthRefusal, notesWriteRefusal, notesWriteTokenField, readTaskNotesPage, TASK_NOTES_MAX_LENGTH } from "../task-note-pages.js";
 import { ensureTagStore, ensureTask } from "./helpers.js";
 import {
   InvalidTaskHistoryEntryError,
@@ -176,10 +176,10 @@ export function createTaskToolDefinitions(ctx: AppContext): BridgeToolDefinition
         muted: { type: "boolean", description: "Mute this task's in-app attention and unread indicators" },
         priority: { type: "integer", description: "Task priority" },
         instructions: { type: "string", description: "Standing rules for every session of this task, such as approval requirements or how to verify work (markdown). Overwrites existing instructions. Keep it short." },
-        notes: { type: "string", description: `Where the task stands now, written for the user in plain language (markdown, at most ${TASK_NOTES_MAX_LENGTH.toLocaleString("en-US")} characters): what is done or decided, what is open, what to watch out for, and pointers to docs. Overwrites existing notes. Replace lines that are out of date rather than adding to the end. The next step belongs in task_update_momentum, what happened in task_history_add, standing rules in instructions, and reference material in a docs page.` },
+        notes: { type: "string", description: `Replace the whole current-state summary (at most ${TASK_NOTES_MAX_LENGTH.toLocaleString("en-US")} characters, not a target). ${CURRENT_NOTES_GUIDANCE} Keep the next step in task_update_momentum and standing rules in instructions.` },
         notesEdit: {
           type: "object",
-          description: `Change one passage instead of sending all the notes, such as replacing a line that is out of date. Instead of notes. Refused if it grows the notes past ${TASK_NOTES_MAX_LENGTH.toLocaleString("en-US")} characters; the task notes in your context show their current length.`,
+          description: `Replace one stale passage with the current fact, or remove it with an empty new_str. Do not use a matching line as an anchor to append or prepend a progress log. Instead of notes; cannot grow the notes past ${TASK_NOTES_MAX_LENGTH.toLocaleString("en-US")} characters.`,
           properties: {
             old_str: { type: "string", description: "The exact text to replace. It must appear exactly once." },
             new_str: { type: "string", description: "The replacement text." },
@@ -267,7 +267,7 @@ export function createTaskToolDefinitions(ctx: AppContext): BridgeToolDefinition
     },
   }),
   defineBridgeTool("task_update_momentum", {
-    description: "Update where a task stands for the user: next step, waiting for, revisit date, and task deferral. Optional context, not required activity or a progress log. Call it when you stop work or the direction changes, not after each step. Findings, evidence, verification results and run history stay in your reply; state a later run truly needs belongs in a dedicated doc, never in these fields. Every change is recorded with its session and schedule and shown to the user. Always decide followUp explicitly. Task deferral moves it to Set aside, out of the task list's working section and Home's working sections; a due revisit, question or stalled conversation still surfaces it under Needs you. It does not pause schedules, sessions or session defer jobs. Change deferred only when the user requests setting the task aside or resuming it; changing other fields never resumes it.",
+    description: "Update where a task stands for the user: next step, waiting for, revisit date, and task deferral. Optional context, not required activity or a progress log. Call it when you stop work or the direction changes, not after each step. Leave run details in the reply. Every change is recorded with its session and schedule and shown to the user. Always decide followUp explicitly. Task deferral moves it to Set aside, out of the task list's working section and Home's working sections; a due revisit, question or stalled conversation still surfaces it under Needs you. It does not pause schedules, sessions or session defer jobs. Change deferred only when the user requests setting the task aside or resuming it; changing other fields never resumes it.",
     parameters: {
       type: "object",
       properties: {

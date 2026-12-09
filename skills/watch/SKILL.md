@@ -18,13 +18,13 @@ You own one source, its saved state, and the report of what changed since the la
 1. Restate what is watched, what counts as a change that matters, and who must act on it. Set task doneWhen with task_update only when the watch has an end (for example "stop once the item is back in stock").
    - Load any skill that <skill_roles> lists as extending `watch` and add its steps where it says.
 2. Define the read: the exact URL, command, API call or query, the fields to compare, and the volatile fields to ignore (timestamps, ordering, view counts, ads).
-3. Load the saved state: <previous_run_report>, then the task notes or the knowledge base page this watch uses.
-   - No saved state means this is the first run: record a baseline (values and time) in the task notes or with docs_write, report the current state briefly, and say later runs report changes.
+3. Load the last comparable values and time from the worker checkpoint, <previous_run_report>, or the last run's baseline in task_history_list. If an existing watch kept its baseline elsewhere, read it there once.
+   - With no saved state, take a baseline. Carry it in the checkpoint or run record, not in task notes or a new Docs page.
 4. Read the source now, the same way that worked last time.
 5. Compare the new read with the saved state field by field.
 6. Confirm each apparent change before reporting it: re-read the source and rule out noise such as caching, reordering, formatting, partial loads and transient errors.
    - A failed read is "could not check", never "no change". Say what failed and why.
-7. Update the saved state with what you saw and when, in the same place you loaded it from.
+7. Carry forward only the compared fields and time in the worker checkpoint or the run's baseline evidence. A failed read does not advance the baseline.
 8. Write the verify_complete summary as the run's record: changed or not, the change if any, and a pointer to the evidence. verify_complete adds it to task history, so do not add a separate history entry for the run.
 9. Notify only for changes the user must act on. Routine runs with no change stay quiet in the chat.
 10. Make sure the next run is scheduled, choosing the cheapest mechanism that fits:

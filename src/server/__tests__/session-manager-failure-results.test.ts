@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AppContext } from "../app-context.js";
 import { getBridgeToolDefinitions } from "../agent-tools-mcp/register.js";
 import { toolFailure } from "../tool-results.js";
+import { buildBridgeContextSections } from "../session-context-block.js";
 import { createChecklistToolDefinitions } from "../tools/checklist-tools.js";
 import { createDocsToolDefinitions } from "../tools/docs-tools.js";
 import { createTagToolDefinitions } from "../tools/tag-tools.js";
@@ -156,6 +157,38 @@ describe("session manager failure results", () => {
       });
   });
 
+  it("does not turn a task update into an unrequested archive, below or above the note limit", async () => {
+    const { ctx } = createTestApp();
+    const call = (name: string, args: Record<string, unknown>) => getTool(ctx, name).handler(args, createInvocation(name));
+    const path = "workshop/old-state";
+    for (const count of [2, 600]) {
+      const task = ctx.taskStore.createTask(`Workshop ${count}`);
+      const old = `Room pending.\nNo deposit until approved.\n${"Test booking expired.\n".repeat(count)}`;
+      ctx.taskStore.updateTask(task.id, { notes: old });
+      const new_str = count === 2 ? "Room B booked.\n\nRoom pending." : "Room pending.\r\n\r\nRoom B booked.";
+      expect(await call("task_update", { taskId: task.id, notesEdit: { old_str: "Room pending.", new_str } }))
+        .toMatchObject({ resultType: "failure" });
+      expect(ctx.taskStore.getTask(task.id)!.notes).toBe(old);
+      expect(await call("docs_write", { path, content: old })).toMatchObject({ resultType: "failure" });
+      expect(ctx.docsStore!.readPage(path)).toBeNull();
+      const read = await call("task_get_info", { taskId: task.id, notesSource: "task" });
+      const current = "Room B booked. No deposit until approved.";
+      expect(await call("task_history_add", { taskId: task.id, text: "Chose room B for the workshop." })).toMatchObject({ success: true });
+      expect(await call("task_update", { taskId: task.id, notes: current, notesWriteToken: read.notesWriteToken }))
+        .toMatchObject({ success: true });
+      const saved = ctx.taskStore.getTask(task.id)!;
+      expect(saved.notes).toBe(current);
+      expect(ctx.taskHistoryStore!.countEntries(task.id)).toBe(1);
+      const nextChat = buildBridgeContextSections(ctx, saved).find((section) => section.name === "task_notes");
+      expect(nextChat?.content).toContain(current);
+    }
+    const page = { path: "workshop/access", content: "Collect the key at reception." };
+    expect(await call("docs_write", { ...page, referenceQuestion: "  " })).toMatchObject({ resultType: "failure" });
+    expect(await call("docs_write", { ...page, referenceQuestion: "Where do workshop hosts collect the key?" })).toMatchObject({ success: true });
+    expect(await call("docs_write", { ...page, content: "Call reception before collecting the key." })).toMatchObject({ success: true });
+    expect(await call("docs_write", { path, content: "The May booking record.", userRequested: true })).toMatchObject({ success: true });
+  });
+
   it("enforces tagged docs_write/docs_edit description requirements", async () => {
     // rejects tagged docs_write pages without a description
     {
@@ -164,6 +197,7 @@ describe("session manager failure results", () => {
 
     await expect(docsWriteTool.handler({
       path: "notes/tagged-without-description",
+      userRequested: true,
       content: `---
 title: Tagged page
 tags:
@@ -183,6 +217,7 @@ tags:
 
     await expect(docsWriteTool.handler({
       path: "notes/tagged-with-description",
+      userRequested: true,
       content: `---
 title: Tagged page
 description: Helpful summary

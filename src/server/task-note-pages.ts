@@ -5,6 +5,7 @@ export type TaskNotesSource = "task" | "group";
 export const TASK_NOTES_BRIEF_LENGTH = 8000;
 /** Agents may not grow notes past this; it stays under the brief so every chat sees them whole. */
 export const TASK_NOTES_MAX_LENGTH = 6000;
+export const CURRENT_NOTES_GUIDANCE = "Change notes only when what the next person needs to know changes. Replace the stale fact in place; keep current constraints, decisions and open questions. Leave routine checks in the chat. Record a consequential event once in task history (task_history_add) if it is not already there. Drop superseded or duplicate details without archiving them in Docs.";
 /** Keeps a page under the 20 KB at which the CLI moves a tool's result to a file. */
 const PAGE_LENGTH = 16_000;
 
@@ -37,8 +38,8 @@ export function notesLengthRefusal(current: string, next: string, source: TaskNo
   const limit = TASK_NOTES_MAX_LENGTH.toLocaleString("en-US");
   const size = next.length.toLocaleString("en-US");
   return source === "task"
-    ? `Task notes are limited to ${limit} characters so every chat sees all of them; this would make them ${size}. Keep only where the task stands now: replace lines that are out of date, record what happened with task_history_add, put standing rules in the task instructions and reference material in a docs page linked from the notes, then save again.`
-    : `Group notes are limited to ${limit} characters so every chat in the group sees all of them; this would make them ${size}. Keep only what every task in the group needs: scope boundaries, decisions and links. Move history and reference material to docs pages linked from the notes, and task state to that task's notes, then save again.`;
+    ? `Task notes not saved: ${size} characters, limit ${limit}. ${CURRENT_NOTES_GUIDANCE} Read the full notes before a rewrite; retry only if current state needs an edit.`
+    : `Group notes not saved: ${size} characters, limit ${limit}. Retain only current constraints shared by the group. Drop stale and duplicate detail; do not copy it to Docs. If an unrecorded decision still matters to one task, use that task's history.`;
 }
 
 /** Notes length against the cap, so an agent knows its room before an edit is refused. */
@@ -52,6 +53,14 @@ export function applyNotesEdit(notes: string, oldStr: string, newStr: string): {
   const first = notes.indexOf(oldStr);
   if (first < 0) return { error: "old_str is not in the notes. Copy it exactly from the notes." };
   if (notes.includes(oldStr, first + 1)) return { error: "old_str appears more than once. Include more text around it." };
+  // An unchanged anchor plus a separate Markdown paragraph is an insertion, not a replacement.
+  const added = newStr.length - oldStr.length;
+  if (added > 0 && (
+    (newStr.endsWith(oldStr) && /\r?\n[ \t]*\r?\n$/.test(newStr.slice(0, added))) ||
+    (newStr.startsWith(oldStr) && /^\r?\n[ \t]*\r?\n/.test(newStr.slice(oldStr.length)))
+  )) {
+    return { error: "Nothing was replaced: this adds a paragraph beside an unchanged passage. Replace the stale fact, or leave notes alone for a routine update. If a separate current fact belongs alongside everything still there, read the full notes and use notes to save the current summary." };
+  }
   return { notes: notes.slice(0, first) + newStr + notes.slice(first + oldStr.length) };
 }
 

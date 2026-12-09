@@ -857,6 +857,7 @@ export function createDocsStore(docsDir: string) {
   }
 
   return {
+    hasPage: (pagePath: string) => resolveFilePath(pagePath) !== null,
     readPage, readUserPage, writePage, previewEditPageContent, editPage, deletePage, deleteUserPage, listTree, scanAllPages,
     readSchema, writeSchema, isDbFolder,
     normalizeDbEntryInput,

@@ -2,6 +2,7 @@
 import type { AppContext } from "./app-context.js";
 import { startTaskChat, type TaskChatLaunch } from "./task-chat-start.js";
 import type { Task } from "./task-store.js";
+import { CURRENT_NOTES_GUIDANCE, TASK_NOTES_MAX_LENGTH } from "./task-note-pages.js";
 
 const MONTH = "(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?![a-z])\\.?";
 const DATED_REFERENCE = new RegExp(
@@ -12,7 +13,6 @@ const ID = /(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 /** A rule may cite when it was verified; this many dated mentions usually means stories. */
 const DATED_REFERENCES_FLAGGED = 3;
 const LONG_INSTRUCTIONS = 6_000;
-const LONG_NOTES = 12_000;
 
 /** Plain-word signs that a task's instructions or notes need tidying; empty when fine. */
 export function taskTidyHints(task: Pick<Task, "instructions" | "notes">): string[] {
@@ -23,7 +23,7 @@ export function taskTidyHints(task: Pick<Task, "instructions" | "notes">): strin
   const ids = new Set(instructions.match(ID) ?? []).size;
   if (ids > 0) hints.push(`instructions hold ${ids} ${ids === 1 ? "id" : "ids"} of specific items`);
   if (instructions.length > LONG_INSTRUCTIONS) hints.push(`instructions are ${instructions.length.toLocaleString("en-US")} characters`);
-  if (task.notes.length > LONG_NOTES) hints.push(`notes are ${task.notes.length.toLocaleString("en-US")} characters`);
+  if (task.notes.length >= TASK_NOTES_MAX_LENGTH) hints.push(`notes are ${task.notes.length.toLocaleString("en-US")} characters`);
   return hints;
 }
 
@@ -33,21 +33,20 @@ export function buildTaskTidyPrompt(task: Pick<Task, "id" | "title" | "kind" | "
     "",
     "Where each kind of information belongs:",
     "- Instructions: lasting rules for every session, written as general principles that make sense to someone who was not there. Not stories of what went wrong, one-off exceptions, dated events or the ids of past items.",
-    "- Notes: the current state of the work and what to do next, kept short.",
-    "- Task history (task_history_add): what happened and when, including one-off exceptions and dated decisions.",
-    "- A docs page linked from the notes: reference material such as measured facts, how-tos and long background.",
-    "- Facts that change, such as balances, prices, statuses or someone else's deadlines: where to check them, or the value with the date it was true.",
+    `- Notes: ${CURRENT_NOTES_GUIDANCE} Use momentum for the next step or outside dependency.`,
+    "- Check task_history_list and the source before proposing to preserve anything. For changing facts keep a pointer to the source rather than yesterday's value.",
+    "- Default to no Docs write. Only propose a requested document or a reference that answers a specific reusable question. Name the question and include only what answers it, never a copy of the old notes.",
     ...(task.kind !== "ongoing" && !task.doneWhen?.trim()
       ? ["- This task has no \"done when\". Suggest one: what must be true, checkable by someone else, for it to be finished."]
       : []),
     "",
     "How to do it:",
-    "1. Propose before changing anything: each move (what, from where, to where), anything you would drop and why, the full new instructions text, and what stays in the notes.",
-    "2. Keep every rule the user wrote that may still apply. When you are not sure whether one still applies, keep it and ask.",
+    "1. Propose before changing anything: show the new instructions and notes, what you would remove without a copy and why, and any missing decision worth recording.",
+    "2. Preserve accepted requirements, open decisions and user-written rules that may still apply. When unsure, keep the passage and ask.",
     "3. Ask the user with ask_user which changes to apply.",
     "4. Before applying, read the task again. If its instructions or notes changed since your proposal, propose again from the new text.",
-    "5. Apply docs pages first, then history entries, then task_update, so nothing is lost if a step fails. Nothing you remove may disappear: it moves to history or a docs page, or the user agreed to drop it.",
-    "6. Report what moved where.",
+    "5. Apply only the selected changes. Save any approved reference or missing history entry before removing its source; on retry, check what already succeeded. Remove approved obsolete material without making a copy.",
+    "6. Report what changed, including what was dropped.",
   ].join("\n");
 }
 

@@ -25,7 +25,7 @@ You own the plan until the user accepts it, then its upkeep on the task.
 9. After acceptance, add only the accepted milestones to the task checklist (action_add or the checklist tools), not every step.
 10. Write the current plan and state into the task notes with task_update and set the first action with task_update_momentum. verify_complete records the acceptance in task history.
     - If there is no task and the user wants tracking, create one with task_create first.
-    - Put a long plan in the knowledge base with docs_write and link it from the notes.
+    - Link to the accepted plan where the user wants it kept. Use Docs for a requested plan document or a reusable reference, not because the notes are long.
 11. Add hard deadlines the user gave to the calendar with calendar_event_create when they asked for reminders.
 
 ## Gates

@@ -53,7 +53,7 @@ export interface RegisterDocsToolsOptions {
 
 type DocsSearchArgs = { query: string; limit?: number; offset?: number };
 type DocsPathArgs = { path: string };
-type DocsWriteArgs = { path: string; content: string };
+type DocsWriteArgs = { path: string; content: string; userRequested?: boolean; referenceQuestion?: string };
 type DocsEditArgs = { path: string; old_str: string; new_str: string };
 type DocsListArgs = { folder?: string };
 type DocsFolderArgs = { folder: string };
@@ -106,10 +106,22 @@ export function createDocsToolDefinitions(ctx: AppContext): BridgeToolDefinition
       },
     }),
     defineBridgeTool("docs_write", {
-      description: "Create or update a knowledge base page. Provide raw markdown content (with optional YAML frontmatter). Tagged or reference pages should include frontmatter title, description, and tags so the bridge can surface them to agents. Supports [[wikilinks]] — use [[page-path]] or [[page-path|Display Text]] to link between pages (resolved by path, title, or slug). Rejects writes to database collection folders — for those, use docs_db_add with { folder, fields: { title, ... }, body }.",
-      parameters: { type: "object", properties: { path: { type: "string", description: "Page path relative to docs root (e.g., 'notes/my-page')" }, content: { type: "string", description: "Raw markdown content (may include YAML frontmatter)" } }, required: ["path", "content"] },
+      description: "Write a requested document or a reusable reference. Search for an existing page first. A task update, tidy-up or note limit is not a request for a page. Do not copy stale notes, run logs or handoffs into new or existing Docs. Tagged or reference pages need frontmatter title, description and tags. Link using [[page-path|Display Text]]. For database entries use docs_db_add.",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "Page path relative to docs root (e.g., 'guides/room-access')" },
+          content: { type: "string", description: "Raw markdown content (may include YAML frontmatter)" },
+          userRequested: { type: "boolean", description: "For a new page: true only if the user explicitly asked for this document, not just for a task update." },
+          referenceQuestion: { type: "string", description: "Otherwise, for a new page: the specific question a future reader can use it to answer independently of this task's status. Write only the reference that answers it." },
+        },
+        required: ["path", "content"],
+      },
       handler: async (args: DocsWriteArgs) => {
         try {
+          if (args.userRequested !== true && !args.referenceQuestion?.trim() && !ctx.docsStore!.hasPage(args.path)) {
+            return toolFailure("New page not written. For a requested document set userRequested; for a reusable reference give its referenceQuestion. For a task update, replace stale notes in place and leave discarded material out of Docs.");
+          }
           const page = ctx.docsStore!.writePage(args.path, args.content);
           const indexResult = ctx.docsIndex!.indexPage(page);
           return { path: page.path, success: true, ...docsIndexMutationWarning(indexResult) };
