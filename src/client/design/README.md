@@ -206,6 +206,7 @@ hover/selected rows and constrained panes.
 | Nothing to show | `EmptyHint` |
 | A self-contained object to act on | `Panel` (never nested) |
 | A proportion | `DS.meter` (neutral fill; a chart is not a call to action) |
+| The steps an automation takes (when, check, decide, then) | `DS.flow`; triggers use `components/triggers/TriggerParts` |
 | Copilot amounts, tokens, and metering coverage | `lib/usage-presentation.ts`, `components/usage/UsageModelList`, `TokenBreakdown` |
 | A usage line with several figures that opens for more | `components/usage/UsageRow` in an `@container/usage-models` surface; `Details` keeps its detail on one line and clips figures on a phone |
 | A user's tag | `TagPill` (`DS.tag`) |

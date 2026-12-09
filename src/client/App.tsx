@@ -904,7 +904,11 @@ function AppShell() {
 
   // ── Navigation handlers ───────────────────────────────────────
 
-  const handleSelectTask = (id: string, opts?: { checklistItemId?: string }) => {
+  const handleSelectTask = (id: string, opts?: { checklistItemId?: string; triggerId?: string }) => {
+    if (opts?.triggerId) {
+      navigate(`/tasks/${id}?triggerDetail=${encodeURIComponent(opts.triggerId)}`);
+      return;
+    }
     const checklistItemParam = opts?.checklistItemId ? `?checklistItem=${opts.checklistItemId}` : "";
     if (!isMobile) {
       const task = tasks.find((t) => t.id === id);

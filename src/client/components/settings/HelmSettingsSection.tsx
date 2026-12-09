@@ -2,19 +2,15 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, Play, FlaskConical } from "lucide-react";
+import { Plus } from "lucide-react";
 import {
   createTrigger,
-  deleteTrigger,
   fetchHelmTriggers,
   fetchMcpServers,
   fetchModelRoles,
-  runTrigger,
-  testTrigger,
   updateTrigger,
   type McpServer,
   type TriggerCheckFireOn,
-  type TriggerCheckTestResult,
   type TriggerCreateInput,
   type TriggerView,
 } from "../../api";
@@ -30,7 +26,6 @@ import { DS, cx } from "../../design/tokens";
 import { useModelsQuery } from "../../hooks/queries/useModels";
 import {
   fetchSourceTools,
-  formatAgo,
   formatClock,
   patchThinkerSettings,
   useHelmBrief,
@@ -39,6 +34,10 @@ import {
 } from "../../helm/thinker-api";
 import { SettingsSection } from "./SettingsSection";
 import { settingsSectionAnchor } from "./settings-layout";
+import { useTriggerActionMutation, type TriggerAction } from "../../hooks/queries/useTriggers";
+import { triggerLabel } from "../../lib/trigger-presentation";
+import TriggerDetail from "../triggers/TriggerDetail";
+import { TriggerRow } from "../triggers/TriggerParts";
 
 export function HelmSettingsSection() {
   const brief = useHelmBrief();
@@ -297,8 +296,9 @@ function HelmTriggersSection({ preview, onRefreshBrief }: {
   const [editing, setEditing] = useState<HelmTriggerDraft | null>(null);
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [testResults, setTestResults] = useState<Record<string, TriggerCheckTestResult>>({});
+  const [openId, setOpenId] = useState<string | null>(null);
   const [actionError, setActionError] = useState("");
+  const actionMutation = useTriggerActionMutation();
 
   const refresh = async () => {
     await queryClient.invalidateQueries({ queryKey: ["helm", "triggers"] });
@@ -383,85 +383,45 @@ function HelmTriggersSection({ preview, onRefreshBrief }: {
     }
   };
 
-  const runTest = async (id: string) => {
-    setActionError(""); setBusyId(id);
-    try {
-      const result = await testTrigger(id);
-      setTestResults((prev) => ({ ...prev, [id]: result }));
-    } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const runNow = async (id: string) => {
-    setActionError(""); setBusyId(id);
-    try {
-      await runTrigger(id);
-      await Promise.all([refresh(), onRefreshBrief()]);
-    } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const remove = async (id: string) => {
-    setActionError(""); setBusyId(id);
-    try {
-      await deleteTrigger(id);
-      if (editing?.id === id) setEditing(null);
-      await refresh();
-    } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusyId(null);
-    }
+  const act = async (action: TriggerAction, id: string) => {
+    await actionMutation.mutateAsync({ action, id });
+    if (action === "delete" && editing?.id === id) setEditing(null);
+    await Promise.all([refresh(), action === "run" ? onRefreshBrief() : null]);
   };
 
   const triggers = triggersQuery.data?.triggers ?? [];
-  const recentRuns = triggersQuery.data?.recentRuns ?? [];
 
   return <div className="space-y-2">
     <p className="text-[13px] text-text-primary">Helm triggers</p>
-    <p className={DS.text.meta}>{preview ? "Test and Run execute real commands on this machine." : "Checks and optional decision models that wake Helm."}</p>
+    {preview && <p className={DS.text.meta}>Test and Run execute real commands on this machine.</p>}
     {triggersQuery.error && <Notice tone="warning" title="Helm triggers couldn't load">{triggersQuery.error instanceof Error ? triggersQuery.error.message : String(triggersQuery.error)}</Notice>}
     {actionError && <Notice tone="warning" title="Trigger error">{actionError}</Notice>}
-    {triggers.length > 0 && <SettingList>
+    {triggers.length > 0 && <div className={DS.surface.divided}>
       {triggers.map((trigger) => {
-        const test = testResults[trigger.id];
-        const lastRun = recentRuns.find((run) => run.triggerId === trigger.id);
-        const busy = busyId === trigger.id;
         const isEditing = editing?.id === trigger.id;
-        const active = trigger.status === "active" || trigger.status === "running";
-        return <SettingRow key={trigger.id} label={trigger.name || trigger.id}
-          hint={<>
-            {trigger.lastCheck?.outcome && <Badge tone={trigger.lastCheck.outcome === "fired" || trigger.lastCheck.outcome === "changed" ? "info" : "neutral"} className="mr-1.5 align-[1px]">{trigger.lastCheck.outcome}</Badge>}
-            {trigger.decision && <Badge tone="agent" className="mr-1.5 align-[1px]">Decision model</Badge>}
-            <span>{trigger.whenLabel} · {trigger.runCount} runs · {trigger.fireCount} fired</span>
-            {trigger.lastRunAt && <span> · {formatAgo(trigger.lastRunAt)}</span>}
-            {trigger.lastCheck?.decision && <span> · route {trigger.lastCheck.decision.route}</span>}
-            {lastRun && <span> · worker {lastRun.action}</span>}
-            {trigger.lastError && <span className="block text-error">{trigger.lastError}</span>}
-          </>}
-          control={<div className="flex flex-wrap items-center gap-1">
-            <Switch aria-label={`Enable ${trigger.name || trigger.id}`} disabled={busy || trigger.status === "running"} checked={active}
-              onChange={(event) => void toggleActive(trigger, event.target.checked)} />
-            {trigger.check && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void runTest(trigger.id)}><FlaskConical size={13} />Test</Button>}
-            {trigger.canRun && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void runNow(trigger.id)}><Play size={13} />Run</Button>}
-            <Button size="sm" variant="ghost" onClick={() => setEditing(isEditing ? null : draftFromTrigger(trigger))}>{isEditing ? "Close" : "Edit"}</Button>
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void remove(trigger.id)}>Remove</Button>
-          </div>}>
-          {isEditing && editing && <HelmTriggerEditor draft={editing} saving={saving} onChange={setEditing} onSave={() => void saveDraft()} onCancel={() => setEditing(null)} />}
-          {test && <div className={cx(DS.surface.inset, "mt-2 space-y-1 px-3 py-2")}>
-            <p className={DS.text.meta}>Exit {test.exitCode} · {test.outcome} · {test.wouldFire ? "would fire" : "quiet"} · {test.durationMs} ms</p>
-            {test.stdout && <pre className={cx(DS.text.literal, "max-h-32 overflow-auto whitespace-pre-wrap text-[12px]")}>{test.stdout}</pre>}
-            {test.stderr && <pre className={cx(DS.text.literal, "max-h-24 overflow-auto whitespace-pre-wrap text-[12px] text-error")}>{test.stderr}</pre>}
+        const expanded = openId === trigger.id || isEditing;
+        const label = triggerLabel(trigger);
+        return <div key={trigger.id} className="py-1">
+          <TriggerRow
+            trigger={trigger}
+            expanded={expanded}
+            onOpen={() => {
+              if (isEditing) setEditing(null);
+              setOpenId(expanded ? null : trigger.id);
+            }}
+            trailing={<Switch aria-label={`Enable ${label}`} disabled={busyId === trigger.id || trigger.status === "running"}
+              checked={trigger.status === "active" || trigger.status === "running"}
+              onChange={(event) => void toggleActive(trigger, event.target.checked)} />}
+          />
+          {isEditing && editing && <div className={cx(DS.motion.reveal, "pb-3 pl-1 pt-2")}>
+            <HelmTriggerEditor draft={editing} saving={saving} onChange={setEditing} onSave={() => void saveDraft()} onCancel={() => setEditing(null)} />
           </div>}
-        </SettingRow>;
+          {expanded && !isEditing && <div className={cx(DS.motion.reveal, "pb-4 pl-1 pt-3")}>
+            <TriggerDetail inline trigger={trigger} onAction={act} onEdit={() => setEditing(draftFromTrigger(trigger))} onDeleted={() => setOpenId(null)} />
+          </div>}
+        </div>;
       })}
-    </SettingList>}
+    </div>}
     {editing && !editing.id && <div className={cx(DS.surface.inset, "p-3")}>
       <HelmTriggerEditor draft={editing} saving={saving} onChange={setEditing} onSave={() => void saveDraft()} onCancel={() => setEditing(null)} />
     </div>}

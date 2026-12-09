@@ -5,6 +5,7 @@ import {
   fetchSessionTriggers,
   fetchTaskTriggers,
   fetchTriggerChats,
+  fetchTriggerRuns,
   reactivateTrigger,
   runTrigger,
   updateTrigger,
@@ -45,6 +46,15 @@ export function useTriggerChatsQuery(triggerId: string | undefined) {
       return nextOffset < lastPage.total ? nextOffset : undefined;
     },
     enabled: !!triggerId,
+  });
+}
+
+/** One trigger's worker runs and deliveries; load it only when someone opens them. */
+export function useTriggerRunsQuery(triggerId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.triggerRuns(triggerId),
+    queryFn: () => fetchTriggerRuns(triggerId),
+    enabled,
   });
 }
 

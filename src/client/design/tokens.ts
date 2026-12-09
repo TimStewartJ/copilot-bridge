@@ -261,6 +261,15 @@ export const DS = {
     fill: "h-full rounded-full bg-text-muted",
   },
 
+  /** The steps an automation takes, left to right: an icon tile, a few words, a chevron between. */
+  flow: {
+    list: "flex flex-wrap items-center gap-x-1.5 gap-y-2",
+    step: "inline-flex min-w-0 items-center gap-2 text-[13px] text-text-secondary",
+    icon: "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-surface-edge bg-surface-inset text-text-muted",
+    detail: "min-w-0 truncate font-mono text-[12px] text-text-muted",
+    joint: "shrink-0 text-text-faint",
+  },
+
   /** State colour for an icon or a few words, when no badge is wanted. */
   tone: {
     neutral: "text-text-muted",

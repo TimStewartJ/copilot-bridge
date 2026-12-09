@@ -12,7 +12,7 @@ export default function CalendarScreen({ phone, lifted, entry, onSelectTask, tas
   phone: boolean;
   lifted: boolean;
   entry: CalendarEntry | null;
-  onSelectTask: (id: string, opts?: { checklistItemId?: string }) => void;
+  onSelectTask: (id: string, opts?: { checklistItemId?: string; triggerId?: string }) => void;
   tasks: Task[];
 }) {
   const navigate = useNavigate();

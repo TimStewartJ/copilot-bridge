@@ -753,13 +753,7 @@ export default function TaskPanel({
                 <TriggerSection
                   triggers={triggers.triggers}
                   taskId={task.id}
-                  onAdd={triggerDetail.openForCreate}
                   onOpen={(trigger) => triggerDetail.openSheet(trigger.id)}
-                  onAction={(action, id) => {
-                    void triggers.act(action, id).catch((error: unknown) => {
-                      showToast({ tone: "error", title: "The trigger was not changed", description: error instanceof Error ? error.message : String(error) });
-                    });
-                  }}
                 />
               </div>
             </Section>

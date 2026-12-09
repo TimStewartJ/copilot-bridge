@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { ChevronLeft, ChevronRight, Palette } from "lucide-react";
+import { ChevronLeft, ChevronRight, Palette, Zap } from "lucide-react";
 import type { Task } from "../api";
 import { patchChecklistItem } from "../api";
 import type { CalendarItem } from "../../shared/calendar";
@@ -27,7 +27,7 @@ const AGENDA_DAYS = 14;
 const COMING_UP_DAYS = 21;
 
 interface Props {
-  onSelectTask: (id: string, opts?: { checklistItemId?: string }) => void;
+  onSelectTask: (id: string, opts?: { checklistItemId?: string; triggerId?: string }) => void;
   tasks?: Task[];
   mobileBack?: CalendarBack;
 }
@@ -263,7 +263,7 @@ function OverdueList({ items, total, colors, onOpen, disclosure }: {
 /** A date that lives somewhere else in the Bridge: say what it is and open where it is kept. */
 function ItemDialog({ item, onClose, onSelectTask, onChanged }: {
   item: CalendarItem; onClose: () => void; onChanged: () => void;
-  onSelectTask: (id: string, opts?: { checklistItemId?: string }) => void;
+  onSelectTask: (id: string, opts?: { checklistItemId?: string; triggerId?: string }) => void;
 }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
@@ -294,6 +294,9 @@ function ItemDialog({ item, onClose, onSelectTask, onChanged }: {
         {error && <Notice tone="danger" title="Not saved">{error}</Notice>}
         <div className="flex flex-wrap justify-end gap-2">
           {item.kind === "deadline" && <Button disabled={pending} onClick={() => void markDone()}>{item.done ? "Not done" : "Mark done"}</Button>}
+          {item.kind === "run" && item.taskId && item.triggerId && (
+            <Button disabled={pending} icon={<Zap size={12} />} onClick={() => onSelectTask(item.taskId!, { triggerId: item.triggerId })}>Open trigger</Button>
+          )}
           {item.taskId && <Button variant="primary" disabled={pending} onClick={() => onSelectTask(item.taskId!, item.checklistItemId ? { checklistItemId: item.checklistItemId } : undefined)}>
             Open task
           </Button>}

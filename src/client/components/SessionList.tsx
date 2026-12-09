@@ -13,7 +13,7 @@ import {
 import { queryClient, queryKeys } from "../queryClient";
 import { writeClipboardText } from "../lib/clipboard";
 import { timeAgo } from "../time";
-import { ChevronDown, ChevronRight, Archive, ArchiveRestore, ClipboardList, Copy, Check, CheckCheck, Link, Unlink, Loader2, Trash2, Clock, EyeOff, Pencil, GitFork, Plus, Square, SquareCheckBig, RotateCw, Bot, Terminal, HardDrive, TriangleAlert } from "lucide-react";
+import { ChevronDown, ChevronRight, Archive, ArchiveRestore, ClipboardList, Copy, Check, CheckCheck, Link, Unlink, Loader2, Trash2, Zap, EyeOff, Pencil, GitFork, Plus, Square, SquareCheckBig, RotateCw, Bot, Terminal, HardDrive, TriangleAlert } from "lucide-react";
 import { DS } from "../design/tokens";
 import { Button, StatusIcon } from "../design/primitives";
 import TaskPickerDialog from "./TaskPickerDialog";
@@ -522,7 +522,7 @@ export default function SessionList({
                   ? "bg-bg-hover"
                   : "hover:bg-bg-hover"
           } ${isTarget(id) ? "scale-[0.97] bg-bg-hover" : ""} ${isArch || isArchiving ? "opacity-50" : ""} ${
-            triggerLabel && !selectMode ? "pb-11 md:pb-8" : ""
+            triggerLabel && !selectMode ? "pb-12 md:pb-8" : ""
           }`}
         >
           <div className={`${unread ? s.titleClass.replace("font-medium", "font-semibold") : s.titleClass} flex items-center min-w-0`}>
@@ -546,7 +546,7 @@ export default function SessionList({
             )}
             {session.triggeredBy === "schedule" && session.triggerActive && (
               <span title={`Started by trigger: ${session.triggerName ?? ""}`} className="inline-flex shrink-0 mr-0.5">
-                <Clock size={10} className="text-text-faint" aria-hidden="true" />
+                <Zap size={10} className="text-text-faint" aria-hidden="true" />
               </span>
             )}
             <span className="truncate">
@@ -616,7 +616,7 @@ export default function SessionList({
               );
               setTriggerSheetSessionId(id);
             }}
-            className={`absolute bottom-1.5 ${s.triggerIndent} inline-flex min-h-8 max-w-[calc(100%-2.5rem)] items-center gap-1 truncate rounded-md px-1.5 py-0.5 text-[10px] font-medium transition-colors md:min-h-0 ${
+            className={`absolute bottom-1.5 ${s.triggerIndent} inline-flex min-h-10 max-w-[calc(100%-2.5rem)] items-center gap-1 truncate rounded-md px-1.5 py-0.5 text-[10px] font-medium transition-colors md:min-h-0 ${
               triggerRunning
                 ? "bg-info-surface text-info hover:bg-info/20"
                 : "bg-bg-hover text-text-secondary hover:text-text-primary"
@@ -627,7 +627,7 @@ export default function SessionList({
           >
             {triggerRunning
               ? <Loader2 size={9} className="shrink-0 animate-spin" aria-hidden="true" />
-              : <Clock size={9} className="shrink-0" aria-hidden="true" />}
+              : <Zap size={10} className="shrink-0" aria-hidden="true" />}
             <span className="truncate">{triggerLabel}</span>
           </button>
         )}
@@ -815,7 +815,7 @@ export default function SessionList({
           </button>
           {ctxSession && (
             <CtxItem
-              icon={<Clock size={14} />}
+              icon={<Zap size={14} />}
               label="Triggers..."
               onClick={() => {
                 setTriggerSheetRestoreFocus(

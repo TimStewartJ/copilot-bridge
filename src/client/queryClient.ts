@@ -64,6 +64,7 @@ export const queryKeys = {
   taskTriggers: (taskId: string) => ["triggers", "task", taskId] as const,
   sessionTriggers: (sessionId: string) => ["triggers", "session", sessionId] as const,
   triggerChats: (triggerId: string) => ["triggers", "chats", triggerId] as const,
+  triggerRuns: (triggerId: string) => ["triggers", "runs", triggerId] as const,
   /** Kept outside ["sessions"]: those caches hold Session[] and are patched in place. */
   taskArchivedSessionsRoot: ["task-archived-sessions"] as const,
   taskArchivedSessions: (id: string) => ["task-archived-sessions", id] as const,
