@@ -24,8 +24,8 @@ type VerifyCompleteArgs = {
   summary: string;
   playbook?: string;
   evidence: CompletionEvidence[];
-  unverified?: string[];
-  notes?: string[];
+  unverified?: string[] | string;
+  notes?: string[] | string;
 };
 
 export interface RegisterCompletionToolsOptions {
@@ -96,13 +96,13 @@ export function createCompletionToolDefinitions(ctx: AppContext): BridgeToolDefi
             },
           },
           unverified: {
-            type: "array",
+            type: ["array", "string"],
             maxItems: COMPLETION_LIMITS.unverifiedItems,
             description: "Checks within what was asked that you could not run. Each one makes the report partial.",
             items: { type: "string", maxLength: COMPLETION_LIMITS.unverifiedItem },
           },
           notes: {
-            type: "array",
+            type: ["array", "string"],
             maxItems: COMPLETION_LIMITS.notesItems,
             description: "Caveats outside what was asked, such as not pushed or no pull request opened. Shown on the card; they do not change its status.",
             items: { type: "string", maxLength: COMPLETION_LIMITS.noteItem },

@@ -65,6 +65,20 @@ describe("verify_complete", () => {
     expect(addEntry).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { sent: "Not pushed.", stored: ["Not pushed."] },
+    { sent: '["Not pushed.", "No pull request."]', stored: ["Not pushed.", "No pull request."] },
+    { sent: 'Not pushed.", "No pull request."]', stored: ["Not pushed.", "No pull request."] },
+  ])("accepts notes and unverified sent as one string: $sent", async ({ sent, stored }) => {
+    const { ctx, call } = setup("research");
+
+    const result = await call({ summary: "Compared the options", evidence: [pass("sourced")], notes: sent, unverified: sent });
+
+    expect(result).toMatchObject({ success: true, status: "partial" });
+    const [report] = ctx.completionReportStore!.listForSession(sessionId);
+    expect(report).toMatchObject({ notes: stored, unverified: stored });
+  });
+
   it("checks an explicit playbook and adds one history entry to the chat's task", async () => {
     const { ctx, call, tool } = setup();
     const task = ctx.taskStore.createTask("Crash on save");

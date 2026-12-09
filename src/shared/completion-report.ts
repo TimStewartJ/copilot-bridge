@@ -73,12 +73,30 @@ function boundedText(value: unknown, name: string, max: number, required: boolea
   return { ok: true, value: text };
 }
 
+function parseStringArray(text: string): string[] | undefined {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return Array.isArray(parsed) && parsed.every((item) => typeof item === "string") ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A list sent as one string: a JSON array, one missing its opening `["`, or a single item. */
+function textListFromString(value: string): string[] {
+  const text = value.trim();
+  if (text.startsWith("[")) return parseStringArray(text) ?? [value];
+  if (text.endsWith("\"]")) return parseStringArray(`["${text}`) ?? [value];
+  return [value];
+}
+
 function readTextList(value: unknown, name: string, maxItems: number, maxLength: number): { ok: true; value: string[] } | { ok: false; error: string } {
   const items: string[] = [];
   if (value === undefined || value === null) return { ok: true, value: items };
-  if (!Array.isArray(value)) return { ok: false, error: `${name} must be a list of strings` };
-  if (value.length > maxItems) return { ok: false, error: `${name} must have at most ${maxItems} items` };
-  for (const [index, item] of value.entries()) {
+  const list = typeof value === "string" ? textListFromString(value) : value;
+  if (!Array.isArray(list)) return { ok: false, error: `${name} must be a list of strings` };
+  if (list.length > maxItems) return { ok: false, error: `${name} must have at most ${maxItems} items` };
+  for (const [index, item] of list.entries()) {
     const text = boundedText(item, `${name}[${index}]`, maxLength, false);
     if (!text.ok) return text;
     if (text.value) items.push(text.value);
