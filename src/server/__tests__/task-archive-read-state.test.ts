@@ -20,29 +20,40 @@ describe("archiving a task settles its conversations", () => {
     return { app, ctx, events };
   }
 
-  it("marks read only the open conversations that no active task still holds, in one broadcast", async () => {
+  it("archives and marks read only settled chats whose last active task closed", async () => {
     const { app, ctx, events } = setup();
     const closing = ctx.taskStore.createTask("Closing");
     const other = ctx.taskStore.createTask("Still active");
-    for (const id of ["own", "shared", "filed", "already-read"]) ctx.taskStore.linkSession(closing.id, id);
+    const protectedIds = ["attention", "busy", "recent", "shared", "waiting"];
+    for (const id of ["own", "filed", "already-read", ...protectedIds]) ctx.taskStore.linkSession(closing.id, id);
     ctx.taskStore.linkSession(other.id, "shared");
     ctx.sessionMetaStore.setArchived("filed", true);
+    const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+    ctx.sessionMetaStore.setLastVisibleActivityAt("own", daysAgo(8));
+    ctx.sessionMetaStore.setLastVisibleActivityAt("recent", daysAgo(6));
+    ctx.sessionMetaStore.setLastVisibleActivityAt("attention", BEFORE);
+    ctx.sessionMetaStore.setLastAttentionAt("attention", daysAgo(1));
+    ctx.readStateStore.markRead("attention", BEFORE);
+    ctx.sessionMetaStore.setLastAttentionAt("already-read", daysAgo(1));
     ctx.readStateStore.markRead("already-read", "2999-01-01T00:00:00.000Z");
+    vi.spyOn(ctx.sessionManager, "isSessionBusy").mockImplementation((id) => id === "busy");
+    vi.spyOn(ctx.sessionManager, "getPendingUserInputCount").mockImplementation((id) => id === "waiting" ? 1 : 0);
 
-    expect(ctx.readStateStore.isUnread("own", BEFORE)).toBe(true);
     const started = Date.now();
-    await request(app).patch(`/api/tasks/${closing.id}`).send({ status: "archived" }).expect(200);
-
+    const response = await request(app).patch(`/api/tasks/${closing.id}`).send({ status: "archived" }).expect(200);
+    expect(response.body.task.activeSessionIds.sort()).toEqual(protectedIds);
+    expect(response.body.task.archivedSessionCount).toBe(3);
+    expect(events.filter((event) => event.type === "session:archived")).toEqual([
+      { type: "session:archived", sessionIds: expect.arrayContaining(["own", "already-read"]), archived: true },
+    ]);
     const read = ctx.readStateStore.getReadState();
-    expect(Object.keys(read).sort()).toEqual(["already-read", "own"]);
+    expect(read).toEqual({ "already-read": "2999-01-01T00:00:00.000Z", own: expect.any(String), attention: BEFORE });
     expect(Date.parse(read.own)).toBeGreaterThanOrEqual(started);
-    // A later read time is never moved back.
-    expect(read["already-read"]).toBe("2999-01-01T00:00:00.000Z");
     expect(events.filter((event) => event.type === "readstate:changed")).toHaveLength(1);
-    // Something that arrives after the archive is unread again.
     expect(ctx.readStateStore.isUnread("own", new Date(Date.now() + 60_000).toISOString())).toBe(true);
-    expect(ctx.readStateStore.isUnread("own", read.own)).toBe(false);
-    expect(ctx.readStateStore.isUnread("own", BEFORE)).toBe(false);
+
+    await request(app).patch(`/api/tasks/${other.id}`).send({ status: "archived" }).expect(200);
+    expect(ctx.sessionMetaStore.isArchived("shared")).toBe(true);
   });
 
   it("does the same when completing archives the task, and nothing for other changes or a reopen", async () => {
@@ -55,9 +66,11 @@ describe("archiving a task settles its conversations", () => {
 
     await request(app).patch(`/api/tasks/${task.id}`).send({ completionAction: "complete-and-archive" }).expect(200);
     expect(Object.keys(ctx.readStateStore.getReadState())).toEqual(["chat"]);
+    expect(ctx.sessionMetaStore.isArchived("chat")).toBe(true);
 
     ctx.readStateStore.markUnread("chat");
     await request(app).patch(`/api/tasks/${task.id}`).send({ status: "active" }).expect(200);
+    expect(ctx.sessionMetaStore.isArchived("chat")).toBe(true);
     await request(app).patch(`/api/tasks/${task.id}`).send({ notes: "Reopened" }).expect(200);
     expect(ctx.readStateStore.getReadState()).toEqual({});
     expect(events.filter((event) => event.type === "readstate:changed")).toHaveLength(1);
@@ -73,6 +86,7 @@ describe("archiving a task settles its conversations", () => {
     const response = await request(app).patch(`/api/tasks/${task.id}`).send({ status: "archived" }).expect(200);
     expect(response.body.task.status).toBe("archived");
     expect(ctx.taskStore.getTask(task.id)?.status).toBe("archived");
+    expect(ctx.sessionMetaStore.isArchived("chat")).toBe(true);
   });
 });
 

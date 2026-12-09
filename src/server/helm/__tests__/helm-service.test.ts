@@ -50,7 +50,7 @@ function createHarness() {
   const facade: HelmBridgeFacade = {
     listSessions: async () => [],
     markRead: () => undefined,
-    setArchived: () => undefined,
+    listArchiveCandidateIds: async () => new Set(),
     sendMessage: async () => "started",
     createSession: async () => ({ sessionId: "worker" }),
   };

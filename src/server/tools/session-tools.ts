@@ -8,7 +8,7 @@ import { toolFailure } from "../tool-results.js";
 import type { AppContext } from "../app-context.js";
 import { mapWithConcurrency } from "../map-with-concurrency.js";
 import { isCanonicalSessionId } from "../outbound-attachments.js";
-import { hasPendingChatAutomation } from "../triggers/retention.js";
+import { SESSION_ARCHIVE_MAX_SESSIONS, sessionArchiveBlocker } from "../session-archive-policy.js";
 import { setSessionsArchived } from "../session-archive.js";
 import { resolveSessionCreationOptions } from "../session-creation-options.js";
 import { sendChatMessage } from "../chat-message-delivery.js";
@@ -25,7 +25,7 @@ export interface RegisterSessionToolsOptions {
   hiddenTools?: ReadonlySet<string>;
 }
 
-export const SESSION_ARCHIVE_MAX_SESSIONS = 500;
+export { SESSION_ARCHIVE_MAX_SESSIONS };
 
 interface SessionStartArgs {
   prompt: string;
@@ -322,10 +322,6 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
         isCanonicalSessionId(sessionId)
         && await stat(join(sessionStateDir, sessionId)).then((stats) => stats.isDirectory(), () => false));
 
-      const hasQueuedResult = (sessionId: string): boolean =>
-        ctx.deferredPromptStore?.listDeliveriesForSession(sessionId)
-          .some((delivery) => delivery.status === "pending" || delivery.status === "running") ?? false;
-
       // No await from here to the write, so no chat can start a run between check and change.
       const skipped: Array<{ sessionId: string; reason: string }> = [];
       const targets: string[] = [];
@@ -335,18 +331,10 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
           skipped.push({ sessionId, reason: "not found" });
         } else if (ctx.sessionMetaStore.isArchived(sessionId) === archived) {
           alreadyInState += 1;
-        } else if (archived && ctx.sessionManager.isSessionBusy(sessionId)) {
-          skipped.push({ sessionId, reason: "running" });
-        } else if (archived && ctx.sessionManager.getPendingUserInputCount(sessionId) > 0) {
-          skipped.push({ sessionId, reason: "waiting on the user" });
-        } else if (archived && hasPendingChatAutomation(sessionId, ctx)) {
-          // Archiving cancels a chat's triggers.
-          skipped.push({ sessionId, reason: "triggers pending" });
-        } else if (archived && hasQueuedResult(sessionId)) {
-          // And withdraws a deploy or update result that has not reached the chat yet.
-          skipped.push({ sessionId, reason: "a result is waiting to be delivered" });
         } else {
-          targets.push(sessionId);
+          const reason = archived && sessionArchiveBlocker(ctx, sessionId);
+          if (reason) skipped.push({ sessionId, reason });
+          else targets.push(sessionId);
         }
       });
       const result = setSessionsArchived(ctx, targets, archived);

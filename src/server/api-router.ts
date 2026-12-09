@@ -50,6 +50,7 @@ import {
   type SessionRunState,
 } from "./session-manager.js";
 import { setSessionsArchived } from "./session-archive.js";
+import { settledTaskSessionIds } from "./session-archive-policy.js";
 import { findUnknownFields, formatUnknownFieldsError } from "./request-fields.js";
 import { registerTriggerRoutes } from "./triggers/router.js";
 import {
@@ -3429,16 +3430,16 @@ export function createApiRouter(
       if ((task.instructions ?? "") !== previousInstructions) {
         ctx.sessionManager.invalidateTaskSessionConfig(task.id, "task instructions changed");
       }
-      // Closing a task settles its chats' past messages; only later ones count as new.
       if (previous?.status === "active" && task.status === "archived") {
         try {
-          const settled = ctx.taskStore.listOpenSessionIdsWithoutActiveTask(task.id);
-          if (settled.length > 0) {
-            ctx.readStateStore.markReadMany(settled);
+          const { sessionIds, errors } = setSessionsArchived(ctx, settledTaskSessionIds(ctx, task.id), true);
+          if (Object.keys(errors).length > 0) console.error(`[tasks] Could not archive some chats of task ${task.id}:`, errors);
+          if (sessionIds.length > 0) {
+            ctx.readStateStore.markReadMany(sessionIds);
             emitReadStateChanged();
           }
         } catch (error) {
-          console.error(`[tasks] Could not mark the conversations of archived task ${task.id} read:`, error);
+          console.error(`[tasks] Could not settle the chats of archived task ${task.id}:`, error);
         }
       }
       res.json({ task: toClientTaskResponse(task) });

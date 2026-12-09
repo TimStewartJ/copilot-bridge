@@ -911,15 +911,15 @@ export function createTaskStore(
     `).all(id) as Array<{ sessionId: string }>).map((row) => row.sessionId);
   }
 
-  /** This task's unarchived chats linked to no active task; hidden once the task is archived. */
+  /** Open chats whose linked tasks have all been archived. */
   function listOpenSessionIdsWithoutActiveTask(id: string): string[] {
     return (db.prepare(`
       SELECT ts.sessionId FROM task_sessions ts
       LEFT JOIN bridge_session_state b ON b.sessionId = ts.sessionId
       WHERE ts.taskId = ? AND COALESCE(b.archived, 0) = 0
         AND NOT EXISTS (
-          SELECT 1 FROM task_sessions other JOIN tasks t ON t.id = other.taskId
-          WHERE other.sessionId = ts.sessionId AND t.status = 'active'
+          SELECT 1 FROM task_sessions other LEFT JOIN tasks t ON t.id = other.taskId
+          WHERE other.sessionId = ts.sessionId AND t.status IS NOT 'archived'
         )
       ORDER BY ts.linkedAt ASC
     `).all(id) as Array<{ sessionId: string }>).map((row) => row.sessionId);

@@ -166,7 +166,7 @@ export default function NativeHome({ onSelectTask, onSelectSession, scrollRestor
   const replies = data && <Section label="New replies" level="page" surface action={more(data.replies, "replies")}>
     {data.replies.items.map(reply => <div key={reply.sessionId} className={ROW}>
       <p className={cx(DS.text.content, "flex flex-wrap items-center gap-2 font-medium")}>{reply.taskTitle ?? reply.title}
-        {reply.taskArchived && <Badge title="This task is archived. The reply arrived after it was closed.">Archived task</Badge>}</p>
+        {reply.taskArchived && <Badge title="This chat is still open.">Archived task</Badge>}</p>
       <p className={cx(reply.excerpt ? DS.text.content : DS.text.prose, "mt-2 line-clamp-3")}>{reply.excerpt ? formatSearchExcerpt(reply.excerpt) : reply.error}</p>
       <p className={cx(DS.text.meta, "mt-2")}>{reply.title}{reply.timestamp ? ` · ${new Date(reply.timestamp).toLocaleString()}` : ""}</p>
       <Button className="mt-2" variant="ghost" size="sm" onClick={() => reply.sourceEventId

@@ -1,7 +1,9 @@
 import type { AppContext } from "../app-context.js";
 import { defineBridgeTool, type BridgeToolInvocation } from "../agent-tools-mcp/adapter.js";
 import type { BridgeToolDefinition } from "../agent-tools-mcp/server.js";
-import { toolFailure } from "../tool-results.js";
+import { toolFailure, toolFailureWithContext } from "../tool-results.js";
+import { setSessionsArchived } from "../session-archive.js";
+import { SESSION_ARCHIVE_MAX_SESSIONS, sessionArchiveBlocker } from "../session-archive-policy.js";
 import type { AgentModelInfo } from "../agent-backend/types.js";
 import { formatBridgeLink } from "../../shared/bridge-links.js";
 import { liveLocalAttention, threadOutOfDate, type LiveTaskAttention } from "./attention-live.js";
@@ -27,7 +29,7 @@ export interface HelmSessionSummary {
 export interface HelmBridgeFacade {
   listSessions(options?: { includeArchived?: boolean }): Promise<HelmSessionSummary[]>;
   markRead(sessionIds: string[]): void;
-  setArchived(sessionIds: string[], archived: boolean): void;
+  listArchiveCandidateIds(): Promise<Set<string>>;
   sendMessage(sessionId: string, prompt: string): Promise<"started" | "steered">;
   createSession(options: { taskId?: string; model?: string; reasoningEffort?: string }): Promise<{ sessionId: string }>;
 }
@@ -89,6 +91,7 @@ export function formatAgo(iso: string | undefined, now = Date.now()): string | u
 }
 
 const SESSION_REF_LENGTH = 8;
+const AMBIGUOUS_SESSION_REF = "That session ref matches several chats. Use a full session link.";
 
 function sessionRef(sessionId: string): string {
   return sessionId.slice(0, SESSION_REF_LENGTH);
@@ -134,7 +137,7 @@ export function resolveSession(sessions: HelmSessionSummary[], reference: unknow
   if (match === "destination" ? ref.length === SESSION_REF_LENGTH : ref.length >= 4) {
     const matches = sessions.filter((session) => session.sessionId.startsWith(ref.toLowerCase()));
     if (matches.length === 1) return { ok: true, session: matches[0]! };
-    if (matches.length > 1) return { ok: false, error: "That session ref matches several chats. Use a full session link.", candidates: matches.slice(0, 5) };
+    if (matches.length > 1) return { ok: false, error: AMBIGUOUS_SESSION_REF, candidates: matches.slice(0, 5) };
   }
   if (match === "destination" || (typeof reference === "string" && ref !== reference.trim())) {
     return { ok: false, error: "Use the exact session ID, link or unique short ref from find or list_sessions." };
@@ -333,6 +336,43 @@ function sessionLookups(ctx: AppContext, facade: HelmBridgeFacade) {
       : {}),
   });
   return { destination, shortRef, findDestination, searchTasks, resolutionFailure };
+}
+
+function archiveSessions(ctx: AppContext, ids: Set<string>, { sessions, archived = true }: ArchiveSessionsArgs) {
+  // Index once for the batch. Archived and state-only chats also make short refs ambiguous.
+  const shortIds = new Map<string, string | null>();
+  for (const id of ids) {
+    const ref = sessionRef(id);
+    shortIds.set(ref, shortIds.has(ref) ? null : id);
+  }
+
+  const skipped: Array<{ ref: string; reason: string }> = [];
+  const targets = new Map<string, string>();
+  const alreadyInState = new Set<string>();
+  let duplicates = 0;
+  for (const ref of sessions) {
+    const key = sessionReferenceId(ref);
+    const id = ids.has(key) ? key : key.length === SESSION_REF_LENGTH ? shortIds.get(key.toLowerCase()) : undefined;
+    if (!id) {
+      skipped.push({ ref, reason: id === null ? AMBIGUOUS_SESSION_REF : "not found" });
+    } else if (targets.has(id) || alreadyInState.has(id)) {
+      duplicates++;
+    } else if (ctx.sessionMetaStore.isArchived(id) === archived) {
+      alreadyInState.add(id);
+    } else {
+      const reason = archived && sessionArchiveBlocker(ctx, id);
+      if (reason) skipped.push({ ref, reason });
+      else targets.set(id, ref);
+    }
+  }
+  const { sessionIds: updated, errors } = setSessionsArchived(ctx, targets.keys(), archived);
+  for (const [id, reason] of Object.entries(errors)) skipped.push({ ref: targets.get(id)!, reason });
+  const result = {
+    success: skipped.length === 0, archived, requested: sessions.length, changed: updated.length,
+    duplicates, skipped, alreadyInState: [...alreadyInState], updated,
+  };
+  // On failure the SDK shows the model only textResultForLlm, not the other result fields.
+  return result.success ? result : toolFailureWithContext(JSON.stringify(result), result);
 }
 
 export interface ReadSessionToolOptions {
@@ -798,31 +838,19 @@ export function createHelmToolDefinitions(
       },
     }),
     defineBridgeTool("archive_sessions", {
-      description: "Archive finished sessions to tidy the lists, or restore archived ones. Never archive a session that is running or waiting on the user.",
+      description: `Archive finished chats or restore archived ones, up to ${SESSION_ARCHIVE_MAX_SESSIONS} refs per call. Larger batches change nothing. Running chats, questions and pending work block archiving. Check skipped refs: other changes still apply.`,
       parameters: {
         type: "object",
         properties: {
-          sessions: { type: "array", items: { type: "string" }, description: "Exact session IDs, links or unique short refs from find or list_sessions." },
+          sessions: {
+            type: "array", items: { type: "string" }, minItems: 1, maxItems: SESSION_ARCHIVE_MAX_SESSIONS,
+            description: "Exact session IDs, links or unique short refs from find or list_sessions.",
+          },
           archived: { type: "boolean", description: "True to archive (default), false to restore." },
         },
         required: ["sessions"],
       },
-      handler: async (args: ArchiveSessionsArgs) => {
-        const archived = args.archived !== false;
-        const sessions = await facade.listSessions({ includeArchived: true });
-        const targets: HelmSessionSummary[] = [];
-        for (const reference of Array.isArray(args.sessions) ? args.sessions.slice(0, 25) : []) {
-          const resolution = destination(sessions, reference, true);
-          if (!resolution.ok) return resolutionFailure(resolution);
-          if (archived && (resolution.session.runState !== "idle" || resolution.session.needsUserInput)) {
-            return toolFailure(`${resolution.session.title} is still ${resolution.session.needsUserInput ? "waiting on the user" : "running"}.`);
-          }
-          targets.push(resolution.session);
-        }
-        if (targets.length === 0) return toolFailure("No sessions to update.");
-        facade.setArchived(targets.map((session) => session.sessionId), archived);
-        return { success: true, archived, sessions: targets.map((session) => session.title) };
-      },
+      handler: async (args: ArchiveSessionsArgs) => archiveSessions(ctx, await facade.listArchiveCandidateIds(), args),
     }),
     defineBridgeTool("list_models", {
       description: "List models available for new sessions with a rough capability tier. Use to pick a stronger model for demanding work.",

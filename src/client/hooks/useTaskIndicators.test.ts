@@ -95,7 +95,6 @@ describe("summarizeTaskTabAttention", () => {
     ]);
 
     expect(indicator).toMatchObject({ unreadCount: 1, needsUserInputCount: 1 });
-    // Archiving a task marks its conversations read, so what is unread there arrived afterwards.
     expect(summarizeTaskTabAttention(tasks, indicators)).toEqual({
       count: 4,
       needsUserInputCount: 3,

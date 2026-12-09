@@ -13,6 +13,7 @@ import { createWorkspaceAvailabilityLookup, type WorkspaceAvailabilityLookup } f
 import { parseWorkspaceYamlSessionName } from "./session-workspace-yaml.js";
 import type { SessionTaskLink } from "./task-store.js";
 import { isUnlistedSessionId } from "./unlisted-sessions.js";
+import { isCanonicalSessionId } from "./outbound-attachments.js";
 import type { SessionRunState } from "./session-run-state-controller.js";
 import { maxIsoTime } from "../shared/session-activity.js";
 
@@ -58,6 +59,8 @@ export interface SessionList {
   overlay(rows: SessionListRow[], includeArchived: boolean): SessionListRow[];
   /** The given sessions as the list shows them, archived or not, without building the list. */
   readSessions(sessionIds: readonly string[]): Promise<SessionListRow[]>;
+  /** Archive lookup needs known chat IDs even when the display list hides an unnamed chat. */
+  listArchiveCandidateIds(): Promise<Set<string>>;
   /** Something a build reads has changed. Never builds; `kinds` defaults to both lists. */
   invalidate(reason: string, kinds?: readonly SessionListKind[]): void;
 }
@@ -292,7 +295,7 @@ export function createSessionList(ctx: AppContext, deps: SessionListDeps): Sessi
   const fromCatalogRow = (session: CopilotCliCatalogSession): SessionListRow =>
     ({ ...session, modifiedTime: session.modifiedTime ?? session.startTime });
 
-  async function buildRows(includeArchived: boolean): Promise<SessionListRow[]> {
+  async function readCandidates(includeArchived: boolean) {
     // Ids only: the archived sessions are nearly all of them, and none of their rows is used.
     const archivedIds = includeArchived ? [] : ctx.sessionMetaStore.listArchivedSessionIds();
     const catalog = await ctx.cliSessionCatalog?.listSessions(includeArchived ? undefined : { excludeIds: archivedIds });
@@ -314,7 +317,22 @@ export function createSessionList(ctx: AppContext, deps: SessionListDeps): Sessi
         if (!found.has(sessionId) && isListed(sessionId)) candidates.push({ sessionId, startTime: now, modifiedTime: now });
       }
     }
-    return addDetails(candidates, includeArchived, catalog !== undefined);
+    return { candidates, usingCatalog: catalog !== undefined };
+  }
+
+  async function buildRows(includeArchived: boolean): Promise<SessionListRow[]> {
+    const { candidates, usingCatalog } = await readCandidates(includeArchived);
+    return addDetails(candidates, includeArchived, usingCatalog);
+  }
+
+  async function listArchiveCandidateIds(): Promise<Set<string>> {
+    const { candidates } = await readCandidates(true);
+    const ids = new Set(candidates.map((row) => row.sessionId));
+    // A state row can outlive both the catalog entry and the folder. Never add internal chats.
+    for (const id of ctx.bridgeSessionStateStore.listSessionIds()) {
+      if (isCanonicalSessionId(id) && isListed(id)) ids.add(id);
+    }
+    return ids;
   }
 
   async function readSessions(sessionIds: readonly string[]): Promise<SessionListRow[]> {
@@ -404,6 +422,7 @@ export function createSessionList(ctx: AppContext, deps: SessionListDeps): Sessi
     base,
     overlay,
     readSessions,
+    listArchiveCandidateIds,
     read: async (includeArchived = false) => overlay(await base(includeArchived), includeArchived),
     invalidate(reason, kinds = ["active", "all"]) {
       for (const kind of kinds) {

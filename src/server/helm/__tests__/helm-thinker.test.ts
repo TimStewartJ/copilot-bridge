@@ -42,7 +42,7 @@ function setup(options: { staging?: boolean } = {}) {
   const emitReadStateChanged = vi.fn();
   const thinker = new HelmThinker({
     ctx, store,
-    facade: { listSessions: async () => [], markRead: () => undefined, setArchived: () => undefined, sendMessage: async () => "started", createSession: async () => ({ sessionId: "x" }) },
+    facade: { listSessions: async () => [], markRead: () => undefined, listArchiveCandidateIds: async () => new Set<string>(), sendMessage: async () => "started", createSession: async () => ({ sessionId: "x" }) },
     runtime: { watchSession: () => undefined },
     readSessions: async () => [],
     deleteSession: async () => undefined,

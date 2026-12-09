@@ -80,17 +80,15 @@ function createContext() {
   return { ctx, submitUserInputResponse };
 }
 
-function createFacade(): HelmBridgeFacade & { sent: Array<[string, string]>; marked: string[][]; archived: Array<[string[], boolean]> } {
+function createFacade(): HelmBridgeFacade & { sent: Array<[string, string]>; marked: string[][] } {
   const sent: Array<[string, string]> = [];
   const marked: string[][] = [];
-  const archived: Array<[string[], boolean]> = [];
   return {
     sent,
     marked,
-    archived,
     listSessions: async (options) => (options?.includeArchived ? sessions : sessions.filter((entry) => !entry.archived)),
+    listArchiveCandidateIds: async () => new Set(sessions.map((entry) => entry.sessionId)),
     markRead: (ids) => marked.push(ids),
-    setArchived: (ids, value) => archived.push([ids, value]),
     sendMessage: async (sessionId, prompt) => {
       sent.push([sessionId, prompt]);
       return "started";
@@ -420,19 +418,60 @@ describe("Helm tools", () => {
     expect(confirmed).toMatchObject({ success: true });
   });
 
-  it("archives idle sessions and refuses ones that are still working", async () => {
-    const { ctx } = createContext();
-    const facade = createFacade();
-    const mixed = await tool(ctx, facade, "archive_sessions").run({ sessions: ["aaaaaaaa", "deploy check"] });
-    expect(mixed.resultType).toBe("failure");
-    expect(facade.archived).toEqual([]);
-    const archived = await tool(ctx, facade, "archive_sessions").run({ sessions: ["aaaaaaaa"] });
-    expect(archived).toMatchObject({ success: true, archived: true, sessions: ["Tellus worldgen transition fix"] });
-    expect(facade.archived).toEqual([[["aaaaaaaa-1111-4000-8000-000000000001"], true]]);
-    const running = await tool(ctx, facade, "archive_sessions").run({ sessions: ["bbbbbbbb"] });
-    expect(running.resultType).toBe("failure");
-    const restored = await tool(ctx, facade, "archive_sessions").run({ sessions: ["dddddddd"], archived: false });
-    expect(restored).toMatchObject({ success: true, archived: false });
+  it("archives the entire batch or rejects overflow before changing any sessions", async () => {
+    const { ctx } = createTestApp();
+    const ids = Array.from({ length: 280 }, (_, i) => `aaaaaaaa-1111-4000-8000-${String(i).padStart(12, "0")}`);
+    vi.spyOn(ctx.cliSessionCatalog!, "listSessions").mockResolvedValue(ids.map((sessionId) => ({ sessionId, summary: "Batch chat" })));
+    const { run } = tool(ctx, ctx.sessionFacade!, "archive_sessions");
+    const result = await run({ sessions: ids });
+    expect(result.success).toBe(true);
+    expect(ctx.sessionMetaStore.listArchivedSessionIds()).toHaveLength(ids.length);
+    expect(result).toMatchObject({ archived: true, changed: ids.length, updated: ids, skipped: [] });
+
+    expect(await run({ sessions: [...ids, ...ids], archived: false })).toMatchObject({ resultType: "failure" });
+    expect(ctx.sessionMetaStore.listArchivedSessionIds()).toHaveLength(ids.length);
+  });
+
+  it("archives idle chats even when the list hides a stub or another ref fails", async () => {
+    const { ctx } = createTestApp();
+    const visible = "aaaaaaaa-1111-4000-8000-000000000001";
+    const stub = "bbbbbbbb-2222-4000-8000-000000000002";
+    const stateOnly = "aaaaaaaa-3333-4000-8000-000000000003";
+    const busy = "cccccccc-4444-4000-8000-000000000004";
+    const waiting = "dddddddd-5555-4000-8000-000000000005";
+    const missing = "eeeeeeee-6666-4000-8000-000000000006";
+    vi.spyOn(ctx.cliSessionCatalog!, "listSessions").mockResolvedValue([
+      { sessionId: visible, summary: "Batch chat" }, { sessionId: stub, modifiedTime: new Date(now).toISOString() },
+      { sessionId: busy, summary: "Busy" }, { sessionId: waiting, summary: "Waiting" },
+    ]);
+    ctx.sessionMetaStore.setTerminalOverlay(stub, { type: "aborted", runId: "run-1" });
+    ctx.readStateStore.markRead(stub);
+    ctx.sessionTitles.setTitle(stateOnly, "State only");
+    vi.spyOn(ctx.sessionManager, "isSessionBusy").mockImplementation((id) => id === busy);
+    vi.spyOn(ctx.sessionManager, "getPendingUserInputCount").mockImplementation((id) => id === waiting ? 1 : 0);
+    const { run } = tool(ctx, ctx.sessionFacade!, "archive_sessions");
+    const refs = [visible, stub, missing, `bridge://session/${stateOnly}`, "aaaaaaaa", "cccccccc", waiting, "Batch chat"];
+    const mixed = await run({ sessions: refs });
+    expect(ctx.sessionMetaStore.listArchivedSessionIds().sort(), mixed.textResultForLlm).toEqual([visible, stateOnly, stub]);
+    expect(ctx.bridgeSessionStateStore.getState(missing)).toBeUndefined();
+    expect(mixed).toMatchObject({
+      success: false, changed: 3,
+      skipped: [
+        { ref: missing }, { ref: "aaaaaaaa", reason: expect.stringContaining("several chats") },
+        { ref: "cccccccc", reason: "running" }, { ref: waiting, reason: "waiting on the user" }, { ref: "Batch chat" },
+      ],
+    });
+    expect(mixed.textResultForLlm).toContain(missing);
+    vi.spyOn(ctx.sessionMetaStore, "setArchived").mockImplementationOnce(() => { throw new Error("write failed"); });
+    const restored = await run({ sessions: [visible, "bbbbbbbb", stateOnly, stub], archived: false });
+    expect(restored).toMatchObject({
+      success: false, archived: false, changed: 2, duplicates: 1, updated: [stub, stateOnly],
+      skipped: [{ ref: visible, reason: "Error: write failed" }],
+    });
+    expect(ctx.sessionMetaStore.listArchivedSessionIds()).toEqual([visible]);
+    expect(await run({ sessions: [visible, stub], archived: false })).toMatchObject({
+      success: true, changed: 1, alreadyInState: [stub], updated: [visible],
+    });
   });
 
   it("reuses Bridge management tools but nothing that does real work", () => {

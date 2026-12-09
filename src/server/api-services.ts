@@ -7,7 +7,6 @@ import { createSessionList, type SessionList } from "./session-list.js";
 import { buildSessionWorkspaceSummaryForList, getSessionStatus } from "./session-view.js";
 import { resolveSessionCreationOptions } from "./session-creation-options.js";
 import { SessionBackendDeleteError } from "./session-manager.js";
-import { setSessionsArchived } from "./session-archive.js";
 import { sendChatMessage } from "./chat-message-delivery.js";
 import { createTranscriptionService, type TranscriptionService } from "./transcription-service.js";
 import type { VoiceJobManager } from "./voice-job-manager.js";
@@ -151,11 +150,7 @@ export function createApiServices(ctx: AppContext, options: ApiServiceOptions = 
       for (const sessionId of sessionIds) ctx.readStateStore.markRead(sessionId, resolveReadThroughActivityAt(sessionId));
       emitReadStateChanged();
     },
-    setArchived: (sessionIds, archived) => {
-      const { errors } = setSessionsArchived(ctx, sessionIds, archived);
-      const failure = Object.values(errors)[0];
-      if (failure !== undefined) throw new Error(failure);
-    },
+    listArchiveCandidateIds: sessionList.listArchiveCandidateIds,
     sendMessage: async (sessionId, prompt) => {
       console.log(`[helm] [${sessionId.slice(0, 8)}] "${prompt.slice(0, 80)}"`);
       const { delivery } = await sendChatMessage(ctx, sessionId, prompt, { queue: "none", sender: { kind: "helm" } });

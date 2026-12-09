@@ -28,7 +28,7 @@ export interface TabAttentionSummary {
   needsUserInputCount: number;
 }
 
-/** Archived tasks count too: archiving marks chats read, so anything unread came afterwards. */
+/** Closing a task leaves questions and recent unread replies open for the user. */
 export function summarizeTaskTabAttention(
   tasks: Task[],
   taskIndicators: Map<string, TaskIndicator>,

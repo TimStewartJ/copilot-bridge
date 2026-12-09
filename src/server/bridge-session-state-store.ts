@@ -131,9 +131,9 @@ export function createBridgeSessionStateStore(db: DatabaseSync) {
     return hydrateStateRows(rows);
   }
 
-  function listArchivedSessionIds(): string[] {
+  function listSessionIds(archivedOnly: boolean): string[] {
     // One JSON value instead of a row object per id: nearly every session is archived.
-    const row = db.prepare("SELECT json_group_array(sessionId) AS ids FROM bridge_session_state WHERE archived = 1")
+    const row = db.prepare(`SELECT json_group_array(sessionId) AS ids FROM bridge_session_state ${archivedOnly ? "WHERE archived = 1" : ""}`)
       .get() as { ids: string };
     return JSON.parse(row.ids) as string[];
   }
@@ -505,7 +505,8 @@ export function createBridgeSessionStateStore(db: DatabaseSync) {
     getState,
     listStates,
     listStatesFor,
-    listArchivedSessionIds,
+    listSessionIds: () => listSessionIds(false),
+    listArchivedSessionIds: () => listSessionIds(true),
     listPinnedCwdStates,
     setArchived,
     setTitleOverride,
