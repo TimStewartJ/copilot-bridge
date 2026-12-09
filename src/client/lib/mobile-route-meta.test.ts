@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { resolveDocumentTitle } from "./document-title";
 import { getMobileRouteMeta, resolveMobileWorkTabTarget } from "./mobile-route-meta";
 
 describe("getMobileRouteMeta", () => {
@@ -37,6 +38,19 @@ describe("getMobileRouteMeta", () => {
       docPath: "guides/deploy",
     });
     expect(getMobileRouteMeta("/docs/recipes", "?db")).toMatchObject({ route: "docs-detail", showSharedHeader: false, docPath: "recipes" });
+  });
+
+  it("shows Usage under the Settings tab with a way back to Settings", () => {
+    const meta = getMobileRouteMeta("/usage");
+    expect(meta).toMatchObject({
+      route: "usage",
+      activeTab: "settings",
+      showBottomNav: true,
+      showSharedHeader: true,
+      isRoot: false,
+      upTarget: { to: "/settings", label: "Settings" },
+    });
+    expect(resolveDocumentTitle({ route: meta.route })).toBe("Usage - Copilot Bridge");
   });
 
   it("puts the task list and the quick chats under one Work tab, told apart by segment", () => {

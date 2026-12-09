@@ -5,6 +5,7 @@ import { FAVICON_OPTIONS, DEFAULT_FAVICON, faviconAssetUrl, type FaviconOption }
 import { useTheme } from "../../useTheme";
 import ThemePicker from "../ThemePicker";
 import { SettingsSection } from "./SettingsSection";
+import { settingsSectionAnchor } from "./settings-layout";
 import { DS, cx } from "../../design/tokens";
 import { Details, SegmentedControl, SettingList, SettingRow } from "../../design/primitives";
 
@@ -53,7 +54,7 @@ export function AppearanceSection({
   };
 
   return (
-    <SettingsSection title="Appearance">
+    <SettingsSection id={settingsSectionAnchor("appearance")} title="Appearance">
       <SettingList>
         <SettingRow label="Theme" control={<ThemePicker value={theme} onChange={handleThemeChange} />} />
         <SettingRow

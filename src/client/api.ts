@@ -13,7 +13,6 @@ import type { ChatGradesFilters, ChatGradesRunStatus, ChatGradesView } from "../
 import { createTelemetryBatcher } from "./telemetry-batcher";
 import type { ImageBudgetSettings } from "../shared/image-budget.js";
 import { WEB_CLIENT_HEADER, WEB_CLIENT_HEADER_VALUE } from "../shared/web-client.js";
-import type { ExperimentalSettings } from "../shared/experimental-settings.js";
 import type { DeployGuardSettings } from "../shared/deploy-guards.js";
 import type {
   SessionModelMoveJob,
@@ -2721,7 +2720,6 @@ export interface AppSettings {
   imageGeneration?: ImageGenerationSettings;
   helm?: HelmSettings;
   imageBudget?: ImageBudgetSettings;
-  experimental?: ExperimentalSettings;
   /** Checks staging_deploy runs before it merges; unset runs none. */
   deployGuards?: DeployGuardSettings;
 }
@@ -3284,7 +3282,7 @@ export async function voteModelComparison(
   return comparison;
 }
 
-/** The chats matching the filters, their grades and the grading run (Settings › Usage). */
+/** The chats matching the filters, their grades and the grading run (the Usage page). */
 export async function fetchChatGrades(filters: ChatGradesFilters, signal?: AbortSignal): Promise<ChatGradesView> {
   const params = new URLSearchParams();
   if (filters.from) params.set("from", filters.from);

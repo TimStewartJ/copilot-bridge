@@ -7,11 +7,13 @@ import {
   type ComputerUseStatus,
 } from "../../api";
 import { SettingsSection } from "./SettingsSection";
+import { settingsSectionAnchor } from "./settings-layout";
 import { DS } from "../../design/tokens";
 import { Button, SegmentedControl, SettingList, SettingRow, Switch, TextInput } from "../../design/primitives";
 import { useSettingsWriter } from "../../hooks/queries/useSettings";
 
 const INSTALL_POLL_MS = 2_000;
+const MAX_UNAVAILABLE_HINT_CHARS = 100;
 
 export function ComputerUseSection({
   draft,
@@ -79,8 +81,26 @@ export function ComputerUseSection({
       .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason)));
   };
 
+  // Only a successful read can say the host has no engine; an enabled setting keeps its off switch.
+  const unavailable = status !== null && error === null && !enabled
+    && status.cua.supported !== true && status.plugin.available === false;
+  if (unavailable) {
+    const reason = status.plugin.reason;
+    return (
+      <SettingsSection id={settingsSectionAnchor("computer-use")} title="Computer use">
+        <SettingList>
+          <SettingRow
+            label="Let sessions control desktop apps"
+            hint={reason && reason.length <= MAX_UNAVAILABLE_HINT_CHARS ? reason : undefined}
+            control={<span className={DS.text.rowDetail} title={reason}>Not available on this host</span>}
+          />
+        </SettingList>
+      </SettingsSection>
+    );
+  }
+
   return (
-    <SettingsSection title="Computer use">
+    <SettingsSection id={settingsSectionAnchor("computer-use")} title="Computer use">
       <SettingList>
         <SettingRow
           label="Let sessions control desktop apps"

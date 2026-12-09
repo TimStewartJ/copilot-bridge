@@ -4640,16 +4640,14 @@ export function createApiRouter(
 
       const computerUseChanged = JSON.stringify(prev.computerUse ?? {}) !== JSON.stringify(updated.computerUse ?? {});
       const imageGenerationChanged = isImageGenerationEnabled(prev) !== isImageGenerationEnabled(updated);
-      const fusionContextChanged = prev.experimental?.fusionContextTokens !== updated.experimental?.fusionContextTokens;
       const modelChanged = prev.model !== updated.model;
       const reasoningChanged = prev.reasoningEffort !== updated.reasoningEffort;
       const contextTierChanged = prev.contextTier !== updated.contextTier;
       const userNameChanged = prev.userName !== updated.userName;
 
       // These can't change on a live session; evict so the next resume uses the new config.
-      if (computerUseChanged || imageGenerationChanged || fusionContextChanged || userNameChanged) {
-        const changed = computerUseChanged ? "Computer use" : imageGenerationChanged ? "Image generation"
-          : fusionContextChanged ? "Fusion context limit" : "Your name";
+      if (computerUseChanged || imageGenerationChanged || userNameChanged) {
+        const changed = computerUseChanged ? "Computer use" : imageGenerationChanged ? "Image generation" : "Your name";
         console.log(`[settings] ${changed} changed — evicting cached sessions for re-resume`);
         void ctx.sessionManager.evictAllCachedSessions();
       } else if (modelChanged || reasoningChanged || contextTierChanged) {

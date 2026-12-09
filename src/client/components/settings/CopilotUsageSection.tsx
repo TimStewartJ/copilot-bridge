@@ -29,6 +29,8 @@ const DATE_TIME_FORMATTER = new Intl.DateTimeFormat(undefined, {
   minute: "2-digit",
 });
 
+const TOP_ROWS = 10;
+
 const SKIP_REASON_LABELS: Record<CopilotUsageSkipReason, string> = {
   no_events: "no events file",
   no_shutdown: "no shutdown summary",
@@ -41,6 +43,8 @@ export function CopilotUsageSection() {
   const { data, error, isLoading, refresh } = useCopilotUsageQuery({ includeSessions: false, range });
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [allModels, setAllModels] = useState(false);
+  const [allChatModels, setAllChatModels] = useState(false);
 
   useEffect(() => {
     if (!error) {
@@ -181,13 +185,16 @@ export function CopilotUsageSection() {
                 <EmptyHint>
                   {isRanged ? "No local usage in this window." : "No local usage yet."}
                 </EmptyHint>
-              ) : <UsageModelList models={data.models} />}
+              ) : <>
+                <UsageModelList models={allModels ? data.models : data.models.slice(0, TOP_ROWS)} />
+                <ShowAllToggle total={data.models.length} expanded={allModels} onToggle={setAllModels} />
+              </>}
             </Section>
 
             {(data.chatModels?.length ?? 0) > 0 && (
               <Section label="By chat model at start">
                 <div className={cx(DS.surface.divided, "@container/usage-models")}>
-                  {data.chatModels!.map((row) => {
+                  {(allChatModels ? data.chatModels! : data.chatModels!.slice(0, TOP_ROWS)).map((row) => {
                     const selection = [
                       row.selection.model,
                       row.selection.reasoningEffort,
@@ -212,6 +219,7 @@ export function CopilotUsageSection() {
                     );
                   })}
                 </div>
+                <ShowAllToggle total={data.chatModels!.length} expanded={allChatModels} onToggle={setAllChatModels} />
               </Section>
             )}
 
@@ -271,6 +279,19 @@ export function CopilotUsageSection() {
         )}
       </div>
     </Section>
+  );
+}
+
+function ShowAllToggle({ total, expanded, onToggle }: {
+  total: number;
+  expanded: boolean;
+  onToggle: (expanded: boolean) => void;
+}) {
+  if (total <= TOP_ROWS) return null;
+  return (
+    <Button size="sm" variant="ghost" className="mt-2" aria-expanded={expanded} onClick={() => onToggle(!expanded)}>
+      {expanded ? "Show fewer" : `Show all ${formatNumber(total)}`}
+    </Button>
   );
 }
 

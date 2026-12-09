@@ -3,9 +3,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight } from "lucide-react";
 import { fetchSkills, type Skill } from "../../api";
 import { SettingsSection } from "./SettingsSection";
+import { settingsSectionAnchor } from "./settings-layout";
 import SkillDetailDialog from "./SkillDetailDialog";
 import { DS, cx } from "../../design/tokens";
-import { Badge, Button, EmptyHint, MetaLine, Notice } from "../../design/primitives";
+import { Badge, Button, Details, EmptyHint, MetaLine, Notice, TextInput } from "../../design/primitives";
 import { queryKeys } from "../../queryClient";
 import { describePlaybook } from "../../../shared/workflow-vocabulary.js";
 import { groupSkills, isCustomizedSkill, skillKindLabel, skillSourceLabel, skillUsageLabel } from "../../lib/skills";
@@ -39,30 +40,43 @@ function SkillRow({ skill, onOpen }: { skill: Skill; onOpen: () => void }) {
   );
 }
 
-function SkillGroup({ label, skills, onOpen }: { label: string; skills: Skill[]; onOpen: (id: string) => void }) {
+function SkillGroup({ label, skills, open, onOpen }: {
+  label: string;
+  skills: Skill[];
+  open: boolean;
+  onOpen: (id: string) => void;
+}) {
   if (skills.length === 0) return null;
   return (
-    <div className="min-w-0 pb-3 last:pb-0">
-      <h4 className={cx(DS.text.sectionLabel, "pb-1")}>{label} <span className="tabular-nums text-text-faint">{skills.length}</span></h4>
+    <Details label={label} detail={String(skills.length)} open={open || undefined}>
       <div className={DS.surface.divided}>
         {skills.map((skill) => <SkillRow key={skill.id} skill={skill} onOpen={() => onOpen(skill.id)} />)}
       </div>
-    </div>
+    </Details>
   );
+}
+
+function matchesFilter(skill: Skill, words: readonly string[]): boolean {
+  const text = [skill.label, skill.name, skill.description].filter(Boolean).join(" ").toLowerCase();
+  return words.every((word) => text.includes(word));
 }
 
 export function SkillsSection() {
   const queryClient = useQueryClient();
   const skillsQuery = useQuery({ queryKey: queryKeys.skills, queryFn: fetchSkills });
   const [openId, setOpenId] = useState<string | null>(null);
-  const groups = groupSkills(skillsQuery.data ?? []);
+  const [filter, setFilter] = useState("");
+  const words = filter.toLowerCase().split(/\s+/).filter(Boolean);
+  const filtering = words.length > 0;
+  const shown = (skillsQuery.data ?? []).filter((skill) => !filtering || matchesFilter(skill, words));
+  const groups = groupSkills(shown);
   const reload = () => {
     void queryClient.invalidateQueries({ queryKey: queryKeys.skills });
     void queryClient.invalidateQueries({ queryKey: queryKeys.playbooks });
   };
 
   return (
-    <SettingsSection title="Skills" description="Changes apply to new sessions.">
+    <SettingsSection id={settingsSectionAnchor("skills")} title="Skills" description="Changes apply to new sessions.">
       {skillsQuery.error && (
         <Notice
           tone="danger"
@@ -75,9 +89,22 @@ export function SkillsSection() {
       )}
       {skillsQuery.isLoading && <p role="status" className={DS.field.help}>Loading skills…</p>}
       {skillsQuery.data && skillsQuery.data.length === 0 && <EmptyHint>No skills.</EmptyHint>}
-      <SkillGroup label="Playbooks" skills={groups.playbooks} onOpen={setOpenId} />
-      <SkillGroup label="Helpers" skills={groups.helpers} onOpen={setOpenId} />
-      <SkillGroup label="Other skills" skills={groups.other} onOpen={setOpenId} />
+      {skillsQuery.data && skillsQuery.data.length > 0 && (
+        <TextInput
+          type="search"
+          aria-label="Filter skills"
+          placeholder="Filter skills"
+          value={filter}
+          onChange={(event) => setFilter(event.target.value)}
+          className="mb-2"
+        />
+      )}
+      {filtering && shown.length === 0 && <EmptyHint>No skills match.</EmptyHint>}
+      <div className="space-y-1">
+        <SkillGroup label="Playbooks" skills={groups.playbooks} open={filtering} onOpen={setOpenId} />
+        <SkillGroup label="Helpers" skills={groups.helpers} open={filtering} onOpen={setOpenId} />
+        <SkillGroup label="Other skills" skills={groups.other} open={filtering} onOpen={setOpenId} />
+      </div>
       {openId && <SkillDetailDialog skillId={openId} onClose={() => setOpenId(null)} onChanged={reload} />}
     </SettingsSection>
   );

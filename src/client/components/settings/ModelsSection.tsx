@@ -47,6 +47,7 @@ import { formatUsageCount, formatUsageUsd } from "../../lib/usage-presentation";
 import { Button, ChoiceButton, Details, Field, FieldList, FormRow, MetaLine, Notice, SegmentedControl, SettingList, SettingRow, Switch } from "../../design/primitives";
 import { DS, cx } from "../../design/tokens";
 import { SettingsSection } from "./SettingsSection";
+import { settingsSectionAnchor } from "./settings-layout";
 import { ModelMoveDisclosure } from "./ModelMoveDisclosure";
 
 const ROLES_KEY = ["models", "roles"] as const;
@@ -178,7 +179,13 @@ function ModelChoiceFields({ idPrefix, name, models, value, onChange, emptyLabel
   );
 }
 
-export function ModelsSection({ draft, setDraft }: { draft: AppSettings; setDraft: (draft: AppSettings) => void }) {
+export function ModelsSection({ draft, setDraft, advancedOpen = false }: {
+  draft: AppSettings;
+  setDraft: (draft: AppSettings) => void;
+  advancedOpen?: boolean;
+}) {
+  // Read once: following the live value would fold the panel shut under the switch just turned off.
+  const [compareOnAtOpen] = useState(() => draft.modelAbTest?.enabled === true);
   const { data: models } = useModelsQuery();
   const available = useMemo(() => (models ?? []).filter((model) => model.policy?.state !== "disabled"), [models]);
   const queryClient = useQueryClient();
@@ -244,7 +251,7 @@ export function ModelsSection({ draft, setDraft }: { draft: AppSettings; setDraf
     setDraft({ ...draft, modelRoles: nextRoles });
   };
 
-  return <SettingsSection title="Models">
+  return <SettingsSection id={settingsSectionAnchor("models")} title="Models">
     <div className="space-y-6">
       <div>
         <h3 className={cx(DS.text.sectionLabel, "mb-2")}>Tiers</h3>
@@ -286,11 +293,16 @@ export function ModelsSection({ draft, setDraft }: { draft: AppSettings; setDraf
         {roles.error && <Notice tone="warning" className="mt-3" title="Couldn't check the models in use">{roles.error instanceof Error ? roles.error.message : String(roles.error)}</Notice>}
       </div>
 
-      <BestModelsBlock draft={draft} setDraft={setDraft} models={models} />
-
-      <ModelAbTestBlock draft={draft} setDraft={setDraft} models={models} />
-
-      <ModelListFooter presets={presets} />
+      <div id={settingsSectionAnchor("models-advanced")} className="scroll-mt-4">
+        <Details label="Advanced" detail={draft.modelAbTest?.enabled ? "Compare models is on" : undefined}
+          open={advancedOpen || compareOnAtOpen || undefined}>
+          <div className="space-y-6 pt-3">
+            <BestModelsBlock draft={draft} setDraft={setDraft} models={models} />
+            <ModelAbTestBlock draft={draft} setDraft={setDraft} models={models} />
+            <ModelListFooter presets={presets} />
+          </div>
+        </Details>
+      </div>
     </div>
   </SettingsSection>;
 }

@@ -37,11 +37,6 @@ import {
   IMAGE_BUDGET_MODEL_PATTERN,
   type ImageBudgetSettings,
 } from "../shared/image-budget.js";
-import {
-  FUSION_CONTEXT_TOKENS_MAX,
-  FUSION_CONTEXT_TOKENS_MIN,
-  type ExperimentalSettings,
-} from "../shared/experimental-settings.js";
 import { parseDeployGuardSettings, type DeployGuardSettings } from "./deploy-guards.js";
 
 import {
@@ -163,8 +158,6 @@ export interface AppSettings {
   chatMic?: ChatMicSettings;
   /** Early compaction for models whose provider rejects large requests; unset uses the defaults. */
   imageBudget?: ImageBudgetSettings;
-  /** Opt-in features that may change or go away; unset is all off. */
-  experimental?: ExperimentalSettings;
   /** Checks staging_deploy runs before it merges; unset runs none. */
   deployGuards?: DeployGuardSettings;
 }
@@ -381,10 +374,6 @@ function normalizeImageBudgetSettings(value: unknown): ImageBudgetSettings | und
   if (value === undefined || value === null) return undefined;
   if (!isRecord(value)) validationError("imageBudget must be an object");
   const result: ImageBudgetSettings = {};
-  if (value.enabled !== undefined && value.enabled !== null) {
-    if (typeof value.enabled !== "boolean") validationError("imageBudget.enabled must be a boolean");
-    if (value.enabled === false) result.enabled = false;
-  }
   if (value.ceilingsMb !== undefined && value.ceilingsMb !== null) {
     if (!isRecord(value.ceilingsMb)) validationError("imageBudget.ceilingsMb must be an object");
     const ceilings: Record<string, number> = {};
@@ -396,20 +385,6 @@ function normalizeImageBudgetSettings(value: unknown): ImageBudgetSettings | und
       ceilings[pattern] = mb;
     }
     result.ceilingsMb = ceilings;
-  }
-  return Object.keys(result).length > 0 ? result : undefined;
-}
-
-function normalizeExperimentalSettings(value: unknown): ExperimentalSettings | undefined {
-  if (value === undefined || value === null) return undefined;
-  if (!isRecord(value)) validationError("experimental must be an object");
-  const result: ExperimentalSettings = {};
-  const tokens = value.fusionContextTokens;
-  if (tokens !== undefined && tokens !== null) {
-    if (!Number.isInteger(tokens) || (tokens as number) < FUSION_CONTEXT_TOKENS_MIN || (tokens as number) > FUSION_CONTEXT_TOKENS_MAX) {
-      validationError(`experimental.fusionContextTokens must be a whole number from ${FUSION_CONTEXT_TOKENS_MIN} to ${FUSION_CONTEXT_TOKENS_MAX}`);
-    }
-    result.fusionContextTokens = tokens as number;
   }
   return Object.keys(result).length > 0 ? result : undefined;
 }
@@ -927,7 +902,6 @@ function normalizeAppSettings(base: AppSettings, value: unknown): AppSettings {
   if ("helm" in value) normalized.helm = normalizeHelmSettings(value.helm);
   if ("chatMic" in value) normalized.chatMic = normalizeChatMicSettings(value.chatMic);
   if ("imageBudget" in value) normalized.imageBudget = normalizeImageBudgetSettings(value.imageBudget);
-  if ("experimental" in value) normalized.experimental = normalizeExperimentalSettings(value.experimental);
   if ("deployGuards" in value) normalized.deployGuards = normalizeDeployGuards(value.deployGuards);
   // A write sends the whole role map; a missing role is Automatic.
   if ("modelRoles" in value) normalized.modelRoles = normalizeModelRoles(value.modelRoles) ?? {};
@@ -973,6 +947,12 @@ export function createSettingsStore(db: DatabaseSync) {
   function prepareSettingsUpdate(updates: AppSettingsUpdates): PreparedSettingsUpdate {
     if (isRecord(updates) && "focusNotifications" in updates) {
       validationError("Focus delivery policy is retired. Native session notification subscriptions remain available.");
+    }
+    if (isRecord(updates) && "experimental" in updates) {
+      validationError("Experimental settings were removed; drop experimental from the request.");
+    }
+    if (isRecord(updates) && isRecord(updates.imageBudget) && "enabled" in updates.imageBudget) {
+      validationError("imageBudget.enabled was removed; image budgeting is always on, so drop it.");
     }
     const current = getSettings();
     return { current, next: normalizeAppSettings(current, updates) };

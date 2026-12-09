@@ -180,7 +180,6 @@ describe("Settings routes", () => {
   });
 
   it.each([
-    ["the Fusion context limit", { experimental: { fusionContextTokens: 600_000 } }, { experimental: null }],
     ["the user's name", { userName: "Alex Example" }, { userName: "" }],
   ])("PATCH /api/settings evicts cached sessions when %s changes, not when it stays", async (_name, set, clear) => {
     const sessionManager = createMockSessionManager();

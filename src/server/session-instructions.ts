@@ -135,13 +135,13 @@ Use the exact path returned by docs_read/docs_search or shown in the knowledge b
 
 export const COMPUTER_USE_OFF_GUIDANCE = `
 <computer_use>
-Desktop computer use is turned off for this Bridge, so this session has no computer-use tools. If a task needs it, say so and point the user to Settings > Integrations > Computer use.
+Desktop computer use is turned off for this Bridge, so this session has no computer-use tools. If a task needs it, say so and point the user to Settings > Assistant > Computer use.
 </computer_use>
 `.trim();
 
 export const COMPUTER_USE_CUA_MISSING_GUIDANCE = `
 <computer_use>
-Desktop computer use is on, but Cua Driver is not installed yet, so this session has no desktop tools. If a task needs them, point the user to Settings > Integrations > Computer use to install it.
+Desktop computer use is on, but Cua Driver is not installed yet, so this session has no desktop tools. If a task needs them, point the user to Settings > Assistant > Computer use to install it.
 </computer_use>
 `.trim();
 

@@ -11,6 +11,7 @@ import {
   type DeviceHibernateStatus,
 } from "../../api";
 import { SettingsSection } from "./SettingsSection";
+import { settingsSectionAnchor } from "./settings-layout";
 import { DS, cx } from "../../design/tokens";
 import { Notice, SettingList, SettingRow } from "../../design/primitives";
 
@@ -182,7 +183,7 @@ export function HostPowerSection({ refreshSignal = 0 }: { refreshSignal?: number
   const quietButton = cx(DS.button.base, DS.button.size.sm, DS.button.variant.ghost, "gap-1.5");
 
   return (
-    <SettingsSection id="settings-system-power" title="Host power">
+    <SettingsSection id={settingsSectionAnchor("power")} title="Host power">
       <SettingList>
         <SettingRow
           label="Hibernate"

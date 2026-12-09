@@ -84,11 +84,11 @@ function setUp(options: {
 }
 
 describe("image budget settings", () => {
-  it("defaults to claude-* at 30 MB, compacting at 20 MB, and can be turned off", () => {
+  it("defaults to claude-* at 30 MB, compacting at 20 MB, and custom ceilings replace the defaults", () => {
     expect(imageCompactAtBytes("claude-opus-5.5", undefined)).toBe(20 * MB);
     expect(imageCompactAtBytes("Claude-Sonnet-5", undefined)).toBe(20 * MB);
     expect(imageCompactAtBytes("gpt-5.5", undefined)).toBeUndefined();
-    expect(imageCompactAtBytes("claude-opus-5", { enabled: false })).toBeUndefined();
+    expect(imageCompactAtBytes("claude-opus-5", { ceilingsMb: {} })).toBeUndefined();
     expect(imageCompactAtBytes("gpt-5.4", { ceilingsMb: { "gpt-5.*": 45 } })).toBe(30 * MB);
   });
 });
@@ -159,10 +159,10 @@ describe("ImageBudgetController", () => {
     expect(finishes).toEqual([{ stopped: false }]);
   });
 
-  it("leaves other models, a disabled budget, quiet or Helm turns, and background agents alone", async () => {
+  it("leaves models without a ceiling, quiet or Helm turns, and background agents alone", async () => {
     for (const setup of [
       { model: "gpt-5.5" },
-      { settings: { enabled: false } },
+      { settings: { ceilingsMb: {} } },
       { running: "keep" as const },
       { tasks: [{ kind: "agent", status: "running" }] },
     ]) {

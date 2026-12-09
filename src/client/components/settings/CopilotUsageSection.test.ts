@@ -496,6 +496,40 @@ describe("CopilotUsageSection range buttons", () => {
     expect(getHarness().dom.container.textContent).toContain("Total tokens");
   });
 
+  it("lists the top 10 rows of each list until its Show all is pressed", async () => {
+    const name = (prefix: string, index: number) => `${prefix}-${String(index + 1).padStart(2, "0")}`;
+    const totals = createUsageTotals({ requests: 1, totalTokens: 10 });
+    vi.mocked(useCopilotUsageQuery).mockReturnValue({
+      data: createUsageSummary({
+        coverage: { ...createUsageSummary().coverage, sessionsIncluded: 12 },
+        models: Array.from({ length: 12 }, (_, index) => ({
+          ...totals, ...createCostEstimate(), model: name("model", index), sessions: 1,
+          pricingKey: null, pricedAs: null, pricingStatus: "exact" as const, normalizedPricingModel: null,
+        })),
+        chatModels: Array.from({ length: 11 }, (_, index) => ({
+          selection: { model: name("start", index) }, sessions: 1, ...totals, ...createCostEstimate(), models: [],
+        })),
+      }),
+      error: null,
+      isLoading: false,
+      refresh: vi.fn(),
+    } as any);
+    await getHarness().render(createElement(CopilotUsageSection));
+    const text = () => getHarness().dom.container.textContent ?? "";
+    expect(text()).toContain("model-10");
+    expect(text()).not.toContain("model-11");
+    expect(text()).toContain("start-10");
+    expect(text()).not.toContain("start-11");
+
+    for (const label of ["Show all 12", "Show all 11"]) {
+      const button = findAllByTag(getHarness().dom.container, "BUTTON").find((node) => node.textContent === label);
+      await getHarness().act(async () => getReactProps(button)?.onClick?.());
+    }
+    expect(text()).toContain("model-12");
+    expect(text()).toContain("start-11");
+    expect(findAllByTag(getHarness().dom.container, "BUTTON").filter((node) => node.textContent === "Show fewer")).toHaveLength(2);
+  });
+
   it("requeries usage for the picked window", async () => {
     await getHarness().render(createElement(CopilotUsageSection));
     expect(vi.mocked(useCopilotUsageQuery).mock.calls.at(-1)?.[0]).toEqual({

@@ -17,6 +17,7 @@ const settingsMocks = vi.hoisted(() => ({
   useSettingsQuery: vi.fn(),
   useTagsQuery: vi.fn(),
   settingsCategoryNav: vi.fn(),
+  deployGuards: vi.fn(),
   location: vi.fn(),
 }));
 
@@ -59,11 +60,8 @@ vi.mock("./settings", () => {
     BrowserDiagnosticsSection: EmptySection,
     ComputerUseSection: EmptySection,
     ImageGenerationSection: EmptySection,
-    ImageBudgetSection: EmptySection,
-    ExperimentalSection: EmptySection,
-    CopilotUsageSection: EmptySection,
-    ChatGradesSection: EmptySection,
     CopilotAccountsSection: EmptySection,
+    ProfileSection: EmptySection,
     HostPowerSection: EmptySection,
     ManagementJobsSection: EmptySection,
     BridgeRuntimeSection: EmptySection,
@@ -88,12 +86,16 @@ vi.mock("./settings", () => {
     SettingsCategoryNav: (props: {
       activeCategory: string;
       onSelectCategory: (category: string) => void;
+      onSelectSection: (section: { id: string; category: string }) => void;
     }) => {
       settingsMocks.settingsCategoryNav(props);
       return null;
     },
     SystemPromptSection: EmptySection,
-    DeployGuardsSection: EmptySection,
+    DeployGuardsSection: (props: { open?: boolean }) => {
+      settingsMocks.deployGuards(props);
+      return null;
+    },
     TagsSection: EmptySection,
     UpdatesSection: EmptySection,
     SpeechEngineSection: EmptySection,
@@ -112,6 +114,10 @@ vi.mock("./settings/SkillsSection", () => ({
 
 vi.mock("./settings/SkillPacksSection", () => ({
   SkillPacksSection: () => null,
+}));
+
+vi.mock("./settings/BrowserSignInSection", () => ({
+  BrowserSignInSection: () => null,
 }));
 
 vi.mock("./CopilotQuotaMenu", () => ({
@@ -185,7 +191,7 @@ function LocationProbe() {
 }
 
 async function renderSettingsView(
-  initialEntry = "/settings?group=integrations",
+  initialEntry = "/settings?group=connections",
 ): Promise<ReactDomHarness> {
   const harness = await createReactDomHarness();
   await harness.render(
@@ -236,6 +242,7 @@ beforeEach(() => {
   settingsMocks.useTagsQuery.mockReset();
   settingsMocks.useTagsQuery.mockReturnValue({ data: [] });
   settingsMocks.settingsCategoryNav.mockReset();
+  settingsMocks.deployGuards.mockReset();
   settingsMocks.location.mockReset();
   createWriter(savedSettings);
 });
@@ -245,30 +252,30 @@ afterEach(() => {
 });
 
 describe("SettingsView categories", () => {
-  it.each([
-    ["general", "chat"],
-    ["device", "system"],
-  ])("opens remembered %s settings on the replacement %s page", async (retired, replacement) => {
-    localStorage.setItem(LAST_SETTINGS_CATEGORY_KEY, retired);
+  it("opens General for a category this page no longer has", async () => {
+    localStorage.setItem(LAST_SETTINGS_CATEGORY_KEY, "usage");
 
     await renderSettingsView("/settings");
 
-    expect(settingsMocks.settingsCategoryNav.mock.calls.at(-1)?.[0].activeCategory).toBe(replacement);
-    expect(localStorage.getItem(LAST_SETTINGS_CATEGORY_KEY)).toBe(replacement);
+    expect(settingsMocks.settingsCategoryNav.mock.calls.at(-1)?.[0].activeCategory).toBe("general");
   });
 
-  it.each([
-    ["device", "power"],
-    ["diagnostics", "browser"],
-    ["management", "jobs"],
-    ["updates", "updates"],
-  ])("sends an old ?group=%s link to the %s part of System", async (group, section) => {
-    const harness = await renderSettingsView(`/settings?group=${group}`);
-    expect(settingsMocks.settingsCategoryNav.mock.calls.at(-1)?.[0].activeCategory).toBe("system");
+  it("opens a search result's category with its folded section open", async () => {
+    const harness = await renderSettingsView();
+    const navProps = settingsMocks.settingsCategoryNav.mock.calls.at(-1)?.[0];
+    if (!navProps) throw new Error("Settings category nav was not rendered");
+
+    await harness.act(async () => {
+      navProps.onSelectSection({ id: "developer", category: "system" });
+    });
+
     await waitUntilAct(harness.act, () => {
       const search = new URLSearchParams(settingsMocks.location.mock.calls.at(-1)?.[0] ?? "");
-      return search.get("group") === "system" && search.get("section") === section;
-    }, { label: "canonical system link" });
+      return search.get("group") === "system" && search.get("section") === "developer";
+    }, { label: "search result link" });
+    expect(settingsMocks.settingsCategoryNav.mock.calls.at(-1)?.[0].activeCategory).toBe("system");
+    expect(settingsMocks.deployGuards.mock.calls.at(-1)?.[0].open).toBe(true);
+    expect(localStorage.getItem(LAST_SETTINGS_CATEGORY_KEY)).toBe("system");
   });
 
   it("remembers category changes across mounts", async () => {
@@ -277,30 +284,30 @@ describe("SettingsView categories", () => {
     if (!categoryNavProps) throw new Error("Settings category nav was not rendered");
 
     await harness.act(async () => {
-      categoryNavProps.onSelectCategory("usage");
+      categoryNavProps.onSelectCategory("tags");
     });
     await waitUntilAct(
       harness.act,
-      () => settingsMocks.settingsCategoryNav.mock.calls.at(-1)?.[0].activeCategory === "usage",
-      { label: "usage settings category" },
+      () => settingsMocks.settingsCategoryNav.mock.calls.at(-1)?.[0].activeCategory === "tags",
+      { label: "tags settings category" },
     );
 
-    expect(localStorage.getItem(LAST_SETTINGS_CATEGORY_KEY)).toBe("usage");
+    expect(localStorage.getItem(LAST_SETTINGS_CATEGORY_KEY)).toBe("tags");
 
     await harness.cleanup();
     settingsMocks.settingsCategoryNav.mockClear();
     const reopenedHarness = await renderSettingsView("/settings");
 
-    expect(settingsMocks.settingsCategoryNav.mock.calls.at(-1)?.[0].activeCategory).toBe("usage");
+    expect(settingsMocks.settingsCategoryNav.mock.calls.at(-1)?.[0].activeCategory).toBe("tags");
 
     const reopenedCategoryNavProps = settingsMocks.settingsCategoryNav.mock.calls.at(-1)?.[0];
     if (!reopenedCategoryNavProps) throw new Error("Reopened settings category nav was not rendered");
     await reopenedHarness.act(async () => {
-      reopenedCategoryNavProps.onSelectCategory("chat");
+      reopenedCategoryNavProps.onSelectCategory("models");
     });
 
-    expect(settingsMocks.settingsCategoryNav.mock.calls.at(-1)?.[0].activeCategory).toBe("chat");
-    expect(localStorage.getItem(LAST_SETTINGS_CATEGORY_KEY)).toBe("chat");
+    expect(settingsMocks.settingsCategoryNav.mock.calls.at(-1)?.[0].activeCategory).toBe("models");
+    expect(localStorage.getItem(LAST_SETTINGS_CATEGORY_KEY)).toBe("models");
   });
 
   it("keeps a pending tag query stable instead of copying a new empty array into state on every render", async () => {

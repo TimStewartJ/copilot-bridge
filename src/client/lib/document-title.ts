@@ -68,6 +68,8 @@ function getSegments(input: DocumentTitleInput): (string | null | undefined)[] {
       return ["Calendar"];
     case "settings":
       return ["Settings"];
+    case "usage":
+      return ["Usage"];
     case "task-cockpit":
       return [cleanSegment(taskTitle) ?? "Task"];
     case "task-dashboard":

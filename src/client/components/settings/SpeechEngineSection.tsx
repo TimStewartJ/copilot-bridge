@@ -6,6 +6,7 @@ import { describeRecordingLimit } from "../../lib/voice-ui-state";
 import { fetchVoiceStatus, patchChatMic, startVoiceInstall, type ChatMicStatus, type VoiceEngineCapability, type VoiceInstallStatus, type VoiceStatus } from "../../voice/voice-api";
 import { formatBytes } from "../../voice/voice-view-model";
 import { SettingsSection } from "./SettingsSection";
+import { settingsSectionAnchor } from "./settings-layout";
 import { DS, cx } from "../../design/tokens";
 import { Button, Details, Notice, Select, SettingList, SettingRow, Switch } from "../../design/primitives";
 import type { ChatMicSettings, SpeechModelId } from "../../../shared/chat-mic.js";
@@ -120,6 +121,7 @@ export function SpeechEngineSection() {
 
   return (
     <SettingsSection
+      id={settingsSectionAnchor("speech-engine")}
       title="Speech engine"
       description="Runs on this computer. Audio never leaves it."
       action={(

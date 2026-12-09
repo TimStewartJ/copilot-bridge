@@ -1,4 +1,4 @@
-// Settings › Usage › Chat grades: grade picked chats with Copilot's classifiers, compare per model.
+// Chat grades on the Usage page: grade picked chats with Copilot's classifiers, compare per model.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { X } from "lucide-react";

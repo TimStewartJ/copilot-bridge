@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { AlertTriangle, ChevronRight, Gauge, Loader2, RotateCw, UserRound, X } from "lucide-react";
+import { AlertTriangle, ChartColumn, ChevronRight, Gauge, Loader2, RotateCw, UserRound, X } from "lucide-react";
 import type { CopilotQuotaStatus } from "../api";
 import { useCopilotQuotaQuery } from "../hooks/queries/useCopilotQuota";
 import { LoadingSkeletonRegion, Skeleton } from "./shared/Skeleton";
@@ -389,11 +389,15 @@ function CopilotQuotaDetailsDialog({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center justify-between gap-3 border-t border-border px-5 py-3">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-border px-5 py-3">
           <p className={DS.usage.meta}>Current period · all clients</p>
-          <div className="flex items-center gap-1">
+          <div className="ml-auto flex items-center gap-1">
+            <Button size="sm" variant="ghost" icon={<ChartColumn size={12} />}
+              onClick={() => { onClose(); navigate("/usage"); }}>
+              Usage
+            </Button>
             <Button size="sm" variant="ghost" icon={<UserRound size={12} />}
-              onClick={() => { onClose(); navigate("/settings?group=usage"); }}>
+              onClick={() => { onClose(); navigate("/settings?group=connections&section=accounts"); }}>
               Accounts
             </Button>
             <Button size="sm" variant="ghost" onClick={onRefresh} disabled={refreshing || isLoading}

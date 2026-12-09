@@ -68,31 +68,35 @@ describe("ComputerUseSection", () => {
     expect(setDraft).toHaveBeenLastCalledWith({ ...draft, computerUse: undefined });
   });
 
-  it("explains why it cannot be turned on when the SDK ships no plugin", async () => {
-    apiMocks.fetchComputerUseStatus.mockResolvedValue(pluginOnly({
-      available: false,
-      reason: "The Copilot SDK platform package (@microsoft/copilot-sdk-linux-x64) is not installed.",
-    }));
+  it("shows one row and no switch on a host where computer use cannot run", async () => {
+    const reason = "The Copilot SDK platform package (@microsoft/copilot-sdk-linux-x64) is not installed.";
+    apiMocks.fetchComputerUseStatus.mockResolvedValue(pluginOnly({ available: false, reason }));
     const { container, harness: rendered } = await renderSection({ mcpServers: {} });
 
-    await waitUntilAct(rendered.act, () => container.textContent?.includes("is not installed") === true);
-    const [checkbox] = findAllByTag(container, "INPUT");
-    expect(getReactProps(checkbox)?.disabled).toBe(true);
+    await waitUntilAct(rendered.act, () => container.textContent?.includes("Not available on this host") === true);
+    expect(findAllByTag(container, "INPUT")).toHaveLength(0);
+    expect(container.textContent).toContain(reason);
+    expect(container.textContent).not.toContain("approves tool requests automatically");
   });
 
-  it("offers to install Cua Driver when it is the engine and missing", async () => {
+  it.each([
+    { state: "enabled", enabled: true, plugin: { available: true, version: "0.1.97" } },
+    { state: "disabled, with no plugin either", enabled: false, plugin: { available: false, reason: "No plugin." } },
+  ])("offers to install Cua Driver when it is the engine and missing ($state)", async ({ enabled, plugin }) => {
     const missing = {
-      enabled: true,
+      enabled,
       engine: "cua",
       awayAfterMinutes: 3,
-      plugin: { available: true, version: "0.1.97" },
+      plugin,
       cua: { supported: true, installed: false, version: "0.49.5", installing: false },
     };
     apiMocks.fetchComputerUseStatus.mockResolvedValue(missing);
     apiMocks.installCuaDriver.mockResolvedValue({ ...missing, cua: { ...missing.cua, installing: true } });
-    const { container, harness: rendered } = await renderSection({ mcpServers: {}, computerUse: { enabled: true } });
+    const draft: AppSettings = enabled ? { mcpServers: {}, computerUse: { enabled: true } } : { mcpServers: {} };
+    const { container, harness: rendered } = await renderSection(draft);
 
     await waitUntilAct(rendered.act, () => container.textContent?.includes("Install") === true);
+    expect(container.textContent).not.toContain("Not available on this host");
     const install = findAllByTag(container, "BUTTON").find((button) => button.textContent === "Install")!;
     await rendered.act(async () => {
       getReactProps(install)?.onClick?.({});

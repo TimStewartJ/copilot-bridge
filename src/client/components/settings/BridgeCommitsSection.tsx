@@ -14,6 +14,7 @@ import {
   type BridgeStatusTone,
 } from "../../lib/bridge-commit-status";
 import { SettingsSection } from "./SettingsSection";
+import { settingsSectionAnchor } from "./settings-layout";
 import { DS, cx } from "../../design/tokens";
 import { Badge, Details, Notice, SettingList, SettingRow } from "../../design/primitives";
 
@@ -84,7 +85,7 @@ export function BridgeCommitsSection({ refreshSignal = 0, open = false }: { refr
   const lineCount = launcherLog?.status === "ok" ? launcherLog.lines.length : 0;
 
   return (
-    <SettingsSection id="settings-system-version" title="Source version">
+    <SettingsSection id={settingsSectionAnchor("version")} title="Version">
       <SettingList>
         <SettingRow
           label={running?.status === "ok" ? `Running ${running.shortSha}` : commitsLoading ? "Checking…" : "Running commit unavailable"}

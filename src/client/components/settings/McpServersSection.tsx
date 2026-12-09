@@ -13,6 +13,7 @@ import {
 import { ServerCard } from "./ServerCard";
 import { ServerEditor } from "./ServerEditor";
 import { SettingsSection } from "./SettingsSection";
+import { settingsSectionAnchor } from "./settings-layout";
 import { Button, EmptyHint, Notice, SettingList } from "../../design/primitives";
 import { Plus } from "lucide-react";
 
@@ -145,6 +146,7 @@ export function McpServersSection() {
 
   return (
     <SettingsSection
+      id={settingsSectionAnchor("mcp-servers")}
       title="MCP servers"
       description="Switch on to attach a server to every new session."
       action={

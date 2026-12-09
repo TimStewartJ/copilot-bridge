@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Check } from "lucide-react";
 import type { AppSettings, GitHubProviderConfig, LinearProviderConfig, ProvidersConfig } from "../../api";
 import { SettingsSection } from "./SettingsSection";
+import { settingsSectionAnchor } from "./settings-layout";
 import { ConfigCard } from "./ConfigCard";
 import { ProviderEditor, type ProviderEditorField } from "./ProviderEditor";
 import { DS, cx } from "../../design/tokens";
@@ -77,7 +78,7 @@ export function ProvidersSection({
   const githubNoDefaultsBadge = stateWord("no defaults");
 
   return (
-    <SettingsSection title="Providers">
+    <SettingsSection id={settingsSectionAnchor("providers")} title="Providers">
       <SettingList>
         {/* ADO Provider */}
         {editingProvider === "ado" ? (

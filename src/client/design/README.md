@@ -258,7 +258,7 @@ The first migration covered task/chat/usage. The second audited the 81 remaining
 | Shared controls | Docs adapters, settings sections/configuration rows, compound fields, menus, dialogs, notices and feedback |
 | Focus and dashboard | Actions, alerts, decisions, coverage, digests, quiet sources, history, lifecycle/launch/protection review and work map |
 | Docs and search | Navigation, landing/folders, collections, page reader, editor, fields, tags, contents rail, dialogs and saved-text search |
-| Settings | Every category: general/response style, models/effort/workers, appearance, providers/MCP/skills/tags, device, speech, updates/jobs/commits and diagnostics |
+| Settings | Every category: general, assistant, models, Helm, voice, connections, skills, tags and system |
 | Supporting surfaces | Workspace, notes, schedule, task picker/deletion, agent/doc/reference/artifact previews, model-switch prompt, backend banner/toasts, Helm and hands-free |
 | Readable surfaces | Loaded task collections, inspector identity/Momentum/Sessions/Checklist/Details and task overview groups, with explicit canvas/pane/group/inset/overlay roles |
 
@@ -282,10 +282,11 @@ loaded/empty/error states, both themes and phone/container widths before publish
   the line. A section has at most a one-line description. Longer explanations, raw configuration,
   logs and diagnostic figures sit behind a `Details` or open beneath their row. Collections (MCP
   servers, skills, tags, jobs) are one line per item that opens for more. `SETTINGS_CATEGORIES` in
-  `components/settings/settings-layout.ts` lists the categories. System separates Bridge controls
-  from **Host power**, which hibernates the computer running the Bridge. The page's Refresh reads
-  host power status too. Retired `?group=` links still resolve: `?group=device` opens
-  `?group=system&section=power`, while a remembered Device category opens System.
+  `components/settings/settings-layout.ts` lists the categories and, in `SETTINGS_SECTIONS`, every
+  section that search and `?group=<category>&section=<id>` links can open; each renders its anchor
+  with `settingsSectionAnchor`. Unknown categories open General. System separates Bridge controls
+  from **Host power**, which hibernates the computer running the Bridge; its Refresh reads host
+  power status too. Reports such as Copilot usage and chat grades live on the Usage page, not here.
 - Mobile category selection must expose every category without a sideways hunt. Live quota remains
   one tap away in the mobile header. Row actions stay in the shared overflow menu or the opened
   row instead of crowding phone layouts.

@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { useHandsFree } from "../../voice/HandsFreeProvider";
 import { HandsFreeSettingsFields } from "../../voice/VoiceSettingsSheet";
 import { SettingsSection } from "./SettingsSection";
+import { settingsSectionAnchor } from "./settings-layout";
 
 export function HandsFreeSettingsSection() {
   const handsFree = useHandsFree();
@@ -10,7 +11,7 @@ export function HandsFreeSettingsSection() {
   useEffect(() => {
     void refreshStatus();
   }, [refreshStatus]);
-  return <SettingsSection title="Hands-free" description="Shared by every chat and Tether.">
-    <div className="max-w-md"><HandsFreeSettingsFields controller={handsFree} /></div>
+  return <SettingsSection id={settingsSectionAnchor("hands-free")} title="Hands-free" description="Shared by every chat and Tether.">
+    <HandsFreeSettingsFields controller={handsFree} />
   </SettingsSection>;
 }

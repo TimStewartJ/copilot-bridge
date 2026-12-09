@@ -22,6 +22,7 @@ import {
   TAG_COLOR_TEXT,
 } from "../../tag-colors";
 import { SettingsSection } from "./SettingsSection";
+import { settingsSectionAnchor } from "./settings-layout";
 import { summarizeMcpServerConfig } from "./mcp-display";
 import { DS, cx } from "../../design/tokens";
 import ContextMenu, { CtxDivider, CtxItem, type ContextMenuPosition } from "../ContextMenu";
@@ -582,6 +583,7 @@ export function TagsSection({
 
   return (
     <SettingsSection
+      id={settingsSectionAnchor("tags")}
       title="All tags"
       count={tags.length}
       action={

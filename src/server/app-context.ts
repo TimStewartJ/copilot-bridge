@@ -93,7 +93,7 @@ export interface AppContext {
   readStateStore: ReadStateStore;
   /** Side-by-side model comparison: twins, judging and the report (Settings › Models). */
   modelComparisons?: ModelComparisonService;
-  /** Grades chats with Copilot's trajectory classifiers when the user asks (Settings › Usage). */
+  /** Grades chats with Copilot's trajectory classifiers when the user asks (the Usage page). */
   chatGrades?: ChatGradesService;
   chatGradeStore?: ChatGradeStore;
   checklistStore: ChecklistStore;

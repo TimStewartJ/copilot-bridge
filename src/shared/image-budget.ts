@@ -1,7 +1,5 @@
 /** Early compaction for providers that reject large requests; see src/server/image-budget.ts. */
 export interface ImageBudgetSettings {
-  /** Unset means on. */
-  enabled?: boolean;
   /** Request ceiling in MB (10^6 bytes) by model id pattern; `*` matches any run of characters. */
   ceilingsMb?: Record<string, number>;
 }
@@ -16,7 +14,6 @@ export const IMAGE_BUDGET_MAX_CEILING_MB = 1_000;
 export const IMAGE_BUDGET_MODEL_PATTERN = /^[A-Za-z0-9._:*-]{1,100}$/;
 
 export function imageCeilingsMb(settings: ImageBudgetSettings | undefined): Record<string, number> {
-  if (settings?.enabled === false) return {};
   return settings?.ceilingsMb ?? DEFAULT_IMAGE_CEILINGS_MB;
 }
 

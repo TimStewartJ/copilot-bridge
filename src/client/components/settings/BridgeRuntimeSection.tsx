@@ -16,6 +16,7 @@ import { useRestartStatusQuery } from "../../hooks/queries/useRestartStatus";
 import { Badge, Details, Notice, SettingList, SettingRow, StatRow, StatusIcon } from "../../design/primitives";
 import { DS, cx } from "../../design/tokens";
 import { SettingsSection } from "./SettingsSection";
+import { settingsSectionAnchor } from "./settings-layout";
 import {
   formatCapacityValue,
   formatDateTime,
@@ -163,7 +164,7 @@ export function BridgeRuntimeSection({ refreshSignal = 0 }: { refreshSignal?: nu
 
   return (
     <>
-      <SettingsSection title="Status">
+      <SettingsSection id={settingsSectionAnchor("status")} title="Status">
         {runtimeQuery.error && !runtimeStatus ? (
           <Notice tone="danger" title="Runtime status unavailable">{formatError(runtimeQuery.error)}</Notice>
         ) : (

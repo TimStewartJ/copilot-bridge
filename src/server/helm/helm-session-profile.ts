@@ -40,7 +40,6 @@ const KEPT_FROM_BASE_CONFIG = [
   "coauthorEnabled",
   "onPermissionRequest",
   "subagents",
-  "fusionContextTokens",
 ] as const;
 
 /** A look's locked config: keeps identity, model and lifecycle; everything else is Helm's. */

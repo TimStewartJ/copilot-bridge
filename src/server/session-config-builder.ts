@@ -230,7 +230,6 @@ type BuiltSessionConfigBase = {
   onShellAuthenticationRequest?: ShellAuthHandler;
   githubMcpToolConfig?: ReturnType<typeof buildGitHubCopilotMcpToolConfig>;
   subagents?: SubagentPlan;
-  fusionContextTokens?: number;
   hooks?: {
     onPreToolUse: CuaForegroundGuard["beforeToolUse"];
     onPostToolUse?: CuaForegroundGuard["afterToolUse"];
@@ -339,9 +338,6 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
       tiers: [...MODEL_PRESET_SLOTS].reverse().map((slot) => settings.modelPresets?.[slot]),
     }, models);
   }
-  // Experimental setting; the Copilot backend applies it only to a session on Fusion.
-  const fusionContextTokens = settings?.experimental?.fusionContextTokens;
-  if (fusionContextTokens !== undefined) cfg.fusionContextTokens = fusionContextTokens;
 
   // Cua Driver MCP (Windows default) or the SDK's Computer Use plugin; the setting gates both.
   const computerUseEnabled = settings?.computerUse?.enabled === true;

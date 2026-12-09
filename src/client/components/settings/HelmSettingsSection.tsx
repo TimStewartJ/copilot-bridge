@@ -38,6 +38,7 @@ import {
   type HelmSourceTool,
 } from "../../helm/thinker-api";
 import { SettingsSection } from "./SettingsSection";
+import { settingsSectionAnchor } from "./settings-layout";
 
 export function HelmSettingsSection() {
   const brief = useHelmBrief();
@@ -54,7 +55,7 @@ export function HelmSettingsSection() {
       return false;
     }
   };
-  return <SettingsSection title="How Helm thinks"
+  return <SettingsSection id={settingsSectionAnchor("helm")} title="How Helm thinks"
     action={<Link to="/helm/memory" className="text-xs text-accent hover:underline">What Helm knows</Link>}>
     {error && <Notice tone="danger" title="Not saved" className="mb-3">{error}</Notice>}
     {brief.error && <Notice tone="warning" title="Helm's settings couldn't load">{brief.error instanceof Error ? brief.error.message : String(brief.error)}</Notice>}
@@ -96,7 +97,7 @@ function HelmSettingsForm({ settings, preview, nextRunAt, onSave, onRefresh }: {
       <div className="space-y-1">
         <p className="text-[13px] text-text-primary">Model</p>
         <p className={DS.text.meta}>{helmModel ?? helm?.warning ?? "Loading…"}</p>
-        <p className={DS.text.meta}>Change it in <Link to="/settings?group=chat" className="text-accent hover:underline">Settings › Models</Link>.</p>
+        <p className={DS.text.meta}>Change it in <Link to="/settings?group=models&section=models" className="text-accent hover:underline">Settings › Models</Link>.</p>
       </div>
       <label className="block space-y-1"><span className="text-[13px] text-text-primary">What Helm may do by itself</span>
         <Select value={settings.autonomy} onChange={(event) => void onSave({ autonomy: event.target.value as "propose" | "routine" })}>

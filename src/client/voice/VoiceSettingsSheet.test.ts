@@ -56,9 +56,7 @@ describe("Hands-free settings sheet", () => {
     for (const select of selects) {
       const props = getReactProps(select)!;
       expect(labels.some((label) => getReactProps(label)?.htmlFor === props.id)).toBe(true);
-      expect(props.className).toContain("pr-9");
       expect(props.className).toContain("text-base");
-      expect(props.className).toContain("sm:text-sm");
     }
     const [voice, announce, connection] = selects.map((select) => getReactProps(select)!);
     expect(findAllByTag(selects[1], "option").map((option) => getReactProps(option)!.value))

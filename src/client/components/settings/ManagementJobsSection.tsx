@@ -19,6 +19,7 @@ import { timeAgo } from "../../time";
 import { Badge, Button, Details, EmptyHint, Notice, StatusIcon } from "../../design/primitives";
 import { DS, cx } from "../../design/tokens";
 import { SettingsSection } from "./SettingsSection";
+import { settingsSectionAnchor } from "./settings-layout";
 import {
   formatDateTime,
   formatDurationMs,
@@ -152,7 +153,7 @@ export function ManagementJobsSection({ refreshSignal = 0, open = false }: { ref
   };
 
   return (
-    <SettingsSection id="settings-system-jobs" title="Management jobs" description={summary}>
+    <SettingsSection id={settingsSectionAnchor("jobs")} title="Management jobs" description={summary}>
       <div className="space-y-3">
         {(activeJobsQuery.error || jobsQuery.error) && (
           <Notice tone="danger">Failed to load management jobs: {formatError(activeJobsQuery.error ?? jobsQuery.error)}</Notice>

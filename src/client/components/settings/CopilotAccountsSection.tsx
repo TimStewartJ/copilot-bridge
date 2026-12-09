@@ -6,6 +6,7 @@ import { refreshCopilotQuotaQuery } from "../../hooks/queries/useCopilotQuota";
 import { queryKeys } from "../../queryClient";
 import { Badge, Button, EmptyHint, Notice, SettingList, SettingRow } from "../../design/primitives";
 import { SettingsSection } from "./SettingsSection";
+import { settingsSectionAnchor } from "./settings-layout";
 
 function capitalize(value: string): string {
   return value.charAt(0).toUpperCase() + value.slice(1);
@@ -54,7 +55,7 @@ export function CopilotAccountsSection() {
   };
 
   return (
-    <SettingsSection id="settings-copilot-accounts" title="Accounts">
+    <SettingsSection id={settingsSectionAnchor("accounts")} title="Copilot accounts">
       {accounts.error && !accounts.data && (
         <Notice tone="danger" title="Accounts could not load"
           action={<Button size="sm" onClick={() => void accounts.refetch()}>Retry</Button>}>

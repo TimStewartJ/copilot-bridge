@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, RefreshCw, Trash2 } from "lucide-react";
 import { fetchSkillPacks, syncSkillPack, type AppSettings, type SkillPackConfig, type SkillPackStatus, type Tag } from "../../api";
 import { SettingsSection } from "./SettingsSection";
+import { settingsSectionAnchor } from "./settings-layout";
 import { DS, cx } from "../../design/tokens";
 import { Button, EmptyHint, FormRow, MetaLine, SegmentedControl, Switch, TextInput } from "../../design/primitives";
 import { queryKeys } from "../../queryClient";
@@ -204,6 +205,7 @@ export function SkillPacksSection({ draft, setDraft }: { draft: AppSettings; set
 
   return (
     <SettingsSection
+      id={settingsSectionAnchor("skill-packs")}
       title="Skill packs"
       count={packs.length}
       action={!adding && packs.length < MAX_SKILL_PACKS

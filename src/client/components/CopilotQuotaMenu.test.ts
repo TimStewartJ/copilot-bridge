@@ -1,5 +1,5 @@
 import { createElement, type ComponentType } from "react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CopilotQuotaStatus } from "../api";
 import {
@@ -13,6 +13,11 @@ import CopilotQuotaMenu, { CopilotQuotaCard } from "./CopilotQuotaMenu";
 /** The details dialog links to Settings, so the menu renders inside a router. */
 function routed<P extends object>(component: ComponentType<P>, props?: P) {
   return createElement(MemoryRouter, null, createElement(component as ComponentType<object>, props ?? {}));
+}
+
+function LocationProbe() {
+  const location = useLocation();
+  return createElement("output", null, `${location.pathname}${location.search}`);
 }
 
 const useCopilotQuotaQueryMock = vi.hoisted(() => vi.fn());
@@ -154,6 +159,21 @@ describe("CopilotQuotaMenu", () => {
       getReactProps(closeButton)?.onClick?.();
     });
     expect(harness.dom.container.textContent).not.toContain("of 10,000,000 this period");
+  });
+
+  it.each([
+    ["Usage", "/usage"],
+    ["Accounts", "/settings?group=connections&section=accounts"],
+  ])("closes the details and opens %s", async (label, path) => {
+    harness = await createReactDomHarness();
+    await harness.render(createElement(MemoryRouter, null,
+      createElement(CopilotQuotaMenu), createElement(LocationProbe)));
+    const trigger = findAllByTag(harness.dom.container, "BUTTON")[0];
+    await harness.act(async () => { getReactProps(trigger)?.onClick?.(); });
+    const button = findAllByTag(harness.dom.container, "BUTTON").find((candidate) => candidate.textContent === label);
+    await harness.act(async () => { getReactProps(button)?.onClick?.(); });
+    expect(findAllByTag(harness.dom.container, "OUTPUT")[0].textContent).toBe(path);
+    expect(harness.dom.container.textContent).not.toContain("Live account quota");
   });
 
   async function openDetailsAt(now: string, primary: Partial<NonNullable<CopilotQuotaStatus["primary"]>>): Promise<string> {

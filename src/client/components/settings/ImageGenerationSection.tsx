@@ -1,5 +1,6 @@
 import type { AppSettings } from "../../api";
 import { SettingsSection } from "./SettingsSection";
+import { settingsSectionAnchor } from "./settings-layout";
 import { SettingList, SettingRow, Switch } from "../../design/primitives";
 import { useSettingsWriter } from "../../hooks/queries/useSettings";
 
@@ -16,7 +17,7 @@ export function ImageGenerationSection({
   const saving = pendingKeys.has("imageGeneration");
 
   return (
-    <SettingsSection title="Image generation">
+    <SettingsSection id={settingsSectionAnchor("image-generation")} title="Image generation">
       <SettingList>
         <SettingRow
           label="Let chats generate and edit images"

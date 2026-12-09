@@ -10,8 +10,6 @@ import {
   ModelsSection,
   ComputerUseSection,
   ImageGenerationSection,
-  ImageBudgetSection,
-  ExperimentalSection,
   AppearanceSection,
   HostPowerSection,
   ProvidersSection,
@@ -22,26 +20,27 @@ import {
   UpdatesSection,
   DeployGuardsSection,
   BridgeCommitsSection,
-  CopilotUsageSection,
-  ChatGradesSection,
   CopilotAccountsSection,
   ManagementJobsSection,
   BrowserDiagnosticsSection,
   BridgeRuntimeSection,
+  ProfileSection,
   SettingsCategoryNav,
 } from "./settings";
 import { McpServersSection } from "./settings/McpServersSection";
 import { SkillsSection } from "./settings/SkillsSection";
 import { SkillPacksSection } from "./settings/SkillPacksSection";
+import { BrowserSignInSection } from "./settings/BrowserSignInSection";
 import { CopilotQuotaCard } from "./CopilotQuotaMenu";
 import {
   DEFAULT_CATEGORY,
   getCategoryMeta,
-  legacySectionFor,
   normalizeCategory,
-  normalizeSystemSection,
+  normalizeSection,
+  settingsSectionAnchor,
   SETTINGS_CATEGORIES,
   type CategoryId,
+  type SettingsSectionMeta,
 } from "./settings/settings-layout";
 import { LoadingSkeletonRegion, Skeleton, SkeletonText } from "./shared/Skeleton";
 import {
@@ -79,7 +78,7 @@ function CategoryPanel({
       className={cx(DS.surface.group, "@container/settings-content min-w-0 divide-y divide-border p-4 sm:p-5 [&>section]:py-5 [&>section:first-child]:pt-0 [&>section:last-child]:pb-0")}
       data-category-panel={category}
     >
-      {hasBeenActive ? children : null}
+      {isActive || hasBeenActive ? children : null}
     </div>
   );
 }
@@ -181,11 +180,10 @@ export default function SettingsView() {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
   const groupParam = searchParams.get("group");
-  const legacySection = legacySectionFor(groupParam);
-  const sectionParam = normalizeSystemSection(searchParams.get("section")) ?? legacySection;
   const activeCategory = groupParam === null
     ? rememberedCategory
     : normalizeCategory(groupParam);
+  const sectionParam = normalizeSection(searchParams.get("section"), activeCategory);
   const categoryMeta = getCategoryMeta(activeCategory);
 
   // Sections pass a whole object built from stale settings; only their changes apply to the latest.
@@ -201,14 +199,12 @@ export default function SettingsView() {
         (prev) => {
           const next = new URLSearchParams(prev);
           next.set("group", activeCategory);
-          // A retired category link keeps pointing at the same content on the System page.
-          if (legacySection && !next.has("section")) next.set("section", legacySection);
           return next;
         },
         { replace: true },
       );
     }
-  }, [activeCategory, groupParam, legacySection, setSearchParams]);
+  }, [activeCategory, groupParam, setSearchParams]);
 
   useEffect(() => {
     setLastSettingsCategory(activeCategory);
@@ -217,16 +213,16 @@ export default function SettingsView() {
     }
   }, [activeCategory, groupParam]);
 
-  useEffect(() => {
-    scrollContainerRef.current?.scrollTo?.({ top: 0 });
-  }, [activeCategory]);
-
   const hasSettings = draft !== null;
   useEffect(() => {
-    if (activeCategory !== "system" || !sectionParam || !hasSettings) return;
-    // After the panel has rendered its sections.
+    if (!sectionParam || !hasSettings) {
+      scrollContainerRef.current?.scrollTo?.({ top: 0 });
+      return;
+    }
+    // After the panel has rendered its sections and opened a folded target.
     const timer = setTimeout(() => {
-      scrollContainerRef.current?.querySelector?.(`#settings-system-${sectionParam}`)?.scrollIntoView?.({ block: "start" });
+      const panel = scrollContainerRef.current?.querySelector?.(`[data-category-panel="${activeCategory}"]`);
+      panel?.querySelector?.(`#${settingsSectionAnchor(sectionParam)}`)?.scrollIntoView?.({ block: "start" });
     }, 0);
     return () => clearTimeout(timer);
   }, [activeCategory, hasSettings, sectionParam]);
@@ -253,6 +249,23 @@ export default function SettingsView() {
           } else {
             next.set("group", category);
           }
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
+
+  const selectSection = useCallback(
+    (section: SettingsSectionMeta) => {
+      setRememberedCategory(section.category);
+      setLastSettingsCategory(section.category);
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          next.set("group", section.category);
+          next.set("section", section.id);
           return next;
         },
         { replace: true },
@@ -294,6 +307,7 @@ export default function SettingsView() {
           <SettingsCategoryNav
             activeCategory={activeCategory}
             onSelectCategory={setActiveCategory}
+            onSelectSection={selectSection}
             className="min-w-0"
           />
 
@@ -313,30 +327,40 @@ export default function SettingsView() {
                 The settings shown may be out of date. {settingsError instanceof Error ? settingsError.message : String(settingsError)}
               </Notice>
             )}
-            <CategoryPanel category="chat" activeCategory={activeCategory}>
-              <ModelsSection draft={draft} setDraft={setDraft} />
-              <ImageBudgetSection draft={draft} setDraft={setDraft} />
-              <ExperimentalSection draft={draft} setDraft={setDraft} />
-            </CategoryPanel>
-
-            <CategoryPanel category="responses" activeCategory={activeCategory}>
-              <SystemPromptSection draft={draft} setDraft={setDraft} />
-            </CategoryPanel>
-
-            <CategoryPanel category="appearance" activeCategory={activeCategory}>
+            <CategoryPanel category="general" activeCategory={activeCategory}>
+              <ProfileSection draft={draft} setDraft={setDraft} />
               <AppearanceSection draft={draft} setDraft={setDraft} />
             </CategoryPanel>
 
-            <CategoryPanel category="integrations" activeCategory={activeCategory}>
+            <CategoryPanel category="assistant" activeCategory={activeCategory}>
+              <SystemPromptSection draft={draft} setDraft={setDraft} />
+              <ImageGenerationSection draft={draft} setDraft={setDraft} />
+              <ComputerUseSection draft={draft} setDraft={setDraft} />
+            </CategoryPanel>
+
+            <CategoryPanel category="models" activeCategory={activeCategory}>
+              <ModelsSection draft={draft} setDraft={setDraft} advancedOpen={sectionParam === "models-advanced"} />
+            </CategoryPanel>
+
+            <CategoryPanel category="helm" activeCategory={activeCategory}>
+              <HelmSettingsSection />
+            </CategoryPanel>
+
+            <CategoryPanel category="voice" activeCategory={activeCategory}>
+              <HandsFreeSettingsSection />
+              <SpeechEngineSection />
+            </CategoryPanel>
+
+            <CategoryPanel category="connections" activeCategory={activeCategory}>
+              <CopilotAccountsSection />
               <ProvidersSection draft={draft} setDraft={setDraft} />
               <McpServersSection />
-              <ComputerUseSection draft={draft} setDraft={setDraft} />
-              <ImageGenerationSection draft={draft} setDraft={setDraft} />
+              <BrowserSignInSection />
             </CategoryPanel>
 
             <CategoryPanel category="skills" activeCategory={activeCategory}>
-              <SkillsSection />
               <SkillPacksSection draft={draft} setDraft={setDraft} />
+              <SkillsSection />
             </CategoryPanel>
 
             <CategoryPanel category="tags" activeCategory={activeCategory}>
@@ -351,29 +375,14 @@ export default function SettingsView() {
                 : !tagsQuery.error && <p role="status" className={DS.field.help}>Loading tags…</p>}
             </CategoryPanel>
 
-            <CategoryPanel category="helm" activeCategory={activeCategory}>
-              <HelmSettingsSection />
-            </CategoryPanel>
-
-            <CategoryPanel category="voice" activeCategory={activeCategory}>
-              <HandsFreeSettingsSection />
-              <SpeechEngineSection />
-            </CategoryPanel>
-
             <CategoryPanel category="system" activeCategory={activeCategory}>
               <BridgeRuntimeSection refreshSignal={systemRefresh} />
               <HostPowerSection refreshSignal={systemRefresh} />
-              <UpdatesSection refreshSignal={systemRefresh} />
-              <DeployGuardsSection draft={draft} setDraft={setDraft} />
               <ManagementJobsSection refreshSignal={systemRefresh} open={sectionParam === "jobs"} />
               <BrowserDiagnosticsSection draft={draft} setDraft={setDraft} refreshSignal={systemRefresh} open={sectionParam === "browser"} />
               <BridgeCommitsSection refreshSignal={systemRefresh} open={sectionParam === "version"} />
-            </CategoryPanel>
-
-            <CategoryPanel category="usage" activeCategory={activeCategory}>
-              <CopilotAccountsSection />
-              <CopilotUsageSection />
-              <ChatGradesSection />
+              <UpdatesSection refreshSignal={systemRefresh} />
+              <DeployGuardsSection draft={draft} setDraft={setDraft} open={sectionParam === "developer"} />
             </CategoryPanel>
           </div>
         </div>

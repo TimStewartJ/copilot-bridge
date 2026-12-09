@@ -231,10 +231,28 @@ describe("settings-store", () => {
     })).toThrow("browser.headed must be a boolean");
   });
 
+  it("loads a row with the retired image switch and experimental keys, and refuses them in updates", () => {
+    const ceilingsMb = { "gpt-5.4-mini": 40 };
+    writeRawSettings(JSON.stringify({
+      theme: "dark",
+      imageBudget: { enabled: false, ceilingsMb },
+      experimental: { fusionContextTokens: 600_000 },
+    }));
+    const loaded = createSettingsStore(db).getSettings();
+    expect(loaded).toMatchObject({ theme: "dark", imageBudget: { ceilingsMb } });
+    expect(loaded.imageBudget).not.toHaveProperty("enabled");
+    expect(loaded).not.toHaveProperty("experimental");
+
+    const before = readRawSettings();
+    expect(() => store.updateSettings({ imageBudget: { enabled: false } } as never)).toThrow("imageBudget.enabled");
+    expect(() => store.updateSettings({ experimental: { fusionContextTokens: 600_000 } } as never))
+      .toThrow("Experimental settings");
+    expect(readRawSettings()).toBe(before);
+    expect(store.getSettings().imageBudget).toEqual({ ceilingsMb });
+  });
+
   it("stores only the image budget fields that differ from the defaults and validates them", () => {
     expect(store.getSettings().imageBudget).toBeUndefined();
-    expect(store.updateSettings({ imageBudget: { enabled: true } }).imageBudget).toBeUndefined();
-    expect(store.updateSettings({ imageBudget: { enabled: false } }).imageBudget).toEqual({ enabled: false });
     expect(store.updateSettings({ imageBudget: { ceilingsMb: { "claude-*": 25, "gpt-5.4-mini": 40 } } }).imageBudget)
       .toEqual({ ceilingsMb: { "claude-*": 25, "gpt-5.4-mini": 40 } });
     expect(store.updateSettings({ imageBudget: { ceilingsMb: {} } }).imageBudget).toEqual({ ceilingsMb: {} });
@@ -244,8 +262,6 @@ describe("settings-store", () => {
       .toThrow("imageBudget.ceilingsMb has an invalid model pattern: claude opus");
     expect(() => store.updateSettings({ imageBudget: { ceilingsMb: { "claude-*": 0 } } }))
       .toThrow("imageBudget.ceilingsMb.claude-* must be a number of MB above 0 and at most 1000");
-    expect(() => store.updateSettings({ imageBudget: { enabled: "no" } as any }))
-      .toThrow("imageBudget.enabled must be a boolean");
     expect(() => store.updateSettings({ imageBudget: [] as any })).toThrow("imageBudget must be an object");
   });
 
@@ -272,18 +288,6 @@ describe("settings-store", () => {
     ] as const) {
       expect(() => store.updateSettings({ deployGuards } as any)).toThrow(message);
     }
-  });
-
-  it("keeps experimental features off unless set and validates the Fusion context limit", () => {
-    expect(store.getSettings().experimental).toBeUndefined();
-    expect(store.updateSettings({ experimental: { fusionContextTokens: 600_000 } }).experimental)
-      .toEqual({ fusionContextTokens: 600_000 });
-    expect(store.updateSettings({ experimental: {} }).experimental).toBeUndefined();
-    for (const fusionContextTokens of [100_000, 1_200_000, 300_000.5, "600000"]) {
-      expect(() => store.updateSettings({ experimental: { fusionContextTokens } as any }))
-        .toThrow("experimental.fusionContextTokens must be a whole number from 128000 to 1000000");
-    }
-    expect(() => store.updateSettings({ experimental: [] as any })).toThrow("experimental must be an object");
   });
 
   it("keeps computer use off unless it is explicitly enabled", () => {

@@ -158,8 +158,12 @@ export function UpdatesSection({ refreshSignal = 0 }: { refreshSignal?: number }
         ? <Badge tone="danger">{STATUS_LABELS.error}</Badge>
         : <span className="text-xs text-text-secondary">{status ? STATUS_LABELS[status.status] : "Unknown"}</span>;
 
+  // Source checkouts have no signed releases; the Version section already names the running commit.
+  const unconfigured = !status || status.status === "disabled" || status.status === "not_configured";
+  if (unconfigured && !error && !installStatus) return null;
+
   return (
-    <SettingsSection id="settings-system-updates" title="Release updates">
+    <SettingsSection title="Release updates">
       <SettingList>
         <SettingRow
           label={`Version ${status?.current.version ?? "…"}${status ? ` · ${status.current.channel} · ${status.current.platform}` : ""}`}
