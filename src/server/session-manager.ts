@@ -277,9 +277,11 @@ import {
   type SessionNameAutogenerator,
 } from "./session-name-autogen.js";
 import {
+  createDisposableDeferWorkerSessionId,
   createDisposableTriggerWorker,
   DISPOSABLE_DEFER_WORKER_SESSION_ID_PREFIX,
   isDisposableDeferWorkerSessionId,
+  resolveDisposableWorkerModel,
   type TriggerWorkerLease,
   type DisposableTriggerWorker,
 } from "./triggers/worker.js";
@@ -878,6 +880,8 @@ export class SessionManager {
   private readonly pendingSessionCreations = new Map<string, Promise<AgentSession>>();
   private readonly requestedSessionCreations = new Set<string>();
   private readonly inFlightSessionCreations = new Set<Promise<void>>();
+  /** Sessions from createDisposableWorkerSession; shutdown aborts them. */
+  private readonly disposableWorkerSessions = new Set<AgentSession>();
   private readonly deletingSessions = new Set<string>();
   private shuttingDown = false;
   private readonly sessionHolds = new SessionHolds();
@@ -3210,6 +3214,76 @@ export class SessionManager {
         await deleteCliSessionStoreRows(this.getCopilotHome(), sessionId).catch(() => undefined);
       },
     };
+  }
+
+  /** A hidden, full-harness agent on the trigger workers' model; nobody can answer it. */
+  async createDisposableWorkerSession(options: {
+    clientName: string;
+    systemPrompt: string;
+    tools: BridgeNativeTool[];
+    /** Its tag-linked MCP servers and working folder; not its prompt. */
+    task?: Pick<Task, "id" | "groupId" | "cwd">;
+  }): Promise<{ session: AgentSession; model?: string; reasoningEffort?: string; dispose(): Promise<void> }> {
+    if (this.shuttingDown) throw new Error(PROMPT_DELIVERY_SHUTDOWN_MESSAGE);
+    const completeLifetime = this.beginSessionCreationLifetime();
+    const sessionId = createDisposableDeferWorkerSessionId();
+    let reservation: SessionCapacityReservation | undefined;
+    let session: AgentSession | undefined;
+    const cleanup = async () => {
+      if (session) this.disposableWorkerSessions.delete(session);
+      try { await session?.disconnect?.(); } catch { /* best-effort */ }
+      try {
+        await (await this.getBackendAfterRotation()).deleteSession(sessionId);
+      } catch { /* already gone */ }
+      await rm(join(this.getCopilotHome(), "session-state", sessionId), { recursive: true, force: true }).catch(() => undefined);
+      await deleteCliSessionStoreRows(this.getCopilotHome(), sessionId).catch(() => undefined);
+      if (reservation) this.endSessionCreation(reservation);
+      completeLifetime();
+    };
+    try {
+      const models = await this.listModels();
+      const settings = this.deps.settingsStore?.getSettings() ?? { mcpServers: {} };
+      const { model, reasoningEffort, contextTier } = resolveDisposableWorkerModel(settings, models);
+      const { onShellAuthenticationRequest: _noShellPrompts, ...baseConfig } = this.buildSessionConfig({
+        sessionId,
+        ...(options.task ? { mcpServerTask: options.task } : {}),
+        ...(model ? { modelOverride: model } : {}),
+        ...(reasoningEffort ? { reasoningEffortOverride: reasoningEffort } : {}),
+        contextTierOverride: contextTier,
+        modelMetadata: models,
+      });
+      if (!model) {
+        delete baseConfig.model;
+        delete baseConfig.reasoningEffort;
+        delete baseConfig.contextTier;
+        delete baseConfig.modelCapabilities;
+      }
+      const config = {
+        ...baseConfig,
+        pendingInteractionEvents: false,
+        imageGeneration: { enabled: false },
+        excludedTools: [...(Array.isArray(baseConfig.excludedTools) ? baseConfig.excludedTools : []), "ask_user"],
+        tools: [...(Array.isArray(baseConfig.tools) ? baseConfig.tools : []), ...options.tools],
+        ...(options.task?.cwd ? { workingDirectory: options.task.cwd } : {}),
+        sessionId,
+        clientName: options.clientName,
+        systemMessage: { mode: "replace" as const, content: options.systemPrompt },
+        enableConfigDiscovery: false,
+        skillDirectories: [],
+        instructionDirectories: [],
+        infiniteSessions: { enabled: false },
+        enableSessionTelemetry: false,
+        enableSessionStore: false,
+      };
+      reservation = await this.beginSessionCreation(config, { waitTimeoutMs: 0 });
+      const backend = await this.getBackendAfterRotation();
+      session = await this.createOwnedSession(backend, config as AgentSessionConfig);
+      this.disposableWorkerSessions.add(session);
+      return { session, ...(model ? { model } : {}), ...(reasoningEffort ? { reasoningEffort } : {}), dispose: cleanup };
+    } catch (error) {
+      await cleanup();
+      throw error;
+    }
   }
 
   private async createOwnedSession(backend: AgentBackend, config: AgentSessionConfig): Promise<AgentSession> {
@@ -6416,6 +6490,7 @@ export class SessionManager {
     this.shuttingDown = true;
     // A check failing with "Bridge is restarting" is requeued without using a defer attempt.
     this.triggerWorker.abortAll();
+    for (const worker of this.disposableWorkerSessions) void worker.abort().catch(() => undefined);
     this.stopSessionCacheSweep();
     this.backendDisconnectUnsubscribe?.();
     this.backendDisconnectUnsubscribe = null;

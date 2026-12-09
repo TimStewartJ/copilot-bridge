@@ -132,6 +132,38 @@ function createTriggerResultSubmission(): TriggerResultSubmission {
   return submission;
 }
 
+export interface DisposableWorkerModel {
+  /** Undefined when no model is usable, so the runtime picks its own. */
+  model?: string;
+  reasoningEffort?: string;
+  contextTier: NonNullable<SessionConfigOptions["contextTierOverride"]>;
+}
+
+/** The Background checks model (Settings › Models), else the cheapest helper, else the default. */
+export function resolveDisposableWorkerModel(
+  settings: Pick<AppSettings, "deferWorker" | "model">,
+  models: readonly AgentModelInfo[],
+): DisposableWorkerModel {
+  const workerSettings = settings.deferWorker;
+  const enabled = (id: string | undefined) => id
+    ? models.find((candidate) => candidate.id === id && (!candidate.policy || candidate.policy.state === "enabled"))
+    : undefined;
+  const model = enabled(workerSettings?.model)?.id
+    ?? selectHelperModel(models)?.model
+    ?? enabled(settings.model)?.id;
+  const selectedModel = model ? models.find((candidate) => candidate.id === model) : undefined;
+  const configuredEffort = workerSettings?.reasoningEffort ?? DEFAULT_DEFER_WORKER_REASONING_EFFORT;
+  const reasoningEffort = configuredEffort
+    && (!selectedModel || selectedModel.supportedReasoningEfforts?.some((effort) => effort === configuredEffort) === true)
+    ? configuredEffort
+    : undefined;
+  return {
+    ...(model ? { model } : {}),
+    ...(reasoningEffort ? { reasoningEffort } : {}),
+    contextTier: workerSettings?.contextTier ?? DEFAULT_DEFER_WORKER_CONTEXT_TIER,
+  };
+}
+
 export function createDisposableDeferWorkerSessionId(): string {
   const uuid = randomUUID();
   return `${DISPOSABLE_DEFER_WORKER_SESSION_ID_PREFIX}${uuid.slice(DISPOSABLE_DEFER_WORKER_SESSION_ID_PREFIX.length)}`;
@@ -427,38 +459,8 @@ export class DisposableTriggerWorker {
     timeout.unref?.();
 
     try {
-      const settings = this.deps.getSettings();
-      const workerSettings = settings.deferWorker;
       models = await this.deps.listModels();
-      const configuredModel = workerSettings?.model
-        ? models.find((candidate) =>
-            candidate.id === workerSettings.model
-            && (!candidate.policy || candidate.policy.state === "enabled")
-          )
-        : undefined;
-      const defaultModel = settings.model
-        ? models.find((candidate) =>
-            candidate.id === settings.model
-            && (!candidate.policy || candidate.policy.state === "enabled")
-          )
-        : undefined;
-      model = configuredModel?.id
-        ?? selectHelperModel(models)?.model
-        ?? defaultModel?.id;
-      const selectedModel = model
-        ? models.find((candidate) => candidate.id === model)
-        : undefined;
-      const configuredEffort = workerSettings?.reasoningEffort
-        ?? DEFAULT_DEFER_WORKER_REASONING_EFFORT;
-      configuredContextTier = workerSettings?.contextTier
-        ?? DEFAULT_DEFER_WORKER_CONTEXT_TIER;
-      reasoningEffort = configuredEffort
-        && (
-          !selectedModel
-          || selectedModel.supportedReasoningEfforts?.some((effort) => effort === configuredEffort) === true
-        )
-        ? configuredEffort
-        : undefined;
+      ({ model, reasoningEffort, contextTier: configuredContextTier } = resolveDisposableWorkerModel(this.deps.getSettings(), models));
       const workingDirectory = this.deps.getParentWorkingDirectory(input.parentSessionId);
       const parentTask = this.deps.getParentTask?.(input.parentSessionId);
       const { onShellAuthenticationRequest: _noShellPrompts, ...baseConfig } = this.deps.buildSessionConfig({
