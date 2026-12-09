@@ -46,11 +46,11 @@ export function formatTriggerForTool(trigger: Trigger, parentDelivery?: { status
     ...(trigger.expiresAt ? { expiresAt: trigger.expiresAt } : {}),
     prompt: trigger.prompt,
     ...(action.kind === "new_task" ? { title: action.title } : {}),
-    ...(action.kind !== "chat" && action.modelTier ? { modelTier: toolTierName(action.modelTier) } : {}),
-    ...(action.kind !== "chat" && action.playbook ? { playbook: action.playbook } : {}),
+    ...((action.kind === "new_chat" || action.kind === "new_task") && action.modelTier ? { modelTier: toolTierName(action.modelTier) } : {}),
+    ...((action.kind === "new_chat" || action.kind === "new_task") && action.playbook ? { playbook: action.playbook } : {}),
     ...(action.kind === "new_chat" && action.keepChats !== undefined ? { keepChats: action.keepChats } : {}),
     ...(trigger.check ? { check: trigger.check } : {}),
-    ...(action.kind === "chat" && action.via === "worker" && action.decision ? { decision: action.decision } : {}),
+    ...("decision" in action && action.decision ? { decision: action.decision } : {}),
     ...(trigger.lastCheck ? { lastCheck: { at: trigger.lastCheck.at, outcome: trigger.lastCheck.outcome, exitCode: trigger.lastCheck.output?.exitCode, decision: trigger.lastCheck.decision } } : {}),
     ...(trigger.checkPending ? { checkPending: { at: trigger.checkPending.at, exitCode: trigger.checkPending.exitCode, decision: trigger.checkPending.decision } } : {}),
     ...(trigger.checkpoint ? { checkpoint: trigger.checkpoint } : {}),
@@ -82,7 +82,7 @@ const CHECK_SCHEMA = {
 
 const DECISION_SCHEMA = {
   type: "object",
-  description: "Optional on a recurring worker with a check. On a fresh non-final fire, ask the account's decision model before opening a worker. Supply narrowly scoped stdout safe to send to the model. A clear no continues silently; a clear yes sends notifyMessage and quoted current stdout to this chat. Ambiguity, refusal or failure runs the ordinary worker prompt. Use code alone for exact conditions. Run now skips both check and decision.",
+  description: "Optional on a recurring worker, new_chat, or new_task trigger with a check. On a fresh non-final fire, ask the account's decision model before opening a worker or starting a chat. Supply narrowly scoped stdout safe to send to the model. A clear no continues silently; a clear yes notifies with notifyMessage and quoted current stdout. Ambiguity, refusal or failure falls back to the ordinary action. Use code alone for exact conditions. Run now skips both check and decision.",
   properties: {
     question: { type: "string", minLength: 1, maxLength: MAX_DECISION_QUESTION, description: "Yes/no question that current and previous check stdout can answer. Yes means notify." },
     notifyMessage: { type: "string", minLength: 1, maxLength: MAX_DECISION_MESSAGE, description: "Fixed message for a yes. Include any changing source link in check stdout." },
@@ -148,10 +148,13 @@ export function createTriggerToolDefinitions(ctx: AppContext): BridgeToolDefinit
     return ctx.triggerService;
   };
   const callerTaskId = (sessionId: string | undefined) => (sessionId ? ctx.taskStore.findTaskBySessionId(sessionId)?.id : undefined);
-  /** A chat manages its own chat triggers and any task trigger, as it could manage schedules. */
+  /** A chat manages its own chat triggers and task triggers; Helm triggers are UI-only. */
   const notOwned = (triggerId: unknown, sessionId: string | undefined) => {
     const trigger = service().get(String(triggerId ?? ""));
     if (!trigger) return toolFailure(`Trigger ${String(triggerId)} not found.`);
+    if (trigger.action.kind === "helm") {
+      return toolFailure("Helm triggers can only be managed in Settings › Helm.");
+    }
     if (trigger.sessionId && sessionId && trigger.sessionId !== sessionId) {
       return toolFailure(`Trigger ${trigger.id} belongs to another chat.`);
     }

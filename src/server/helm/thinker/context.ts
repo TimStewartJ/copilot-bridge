@@ -428,6 +428,7 @@ export function renderThinkerPacket(packet: ThinkerPacket): string {
       events: packet.events.map((event) => ({
         watcher: event.watcherName,
         ...(event.prompt ? { hint: event.prompt } : {}),
+        ...(event.triageMessage ? { triage: clip(event.triageMessage, 1000) } : {}),
         outcome: event.outcome,
         at: event.at,
         exitCode: event.exitCode,

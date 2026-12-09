@@ -1,31 +1,38 @@
 // Settings › Helm: schedule, Bridges read, autonomy and model; its memory has its own page.
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, Play, FlaskConical } from "lucide-react";
-import { fetchMcpServers, fetchModelRoles, type McpServer } from "../../api";
+import {
+  createTrigger,
+  deleteTrigger,
+  fetchHelmTriggers,
+  fetchMcpServers,
+  fetchModelRoles,
+  runTrigger,
+  testTrigger,
+  updateTrigger,
+  type McpServer,
+  type TriggerCheckFireOn,
+  type TriggerCheckTestResult,
+  type TriggerCreateInput,
+  type TriggerView,
+} from "../../api";
 import { MODEL_TIER_INFO } from "../../../shared/model-roles";
 import {
   HELM_MAX_SOURCE_TOOLS,
-  HELM_MAX_WATCHERS,
   type HelmPeer,
   type HelmSourceSelection,
   type HelmThinkerSettings,
-  type HelmWatcher,
-  type HelmWatcherFireOn,
-  type HelmWatcherStatus,
-  type HelmWatcherTestResult,
 } from "../../../shared/helm-thinker";
-import { Badge, Button, Notice, Select, SettingList, SettingRow, Switch, TextInput } from "../../design/primitives";
+import { Badge, Button, Notice, Select, SettingList, SettingRow, Switch, TextArea, TextInput } from "../../design/primitives";
 import { DS, cx } from "../../design/tokens";
 import { useModelsQuery } from "../../hooks/queries/useModels";
 import {
   fetchSourceTools,
-  fireHelmWatcher,
   formatAgo,
   formatClock,
   patchThinkerSettings,
-  testHelmWatcher,
   useHelmBrief,
   useInvalidateHelm,
   type HelmSourceTool,
@@ -52,16 +59,15 @@ export function HelmSettingsSection() {
     {error && <Notice tone="danger" title="Not saved" className="mb-3">{error}</Notice>}
     {brief.error && <Notice tone="warning" title="Helm's settings couldn't load">{brief.error instanceof Error ? brief.error.message : String(brief.error)}</Notice>}
     {brief.data
-      ? <HelmSettingsForm settings={brief.data.settings} preview={brief.data.preview} nextRunAt={brief.data.nextRunAt} watcherStates={brief.data.watcherStates ?? {}} onSave={save} onRefresh={invalidate} />
+      ? <HelmSettingsForm settings={brief.data.settings} preview={brief.data.preview} nextRunAt={brief.data.nextRunAt} onSave={save} onRefresh={invalidate} />
       : !brief.error && <p role="status" className={DS.field.help}>Loading…</p>}
   </SettingsSection>;
 }
 
-function HelmSettingsForm({ settings, preview, nextRunAt, watcherStates, onSave, onRefresh }: {
+function HelmSettingsForm({ settings, preview, nextRunAt, onSave, onRefresh }: {
   settings: HelmThinkerSettings;
   preview: boolean;
   nextRunAt: string | null;
-  watcherStates: Record<string, HelmWatcherStatus>;
   onSave: (patch: Partial<HelmThinkerSettings>) => Promise<boolean>;
   onRefresh: () => Promise<unknown>;
 }) {
@@ -116,7 +122,7 @@ function HelmSettingsForm({ settings, preview, nextRunAt, watcherStates, onSave,
         </div>
       </div>
       <HelmSources selected={settings.sources} onSave={(sources) => onSave({ sources })} />
-      <HelmWatchers watchers={settings.watchers ?? []} states={watcherStates} preview={preview} onSave={(watchers) => onSave({ watchers })} onRefresh={onRefresh} />
+      <HelmTriggersSection preview={preview} onRefreshBrief={onRefresh} />
   </div>;
 }
 
@@ -228,152 +234,225 @@ function formatCommandArgs(args: readonly string[]): string {
   return args.map((part) => (/[\s"'\\]/.test(part) ? `"${part.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"` : part)).join(" ");
 }
 
-interface WatcherDraft {
-  key: string;
-  id: string;
+interface HelmTriggerDraft {
+  id?: string;
   name: string;
-  enabled: boolean;
+  prompt: string;
+  timingKind: "every" | "cron";
+  intervalMinutes: string;
+  cron: string;
+  checkEnabled: boolean;
   commandText: string;
   cwd: string;
-  intervalMinutes: string;
-  fireOn: HelmWatcherFireOn;
-  prompt: string;
+  fireOn: TriggerCheckFireOn;
+  decisionEnabled: boolean;
+  decisionQuestion: string;
+  decisionNotifyMessage: string;
 }
 
-function toDraft(watcher: HelmWatcher, index: number): WatcherDraft {
+const EMPTY_HELM_TRIGGER_DRAFT: HelmTriggerDraft = {
+  name: "",
+  prompt: "",
+  timingKind: "every",
+  intervalMinutes: "15",
+  cron: "0 */2 * * *",
+  checkEnabled: true,
+  commandText: "",
+  cwd: "",
+  fireOn: "change",
+  decisionEnabled: false,
+  decisionQuestion: "",
+  decisionNotifyMessage: "",
+};
+
+function draftFromTrigger(trigger: TriggerView): HelmTriggerDraft {
   return {
-    key: `saved-${index}-${watcher.id}`,
-    id: watcher.id,
-    name: watcher.name,
-    enabled: watcher.enabled,
-    commandText: formatCommandArgs(watcher.command),
-    cwd: watcher.cwd ?? "",
-    intervalMinutes: String(watcher.intervalMinutes),
-    fireOn: watcher.fireOn,
-    prompt: watcher.prompt ?? "",
+    id: trigger.id,
+    name: trigger.name ?? "",
+    prompt: trigger.prompt,
+    timingKind: trigger.when.kind === "cron" ? "cron" : "every",
+    intervalMinutes: trigger.when.kind === "every" ? String(Math.max(1, Math.round(trigger.when.seconds / 60))) : "15",
+    cron: trigger.when.kind === "cron" ? trigger.when.cron : "0 */2 * * *",
+    checkEnabled: Boolean(trigger.check),
+    commandText: trigger.check ? formatCommandArgs(trigger.check.command) : "",
+    cwd: trigger.check?.cwd ?? "",
+    fireOn: trigger.check?.fireOn ?? "change",
+    decisionEnabled: Boolean(trigger.decision),
+    decisionQuestion: trigger.decision?.question ?? "",
+    decisionNotifyMessage: trigger.decision?.notifyMessage ?? "",
   };
 }
 
-function fromDraft(draft: WatcherDraft): HelmWatcher {
-  return {
-    id: draft.id.trim().toLowerCase(),
-    name: draft.name.trim(),
-    enabled: draft.enabled,
-    command: parseCommandArgs(draft.commandText),
-    ...(draft.cwd.trim() ? { cwd: draft.cwd.trim() } : {}),
-    intervalMinutes: Number(draft.intervalMinutes) || 15,
-    fireOn: draft.fireOn,
-    ...(draft.prompt.trim() ? { prompt: draft.prompt.trim() } : {}),
-  };
-}
-
-function HelmWatchers({ watchers, states, preview, onSave, onRefresh }: {
-  watchers: HelmWatcher[];
-  states: Record<string, HelmWatcherStatus>;
+function HelmTriggersSection({ preview, onRefreshBrief }: {
   preview: boolean;
-  onSave: (watchers: HelmWatcher[]) => Promise<boolean>;
-  onRefresh: () => Promise<unknown>;
+  onRefreshBrief: () => Promise<unknown>;
 }) {
-  const [drafts, setDrafts] = useState<WatcherDraft[]>(() => watchers.map(toDraft));
-  const [dirty, setDirty] = useState(false);
-  const [editingKey, setEditingKey] = useState<string | null>(null);
-  const [testingId, setTestingId] = useState<string | null>(null);
-  const [firingId, setFiringId] = useState<string | null>(null);
-  const [testResults, setTestResults] = useState<Record<string, HelmWatcherTestResult>>({});
+  const queryClient = useQueryClient();
+  const triggersQuery = useQuery({
+    queryKey: ["helm", "triggers"],
+    queryFn: ({ signal }) => fetchHelmTriggers(signal),
+    refetchInterval: 15_000,
+  });
+  const [editing, setEditing] = useState<HelmTriggerDraft | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [testResults, setTestResults] = useState<Record<string, TriggerCheckTestResult>>({});
   const [actionError, setActionError] = useState("");
-  const savedKey = JSON.stringify(watchers);
-  useEffect(() => { if (!dirty) setDrafts(watchers.map(toDraft)); }, [savedKey, dirty]);
 
-  const savedIds = new Set(watchers.map((watcher) => watcher.id));
-  const updateDraft = (index: number, patch: Partial<WatcherDraft>) => {
-    setDirty(true);
-    setDrafts((list) => list.map((item, i) => (i === index ? { ...item, ...patch } : item)));
+  const refresh = async () => {
+    await queryClient.invalidateQueries({ queryKey: ["helm", "triggers"] });
   };
-  const addWatcher = () => {
-    const suffix = Date.now().toString(36).slice(-5);
-    const id = `watcher-${suffix}`;
-    const key = `new-${suffix}-${Math.random().toString(36).slice(2, 6)}`;
-    setDirty(true);
-    setDrafts((list) => [...list, {
-      key, id, name: "", enabled: true, commandText: "", cwd: "", intervalMinutes: "15", fireOn: "change", prompt: "",
-    }]);
-    setEditingKey(key);
-  };
-  const removeWatcher = (index: number) => {
-    setDirty(true);
-    setDrafts((list) => list.filter((_, i) => i !== index));
-  };
-  const saveAll = async () => {
+
+  const saveDraft = async () => {
+    if (!editing) return;
     setActionError("");
-    if (await onSave(drafts.map(fromDraft))) setDirty(false);
-  };
-  const runTest = async (id: string) => {
-    setActionError(""); setTestingId(id);
+    setSaving(true);
     try {
-      const result = await testHelmWatcher(id);
+      const command = editing.checkEnabled ? parseCommandArgs(editing.commandText) : [];
+      if (editing.checkEnabled && command.length === 0) throw new Error("Enter a check command or turn off Check.");
+      const timing = editing.timingKind === "cron"
+        ? { cron: editing.cron.trim() }
+        : { intervalSeconds: Math.max(1, Number(editing.intervalMinutes) || 15) * 60 };
+      const check = editing.checkEnabled
+        ? { command, ...(editing.cwd.trim() ? { cwd: editing.cwd.trim() } : {}), timeoutSeconds: 60, fireOn: editing.fireOn }
+        : null;
+      const decision = editing.checkEnabled && editing.decisionEnabled
+        ? { question: editing.decisionQuestion.trim(), notifyMessage: editing.decisionNotifyMessage.trim() }
+        : null;
+      if (decision && (!decision.question || !decision.notifyMessage)) {
+        throw new Error("Decision model requires both a yes/no question and a notify message.");
+      }
+      if (editing.id) {
+        const existing = triggers.find((item) => item.id === editing.id);
+        const timingChanged = !existing
+          || (editing.timingKind === "cron"
+            ? existing.when.kind !== "cron" || existing.when.cron !== editing.cron.trim()
+            : existing.when.kind !== "every" || existing.when.seconds !== (Math.max(1, Number(editing.intervalMinutes) || 15) * 60));
+        const nextCheck = check && existing?.check
+          ? {
+              ...check,
+              timeoutSeconds: existing.check.timeoutSeconds,
+              ...(existing.check.fireOnFirstRun && check.fireOn === "change" ? { fireOnFirstRun: true } : {}),
+            }
+          : check;
+        const checkChanged = !existing
+          || Boolean(nextCheck) !== Boolean(existing.check)
+          || (nextCheck && existing.check && (
+            nextCheck.command.length !== existing.check.command.length
+            || nextCheck.command.some((part, index) => part !== existing.check!.command[index])
+            || (nextCheck.cwd ?? "") !== (existing.check.cwd ?? "")
+            || nextCheck.fireOn !== existing.check.fireOn
+          ));
+        await updateTrigger(editing.id, {
+          name: editing.name.trim(),
+          prompt: editing.prompt.trim(),
+          ...(timingChanged ? timing : {}),
+          ...(checkChanged ? { check: nextCheck } : {}),
+          decision,
+        });
+      } else {
+        const input: TriggerCreateInput = {
+          then: "helm",
+          ...(editing.name.trim() ? { name: editing.name.trim() } : {}),
+          prompt: editing.prompt.trim(),
+          ...timing,
+          ...(check ? { check } : {}),
+          ...(decision ? { decision } : {}),
+        };
+        await createTrigger(input);
+      }
+      setEditing(null);
+      await refresh();
+    } catch (cause) {
+      setActionError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const toggleActive = async (trigger: TriggerView, enabled: boolean) => {
+    setActionError(""); setBusyId(trigger.id);
+    try {
+      await updateTrigger(trigger.id, { active: enabled });
+      await refresh();
+    } catch (cause) {
+      setActionError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const runTest = async (id: string) => {
+    setActionError(""); setBusyId(id);
+    try {
+      const result = await testTrigger(id);
       setTestResults((prev) => ({ ...prev, [id]: result }));
     } catch (cause) {
       setActionError(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      setTestingId(null);
-    }
-  };
-  const runFire = async (id: string) => {
-    setActionError(""); setFiringId(id);
-    try {
-      await fireHelmWatcher(id);
-      await onRefresh();
-    } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setFiringId(null);
+      setBusyId(null);
     }
   };
 
+  const runNow = async (id: string) => {
+    setActionError(""); setBusyId(id);
+    try {
+      await runTrigger(id);
+      await Promise.all([refresh(), onRefreshBrief()]);
+    } catch (cause) {
+      setActionError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const remove = async (id: string) => {
+    setActionError(""); setBusyId(id);
+    try {
+      await deleteTrigger(id);
+      if (editing?.id === id) setEditing(null);
+      await refresh();
+    } catch (cause) {
+      setActionError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const triggers = triggersQuery.data?.triggers ?? [];
+  const recentRuns = triggersQuery.data?.recentRuns ?? [];
+
   return <div className="space-y-2">
-    <p className="text-[13px] text-text-primary">Event watchers</p>
-    <p className={DS.text.meta}>{preview ? "Test and Fire run the real command on this machine." : "Model-free checks that wake Helm when something changes."}</p>
-    {actionError && <Notice tone="warning" title="Watcher error">{actionError}</Notice>}
-    {drafts.length > 0 && <SettingList>
-      {drafts.map((draft, index) => {
-        const status = states[draft.id];
-        const test = testResults[draft.id];
-        const isSaved = savedIds.has(draft.id) && !dirty;
-        const open = editingKey === draft.key;
-        return <SettingRow key={draft.key} label={draft.name || draft.id}
+    <p className="text-[13px] text-text-primary">Helm triggers</p>
+    <p className={DS.text.meta}>{preview ? "Test and Run execute real commands on this machine." : "Checks and optional decision models that wake Helm."}</p>
+    {triggersQuery.error && <Notice tone="warning" title="Helm triggers couldn't load">{triggersQuery.error instanceof Error ? triggersQuery.error.message : String(triggersQuery.error)}</Notice>}
+    {actionError && <Notice tone="warning" title="Trigger error">{actionError}</Notice>}
+    {triggers.length > 0 && <SettingList>
+      {triggers.map((trigger) => {
+        const test = testResults[trigger.id];
+        const lastRun = recentRuns.find((run) => run.triggerId === trigger.id);
+        const busy = busyId === trigger.id;
+        const isEditing = editing?.id === trigger.id;
+        const active = trigger.status === "active" || trigger.status === "running";
+        return <SettingRow key={trigger.id} label={trigger.name || trigger.id}
           hint={<>
-            {status?.lastOutcome && <Badge tone={status.lastOutcome === "error" ? "danger" : status.lastOutcome === "fired" || status.lastOutcome === "changed" ? "info" : "neutral"} className="mr-1.5 align-[1px]">{status.lastOutcome}</Badge>}
-            <span>Every {draft.intervalMinutes} min · {draft.fireOn}</span>
-            {status?.lastCheckedAt && <span> · {formatAgo(status.lastCheckedAt)}</span>}
-            {status?.lastError && <span className="block text-error">{status.lastError}</span>}
+            {trigger.lastCheck?.outcome && <Badge tone={trigger.lastCheck.outcome === "fired" || trigger.lastCheck.outcome === "changed" ? "info" : "neutral"} className="mr-1.5 align-[1px]">{trigger.lastCheck.outcome}</Badge>}
+            {trigger.decision && <Badge tone="agent" className="mr-1.5 align-[1px]">Decision model</Badge>}
+            <span>{trigger.whenLabel} · {trigger.runCount} runs · {trigger.fireCount} fired</span>
+            {trigger.lastRunAt && <span> · {formatAgo(trigger.lastRunAt)}</span>}
+            {trigger.lastCheck?.decision && <span> · route {trigger.lastCheck.decision.route}</span>}
+            {lastRun && <span> · worker {lastRun.action}</span>}
+            {trigger.lastError && <span className="block text-error">{trigger.lastError}</span>}
           </>}
           control={<div className="flex flex-wrap items-center gap-1">
-            <Switch aria-label={`Enable ${draft.name || draft.id}`} checked={draft.enabled}
-              onChange={(event) => updateDraft(index, { enabled: event.target.checked })} />
-            {isSaved && <>
-              <Button size="sm" variant="ghost" disabled={testingId === draft.id} onClick={() => void runTest(draft.id)}><FlaskConical size={13} />Test</Button>
-              <Button size="sm" variant="ghost" disabled={firingId === draft.id} onClick={() => void runFire(draft.id)}><Play size={13} />Fire</Button>
-            </>}
-            <Button size="sm" variant="ghost" onClick={() => setEditingKey(open ? null : draft.key)}>{open ? "Close" : "Edit"}</Button>
-            <Button size="sm" variant="ghost" onClick={() => removeWatcher(index)}>Remove</Button>
+            <Switch aria-label={`Enable ${trigger.name || trigger.id}`} disabled={busy || trigger.status === "running"} checked={active}
+              onChange={(event) => void toggleActive(trigger, event.target.checked)} />
+            {trigger.check && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void runTest(trigger.id)}><FlaskConical size={13} />Test</Button>}
+            {trigger.canRun && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void runNow(trigger.id)}><Play size={13} />Run</Button>}
+            <Button size="sm" variant="ghost" onClick={() => setEditing(isEditing ? null : draftFromTrigger(trigger))}>{isEditing ? "Close" : "Edit"}</Button>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void remove(trigger.id)}>Remove</Button>
           </div>}>
-          {open && <div className="space-y-2 pt-1">
-            <div className="grid gap-2 sm:grid-cols-2">
-              <TextInput value={draft.name} placeholder="Watcher name" onChange={(event) => updateDraft(index, { name: event.target.value })} />
-              <TextInput value={draft.id} placeholder="id (letters, digits, dashes)" onChange={(event) => updateDraft(index, { id: event.target.value })} />
-            </div>
-            <TextInput value={draft.commandText} placeholder="Command and arguments (no shell)" className={DS.text.literal}
-              onChange={(event) => updateDraft(index, { commandText: event.target.value })} />
-            <div className="grid gap-2 sm:grid-cols-3">
-              <TextInput value={draft.cwd} placeholder="Working directory (optional)" onChange={(event) => updateDraft(index, { cwd: event.target.value })} />
-              <TextInput value={draft.intervalMinutes} placeholder="Minutes" onChange={(event) => updateDraft(index, { intervalMinutes: event.target.value })} />
-              <Select value={draft.fireOn} onChange={(event) => updateDraft(index, { fireOn: event.target.value as HelmWatcherFireOn })}>
-                <option value="change">Fire on change</option>
-                <option value="exit_code">Exit 0 quiet · 10 fire · 11 stop</option>
-              </Select>
-            </div>
-            <TextInput value={draft.prompt} placeholder="Hint for Helm (optional)" onChange={(event) => updateDraft(index, { prompt: event.target.value })} />
-          </div>}
+          {isEditing && editing && <HelmTriggerEditor draft={editing} saving={saving} onChange={setEditing} onSave={() => void saveDraft()} onCancel={() => setEditing(null)} />}
           {test && <div className={cx(DS.surface.inset, "mt-2 space-y-1 px-3 py-2")}>
             <p className={DS.text.meta}>Exit {test.exitCode} · {test.outcome} · {test.wouldFire ? "would fire" : "quiet"} · {test.durationMs} ms</p>
             {test.stdout && <pre className={cx(DS.text.literal, "max-h-32 overflow-auto whitespace-pre-wrap text-[12px]")}>{test.stdout}</pre>}
@@ -382,9 +461,66 @@ function HelmWatchers({ watchers, states, preview, onSave, onRefresh }: {
         </SettingRow>;
       })}
     </SettingList>}
+    {editing && !editing.id && <div className={cx(DS.surface.inset, "p-3")}>
+      <HelmTriggerEditor draft={editing} saving={saving} onChange={setEditing} onSave={() => void saveDraft()} onCancel={() => setEditing(null)} />
+    </div>}
+    {(!editing || editing.id) && triggers.length < 12 && (
+      <Button size="sm" variant="ghost" onClick={() => setEditing({ ...EMPTY_HELM_TRIGGER_DRAFT })}><Plus size={13} />Add Helm trigger</Button>
+    )}
+  </div>;
+}
+
+function HelmTriggerEditor({ draft, saving, onChange, onSave, onCancel }: {
+  draft: HelmTriggerDraft;
+  saving: boolean;
+  onChange: (next: HelmTriggerDraft) => void;
+  onSave: () => void;
+  onCancel: () => void;
+}) {
+  const set = <K extends keyof HelmTriggerDraft>(key: K, value: HelmTriggerDraft[K]) => onChange({ ...draft, [key]: value });
+  return <div className="space-y-2 pt-1">
+    <div className="grid gap-2 sm:grid-cols-3">
+      <TextInput value={draft.name} placeholder="Trigger name" onChange={(event) => set("name", event.target.value)} />
+      <Select value={draft.timingKind} onChange={(event) => set("timingKind", event.target.value === "cron" ? "cron" : "every")}>
+        <option value="every">Every N minutes</option>
+        <option value="cron">Cron schedule</option>
+      </Select>
+      {draft.timingKind === "every"
+        ? <TextInput type="number" min={1} value={draft.intervalMinutes} placeholder="Minutes" onChange={(event) => set("intervalMinutes", event.target.value)} />
+        : <TextInput value={draft.cron} placeholder="0 */2 * * *" className={DS.text.literal} onChange={(event) => set("cron", event.target.value)} />}
+    </div>
+    <div className="flex items-center justify-between gap-2 pt-1">
+      <span className="text-[13px] text-text-primary">Model-free check command</span>
+      <Switch aria-label="Use check command" checked={draft.checkEnabled} onChange={(event) => set("checkEnabled", event.target.checked)} />
+    </div>
+    {draft.checkEnabled && <>
+      <TextInput value={draft.commandText} placeholder="Command and arguments (no shell)" className={DS.text.literal}
+        onChange={(event) => set("commandText", event.target.value)} />
+      <div className="grid gap-2 sm:grid-cols-2">
+        <TextInput value={draft.cwd} placeholder="Working directory (optional)" onChange={(event) => set("cwd", event.target.value)} />
+        <Select value={draft.fireOn} onChange={(event) => set("fireOn", event.target.value as TriggerCheckFireOn)}>
+          <option value="change">Fire on change</option>
+          <option value="exit_code">Exit 0 quiet · 10 fire · 11 stop</option>
+        </Select>
+      </div>
+    </>}
+    {draft.checkEnabled && <>
+      <div className="flex items-center justify-between gap-2 pt-1">
+        <span className="text-[13px] text-text-primary">Decision model</span>
+        <Switch aria-label="Use decision model" checked={draft.decisionEnabled} onChange={(event) => set("decisionEnabled", event.target.checked)} />
+      </div>
+      {draft.decisionEnabled && <>
+        <TextArea rows={2} value={draft.decisionQuestion} placeholder="Yes/no question answered from check stdout (yes wakes Helm)"
+          onChange={(event) => set("decisionQuestion", event.target.value)} />
+        <TextInput value={draft.decisionNotifyMessage} placeholder="Fixed note handed to Helm when the decision model answers yes"
+          onChange={(event) => set("decisionNotifyMessage", event.target.value)} />
+      </>}
+    </>}
+    <TextArea rows={3} value={draft.prompt} placeholder="Instructions for Helm when this trigger wakes it"
+      onChange={(event) => set("prompt", event.target.value)} />
     <div className="flex gap-2">
-      {drafts.length < HELM_MAX_WATCHERS && <Button size="sm" variant="ghost" onClick={addWatcher}><Plus size={13} />Add watcher</Button>}
-      {(dirty || drafts.length > 0) && <Button size="sm" disabled={!dirty} onClick={() => void saveAll()}>Save watchers</Button>}
+      <Button size="sm" variant="primary" disabled={saving || !draft.prompt.trim()} onClick={onSave}>{draft.id ? "Save trigger" : "Create trigger"}</Button>
+      <Button size="sm" variant="ghost" disabled={saving} onClick={onCancel}>Cancel</Button>
     </div>
   </div>;
 }

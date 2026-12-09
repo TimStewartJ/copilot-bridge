@@ -5,7 +5,7 @@ import type { GlobalBus } from "../global-bus.js";
 import type { TaskStore } from "../task-store.js";
 import { isModelPresetSlot, type ModelPresetSlot } from "../../shared/model-presets.js";
 import { isPlaybookName } from "../../shared/workflow-vocabulary.js";
-import { parseTriggerCheckSpec, type TriggerCheckSpec } from "./check.js";
+import { evaluateTriggerCheck, parseTriggerCheckSpec, runTriggerCheck, type TriggerCheckSpec } from "./check.js";
 import { parseTriggerDecision } from "./decision.js";
 import { triggerDeliverySourceIds } from "./messages.js";
 import type { TriggerStore, TriggerUpdate } from "./store.js";
@@ -16,16 +16,25 @@ import {
   TRIGGER_DEFAULT_CHAT_EXPIRY_SECONDS,
   type TriggerWhenInput,
 } from "./timing.js";
-import { isTerminalTriggerStatus, triggerLane, type Trigger, type TriggerAction, type TriggerWhen } from "./types.js";
+import {
+  isTerminalTriggerStatus,
+  triggerLane,
+  type Trigger,
+  type TriggerAction,
+  type TriggerCheckTestResult,
+  type TriggerLane,
+  type TriggerWhen,
+} from "./types.js";
 
 export const TRIGGER_MAX_PROMPT_CHARS = 32 * 1024;
 export const TRIGGER_MAX_RUNS = 10_000;
 /** A trigger that creates tasks may make at most this many unless it has an end date instead. */
 export const TRIGGER_MAX_NEW_TASK_RUNS = 20;
+export const TRIGGER_MAX_HELM_TRIGGERS = 12;
 const TRIGGER_MAX_KEEP_CHATS = 1000;
 
-export type TriggerThen = "worker" | "message" | "new_chat" | "new_task";
-export const TRIGGER_THEN_VALUES: readonly TriggerThen[] = ["worker", "message", "new_chat", "new_task"];
+export type TriggerThen = "worker" | "message" | "new_chat" | "new_task" | "helm";
+export const TRIGGER_THEN_VALUES: readonly TriggerThen[] = ["worker", "message", "new_chat", "new_task", "helm"];
 
 /** What tools and the API accept to create a trigger. */
 export interface TriggerCreateInput extends TriggerWhenInput {
@@ -56,7 +65,7 @@ export interface TriggerUpdateInput extends TriggerWhenInput {
   keepChats?: unknown;
   /** null removes the check. */
   check?: unknown;
-  /** null removes the decision while retaining the ordinary worker. */
+  /** null removes the decision while retaining the trigger's ordinary action. */
   decision?: unknown;
   maxRuns?: unknown;
   expiresAt?: unknown;
@@ -146,7 +155,7 @@ function parseActionOptions(input: { modelTier?: unknown; playbook?: unknown; ke
 }
 
 /** Recurring chat triggers end after a week unless they set their own limit. */
-function defaultExpiry(when: TriggerWhen, lane: "chat" | "task", maxRuns: number | undefined, expiresAt: string | undefined, now: Date) {
+function defaultExpiry(when: TriggerWhen, lane: TriggerLane, maxRuns: number | undefined, expiresAt: string | undefined, now: Date) {
   if (lane !== "chat" || when.kind === "at" || maxRuns !== undefined || expiresAt !== undefined) return expiresAt;
   return new Date(now.getTime() + TRIGGER_DEFAULT_CHAT_EXPIRY_SECONDS * 1000).toISOString();
 }
@@ -176,7 +185,7 @@ export function createTriggerService(deps: TriggerServiceDeps) {
 
   function create(
     input: TriggerCreateInput,
-    caller: { sessionId?: string; taskId?: string } = {},
+    caller: { sessionId?: string; taskId?: string; allowHelm?: boolean } = {},
     now = new Date(),
   ): TriggerResult {
     const prompt = parsePrompt(input.prompt);
@@ -187,7 +196,12 @@ export function createTriggerService(deps: TriggerServiceDeps) {
     const sessionId = typeof input.sessionId === "string" ? input.sessionId : undefined;
     const taskId = typeof input.taskId === "string" ? input.taskId : undefined;
     const then = input.then ?? (taskId && !sessionId ? "new_chat" : "worker");
-    if (!TRIGGER_THEN_VALUES.includes(then as TriggerThen)) return bad('then must be "worker", "message", "new_chat" or "new_task".');
+    if (!TRIGGER_THEN_VALUES.includes(then as TriggerThen)) {
+      return bad('then must be "worker", "message", "new_chat", "new_task" or "helm".');
+    }
+    if (then === "helm" && caller.allowHelm !== true) {
+      return bad("Helm triggers can only be created from Settings › Helm.");
+    }
 
     const check = parseCheck(input.check);
     if ("error" in check) return bad(check.error);
@@ -196,8 +210,8 @@ export function createTriggerService(deps: TriggerServiceDeps) {
     if ("error" in when) return bad(when.error);
     const decision = parseTriggerDecision(input.decision);
     if ("error" in decision) return bad(decision.error);
-    if (input.decision !== undefined && (!decision.spec || then !== "worker" || !check.check || when.when.kind === "at")) {
-      return bad("decision requires a recurring worker trigger with a check.");
+    if (input.decision !== undefined && (!decision.spec || then === "message" || !check.check || when.when.kind === "at")) {
+      return bad("decision requires a recurring worker, task, or Helm trigger with a check.");
     }
     const maxRuns = parseMaxRuns(input.maxRuns);
     if ("error" in maxRuns) return bad(maxRuns.error);
@@ -215,6 +229,16 @@ export function createTriggerService(deps: TriggerServiceDeps) {
         ? { kind: "chat", via: "worker", ...(decision.spec ? { decision: decision.spec } : {}) }
         : { kind: "chat", via: "message" };
       owner = { sessionId };
+    } else if (then === "helm") {
+      if (sessionId || taskId) return bad("Helm triggers do not belong to a specific chat or task.");
+      if (input.title !== undefined || input.modelTier !== undefined || input.playbook !== undefined || input.keepChats !== undefined) {
+        return bad("title, modelTier, playbook and keepChats apply only to new_chat and new_task triggers.");
+      }
+      if (store.list({ lane: "helm", includeInactive: false }).length >= TRIGGER_MAX_HELM_TRIGGERS) {
+        return bad(`At most ${TRIGGER_MAX_HELM_TRIGGERS} active Helm triggers are allowed.`);
+      }
+      action = { kind: "helm", ...(decision.spec ? { decision: decision.spec } : {}) };
+      owner = {};
     } else {
       if (!taskId) return bad(`A ${then} trigger needs the task it belongs to (taskId).`);
       const task = deps.taskStore.getTask(taskId);
@@ -224,7 +248,7 @@ export function createTriggerService(deps: TriggerServiceDeps) {
       const options = parsedOptions.options;
       if (then === "new_chat") {
         if (input.title !== undefined) return bad("title applies only to new_task triggers.");
-        action = { kind: "new_chat", ...options };
+        action = { kind: "new_chat", ...options, ...(decision.spec ? { decision: decision.spec } : {}) };
       } else {
         const title = optionalString(input.title, "title");
         if ("error" in title) return bad(title.error);
@@ -240,7 +264,13 @@ export function createTriggerService(deps: TriggerServiceDeps) {
           return bad("A task created by a trigger cannot create task-making triggers.");
         }
         const { modelTier, playbook } = options;
-        action = { kind: "new_task", title: title.value, ...(modelTier ? { modelTier } : {}), ...(playbook ? { playbook } : {}) };
+        action = {
+          kind: "new_task",
+          title: title.value,
+          ...(modelTier ? { modelTier } : {}),
+          ...(playbook ? { playbook } : {}),
+          ...(decision.spec ? { decision: decision.spec } : {}),
+        };
       }
       owner = { taskId };
     }
@@ -303,19 +333,19 @@ export function createTriggerService(deps: TriggerServiceDeps) {
       if ("error" in recheck && !(current.kind === "at" && Date.parse(current.at) <= now.getTime())) return bad(recheck.error);
     }
     const action = existing.action;
-    if (input.decision !== undefined && (action.kind !== "chat" || action.via !== "worker")) {
-      return bad("decision applies only to worker triggers.");
+    const supportsDecision = action.kind !== "chat" || action.via === "worker";
+    if (input.decision !== undefined && !supportsDecision) {
+      return bad("decision does not apply to message triggers.");
     }
-    if (action.kind === "chat" && action.via === "worker") {
-      const decision = parseTriggerDecision(input.decision === undefined ? action.decision : input.decision);
-      if ("error" in decision) return bad(decision.error);
-      if (decision.spec && (!hasCheck || (patch.when ?? existing.when).kind === "at")) {
-        return bad("A decision needs a recurring check. Set decision to null to remove it.");
-      }
-      if (input.decision !== undefined) {
-        patch.action = { kind: "chat", via: "worker", ...(decision.spec ? { decision: decision.spec } : {}) };
-      }
+    const existingDecision = supportsDecision && "decision" in action ? action.decision : undefined;
+    const decision = supportsDecision
+      ? parseTriggerDecision(input.decision === undefined ? existingDecision : input.decision)
+      : {};
+    if ("error" in decision) return bad(decision.error);
+    if (decision.spec && (!hasCheck || (patch.when ?? existing.when).kind === "at")) {
+      return bad("A decision needs a recurring check. Set decision to null to remove it.");
     }
+
     const maxRuns = parseMaxRuns(input.maxRuns);
     if ("error" in maxRuns) return bad(maxRuns.error);
     if (maxRuns.maxRuns !== undefined) patch.maxRuns = maxRuns.maxRuns;
@@ -323,25 +353,40 @@ export function createTriggerService(deps: TriggerServiceDeps) {
     if ("error" in expiresAt) return bad(expiresAt.error);
     if (expiresAt.expiresAt !== undefined) patch.expiresAt = expiresAt.expiresAt;
 
-    if (input.title !== undefined || input.modelTier !== undefined || input.playbook !== undefined || input.keepChats !== undefined) {
-      const action = existing.action;
-      if (action.kind === "chat") return bad("title, modelTier, playbook and keepChats apply only to new_chat and new_task triggers.");
-      const parsed = parseActionOptions({
-        modelTier: input.modelTier === undefined ? action.modelTier : input.modelTier,
-        playbook: input.playbook === undefined ? action.playbook : input.playbook,
-        keepChats: action.kind === "new_chat" && input.keepChats === undefined ? action.keepChats : input.keepChats,
-      });
-      if ("error" in parsed) return bad(parsed.error!);
-      if (action.kind === "new_chat") {
-        if (input.title !== undefined) return bad("title applies only to new_task triggers.");
-        patch.action = { kind: "new_chat", ...parsed.options };
+    const actionOptionsChanged = input.title !== undefined || input.modelTier !== undefined || input.playbook !== undefined || input.keepChats !== undefined;
+    if (actionOptionsChanged || input.decision !== undefined) {
+      if (action.kind === "chat") {
+        if (actionOptionsChanged) return bad("title, modelTier, playbook and keepChats apply only to new_chat and new_task triggers.");
+        if (action.via === "worker" && input.decision !== undefined) {
+          patch.action = { kind: "chat", via: "worker", ...(decision.spec ? { decision: decision.spec } : {}) };
+        }
+      } else if (action.kind === "helm") {
+        if (actionOptionsChanged) return bad("title, modelTier, playbook and keepChats apply only to new_chat and new_task triggers.");
+        patch.action = { kind: "helm", ...(decision.spec ? { decision: decision.spec } : {}) };
       } else {
-        if (input.keepChats !== undefined && input.keepChats !== null) return bad("keepChats applies only to new_chat triggers.");
-        const title = input.title === undefined ? { value: action.title } : optionalString(input.title, "title");
-        if ("error" in title) return bad(title.error);
-        if (!title.value) return bad("A new_task trigger needs a title.");
-        const { modelTier, playbook } = parsed.options;
-        patch.action = { kind: "new_task", title: title.value, ...(modelTier ? { modelTier } : {}), ...(playbook ? { playbook } : {}) };
+        const parsed = parseActionOptions({
+          modelTier: input.modelTier === undefined ? action.modelTier : input.modelTier,
+          playbook: input.playbook === undefined ? action.playbook : input.playbook,
+          keepChats: action.kind === "new_chat" && input.keepChats === undefined ? action.keepChats : input.keepChats,
+        });
+        if ("error" in parsed) return bad(parsed.error!);
+        if (action.kind === "new_chat") {
+          if (input.title !== undefined) return bad("title applies only to new_task triggers.");
+          patch.action = { kind: "new_chat", ...parsed.options, ...(decision.spec ? { decision: decision.spec } : {}) };
+        } else {
+          if (input.keepChats !== undefined && input.keepChats !== null) return bad("keepChats applies only to new_chat triggers.");
+          const title = input.title === undefined ? { value: action.title } : optionalString(input.title, "title");
+          if ("error" in title) return bad(title.error);
+          if (!title.value) return bad("A new_task trigger needs a title.");
+          const { modelTier, playbook } = parsed.options;
+          patch.action = {
+            kind: "new_task",
+            title: title.value,
+            ...(modelTier ? { modelTier } : {}),
+            ...(playbook ? { playbook } : {}),
+            ...(decision.spec ? { decision: decision.spec } : {}),
+          };
+        }
       }
     }
     if (existing.action.kind === "new_task") {
@@ -450,7 +495,38 @@ export function createTriggerService(deps: TriggerServiceDeps) {
     return { ok: true, trigger: existing };
   }
 
-  return { get, create, update, reactivate, runNow, cancel, remove, emitChatSummary, changed };
+  /** Dry-runs a trigger's check command without mutating its stored baseline or firing it. */
+  async function testCheck(
+    id: string,
+    resolveCwd?: (trigger: Trigger) => string | undefined,
+  ): Promise<{ ok: true; result: TriggerCheckTestResult } | { ok: false; status: 400 | 404; error: string }> {
+    const existing = get(id);
+    if (!existing) return { ok: false, status: 404, error: `Trigger ${id} not found.` };
+    if (!existing.check) return { ok: false, status: 400, error: "This trigger has no check command to test." };
+    const ownerCwd = existing.taskId ? deps.taskStore.getTask(existing.taskId)?.cwd : undefined;
+    const cwd = existing.check.cwd ?? resolveCwd?.(existing) ?? ownerCwd ?? process.cwd();
+    const started = Date.now();
+    try {
+      const result = await runTriggerCheck(existing.check, cwd);
+      const decision = evaluateTriggerCheck(existing.check, result, existing.lastCheck?.fingerprint);
+      return {
+        ok: true,
+        result: {
+          exitCode: result.exitCode,
+          stdout: result.stdout.slice(0, 4096),
+          stderr: result.stderr.slice(0, 1024),
+          outcome: decision.outcome,
+          wouldFire: decision.fire,
+          ...(decision.fire && decision.stop ? { stop: true } : {}),
+          durationMs: Date.now() - started,
+        },
+      };
+    } catch (error) {
+      return { ok: false, status: 400, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  return { get, create, update, reactivate, runNow, cancel, remove, testCheck, emitChatSummary, changed };
 }
 
 export type TriggerService = ReturnType<typeof createTriggerService>;

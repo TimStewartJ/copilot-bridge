@@ -121,19 +121,5 @@ export function createHelmThinkerRouter(thinker: HelmThinker): express.Router {
     try { res.json(await thinker.listSourceTools(body(req).serverId)); } catch (error) { sendError(res, error); }
   });
 
-  router.post("/watchers/:id/test", async (req, res) => {
-    if (rejectCrossSite(req, res)) return;
-    try { res.json(await thinker.testWatcher(req.params.id)); } catch (error) { sendError(res, error); }
-  });
-
-  router.post("/watchers/:id/fire", async (req, res) => {
-    if (rejectCrossSite(req, res)) return;
-    const payload = body(req);
-    const skipCheck = payload.skipCheck === true;
-    const sampleOutput = typeof payload.sampleOutput === "string" ? payload.sampleOutput : undefined;
-    try { res.status(202).json(await thinker.fireWatcher(req.params.id, { skipCheck, ...(sampleOutput !== undefined ? { sampleOutput } : {}) })); }
-    catch (error) { sendError(res, error); }
-  });
-
   return router;
 }

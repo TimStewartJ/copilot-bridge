@@ -221,8 +221,8 @@ export interface TriggerSummary {
   nextRunAt: string | null;
 }
 
-/** On firing: wake its chat (worker, message) or start a chat or task in its task. */
-export type TriggerThen = "worker" | "message" | "new_chat" | "new_task";
+/** On firing: wake its chat (worker, message), start a chat/task, or wake Helm. */
+export type TriggerThen = "worker" | "message" | "new_chat" | "new_task" | "helm";
 export type TriggerStatus = "active" | "running" | "paused" | "completed" | "cancelled" | "expired" | "failed";
 export type TriggerWhen =
   | { kind: "at"; at: string }
@@ -230,6 +230,16 @@ export type TriggerWhen =
   | { kind: "cron"; cron: string; timezone: string };
 export type TriggerCheckFireOn = "change" | "exit_code";
 export type TriggerCheckOutcome = "baseline" | "unchanged" | "changed" | "quiet" | "fired";
+
+export interface TriggerCheckTestResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  outcome: TriggerCheckOutcome;
+  wouldFire: boolean;
+  stop?: boolean;
+  durationMs: number;
+}
 
 export interface TriggerCheckSpec {
   /** Executable then arguments, run without a shell. */
@@ -323,6 +333,13 @@ export interface SessionTriggers {
 export interface TaskTriggers {
   taskId: string;
   triggers: TriggerView[];
+  recentRuns?: TriggerWorkerRun[];
+}
+
+export interface HelmTriggers {
+  scope: "helm";
+  triggers: TriggerView[];
+  recentRuns: TriggerWorkerRun[];
 }
 
 /** Exactly one of delaySeconds, runAt, intervalSeconds or cron; timezone only with cron. */
@@ -3382,6 +3399,10 @@ export async function fetchTaskTriggers(taskId: string, signal?: AbortSignal): P
   return apiFetch<TaskTriggers>(`/api/triggers?${qs}`, undefined, { signal });
 }
 
+export async function fetchHelmTriggers(signal?: AbortSignal): Promise<HelmTriggers> {
+  return apiFetch<HelmTriggers>("/api/triggers?scope=helm", undefined, { signal });
+}
+
 export async function fetchTrigger(id: string): Promise<TriggerView> {
   return apiFetch<TriggerView>(triggerPath(id));
 }
@@ -3405,6 +3426,11 @@ export async function deleteTrigger(id: string): Promise<void> {
 /** Runs it now, skipping its check. */
 export async function runTrigger(id: string): Promise<TriggerView> {
   return apiFetch<TriggerView>(`${triggerPath(id)}/run`, {});
+}
+
+/** Dry-runs the trigger's check command without updating stored baseline or firing it. */
+export async function testTrigger(id: string): Promise<TriggerCheckTestResult> {
+  return apiFetch<TriggerCheckTestResult>(`${triggerPath(id)}/test`, {});
 }
 
 export async function cancelTrigger(id: string): Promise<TriggerView> {

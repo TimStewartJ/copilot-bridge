@@ -23,15 +23,9 @@ import {
   type HelmRunView,
   type HelmThinkerSettings,
   type HelmWatcherEvent,
-  type HelmWatcherStatus,
 } from "../../../shared/helm-thinker.js";
 
-/** Persisted per-watcher status plus the last output fingerprint for change mode. */
-export interface StoredWatcherState extends HelmWatcherStatus {
-  fingerprint?: string;
-}
-
-const MAX_PENDING_WATCHER_EVENTS = 20;
+const MAX_PENDING_WATCHER_EVENTS = 50;
 
 export interface HelmRunRecord extends Omit<HelmRunView, "transcriptAvailable"> {
   contextJson: string | null;
@@ -360,18 +354,7 @@ export function createHelmThinkerStore(db: DatabaseSync, now: () => Date = () =>
     return true;
   }
 
-  // ── Watchers & pending events ─────────────────────────────
-
-  function getWatcherStates(): Record<string, StoredWatcherState> {
-    const row = db.prepare("SELECT value FROM helm_kv WHERE key = 'watcherState'").get() as { value: string } | undefined;
-    const parsed = parseJson<Record<string, StoredWatcherState>>(row?.value, {});
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
-  }
-
-  function saveWatcherStates(states: Record<string, StoredWatcherState>): void {
-    db.prepare("INSERT INTO helm_kv (key, value) VALUES ('watcherState', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
-      .run(JSON.stringify(states));
-  }
+  // ── Pending Helm trigger events ───────────────────────────
 
   function listPendingEvents(): HelmWatcherEvent[] {
     const row = db.prepare("SELECT value FROM helm_kv WHERE key = 'pendingWatcherEvents'").get() as { value: string } | undefined;
@@ -385,16 +368,11 @@ export function createHelmThinkerStore(db: DatabaseSync, now: () => Date = () =>
       .run(JSON.stringify(bounded));
   }
 
-  /** Atomically updates watcher state and appends any fired event so restarts lose nothing. */
-  function recordWatcherCheck(watcherId: string, state: StoredWatcherState, firedEvent?: HelmWatcherEvent): void {
-    transaction(() => {
-      const states = getWatcherStates();
-      states[watcherId] = state;
-      saveWatcherStates(states);
-      if (firedEvent) {
-        savePendingEvents([...listPendingEvents(), firedEvent]);
-      }
-    });
+  /** Appends one Helm trigger event idempotently by event id; safe inside an outer transaction. */
+  function appendPendingEvent(event: HelmWatcherEvent): void {
+    const current = listPendingEvents();
+    if (current.some((existing) => existing.id === event.id)) return;
+    savePendingEvents([...current, event]);
   }
 
   function consumePendingEvents(eventIds: readonly string[]): void {
@@ -402,32 +380,6 @@ export function createHelmThinkerStore(db: DatabaseSync, now: () => Date = () =>
     const consumed = new Set(eventIds);
     const remaining = listPendingEvents().filter((event) => !consumed.has(event.id));
     savePendingEvents(remaining);
-  }
-
-  function dropPendingEventsForWatcher(watcherId: string): void {
-    const remaining = listPendingEvents().filter((event) => event.watcherId !== watcherId);
-    savePendingEvents(remaining);
-  }
-
-  function syncWatchersState(previous: ReadonlyArray<{ id: string; command: string[]; cwd?: string; fireOn: string }>, next: ReadonlyArray<{ id: string; enabled: boolean; command: string[]; cwd?: string; fireOn: string }>): void {
-    transaction(() => {
-      const states = getWatcherStates();
-      const prevById = new Map(previous.map((watcher) => [watcher.id, watcher]));
-      const nextById = new Map(next.map((watcher) => [watcher.id, watcher]));
-      for (const id of Object.keys(states)) {
-        if (!nextById.has(id)) delete states[id];
-      }
-      for (const watcher of next) {
-        const old = prevById.get(watcher.id);
-        if (!old || JSON.stringify(old.command) !== JSON.stringify(watcher.command) || old.cwd !== watcher.cwd || old.fireOn !== watcher.fireOn) {
-          if (states[watcher.id]) delete states[watcher.id]!.fingerprint;
-        }
-      }
-      saveWatcherStates(states);
-      const activeIds = new Set(next.filter((watcher) => watcher.enabled).map((watcher) => watcher.id));
-      const remaining = listPendingEvents().filter((event) => activeIds.has(event.watcherId));
-      savePendingEvents(remaining);
-    });
   }
 
   function finishRun(id: string, outcome: { status: Exclude<HelmRunStatus, "running">; error?: string | null; credits?: number | null }): void {
@@ -547,7 +499,7 @@ export function createHelmThinkerStore(db: DatabaseSync, now: () => Date = () =>
     listMemory, getMemory, findByKey, countActive, addMemory, updateMemory, noteUse,
     createRun, getRun, getBriefStatus, getRunBySession, isRunSession, listRuns, latestRun, latestBriefRun, latestNonEventRun, setRunContext, setRunSources, publishRun, publishQuietRun, publishMergedRun, finishRun, markRunSeen,
     getSourceCoverage, setSourceCoverage,
-    getWatcherStates, listPendingEvents, recordWatcherCheck, consumePendingEvents, dropPendingEventsForWatcher, syncWatchersState,
+    listPendingEvents, appendPendingEvent, consumePendingEvents,
     setRunCredits, failInterruptedRuns, markSessionDeleted, pruneRuns,
     setItemState, claimItem, getItemStates, addFeedback, pendingFeedback, consumeFeedback,
     addHandled, getHandled, listHandled, markHandledUndone,

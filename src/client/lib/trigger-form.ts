@@ -36,6 +36,9 @@ export interface TriggerFormState {
   checkCwd: string;
   checkFireOn: TriggerCheckFireOn;
   checkTimeoutSeconds: string;
+  decisionEnabled: boolean;
+  decisionQuestion: string;
+  decisionNotifyMessage: string;
   title: string;
   modelTier: "" | ModelPresetSlot;
   playbook: string;
@@ -76,6 +79,9 @@ export function triggerFormState(trigger: TriggerView | null, defaults: { timezo
     checkCwd: check?.cwd ?? "",
     checkFireOn: check?.fireOn ?? "change",
     checkTimeoutSeconds: String(check?.timeoutSeconds ?? DEFAULT_CHECK_TIMEOUT_SECONDS),
+    decisionEnabled: Boolean(trigger?.decision),
+    decisionQuestion: trigger?.decision?.question ?? "",
+    decisionNotifyMessage: trigger?.decision?.notifyMessage ?? "",
     title: trigger?.title ?? "",
     modelTier: trigger?.modelTier && isModelPresetSlot(trigger.modelTier) ? trigger.modelTier : "",
     playbook: trigger?.playbook ?? "",
@@ -182,6 +188,15 @@ function checkCommon(form: TriggerFormState): string | undefined {
   return undefined;
 }
 
+function buildDecision(form: TriggerFormState, hasCheck: boolean): TriggerFormResult<{ question: string; notifyMessage: string } | undefined> {
+  if (!form.decisionEnabled || !hasCheck || form.timing === "once") return { ok: true, input: undefined };
+  const question = form.decisionQuestion.trim();
+  const notifyMessage = form.decisionNotifyMessage.trim();
+  if (!question) return { ok: false, error: "Enter the yes/no question for the decision model." };
+  if (!notifyMessage) return { ok: false, error: "Enter the notify message for the decision model." };
+  return { ok: true, input: { question, notifyMessage } };
+}
+
 export function buildTriggerCreate(form: TriggerFormState, taskId: string, now = new Date()): TriggerFormResult<TriggerCreateInput> {
   const commonError = checkCommon(form);
   if (commonError) return { ok: false, error: commonError };
@@ -189,6 +204,8 @@ export function buildTriggerCreate(form: TriggerFormState, taskId: string, now =
   if (!timing.ok) return timing;
   const check = buildCheck(form);
   if (!check.ok) return check;
+  const decision = buildDecision(form, Boolean(check.input));
+  if (!decision.ok) return decision;
   const limits = buildLimits(form, now);
   if (!limits.ok) return limits;
   const name = form.name.trim();
@@ -204,6 +221,7 @@ export function buildTriggerCreate(form: TriggerFormState, taskId: string, now =
       ...(form.playbook ? { playbook: form.playbook } : {}),
       ...timing.input,
       ...(check.input ? { check: check.input } : {}),
+      ...(decision.input ? { decision: decision.input } : {}),
       ...limits.input,
     },
   };
@@ -238,6 +256,8 @@ export function buildTriggerUpdate(form: TriggerFormState, existing: TriggerView
   if (!timing.ok) return timing;
   const check = buildCheck(form, existing.check);
   if (!check.ok) return check;
+  const decision = buildDecision(form, Boolean(check.input));
+  if (!decision.ok) return decision;
   const expiryEdited = form.expiresAt !== (existing.expiresAt ? toDatetimeLocalValue(new Date(existing.expiresAt)) : "");
   const limits = buildLimits(form, now, expiryEdited ? undefined : existing.expiresAt);
   if (!limits.ok) return limits;
@@ -252,6 +272,11 @@ export function buildTriggerUpdate(form: TriggerFormState, existing: TriggerView
   if (form.then === "new_chat" && limits.input.keepChats !== existing.keepChats) input.keepChats = limits.input.keepChats ?? null;
   if (!sameTiming(timing.input, existing)) Object.assign(input, timing.input);
   if (!sameCheck(check.input, existing.check)) input.check = check.input ?? null;
+  const decisionChanged = Boolean(decision.input) !== Boolean(existing.decision)
+    || (decision.input && existing.decision && (
+      decision.input.question !== existing.decision.question || decision.input.notifyMessage !== existing.decision.notifyMessage
+    ));
+  if (decisionChanged) input.decision = decision.input ?? null;
   if (limits.input.maxRuns !== existing.maxRuns) input.maxRuns = limits.input.maxRuns ?? null;
   if (expiryEdited) input.expiresAt = limits.input.expiresAt ?? null;
   return { ok: true, input };

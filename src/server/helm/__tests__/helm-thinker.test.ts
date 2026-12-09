@@ -547,59 +547,23 @@ describe("Helm thinker", () => {
     expect(thinker.getBriefStatus()).toMatchObject({ runId: first.run.id, seen: false });
   });
 
-  it("tests, persists events atomically, resets fingerprints on edit, and disables on exit 11", async () => {
-    const db = setupTestDb();
-    const store = createHelmThinkerStore(db);
-    const readStateStore = createReadStateStore(db);
-    const runWatcherCheck = vi.fn()
-      .mockResolvedValueOnce({ exitCode: 0, stdout: "v1", stderr: "", fingerprint: "fp1" })
-      .mockResolvedValueOnce({ exitCode: 10, stdout: "v2", stderr: "", fingerprint: "fp2" })
-      .mockResolvedValueOnce({ exitCode: 11, stdout: "done", stderr: "", fingerprint: "fp3" });
-    const ctx: any = {
-      isStaging: false,
-      readStateStore,
-      settingsStore: { getSettings: () => ({}) },
-      globalBus: { subscribe: () => () => undefined, emit: () => undefined },
-      sessionManager: { listModels: async () => [] },
-      taskStore: { listTasks: () => [], getTask: () => undefined },
-    };
-    const thinker = new HelmThinker({
-      ctx, store, runWatcherCheck,
-      facade: { listSessions: async () => [], markRead: () => undefined, setArchived: () => undefined, sendMessage: async () => "started", createSession: async () => ({ sessionId: "x" }) },
-      runtime: { watchSession: () => undefined },
-      readSessions: async () => [],
-      deleteSession: async () => undefined,
-      emitReadStateChanged: () => undefined,
-    });
-    // Prevent automatic background think() so we can inspect persisted pending events cleanly.
+  it("wakes pending Helm trigger events and deduplicates by event id", async () => {
+    const { store, thinker } = setup();
     const thinkSpy = vi.spyOn(thinker, "think").mockResolvedValue({} as any);
     onTestFinished(() => thinker.dispose());
 
-    await thinker.patchSettings({
-      watchers: [{ id: "mail", name: "Mail watch", enabled: true, command: ["check-mail"], intervalMinutes: 5, fireOn: "exit_code", prompt: "Check new mail" }],
+    store.appendPendingEvent({
+      id: "ev-1", watcherId: "mail", watcherName: "Mail", at: new Date().toISOString(),
+      outcome: "changed", exitCode: 0, stdout: "new msg", triageMessage: "Important recruiter reply",
     });
-    // Test is a dry run and does not mutate stored state or fire Helm.
-    const dry = await thinker.testWatcher("mail");
-    expect(dry).toMatchObject({ exitCode: 0, outcome: "quiet", wouldFire: false });
-    expect(store.getWatcherStates().mail).toBeUndefined();
-    expect(store.listPendingEvents()).toEqual([]);
-
-    // Exit 10 persists event atomically and schedules event look.
-    await (thinker as any).checkWatcher(thinker.getSettings().watchers[0]);
+    // Deduplicates by event id.
+    store.appendPendingEvent({
+      id: "ev-1", watcherId: "mail", watcherName: "Mail", at: new Date().toISOString(),
+      outcome: "changed", exitCode: 0, stdout: "new msg",
+    });
     expect(store.listPendingEvents()).toHaveLength(1);
-    expect(store.listPendingEvents()[0]!.stdout).toBe("v2");
+    thinker.wakePendingEvents({ immediate: true });
     expect(thinkSpy).toHaveBeenCalledWith({ trigger: "event" });
-
-    // Exit 11 records event and disables watcher.
-    await (thinker as any).checkWatcher(thinker.getSettings().watchers[0]);
-    expect(thinker.getSettings().watchers[0]!.enabled).toBe(false);
-    expect(store.getWatcherStates().mail?.lastOutcome).toBe("stopped");
-
-    // Changing command resets stored fingerprint.
-    await thinker.patchSettings({
-      watchers: [{ id: "mail", name: "Mail watch", enabled: true, command: ["check-other", "hi"], intervalMinutes: 5, fireOn: "change" }],
-    });
-    expect(store.getWatcherStates().mail?.fingerprint).toBeUndefined();
   });
 
   it("blocks authenticated and non-http browser_fetch calls in Helm looks", async () => {

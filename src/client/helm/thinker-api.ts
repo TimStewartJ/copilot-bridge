@@ -7,7 +7,6 @@ import type {
   HelmMemoryEntry,
   HelmRunView,
   HelmThinkerSettings,
-  HelmWatcherTestResult,
 } from "../../shared/helm-thinker";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -47,10 +46,6 @@ export interface HelmSourceTool { name: string; description?: string; readOnly: 
 /** Starts the MCP server on the Bridge to read its tools. */
 export const fetchSourceTools = (serverId: string) =>
   request<{ serverId: string; name: string; tools: HelmSourceTool[] }>("/sources/tools", { method: "POST", body: JSON.stringify({ serverId }) });
-export const testHelmWatcher = (id: string) =>
-  request<HelmWatcherTestResult>(`/watchers/${encodeURIComponent(id)}/test`, { method: "POST", body: "{}" });
-export const fireHelmWatcher = (id: string, options?: { skipCheck?: boolean; sampleOutput?: string }) =>
-  request<HelmRunView>(`/watchers/${encodeURIComponent(id)}/fire`, { method: "POST", body: JSON.stringify(options ?? {}) });
 
 export function useHelmBrief() {
   return useQuery({

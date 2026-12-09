@@ -171,4 +171,90 @@ describe("trigger task runner", () => {
     expect(store.get(trigger.id)!.lastTaskId).not.toBe(made);
     runner.shutdown();
   });
+
+  it("routes Helm triggers through the native decision model, honors enabled, and persists events atomically", async () => {
+    const bus = createGlobalBus();
+    const taskStore = createTaskStore(db, bus);
+    const store = createTriggerStore(db);
+    const choice = (value: "continue" | "notify" | "worker", probability = 0.96) => [{
+      kind: "choice" as const,
+      name: "route",
+      value,
+      tied: false,
+      probabilities: (["continue", "notify", "worker"] as const).map((option) => ({
+        value: option,
+        probability: option === value ? probability : (1 - probability) / 2,
+      })),
+    }];
+    const askDecision = vi.fn()
+      .mockResolvedValueOnce(choice("continue"))
+      .mockResolvedValueOnce(choice("notify"))
+      .mockResolvedValueOnce(choice("worker", 0.6));
+    const sm = {
+      createTaskSession: vi.fn(), startWorkAndWaitForDelivery: vi.fn(), deleteSession: vi.fn(),
+      abortSession: vi.fn(), isSessionBusy: vi.fn(() => false), readSessionsFromDisk: vi.fn(async () => []),
+      getSessionCapacityWait: vi.fn(() => undefined), getDeferDeliveryReadiness: vi.fn(() => ({ ready: true })),
+      askDecision,
+    };
+    const trigger = store.create({
+      name: "Mail watch",
+      prompt: "Investigate urgent mail.",
+      when: { kind: "every", seconds: 300 },
+      check: { command: [process.execPath, "-e", "console.log('new mail ' + Date.now()); process.exit(10);"], timeoutSeconds: 30, fireOn: "exit_code" },
+      action: { kind: "helm", decision: { question: "Does this email need action?", notifyMessage: "Actionable email arrived." } },
+      nextRunAt: new Date(Date.now() - 60_000).toISOString(),
+    });
+    const persistedEvents: unknown[] = [];
+    const wakeHelmEvents = vi.fn();
+    let helmEnabled = false;
+    const runner = createTriggerTaskRunner({
+      store, taskStore, sessionManager: sm as any,
+      sessionMetaStore: { setScheduleMeta: vi.fn(), isArchived: vi.fn(() => false), setArchived: vi.fn() } as any,
+      globalBus: bus,
+      isHelmEnabled: () => helmEnabled,
+      persistHelmEvent: (event) => persistedEvents.push(event),
+      wakeHelmEvents,
+    });
+
+    // 1. Disabled Helm skips automatic tick.
+    await runOnce(runner);
+    expect(askDecision).not.toHaveBeenCalled();
+
+    // 2. Enabled Helm: decision model says "continue" -> quiet, Helm not woken, route recorded.
+    helmEnabled = true;
+    runner.poke();
+    await runner.waitForIdle();
+    expect(askDecision).toHaveBeenCalledTimes(1);
+    expect(persistedEvents).toHaveLength(0);
+    expect(wakeHelmEvents).not.toHaveBeenCalled();
+    expect(store.get(trigger.id)).toMatchObject({ runCount: 1, fireCount: 0, lastCheck: { decision: { route: "continue" } } });
+
+    // 3. Decision model says "notify" -> persists event atomically and wakes Helm.
+    await vi.advanceTimersByTimeAsync(300_000);
+    await runner.waitForIdle();
+    expect(persistedEvents).toHaveLength(1);
+    expect(persistedEvents[0]).toMatchObject({ watcherId: trigger.id, triageMessage: "Actionable email arrived." });
+    expect(wakeHelmEvents).toHaveBeenCalledWith({ immediate: false });
+    expect(store.get(trigger.id)).toMatchObject({ runCount: 2, fireCount: 1, lastCheck: { decision: { route: "notify" } } });
+
+    // 4. Uncertain / worker fallback -> wakes Helm safely so uncertain changes are never dropped.
+    await vi.advanceTimersByTimeAsync(300_000);
+    await runner.waitForIdle();
+    expect(persistedEvents).toHaveLength(2);
+    expect(store.get(trigger.id)).toMatchObject({ runCount: 3, fireCount: 2, lastCheck: { decision: { route: "worker", reason: "needs_context" } } });
+    runner.shutdown();
+  });
+
+  it("retains checkPending across recurring launch failures", async () => {
+    const { store, trigger, sm, runner } = setup({
+      when: { kind: "every", seconds: 300 },
+      action: { kind: "new_chat" },
+      check: { command: [process.execPath, "-e", "console.log('ALERT'); process.exit(10);"], timeoutSeconds: 30, fireOn: "exit_code" },
+    });
+    sm.createTaskSession.mockRejectedValueOnce(new Error("Transient launch error"));
+
+    await runOnce(runner);
+    expect(store.get(trigger.id)?.checkPending).toMatchObject({ exitCode: 10, stdout: "ALERT" });
+    runner.shutdown();
+  });
 });

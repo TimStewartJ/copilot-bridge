@@ -39,15 +39,24 @@ export function registerTriggerRoutes(router: express.Router, ctx: AppContext, r
       .map((delivery) => delivery.triggerId));
   }
 
-  // A chat's triggers with their recent worker runs and messages, or a task's triggers.
+  // A chat's triggers, a task's triggers, or this Bridge's Helm triggers (?scope=helm).
   router.get("/triggers", (req, res) => {
     const triggerStore = store();
     if (!triggerStore) return res.status(503).json({ error: "Triggers are unavailable." });
+    const scope = typeof req.query.scope === "string" ? req.query.scope.trim() : undefined;
     const sessionId = typeof req.query.sessionId === "string" ? req.query.sessionId : undefined;
     const taskId = typeof req.query.taskId === "string" ? req.query.taskId.trim() : undefined;
-    if (!sessionId && !taskId) return res.status(400).json({ error: "sessionId or taskId is required." });
+    if (scope !== undefined && scope !== "helm") return res.status(400).json({ error: 'scope must be "helm".' });
+    if (!scope && !sessionId && !taskId) return res.status(400).json({ error: "sessionId, taskId, or scope=helm is required." });
     if (sessionId && !isCanonicalSessionId(sessionId)) return res.status(400).json({ error: "Valid sessionId is required." });
     const includeInactive = req.query.includeInactive !== "false";
+    if (scope === "helm") {
+      return res.json({
+        scope: "helm",
+        triggers: sortTriggerViews(triggerStore.list({ lane: "helm", includeInactive }).map((trigger) => toTriggerView(trigger))),
+        recentRuns: listTriggerWorkerRuns(ctx.telemetryStore, "helm"),
+      });
+    }
     if (sessionId) {
       const failed = failedDeliveryTriggerIds(sessionId);
       return res.json({
@@ -61,6 +70,7 @@ export function registerTriggerRoutes(router: express.Router, ctx: AppContext, r
     return res.json({
       taskId,
       triggers: sortTriggerViews(triggerStore.list({ taskId, includeInactive }).map((trigger) => toTriggerView(trigger))),
+      recentRuns: listTriggerWorkerRuns(ctx.telemetryStore, `task:${taskId}`),
     });
   });
 
@@ -70,15 +80,21 @@ export function registerTriggerRoutes(router: express.Router, ctx: AppContext, r
     return res.json(toTriggerView(trigger));
   });
 
-  // Worker runs and messages of one chat trigger.
+  // Worker runs and messages of one trigger (chat, task decision gate, or Helm decision gate).
   router.get("/triggers/:id/runs", (req, res) => {
     const trigger = service()?.get(req.params.id);
     if (!trigger) return res.status(404).json({ error: "Trigger not found." });
-    if (!trigger.sessionId) return res.json({ triggerId: trigger.id, runs: [], deliveries: [] });
+    const scope = trigger.sessionId
+      ?? (trigger.action.kind === "helm" ? "helm" : trigger.taskId ? `task:${trigger.taskId}` : undefined);
+    if (!scope) return res.json({ triggerId: trigger.id, runs: [], deliveries: [] });
     return res.json({
       triggerId: trigger.id,
-      runs: listTriggerWorkerRuns(ctx.telemetryStore, trigger.sessionId, { triggerId: trigger.id, limit: 200, deferredPromptStore: ctx.deferredPromptStore }),
-      deliveries: listTriggerDeliveries(ctx.deferredPromptStore, trigger.sessionId, { triggerId: trigger.id, limit: 200 }),
+      runs: listTriggerWorkerRuns(ctx.telemetryStore, scope, {
+        triggerId: trigger.id,
+        limit: 200,
+        ...(trigger.sessionId ? { deferredPromptStore: ctx.deferredPromptStore } : {}),
+      }),
+      deliveries: trigger.sessionId ? listTriggerDeliveries(ctx.deferredPromptStore, trigger.sessionId, { triggerId: trigger.id, limit: 200 }) : [],
     });
   });
 
@@ -88,7 +104,7 @@ export function registerTriggerRoutes(router: express.Router, ctx: AppContext, r
     if (!triggerService) return res.status(503).json({ error: "Triggers are unavailable." });
     const unknown = findUnknownFields(req.body, CREATE_FIELDS);
     if (unknown.length > 0) return res.status(400).json({ error: formatUnknownFieldsError(unknown) });
-    return send(res, triggerService.create(req.body ?? {}), 201);
+    return send(res, triggerService.create(req.body ?? {}, { allowHelm: true }), 201);
   });
 
   router.patch("/triggers/:id", (req, res) => {
@@ -114,6 +130,17 @@ export function registerTriggerRoutes(router: express.Router, ctx: AppContext, r
     const triggerService = service();
     if (!triggerService) return res.status(503).json({ error: "Triggers are unavailable." });
     return send(res, triggerService.runNow(req.params.id));
+  });
+
+  router.post("/triggers/:id/test", async (req, res) => {
+    if (rejectCrossSite(req, res, "Testing a trigger")) return;
+    const triggerService = service();
+    if (!triggerService) return res.status(503).json({ error: "Triggers are unavailable." });
+    const tested = await triggerService.testCheck(req.params.id, (trigger) => (
+      trigger.sessionId ? ctx.sessionManager.getEffectiveSessionCwd?.(trigger.sessionId) : undefined
+    ));
+    if (!tested.ok) return res.status(tested.status).json({ error: tested.error });
+    return res.json(tested.result);
   });
 
   router.post("/triggers/:id/cancel", (req, res) => {

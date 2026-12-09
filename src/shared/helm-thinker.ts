@@ -237,58 +237,23 @@ export interface HelmBriefResponse {
   preview: boolean;
   /** Current names of the outside sources mentioned anywhere in this response, by server id. */
   sourceNames: Record<string, string>;
-  /** Live runtime state per configured watcher id. */
-  watcherStates?: Record<string, HelmWatcherStatus>;
 }
 
 export type HelmAutonomy = "propose" | "routine";
 
-export type HelmWatcherFireOn = "change" | "exit_code";
-
-export type HelmWatcherOutcome = "baseline" | "unchanged" | "changed" | "quiet" | "fired" | "stopped" | "error";
-
-/** Per-Bridge model-free check command that wakes Helm on real external changes. */
-export interface HelmWatcher {
-  id: string;
-  name: string;
-  enabled: boolean;
-  /** Executable then arguments, run without a shell (same contract as trigger checks). */
-  command: string[];
-  cwd?: string;
-  intervalMinutes: number;
-  fireOn: HelmWatcherFireOn;
-  /** Optional short note telling Helm what this watcher checks. */
-  prompt?: string;
-}
-
-export interface HelmWatcherStatus {
-  lastCheckedAt?: string;
-  lastOutcome?: HelmWatcherOutcome;
-  lastFiredAt?: string;
-  lastError?: string;
-}
-
-/** One fired watcher event persisted until an event look consumes it. */
+/** One fired Helm trigger event persisted until an event look consumes it. */
 export interface HelmWatcherEvent {
   id: string;
   watcherId: string;
   watcherName: string;
   prompt?: string;
+  /** Concise triage summary when the trigger's decision-model worker ran first. */
+  triageMessage?: string;
   at: string;
   outcome: "changed" | "fired" | "manual";
   exitCode: number;
   stdout: string;
   stderr?: string;
-}
-
-export interface HelmWatcherTestResult {
-  exitCode: number;
-  stdout: string;
-  stderr: string;
-  outcome: "baseline" | "unchanged" | "changed" | "quiet" | "fired";
-  wouldFire: boolean;
-  stop?: boolean;
-  durationMs: number;
 }
 
 export interface HelmPeer {
@@ -318,8 +283,6 @@ export interface HelmThinkerSettings {
   label: string;
   /** Outside sources the looks may read: read-only tools of MCP servers configured here. */
   sources: HelmSourceSelection[];
-  /** Per-Bridge event watchers configured by the user. */
-  watchers: HelmWatcher[];
 }
 
 export const HELM_THINKER_DEFAULTS: HelmThinkerSettings = {
@@ -330,18 +293,13 @@ export const HELM_THINKER_DEFAULTS: HelmThinkerSettings = {
   rebuildWeekday: 0,
   label: "This Bridge",
   sources: [],
-  watchers: [],
 };
 
 export const HELM_MAX_SOURCES = 6;
 export const HELM_MAX_SOURCE_TOOLS = 20;
-export const HELM_MAX_WATCHERS = 8;
-export const HELM_WATCHER_MAX_ARGS = 64;
-export const HELM_WATCHER_MAX_ARG_CHARS = 4096;
 
 const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const PEER_ID_RE = /^[a-z0-9][a-z0-9-]{0,30}$/;
-const WATCHER_ID_RE = /^[a-z0-9][a-z0-9_-]{0,40}$/;
 
 function fail(message: string): never {
   throw new Error(message);
@@ -420,73 +378,6 @@ export function validateHelmThinkerSettingsPatch(input: unknown): Partial<HelmTh
         return tool.trim();
       }))];
       return tools.length ? [{ serverId, tools }] : [];
-    });
-  }
-  if (raw.watchers !== undefined) {
-    if (!Array.isArray(raw.watchers) || raw.watchers.length > HELM_MAX_WATCHERS) {
-      fail(`watchers must be a list of up to ${HELM_MAX_WATCHERS} watchers`);
-    }
-    const seen = new Set<string>();
-    patch.watchers = raw.watchers.map((watcher, index) => {
-      if (!watcher || typeof watcher !== "object" || Array.isArray(watcher)) {
-        fail(`Watcher ${index + 1} must be an object`);
-      }
-      const value = watcher as Record<string, unknown>;
-      const id = typeof value.id === "string" ? value.id.trim().toLowerCase() : "";
-      if (!WATCHER_ID_RE.test(id)) fail(`Watcher ${index + 1} needs a short id (letters, digits, dashes)`);
-      if (seen.has(id)) fail(`Watcher id ${id} is used twice`);
-      seen.add(id);
-      const name = typeof value.name === "string" ? value.name.trim() : "";
-      if (!name || name.length > 80) fail(`Watcher ${id} needs a short name (up to 80 characters)`);
-      const enabled = value.enabled === undefined ? true : value.enabled;
-      if (typeof enabled !== "boolean") fail(`Watcher ${id}: enabled must be true or false`);
-      const command = value.command;
-      if (
-        !Array.isArray(command)
-        || command.length === 0
-        || command.length > HELM_WATCHER_MAX_ARGS
-        || command.some((part) => typeof part !== "string" || !part.trim() || part.length > HELM_WATCHER_MAX_ARG_CHARS)
-      ) {
-        fail(`Watcher ${id}: command must be 1–${HELM_WATCHER_MAX_ARGS} non-empty arguments`);
-      }
-      const args = command.map((part) => (part as string).trim());
-      if (args[0]!.startsWith("-")) fail(`Watcher ${id}: command must start with an executable`);
-      let cwd: string | undefined;
-      if (value.cwd !== undefined && value.cwd !== "") {
-        if (typeof value.cwd !== "string" || !value.cwd.trim() || value.cwd.length > 500) {
-          fail(`Watcher ${id}: cwd must be a valid path`);
-        }
-        const trimmedCwd = value.cwd.trim();
-        if (!trimmedCwd.startsWith("/") && !/^[a-zA-Z]:[\\/]/.test(trimmedCwd)) {
-          fail(`Watcher ${id}: cwd must be an absolute path`);
-        }
-        cwd = trimmedCwd;
-      }
-      const interval = Number(value.intervalMinutes);
-      if (typeof value.intervalMinutes !== "number" || !Number.isInteger(interval) || interval < 1 || interval > 1440) {
-        fail(`Watcher ${id}: intervalMinutes must be an integer from 1 to 1440`);
-      }
-      const fireOn = value.fireOn ?? "change";
-      if (fireOn !== "change" && fireOn !== "exit_code") {
-        fail(`Watcher ${id}: fireOn must be change or exit_code`);
-      }
-      let prompt: string | undefined;
-      if (value.prompt !== undefined && value.prompt !== "") {
-        if (typeof value.prompt !== "string" || value.prompt.trim().length > 600) {
-          fail(`Watcher ${id}: prompt must be up to 600 characters`);
-        }
-        prompt = value.prompt.trim();
-      }
-      return {
-        id,
-        name,
-        enabled,
-        command: args,
-        ...(cwd ? { cwd } : {}),
-        intervalMinutes: interval,
-        fireOn,
-        ...(prompt ? { prompt } : {}),
-      };
     });
   }
   return patch;

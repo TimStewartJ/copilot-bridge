@@ -1,6 +1,5 @@
 // Helm's looks: runs only read and publish; changes come from user clicks (FYI reads excepted).
 import { createListedSessionId } from "../../unlisted-sessions.js";
-import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { AppContext } from "../../app-context.js";
@@ -34,10 +33,7 @@ import {
   type HelmRunTrigger,
   type HelmRunView,
   type HelmThinkerSettings,
-  type HelmWatcher,
   type HelmWatcherEvent,
-  type HelmWatcherStatus,
-  type HelmWatcherTestResult,
 } from "../../../shared/helm-thinker.js";
 import { HelmError } from "../helm-service.js";
 import { chooseHelmModel, usableModels } from "../helm-model.js";
@@ -48,7 +44,7 @@ import { localAttentionInputs } from "../attention-live.js";
 import { buildThinkerPrompt, buildThinkerSystemPrompt, HELM_RESEARCHER_PROMPT, THINKER_NUDGE } from "./prompt.js";
 import { MAX_ACTIONS, MAX_CHARS, MAX_EVIDENCE, MAX_HANDLED, MAX_ITEMS, MAX_PROPOSALS, MAX_STARTER_TASKS, MAX_WATCHING, normalizeChoice, validatePublication, type HandledPlan, type MemoryOp } from "./publish.js";
 import { createLocalSource, createPeerSource, sourceLink, type HelmSource } from "./sources.js";
-import { mergeSourceIds, toRunView, type HelmRunRecord, type HelmThinkerStore, type StoredWatcherState } from "./store.js";
+import { mergeSourceIds, toRunView, type HelmRunRecord, type HelmThinkerStore } from "./store.js";
 import { connectSource, RunSources, SourceError, sourceUnsupportedReason, type SourceConnector, type SourceToolInfo } from "./outside-sources.js";
 import type { McpServer } from "../../mcp-server-store.js";
 import { startTaskTidyChat, taskTidyHints } from "../../task-tidy.js";
@@ -56,7 +52,6 @@ import { startTaskChat } from "../../task-chat-start.js";
 import { resolveSessionCreationOptions } from "../../session-creation-options.js";
 import { createBrowserFetchTools } from "../../browser-fetch-tools.js";
 import { createWebSearchTools } from "../../web-search-tools.js";
-import { evaluateTriggerCheck, runTriggerCheck, TRIGGER_CHECK_DEFAULT_TIMEOUT_SECONDS, type TriggerCheckResult } from "../../triggers/check.js";
 import { TASK_STARTER_LABEL_MAX, TASK_STARTER_PROMPT_MAX, TASK_STARTERS_MAX } from "../../../shared/task-starters.js";
 
 /** How long one run may take before it is given up. */
@@ -68,12 +63,8 @@ const KEEP_RUNS_MS = 60 * 86_400_000;
 const KEEP_RECENT_SESSIONS = 5;
 /** Effort for a look when the Helm role doesn't set one. */
 const DEFAULT_LOOK_EFFORT = "high";
-/** How often the watcher timer checks which configured watchers are due. */
-const WATCHER_POLL_INTERVAL_MS = 30_000;
-/** Minimum gap between automatic event-triggered looks; manual fires bypass this. */
+/** Minimum gap between automatic event-triggered looks; manual runs bypass this. */
 const EVENT_COALESCE_MS = 5 * 60_000;
-const EVENT_MAX_STDOUT_CHARS = 4096;
-const EVENT_MAX_STDERR_CHARS = 1024;
 const HELM_RESEARCH_BUILTIN_TOOLS = ["task", "read_agent", "web_fetch", "web_search"] as const;
 const HELM_RESEARCHER_BUILTIN_TOOLS = ["web_fetch", "web_search"] as const;
 
@@ -85,8 +76,6 @@ const THINKER_TOOL_NAMES = new Set([
 ]);
 /** How long shutdown waits for a run's sources to close. */
 const SOURCE_CLOSE_TIMEOUT_MS = 10_000;
-
-export type WatcherCheckRunner = (watcher: HelmWatcher) => Promise<TriggerCheckResult>;
 
 export interface HelmThinkerOptions {
   ctx: AppContext;
@@ -100,8 +89,6 @@ export interface HelmThinkerOptions {
   fetchImpl?: typeof fetch;
   /** Test seam: how a run connects to an outside source. */
   connectSource?: SourceConnector;
-  /** Test seam: how watcher commands run. */
-  runWatcherCheck?: WatcherCheckRunner;
 }
 
 type ReadConversationArgs = { bridge: string; sessionId: string; messages?: number };
@@ -118,25 +105,13 @@ interface ActiveRun {
   sources?: RunSources;
   /** Sources whose content reached this run through memory or the last brief. */
   carriedSources: string[];
-  /** Pending watcher event ids included in this run's packet, consumed on publish. */
+  /** Pending trigger event ids included in this run's packet, consumed on publish. */
   eventIds: string[];
   events: HelmWatcherEvent[];
 }
 
 function isRunPublished(run: HelmRunRecord | undefined): boolean {
   return !!run && (run.publishedKind !== null || run.briefJson !== null);
-}
-
-function defaultWatcherCheck(watcher: HelmWatcher): Promise<TriggerCheckResult> {
-  return runTriggerCheck(
-    {
-      command: watcher.command,
-      ...(watcher.cwd ? { cwd: watcher.cwd } : {}),
-      timeoutSeconds: TRIGGER_CHECK_DEFAULT_TIMEOUT_SECONDS,
-      fireOn: watcher.fireOn,
-    },
-    watcher.cwd ?? process.cwd(),
-  );
 }
 
 /** Public-only browser_fetch wrapper so Helm and its subagents never touch signed-in sessions. */
@@ -185,13 +160,10 @@ export class HelmThinker {
   private readonly now: () => Date;
   private readonly fetchImpl?: typeof fetch;
   private readonly connectSourceImpl: SourceConnector;
-  private readonly runWatcherCheckImpl: WatcherCheckRunner;
   private active?: ActiveRun;
   private activeExecution?: Promise<void>;
   private scheduledLook?: DeadlineJob;
-  private watcherInterval?: NodeJS.Timeout;
   private eventFlushTimer?: NodeJS.Timeout;
-  private readonly runningWatchers = new Set<string>();
   private lastEventRunAt = 0;
   private consecutiveEventFailures = 0;
   private tools?: BridgeToolDefinition[];
@@ -209,7 +181,6 @@ export class HelmThinker {
     this.now = options.now ?? (() => new Date());
     this.fetchImpl = options.fetchImpl;
     this.connectSourceImpl = options.connectSource ?? connectSource;
-    this.runWatcherCheckImpl = options.runWatcherCheck ?? defaultWatcherCheck;
   }
 
   /** A staged preview never runs on its own and never changes a peer Bridge. */
@@ -221,7 +192,6 @@ export class HelmThinker {
     const interrupted = this.store.failInterruptedRuns("The server restarted while this run was in progress.");
     if (interrupted) console.log(`[helm-thinker] Marked ${interrupted} interrupted run(s) failed`);
     this.schedule({ catchUp: true });
-    this.scheduleWatchers();
     if (!this.isPreview && this.store.getSettings().enabled && this.store.listPendingEvents().length > 0) {
       this.schedulePendingEventsFlush();
     }
@@ -232,7 +202,6 @@ export class HelmThinker {
   async dispose(): Promise<void> {
     this.disposed = true;
     this.scheduledLook?.cancel();
-    if (this.watcherInterval) { clearInterval(this.watcherInterval); this.watcherInterval = undefined; }
     if (this.eventFlushTimer) { clearTimeout(this.eventFlushTimer); this.eventFlushTimer = undefined; }
     const active = this.active;
     if (!active) return;
@@ -269,11 +238,13 @@ export class HelmThinker {
         if (unsupported) throw new HelmError(`${server.name}: ${unsupported}`, 400);
       }
     }
-    const previous = this.store.getSettings();
     const settings = this.store.updateSettings(patch);
-    if (patch.watchers) this.store.syncWatchersState(previous.watchers, settings.watchers);
     this.schedule({ catchUp: false });
-    this.scheduleWatchers();
+    if (!settings.enabled && this.eventFlushTimer) {
+      clearTimeout(this.eventFlushTimer);
+      this.eventFlushTimer = undefined;
+    }
+    this.ctx.triggerTaskRunner?.poke();
     return settings;
   }
 
@@ -985,94 +956,18 @@ export class HelmThinker {
     );
   }
 
-  // ── Watchers ──────────────────────────────────────────────
-
-  private scheduleWatchers(): void {
-    if (this.watcherInterval) { clearInterval(this.watcherInterval); this.watcherInterval = undefined; }
-    const settings = this.store.getSettings();
-    if (!settings.enabled && this.eventFlushTimer) {
-      clearTimeout(this.eventFlushTimer);
-      this.eventFlushTimer = undefined;
-    }
-    if (this.disposed || this.isPreview || !settings.enabled || !settings.watchers.some((watcher) => watcher.enabled)) return;
-    this.watcherInterval = setInterval(() => { void this.runDueWatchers(); }, WATCHER_POLL_INTERVAL_MS);
-    this.watcherInterval.unref();
-  }
-
-  /** Checks all enabled watchers whose interval has elapsed. */
-  async runDueWatchers(): Promise<void> {
-    if (this.disposed || this.isPreview) return;
-    const settings = this.store.getSettings();
-    if (!settings.enabled) return;
-    const states = this.store.getWatcherStates();
-    const nowMs = this.now().getTime();
-    for (const watcher of settings.watchers) {
-      if (!watcher.enabled || this.runningWatchers.has(watcher.id)) continue;
-      const lastChecked = states[watcher.id]?.lastCheckedAt ? Date.parse(states[watcher.id]!.lastCheckedAt!) : 0;
-      if (lastChecked && nowMs - lastChecked < watcher.intervalMinutes * 60_000) continue;
-      void this.checkWatcher(watcher);
-    }
-  }
-
-  private async checkWatcher(watcher: HelmWatcher): Promise<void> {
-    if (this.runningWatchers.has(watcher.id) || this.disposed) return;
-    this.runningWatchers.add(watcher.id);
-    try {
-      const previous = this.store.getWatcherStates()[watcher.id];
-      const result = await this.runWatcherCheckImpl(watcher);
-      if (this.disposed) return;
-      // Re-verify the watcher was not deleted, disabled, or edited while the command ran.
-      const live = this.store.getSettings().watchers.find((entry) => entry.id === watcher.id);
-      if (
-        !live
-        || !live.enabled
-        || JSON.stringify(live.command) !== JSON.stringify(watcher.command)
-        || live.cwd !== watcher.cwd
-        || live.fireOn !== watcher.fireOn
-      ) return;
-      const decision = evaluateTriggerCheck({ fireOn: watcher.fireOn }, result, previous?.fingerprint);
-      const at = this.now().toISOString();
-      const firedEvent: HelmWatcherEvent | undefined = decision.fire
-        ? {
-          id: randomUUID(),
-          watcherId: watcher.id,
-          watcherName: watcher.name,
-          ...(watcher.prompt ? { prompt: watcher.prompt } : {}),
-          at,
-          outcome: decision.outcome,
-          exitCode: result.exitCode,
-          stdout: result.stdout.slice(0, EVENT_MAX_STDOUT_CHARS),
-          ...(result.stderr ? { stderr: result.stderr.slice(0, EVENT_MAX_STDERR_CHARS) } : {}),
-        }
-        : undefined;
-      const nextState: StoredWatcherState = {
-        lastCheckedAt: at,
-        lastOutcome: decision.fire && decision.stop ? "stopped" : decision.outcome,
-        ...(decision.fire ? { lastFiredAt: at } : previous?.lastFiredAt ? { lastFiredAt: previous.lastFiredAt } : {}),
-        fingerprint: result.fingerprint,
-      };
-      this.store.recordWatcherCheck(watcher.id, nextState, firedEvent);
-      if (decision.fire && decision.stop) {
-        const current = this.store.getSettings();
-        this.store.updateSettings({
-          watchers: current.watchers.map((entry) => entry.id === watcher.id ? { ...entry, enabled: false } : entry),
-        });
-        this.scheduleWatchers();
-      }
-      if (firedEvent) this.schedulePendingEventsFlush();
-    } catch (error) {
-      const previous = this.store.getWatcherStates()[watcher.id];
-      const message = error instanceof Error ? error.message : String(error);
-      this.store.recordWatcherCheck(watcher.id, {
-        ...(previous?.fingerprint ? { fingerprint: previous.fingerprint } : {}),
-        ...(previous?.lastFiredAt ? { lastFiredAt: previous.lastFiredAt } : {}),
-        lastCheckedAt: this.now().toISOString(),
-        lastOutcome: "error",
-        lastError: message.slice(0, 400),
+  /** Wakes Helm for pending trigger events; immediate bypasses cooldown and preview gating. */
+  wakePendingEvents(options: { immediate?: boolean } = {}): void {
+    if (this.disposed || this.store.listPendingEvents().length === 0) return;
+    if (options.immediate) {
+      if (this.eventFlushTimer) { clearTimeout(this.eventFlushTimer); this.eventFlushTimer = undefined; }
+      if (this.active) return;
+      void this.think({ trigger: "event" }).catch((error) => {
+        console.warn(`[helm-thinker] Manual event run skipped: ${error instanceof Error ? error.message : String(error)}`);
       });
-    } finally {
-      this.runningWatchers.delete(watcher.id);
+      return;
     }
+    this.schedulePendingEventsFlush();
   }
 
   private schedulePendingEventsFlush(): void {
@@ -1098,74 +993,6 @@ export class HelmThinker {
       });
     }, delay);
     this.eventFlushTimer.unref();
-  }
-
-  private watcherById(id: string): HelmWatcher {
-    const watcher = this.store.getSettings().watchers.find((entry) => entry.id === id);
-    if (!watcher) throw new HelmError(`Unknown watcher "${id}"`, 404);
-    return watcher;
-  }
-
-  /** Dry-runs one watcher command without updating its stored fingerprint or waking Helm. */
-  async testWatcher(id: string): Promise<HelmWatcherTestResult> {
-    const watcher = this.watcherById(id);
-    const previous = this.store.getWatcherStates()[watcher.id];
-    const started = Date.now();
-    try {
-      const result = await this.runWatcherCheckImpl(watcher);
-      const decision = evaluateTriggerCheck({ fireOn: watcher.fireOn }, result, previous?.fingerprint);
-      return {
-        exitCode: result.exitCode,
-        stdout: result.stdout.slice(0, EVENT_MAX_STDOUT_CHARS),
-        stderr: result.stderr.slice(0, EVENT_MAX_STDERR_CHARS),
-        outcome: decision.outcome,
-        wouldFire: decision.fire,
-        ...(decision.fire && decision.stop ? { stop: true } : {}),
-        durationMs: Date.now() - started,
-      };
-    } catch (error) {
-      throw new HelmError(error instanceof Error ? error.message : String(error), 400);
-    }
-  }
-
-  /** Fires one watcher manually (also works in staged previews), bypassing event cooldown. */
-  async fireWatcher(id: string, options: { skipCheck?: boolean; sampleOutput?: string } = {}): Promise<HelmRunView> {
-    if (this.active) throw new HelmError("Helm is already looking", 409);
-    const watcher = this.watcherById(id);
-    const at = this.now().toISOString();
-    const previous = this.store.getWatcherStates()[watcher.id];
-    let exitCode = 0;
-    let stdout = typeof options.sampleOutput === "string" ? options.sampleOutput : "";
-    let stderr = "";
-    let fingerprint = previous?.fingerprint;
-    if (!options.skipCheck) {
-      try {
-        const result = await this.runWatcherCheckImpl(watcher);
-        exitCode = result.exitCode;
-        stdout = result.stdout;
-        stderr = result.stderr;
-        fingerprint = result.fingerprint;
-      } catch (error) {
-        throw new HelmError(error instanceof Error ? error.message : String(error), 400);
-      }
-    }
-    const event: HelmWatcherEvent = {
-      id: randomUUID(),
-      watcherId: watcher.id,
-      watcherName: watcher.name,
-      ...(watcher.prompt ? { prompt: watcher.prompt } : {}),
-      at,
-      outcome: "manual",
-      exitCode,
-      stdout: stdout.slice(0, EVENT_MAX_STDOUT_CHARS),
-      ...(stderr ? { stderr: stderr.slice(0, EVENT_MAX_STDERR_CHARS) } : {}),
-    };
-    this.store.recordWatcherCheck(
-      watcher.id,
-      { ...(fingerprint ? { fingerprint } : {}), lastCheckedAt: at, lastOutcome: "fired", lastFiredAt: at },
-      event,
-    );
-    return this.think({ trigger: "event" });
   }
 
   // ── Brief ─────────────────────────────────────────────────
@@ -1197,16 +1024,6 @@ export class HelmThinker {
       watching: brief.watching.map((watch) => ({ ...watch, ...(watch.taskId ? { url: this.link(watch.bridge, { taskId: watch.taskId }) } : {}) })),
       ...(brief.onYou ? { onYou: brief.onYou.map((entry) => ({ ...entry, url: this.link(entry.bridge, { taskId: entry.taskId }) })) } : {}),
     };
-  }
-
-  private publicWatcherStates(): Record<string, HelmWatcherStatus> {
-    const stored = this.store.getWatcherStates();
-    const states: Record<string, HelmWatcherStatus> = {};
-    for (const [id, entry] of Object.entries(stored)) {
-      const { fingerprint: _fp, ...status } = entry;
-      states[id] = status;
-    }
-    return states;
   }
 
   async getBrief(): Promise<HelmBriefResponse> {
@@ -1246,7 +1063,6 @@ export class HelmThinker {
       sourceNames: this.sourceNames([
         ...(done?.fromSources ?? []), ...(done?.sources ?? []).map((source) => source.serverId), ...settings.sources.map((source) => source.serverId),
       ]),
-      watcherStates: this.publicWatcherStates(),
     };
   }
 

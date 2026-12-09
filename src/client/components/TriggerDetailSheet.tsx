@@ -1,14 +1,16 @@
 import { useEffect, useId, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import { AlertTriangle, Pause, Pencil, Play, RotateCcw } from "lucide-react";
+import { AlertTriangle, FlaskConical, Pause, Pencil, Play, RotateCcw } from "lucide-react";
 import {
   createTrigger,
   fetchServerTimezone,
   getSessionRunState,
+  testTrigger,
   updateTrigger,
   type ModelInfo,
   type TriggerChat,
+  type TriggerCheckTestResult,
   type TriggerView,
 } from "../api";
 import Dialog from "../design/Dialog";
@@ -180,6 +182,8 @@ function ViewMode({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<TriggerCheckTestResult | null>(null);
   const tier = trigger.modelTier ? describeTriggerTier(trigger.modelTier, tiers, models) : undefined;
   const playbooksQuery = usePlaybooksQuery({ enabled: Boolean(trigger.playbook) });
   const playbookLabel = playbookIdLabel(trigger.playbook, playbooksQuery.data);
@@ -242,6 +246,15 @@ function ViewMode({
               ]} />
             </Field>
           )}
+          {trigger.decision && (
+            <Field label="Decision model">
+              <p className="whitespace-pre-wrap">{trigger.decision.question}</p>
+              <MetaLine items={[
+                trigger.decision.notifyMessage,
+                trigger.lastCheck?.decision && `last route: ${trigger.lastCheck.decision.route}${trigger.lastCheck.decision.route === "worker" ? ` (${trigger.lastCheck.decision.reason})` : ""}`,
+              ]} />
+            </Field>
+          )}
           <Field label="AI model">
             <span title={tier?.model}>{tier ? tier.model ? tier.label : `${tier.label}, runs as new chats` : SAME_AS_NEW_CHATS}</span>
           </Field>
@@ -260,11 +273,24 @@ function ViewMode({
           <Notice tone={live ? "warning" : "danger"} icon={<AlertTriangle size={12} />}>{trigger.lastError}</Notice>
         )}
         {error && <Notice tone="danger" title="The trigger was not changed">{error}</Notice>}
+        {testResult && (
+          <div className={cx(DS.surface.inset, "space-y-1 px-3 py-2")}>
+            <p className={DS.text.meta}>Exit {testResult.exitCode} · {testResult.outcome} · {testResult.wouldFire ? "would fire" : "quiet"} · {testResult.durationMs} ms</p>
+            {testResult.stdout && <pre className={cx(DS.text.literal, "max-h-32 overflow-auto whitespace-pre-wrap text-[12px]")}>{testResult.stdout}</pre>}
+            {testResult.stderr && <pre className={cx(DS.text.literal, "max-h-24 overflow-auto whitespace-pre-wrap text-[12px] text-error")}>{testResult.stderr}</pre>}
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap gap-2">
             {trigger.canRun && (
               <Button variant="primary" disabled={pending} icon={<Play size={12} />} onClick={() => void act("run")}>Run now</Button>
+            )}
+            {trigger.check && (
+              <Button disabled={pending || testing} icon={<FlaskConical size={12} />} onClick={async () => {
+                setTesting(true); setError("");
+                try { setTestResult(await testTrigger(trigger.id)); } catch (err) { setError(err instanceof Error ? err.message : String(err)); } finally { setTesting(false); }
+              }}>Test check</Button>
             )}
             <Button disabled={pending} icon={<Pencil size={12} />} onClick={onSwitchToEdit}>Edit</Button>
             {trigger.canPause && (
@@ -532,6 +558,24 @@ function EditMode({
                     <TextInput type="number" aria-label="Timeout seconds" title="Timeout in seconds" min={1} value={form.checkTimeoutSeconds}
                       disabled={pending} className="w-24" onChange={(event) => set("checkTimeoutSeconds", event.target.value)} />
                   </div>
+                </>
+              )}
+            </div>
+          </FormRow>
+        )}
+        {form.timing !== "once" && form.checkEnabled && (
+          <FormRow label="Decision model" htmlFor={`${id}-decision`}>
+            <div className="space-y-2">
+              <Switch id={`${id}-decision`} checked={form.decisionEnabled} disabled={pending}
+                onChange={(event) => set("decisionEnabled", event.target.checked)} />
+              {form.decisionEnabled && (
+                <>
+                  <TextArea aria-label="Decision question" rows={2} value={form.decisionQuestion} disabled={pending}
+                    placeholder="Yes/no question answered from check stdout (yes notifies)"
+                    onChange={(event) => set("decisionQuestion", event.target.value)} />
+                  <TextInput aria-label="Notify message" value={form.decisionNotifyMessage} disabled={pending}
+                    placeholder="Fixed message when the decision model answers yes"
+                    onChange={(event) => set("decisionNotifyMessage", event.target.value)} />
                 </>
               )}
             </div>

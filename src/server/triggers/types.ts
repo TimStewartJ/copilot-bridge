@@ -25,17 +25,31 @@ export type TriggerAction =
   | { kind: "chat"; via: "worker"; decision?: TriggerDecisionSpec }
   | { kind: "chat"; via: "message" }
   /** Start a fresh chat in the task that owns the trigger. */
-  | { kind: "new_chat"; modelTier?: ModelPresetSlot; playbook?: string; keepChats?: number }
+  | { kind: "new_chat"; modelTier?: ModelPresetSlot; playbook?: string; keepChats?: number; decision?: TriggerDecisionSpec }
   /** Create a task in the owner's group and start its first chat. */
-  | { kind: "new_task"; title: string; modelTier?: ModelPresetSlot; playbook?: string };
+  | { kind: "new_task"; title: string; modelTier?: ModelPresetSlot; playbook?: string; decision?: TriggerDecisionSpec }
+  /** Wake HelmThinker with an event look when the trigger fires (user-configured per Bridge). */
+  | { kind: "helm"; decision?: TriggerDecisionSpec };
 
 export type TriggerActionKind = TriggerAction["kind"];
 
-/** Chat-owned triggers run in the chat lane; task-owned ones start chats or tasks. */
-export type TriggerLane = "chat" | "task";
+/** Chat triggers run in chat lane; task triggers start chats/tasks; helm triggers wake Helm. */
+export type TriggerLane = "chat" | "task" | "helm";
 
 export function triggerLane(action: TriggerAction): TriggerLane {
-  return action.kind === "chat" ? "chat" : "task";
+  if (action.kind === "chat") return "chat";
+  if (action.kind === "helm") return "helm";
+  return "task";
+}
+
+export interface TriggerCheckTestResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  outcome: TriggerCheckOutcome;
+  wouldFire: boolean;
+  stop?: boolean;
+  durationMs: number;
 }
 
 export interface TriggerLastCheck {

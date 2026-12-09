@@ -15,6 +15,7 @@ export const TRIGGER_THEN_LABEL: Record<TriggerThen, string> = {
   message: "Sends the prompt",
   new_chat: "Start a chat in this task",
   new_task: "Create a task",
+  helm: "Wakes Helm",
 };
 
 /** Paused, finished and failed triggers can no longer fire on their own. */

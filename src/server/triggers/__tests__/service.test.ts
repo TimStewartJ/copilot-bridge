@@ -42,8 +42,8 @@ describe("trigger service: create", () => {
     { name: "a checked interval under 30 seconds", input: { intervalSeconds: 10, check }, error: /at least 30 with a check/ },
     { name: "an unchecked cron every minute", input: { cron: "* * * * *" }, error: /60 seconds apart; without a check the minimum is 300/ },
     { name: "two timings", input: { delaySeconds: 60, intervalSeconds: 600 }, error: /exactly one timing/ },
-    { name: "a decision without a check", input: { intervalSeconds: 600, decision }, error: /recurring worker trigger with a check/ },
-    { name: "a decision on a message trigger", input: { intervalSeconds: 600, then: "message", check, decision }, error: /recurring worker trigger/ },
+    { name: "a decision without a check", input: { intervalSeconds: 600, decision }, error: /with a check/ },
+    { name: "a decision on a message trigger", input: { intervalSeconds: 600, then: "message", check, decision }, error: /recurring worker, task, or Helm trigger/ },
     { name: "an unknown decision option", input: { intervalSeconds: 600, check, decision: { ...decision, action: "finish" } }, error: /Unknown field/ },
     { name: "a decision without a preset notification", input: { intervalSeconds: 600, check, decision: { ...decision, notifyMessage: " " } }, error: /notifyMessage/ },
     { name: "an exit_code check that also fires on its first run", input: { intervalSeconds: 60, check: { ...check, fireOn: "exit_code", fireOnFirstRun: true } }, error: /applies only to change checks/ },
@@ -124,5 +124,33 @@ describe("trigger service: lifecycle", () => {
     if (!created.ok) throw new Error(created.error);
     store.claimDue(created.trigger.id, 60_000, NOW.toISOString());
     expect(service.update(created.trigger.id, { prompt: "Other" }, NOW)).toMatchObject({ ok: false, status: 409 });
+  });
+
+  it("gates helm triggers behind allowHelm and validates decision on task and helm triggers", () => {
+    const { service, store, taskStore } = setup();
+    const task = taskStore.createTask("Ops", null);
+    const check = { command: ["check-mail"] };
+    const decision = { question: "Does the newest email need action?", notifyMessage: "Actionable email arrived." };
+    expect(service.create({ prompt: "Watch mail", then: "helm", intervalSeconds: 900 }, {}, NOW))
+      .toMatchObject({ ok: false, status: 400 });
+
+    const helm = service.create(
+      { prompt: "Watch mail", then: "helm", intervalSeconds: 900, check, decision },
+      { allowHelm: true },
+      NOW,
+    );
+    expect(helm).toMatchObject({ ok: true, trigger: { action: { kind: "helm", decision } } });
+    expect(store.list({ lane: "helm" })).toHaveLength(1);
+
+    const taskTrig = service.create(
+      { prompt: "Check PR", then: "new_chat", taskId: task.id, intervalSeconds: 600, check, decision },
+      {},
+      NOW,
+    );
+    expect(taskTrig).toMatchObject({ ok: true, trigger: { action: { kind: "new_chat", decision } } });
+    if (taskTrig.ok) {
+      expect(service.update(taskTrig.trigger.id, { decision: null }, NOW)).toMatchObject({ ok: true });
+      expect(store.get(taskTrig.trigger.id)?.action).toEqual({ kind: "new_chat" });
+    }
   });
 });

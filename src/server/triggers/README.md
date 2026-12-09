@@ -23,7 +23,7 @@ Example `trigger_create` arguments for a watch that should report a request for 
 
 ## Authoring
 
-- `decision` is optional and requires a check, recurring timing, and `then: "worker"`. `question` and `notifyMessage` are required non-empty strings. The question asks whether to notify; the message is fixed when the trigger is authored. The model cannot write a message or choose a tool.
+- `decision` is optional and requires a check, recurring timing, and `then: "worker"`, `"new_chat"`, `"new_task"`, or `"helm"`. `question` and `notifyMessage` are required non-empty strings. The question asks whether to notify; the message is fixed when the trigger is authored. The model cannot write a message or choose a tool.
 - `trigger_update` and `PATCH /api/triggers/:id` replace the whole `decision` object. Omitting it preserves it; `decision: null` removes it. To remove the check, remove its decision in the same update. The original `prompt` remains the fallback worker's instructions.
 - The model receives the question and the current and previous check stdout and exit codes. Do not put credentials, private records unrelated to the watch, or directions for the model in check output. Command arguments, working directory, stderr, worker checkpoint and parent conversation are not inputs to the decision call.
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { setupTestDb } from "../../__tests__/helpers.js";
-import { migrateToTriggersOnce } from "../migration.js";
+import { migrateHelmWatchersToTriggersOnce, migrateToTriggersOnce } from "../migration.js";
 import { createTriggerStore } from "../store.js";
 
 const NOW = new Date("2026-11-16T12:00:00.000Z");
@@ -68,5 +68,40 @@ describe("migrateToTriggersOnce", () => {
     expect(db.prepare("SELECT COUNT(*) AS n FROM schedules WHERE enabled = 1").get()).toEqual({ n: 0 });
 
     expect(migrateToTriggersOnce(db, NOW)).toBeUndefined();
+  });
+
+  it("moves legacy helm_kv watchers into helm-lane triggers with decide off, preserving fingerprints and cleaning old keys", () => {
+    const db = setupTestDb();
+    db.prepare("DELETE FROM settings WHERE key = 'migration:helm-watchers-to-triggers'").run();
+    db.prepare("INSERT INTO helm_kv (key, value) VALUES ('settings', ?)").run(JSON.stringify({
+      enabled: true,
+      times: ["08:00", "18:00"],
+      watchers: [
+        { id: "mail-watch", name: "Mail", enabled: true, command: ["check-mail"], intervalMinutes: 20, fireOn: "change", prompt: "Check mail" },
+        { id: "health", name: "Health", enabled: false, command: ["check-health"], intervalMinutes: 60, fireOn: "exit_code" },
+      ],
+    }));
+    db.prepare("INSERT INTO helm_kv (key, value) VALUES ('watcherState', ?)").run(JSON.stringify({
+      "mail-watch": { fingerprint: "abc123", lastCheckedAt: "2026-11-16T11:50:00.000Z", lastOutcome: "unchanged" },
+    }));
+
+    expect(migrateHelmWatchersToTriggersOnce(db, NOW)).toBe(2);
+    const store = createTriggerStore(db);
+    const mail = store.get("mail-watch")!;
+    expect(mail).toMatchObject({
+      name: "Mail", prompt: "Check mail", status: "active",
+      when: { kind: "every", seconds: 1200 },
+      action: { kind: "helm" },
+      lastCheck: { fingerprint: "abc123", outcome: "unchanged" },
+    });
+    expect(mail.action.kind === "helm" && mail.action.decision).toBeUndefined();
+    const health = store.get("health")!;
+    expect(health).toMatchObject({ status: "paused", when: { kind: "every", seconds: 3600 }, action: { kind: "helm" } });
+    expect(health.prompt.length).toBeGreaterThan(10);
+
+    const cleanedSettings = JSON.parse((db.prepare("SELECT value FROM helm_kv WHERE key = 'settings'").get() as { value: string }).value);
+    expect(cleanedSettings.watchers).toBeUndefined();
+    expect(db.prepare("SELECT 1 FROM helm_kv WHERE key = 'watcherState'").get()).toBeUndefined();
+    expect(migrateHelmWatchersToTriggersOnce(db, NOW)).toBe(0);
   });
 });

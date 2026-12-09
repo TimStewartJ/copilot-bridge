@@ -1,12 +1,15 @@
 // Moves defers/schedules to triggers; old rows retire in the same transaction so none run twice.
 
+import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { computeNextRunAt } from "../cron-next-run.js";
 import type { ModelPresetSlot } from "../../shared/model-presets.js";
-import { parseTriggerCheckSpecJson, type TriggerCheckOutcome } from "./check.js";
+import { parseTriggerCheckSpecJson, TRIGGER_CHECK_DEFAULT_TIMEOUT_SECONDS, type TriggerCheckOutcome, type TriggerCheckSpec } from "./check.js";
 import type { TriggerAction, TriggerLastCheck, TriggerStatus, TriggerWhen } from "./types.js";
 
 const MARKER = "migration:triggers";
+const HELM_WATCHER_MARKER = "migration:helm-watchers-to-triggers";
+const DEFAULT_MIGRATED_HELM_PROMPT = "Review this Helm watcher event and merge an actionable item onto Home if it needs the user; otherwise publish mode: quiet.";
 const RETIRED = "Moved to triggers";
 
 function parseJson(json: unknown): unknown {
@@ -225,6 +228,127 @@ export function migrateToTriggersOnce(db: DatabaseSync, now = new Date()): Trigg
       console.log(`[triggers] Moved ${report.loops} recurring defer(s), ${report.oneShots} one-time defer(s) and ${report.schedules} schedule(s) to triggers`);
     }
     return report;
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+type LegacyHelmWatcher = {
+  id?: unknown;
+  name?: unknown;
+  enabled?: unknown;
+  command?: unknown;
+  cwd?: unknown;
+  intervalMinutes?: unknown;
+  fireOn?: unknown;
+  prompt?: unknown;
+};
+
+type LegacyWatcherState = {
+  fingerprint?: unknown;
+  lastCheckedAt?: unknown;
+  lastOutcome?: unknown;
+  lastFiredAt?: unknown;
+  lastError?: unknown;
+};
+
+const VALID_CHECK_OUTCOMES = new Set<TriggerCheckOutcome>(["baseline", "unchanged", "changed", "quiet", "fired"]);
+
+/** Moves legacy helm_kv watchers into the unified triggers table (lane: "helm") once. */
+export function migrateHelmWatchersToTriggersOnce(db: DatabaseSync, now = new Date()): number {
+  if (!tableExists(db, "helm_kv") || !tableExists(db, "triggers")) return 0;
+  if (db.prepare("SELECT 1 FROM settings WHERE key = ?").get(HELM_WATCHER_MARKER)) return 0;
+  const nowIso = now.toISOString();
+  let migrated = 0;
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const claimed = db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)").run(HELM_WATCHER_MARKER, nowIso);
+    if (Number(claimed.changes) === 0) {
+      db.exec("COMMIT");
+      return 0;
+    }
+    const settingsRow = db.prepare("SELECT value FROM helm_kv WHERE key = 'settings'").get() as { value: string } | undefined;
+    const settingsObj = parseJson(settingsRow?.value);
+    const watchers = settingsObj && typeof settingsObj === "object" && !Array.isArray(settingsObj)
+      ? (settingsObj as Record<string, unknown>).watchers
+      : undefined;
+    if (!Array.isArray(watchers) || watchers.length === 0) {
+      db.prepare("DELETE FROM helm_kv WHERE key = 'watcherState'").run();
+      db.exec("COMMIT");
+      return 0;
+    }
+    const stateRow = db.prepare("SELECT value FROM helm_kv WHERE key = 'watcherState'").get() as { value: string } | undefined;
+    const statesObj = parseJson(stateRow?.value);
+    const states = statesObj && typeof statesObj === "object" && !Array.isArray(statesObj)
+      ? statesObj as Record<string, LegacyWatcherState>
+      : {};
+    const existsStmt = db.prepare("SELECT 1 FROM triggers WHERE id = ?");
+    const insertStmt = db.prepare(`
+      INSERT INTO triggers
+        (id, name, prompt, sessionId, taskId, lane, whenJson, checkJson, actionJson, status, nextRunAt, runNow,
+         runCount, fireCount, attempts, lastError, lastRunAt, lastFiredAt, lastCheckJson, createdAt, updatedAt)
+      VALUES (?, ?, ?, NULL, NULL, 'helm', ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, ?, ?, ?, ?, ?)
+    `);
+
+    for (const raw of watchers as LegacyHelmWatcher[]) {
+      if (!raw || typeof raw !== "object") continue;
+      const command = Array.isArray(raw.command)
+        ? raw.command.filter((part): part is string => typeof part === "string" && Boolean(part.trim())).map((part) => part.trim())
+        : [];
+      if (command.length === 0) continue;
+      const rawId = typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : randomUUID();
+      const id = existsStmt.get(rawId) ? `helm-${rawId}-${randomUUID().slice(0, 6)}` : rawId;
+      const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : rawId;
+      const prompt = typeof raw.prompt === "string" && raw.prompt.trim() ? raw.prompt.trim() : DEFAULT_MIGRATED_HELM_PROMPT;
+      const intervalMinutes = typeof raw.intervalMinutes === "number" && Number.isFinite(raw.intervalMinutes)
+        ? Math.max(1, Math.min(1440, Math.round(raw.intervalMinutes)))
+        : 15;
+      const seconds = intervalMinutes * 60;
+      const fireOn = raw.fireOn === "exit_code" ? "exit_code" : "change";
+      const cwd = typeof raw.cwd === "string" && raw.cwd.trim() ? raw.cwd.trim() : undefined;
+      const check: TriggerCheckSpec = {
+        command,
+        ...(cwd ? { cwd } : {}),
+        timeoutSeconds: TRIGGER_CHECK_DEFAULT_TIMEOUT_SECONDS,
+        fireOn,
+      };
+      const when: TriggerWhen = { kind: "every", seconds };
+      // Migrate with decision gate off so existing watcher semantics stay identical until opted in.
+      const action: TriggerAction = { kind: "helm" };
+      const status: TriggerStatus = raw.enabled === false ? "paused" : "active";
+      const state = states[rawId];
+      const lastCheckedAt = typeof state?.lastCheckedAt === "string" ? state.lastCheckedAt : null;
+      const lastFiredAt = typeof state?.lastFiredAt === "string" ? state.lastFiredAt : null;
+      const lastError = typeof state?.lastError === "string" ? state.lastError : null;
+      const fingerprint = typeof state?.fingerprint === "string" ? state.fingerprint : undefined;
+      const outcome = typeof state?.lastOutcome === "string" && VALID_CHECK_OUTCOMES.has(state.lastOutcome as TriggerCheckOutcome)
+        ? state.lastOutcome as TriggerCheckOutcome
+        : "baseline";
+      const lastCheck: TriggerLastCheck | undefined = lastCheckedAt && fingerprint
+        ? { at: lastCheckedAt, outcome, fingerprint }
+        : undefined;
+      const nextMs = lastCheckedAt && Number.isFinite(Date.parse(lastCheckedAt))
+        ? Math.max(now.getTime(), Date.parse(lastCheckedAt) + seconds * 1000)
+        : now.getTime();
+      const nextRunAt = status === "active" ? new Date(nextMs).toISOString() : null;
+      insertStmt.run(
+        id, name, prompt, JSON.stringify(when), JSON.stringify(check), JSON.stringify(action), status, nextRunAt,
+        lastError, lastCheckedAt, lastFiredAt, lastCheck ? JSON.stringify(lastCheck) : null, nowIso, nowIso,
+      );
+      migrated += 1;
+    }
+
+    const cleaned = { ...(settingsObj as Record<string, unknown>) };
+    delete cleaned.watchers;
+    db.prepare("INSERT INTO helm_kv (key, value) VALUES ('settings', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .run(JSON.stringify(cleaned));
+    db.prepare("DELETE FROM helm_kv WHERE key = 'watcherState'").run();
+    db.exec("COMMIT");
+    if (migrated > 0 && process.env.NODE_ENV !== "test") {
+      console.log(`[triggers] Moved ${migrated} legacy Helm watcher(s) into triggers`);
+    }
+    return migrated;
   } catch (error) {
     db.exec("ROLLBACK");
     throw error;

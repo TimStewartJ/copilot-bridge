@@ -457,6 +457,10 @@ export function createAppContext(options: CreateAppContextOptions): CreatedAppCo
     sessionMetaStore,
     globalBus,
     telemetryStore,
+    isStaging: options.isStaging === true,
+    isHelmEnabled: () => helmThinkerStore.getSettings().enabled,
+    persistHelmEvent: (event) => helmThinkerStore.appendPendingEvent(event),
+    wakeHelmEvents: (wakeOptions) => ctx.helmThinker?.wakePendingEvents(wakeOptions),
   });
   ctx.triggerService = createTriggerService({
     store: triggerStore,

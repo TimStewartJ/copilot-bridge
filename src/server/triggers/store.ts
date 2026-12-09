@@ -30,6 +30,7 @@ const REACTIVATED_EXPIRY_MIN_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 export interface TriggerListFilter {
   sessionId?: string;
   taskId?: string;
+  lane?: TriggerLane;
   /** Include stopped triggers (completed, cancelled, expired, failed). */
   includeInactive?: boolean;
 }
@@ -63,6 +64,8 @@ export interface SettleOptions {
   check?: { result: TriggerCheckResult; at: string; outcome: TriggerCheckOutcome; decision?: TriggerDecisionResult };
   /** Keep a firing result that could not act yet, so the next occurrence acts on it. */
   keepPending?: boolean;
+  /** Runs inside the same SQLite transaction only when settlement succeeds. */
+  onSettled?: () => void;
 }
 
 type TriggerRow = {
@@ -298,6 +301,7 @@ export function createTriggerStore(db: DatabaseSync) {
     const values: string[] = [];
     if (filter.sessionId !== undefined) { where.push("sessionId = ?"); values.push(filter.sessionId); }
     if (filter.taskId !== undefined) { where.push("taskId = ?"); values.push(filter.taskId); }
+    if (filter.lane !== undefined) { where.push("lane = ?"); values.push(filter.lane); }
     if (!filter.includeInactive) where.push("status IN ('active', 'running', 'paused')");
     const sql = `SELECT * FROM triggers${where.length ? ` WHERE ${where.join(" AND ")}` : ""}
       ORDER BY CASE WHEN status IN ('active', 'running', 'paused') THEN 0 ELSE 1 END,
@@ -560,6 +564,7 @@ export function createTriggerStore(db: DatabaseSync) {
         claimToken,
       );
       if (options.delivery) queueDelivery(options.delivery, now);
+      options.onSettled?.();
       return get(id);
     });
   }
