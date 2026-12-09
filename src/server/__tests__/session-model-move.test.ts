@@ -14,6 +14,7 @@ interface FakeSession {
   reasoningEffort?: string;
   contextTier?: CopilotContextTier;
   busy?: boolean;
+  archived?: boolean;
   loaded?: boolean;
   title?: string;
 }
@@ -59,10 +60,10 @@ function createHarness(
     };
   });
   const mover = createSessionModelMover({
-    listSessions: async () => Object.entries(sessions).map(([sessionId, session]) => ({
-      sessionId,
-      ...(session.title ? { title: session.title } : {}),
-    })),
+    listSessions: async (includeArchived) => Object.entries(sessions)
+      .filter(([, session]) => includeArchived || !session.archived)
+      .map(([sessionId, session]) => ({ sessionId, title: session.title })),
+    isSessionArchived: (sessionId) => sessions[sessionId]!.archived === true,
     getSessionModelState,
     isSessionBusy: (sessionId) => sessions[sessionId]!.busy === true,
     isSessionLoaded: (sessionId) => sessions[sessionId]!.loaded === true,
@@ -250,16 +251,19 @@ describe("session model mover", () => {
     });
   });
 
-  it("leaves a chat that was switched by hand since the count", async () => {
+  it.each(["switched", "archived"] as const)("leaves a chat that was %s since the count", async (change) => {
     const sessions: Record<string, FakeSession> = { a: { model: OLD }, b: { model: OLD } };
     const { mover, setSessionModel, runMove } = createHarness(sessions);
 
     await mover.start({ fromModel: OLD, toModel: NEW });
-    sessions.b!.model = "model-other";
+    if (change === "archived") sessions.b!.archived = true;
+    else sessions.b!.model = "model-other";
     await runMove();
 
     expect(setSessionModel.mock.calls.map(([sessionId]) => sessionId)).toEqual(["a"]);
-    expect(mover.getJob()?.results[1]).toEqual({ sessionId: "b", outcome: "changed", detail: "Now on model-other" });
+    expect(mover.getJob()?.results[1]).toEqual({
+      sessionId: "b", outcome: "changed", detail: change === "archived" ? "Archived since the count" : "Now on model-other",
+    });
   });
 
   it("leaves a conversation that does not fit the new model unless compaction was asked for", async () => {
@@ -495,6 +499,7 @@ describe("parseSessionModelMoveRequest", () => {
     [{ fromModel: OLD, toModel: NEW, reasoningEffort: 3 }, /reasoningEffort/],
     [{ fromModel: OLD, toModel: NEW, contextTier: "huge" }, /contextTier/],
     [{ fromModel: OLD, toModel: NEW, compact: "yes" }, /compact/],
+    [{ fromModel: OLD, toModel: NEW, includeArchived: "false" }, /includeArchived/],
     [{ fromModel: OLD, toModel: NEW, dryRun: 1 }, /dryRun/],
     [{ fromModel: OLD, toModel: NEW, sessionIds: [] }, /sessionIds/],
     [{ fromModel: OLD, toModel: NEW, sessionIds: ["not-a-session-id"] }, /sessionIds/],

@@ -36,7 +36,7 @@ interface SessionModelMoveTarget {
   contextTier?: CopilotContextTier;
 }
 import { DS, cx } from "../../design/tokens";
-import { Button, Details, DisclosureRow, Notice, SegmentedControl, SettingList, SettingRow } from "../../design/primitives";
+import { Button, Details, DisclosureRow, Notice, SegmentedControl, SettingList, SettingRow, Switch } from "../../design/primitives";
 
 const POLL_INTERVAL_MS = 1_500;
 /** A move stopped early can leave hundreds of chats behind; the list shows the first of them. */
@@ -64,7 +64,7 @@ export function describeMoveLeftovers(job: SessionModelMoveJob, toName: string):
   return [
     counts.busy > 0 && `${counts.busy.toLocaleString()} busy`,
     counts["needs-compaction"] > 0 && `${counts["needs-compaction"].toLocaleString()} too long for ${toName}`,
-    counts.changed > 0 && `${counts.changed.toLocaleString()} switched by hand meanwhile`,
+    counts.changed > 0 && `${counts.changed.toLocaleString()} changed since the count`,
     counts.failed > 0 && `${counts.failed.toLocaleString()} failed`,
     notTried > 0 && `${notTried.toLocaleString()} not tried`,
   ].filter((part): part is string => typeof part === "string");
@@ -86,6 +86,8 @@ function describeResult(result: SessionModelMoveResult): string {
 export function ModelMoveDisclosure({ presets }: { presets?: AppSettings["modelPresets"] }) {
   const { data: models } = useModelsQuery();
   const [open, setOpen] = useState(false);
+  const [includeArchived, setIncludeArchived] = useState(false);
+  const usageRequest = useRef(0);
   const [usage, setUsage] = useState<SessionModelUsage | null>(null);
   const [usageLoading, setUsageLoading] = useState(false);
   const [usageError, setUsageError] = useState<string | null>(null);
@@ -110,19 +112,22 @@ export function ModelMoveDisclosure({ presets }: { presets?: AppSettings["modelP
     [models],
   );
 
-  const loadUsage = useCallback(async (refresh: boolean) => {
+  const loadUsage = useCallback(async (refresh: boolean, archived: boolean) => {
+    const request = ++usageRequest.current;
+    const isCurrent = () => mounted.current && request === usageRequest.current;
+    setUsage(null);
     setUsageLoading(true);
     setUsageError(null);
     try {
-      const next = await fetchSessionModelUsage({ refresh });
-      if (!mounted.current) return;
+      const next = await fetchSessionModelUsage({ refresh, includeArchived: archived });
+      if (!isCurrent()) return;
       setUsage(next);
       // A model with no chats left is no longer a choice.
       setFromModel((current) => (next.models.some((entry) => entry.model === current) ? current : ""));
     } catch (loadError) {
-      if (mounted.current) setUsageError(errorText(loadError));
+      if (isCurrent()) setUsageError(errorText(loadError));
     } finally {
-      if (mounted.current) setUsageLoading(false);
+      if (isCurrent()) setUsageLoading(false);
     }
   }, []);
 
@@ -134,7 +139,8 @@ export function ModelMoveDisclosure({ presets }: { presets?: AppSettings["modelP
     setStopping(false);
     // Chats open in this browser show their model from a cached read.
     void queryClient.invalidateQueries({ queryKey: ["session-model"] });
-    void loadUsage(true);
+    setIncludeArchived(false);
+    void loadUsage(true, false);
   }, [loadUsage]);
 
   // A move started from another tab or a script is picked up while it runs.
@@ -168,7 +174,8 @@ export function ModelMoveDisclosure({ presets }: { presets?: AppSettings["modelP
           setJob(null);
           setStopping(false);
           setError("The server restarted before the move finished. Chats already moved stay moved.");
-          void loadUsage(true);
+          setIncludeArchived(false);
+          void loadUsage(true, false);
         })
         .catch(() => {
           // Keep polling: a missed read during a move is not worth an error.
@@ -179,7 +186,10 @@ export function ModelMoveDisclosure({ presets }: { presets?: AppSettings["modelP
 
   const toggle = (next: boolean) => {
     setOpen(next);
-    if (next && !job && !usage && !usageLoading) void loadUsage(false);
+    if (next && !job) {
+      setIncludeArchived(false);
+      void loadUsage(false, false);
+    }
   };
 
   /** Puts a finished move away and closes the line. */
@@ -249,6 +259,7 @@ export function ModelMoveDisclosure({ presets }: { presets?: AppSettings["modelP
   const moveRequest: SessionModelMoveRequest = {
     fromModel,
     toModel: chosen?.model ?? "",
+    ...(includeArchived ? { includeArchived } : {}),
     ...(chosen?.reasoningEffort ? { reasoningEffort: chosen.reasoningEffort } : {}),
     ...(chosen?.contextTier ? { contextTier: chosen.contextTier } : {}),
   };
@@ -272,6 +283,15 @@ export function ModelMoveDisclosure({ presets }: { presets?: AppSettings["modelP
 
   const formRows = (
     <>
+      <SettingRow label="Include archived chats" htmlFor="model-move-archived" control={(
+        <Switch id="model-move-archived" checked={includeArchived} disabled={starting}
+          onChange={(event) => {
+            const checked = event.target.checked;
+            setIncludeArchived(checked);
+            void loadUsage(false, checked);
+          }}
+        />
+      )} />
       <SettingRow
         label="From"
         htmlFor="model-move-from"
@@ -302,7 +322,7 @@ export function ModelMoveDisclosure({ presets }: { presets?: AppSettings["modelP
       >
         {usageError && (
           <Notice tone="danger" title="Could not count the chats"
-            action={<Button size="sm" onClick={() => void loadUsage(true)}>Retry</Button>}>
+            action={<Button size="sm" onClick={() => void loadUsage(true, includeArchived)}>Retry</Button>}>
             {usageError}
           </Notice>
         )}
@@ -402,8 +422,8 @@ export function ModelMoveDisclosure({ presets }: { presets?: AppSettings["modelP
             {fromUsage ? `Move ${countChats(fromUsage.sessionCount)}` : "Move chats"}
           </Button>
           {usage && (
-            <Button size="sm" variant="ghost" onClick={() => void loadUsage(true)} disabled={usageLoading || starting}>
-              {usageLoading ? "Counting…" : "Count again"}
+            <Button size="sm" variant="ghost" onClick={() => void loadUsage(true, includeArchived)} disabled={starting}>
+              Count again
             </Button>
           )}
         </div>
@@ -416,6 +436,7 @@ export function ModelMoveDisclosure({ presets }: { presets?: AppSettings["modelP
   const retryRequest: SessionModelMoveRequest | null = job ? {
     fromModel: job.fromModel,
     toModel: job.toModel,
+    ...(job.includeArchived ? { includeArchived: true } : {}),
     ...(job.reasoningEffort ? { reasoningEffort: job.reasoningEffort } : {}),
     ...(job.contextTier ? { contextTier: job.contextTier } : {}),
   } : null;
@@ -440,6 +461,7 @@ export function ModelMoveDisclosure({ presets }: { presets?: AppSettings["modelP
           Busy chats and chats too long for the new model are left as they are and listed afterwards.
         </p>
       )}
+      {job?.includeArchived && <p className={cx(DS.field.help, "pt-2")}>Includes archived chats</p>}
       <SettingList className="pt-3">
         {job && running && (
           <SettingRow
@@ -481,7 +503,7 @@ export function ModelMoveDisclosure({ presets }: { presets?: AppSettings["modelP
                   </Button>
                 )}
                 <Button size="sm" variant="ghost" disabled={starting}
-                  onClick={() => { setJob(null); if (!usage && !usageLoading) void loadUsage(false); }}>
+                  onClick={() => { setJob(null); if (!usage && !usageLoading) void loadUsage(false, false); }}>
                   Move other chats
                 </Button>
                 <Button size="sm" variant="ghost" disabled={starting} onClick={dismiss}>Done</Button>

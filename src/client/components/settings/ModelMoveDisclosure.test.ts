@@ -55,6 +55,7 @@ function job(overrides: Partial<SessionModelMoveJob> = {}): SessionModelMoveJob 
     status: "running",
     fromModel: "model-old",
     toModel: "model-new",
+    includeArchived: false,
     compact: false,
     startedAt: "2026-10-05T12:00:00.000Z",
     updatedAt: "2026-10-05T12:00:00.000Z",
@@ -90,6 +91,11 @@ async function choose(harness: ReactDomHarness, index: number, value: string) {
   await harness.act(async () => {
     getReactProps(select)?.onChange?.({ target: { value } });
   });
+}
+
+async function setArchiveScope(harness: ReactDomHarness, checked: boolean) {
+  const [toggle] = findAllByTag(harness.dom.container, "INPUT");
+  await harness.act(async () => { getReactProps(toggle)?.onChange?.({ target: { checked } }); });
 }
 
 async function renderSection(presets?: AppSettings["modelPresets"]) {
@@ -237,7 +243,7 @@ describe("ModelMoveDisclosure", () => {
       expect(text(harness)).toContain("Too long (310,000 tokens, and model-new takes 200,000)");
       expect(text(harness)).not.toContain("Moved chat");
       expect(queryMocks.invalidateQueries).toHaveBeenCalledWith({ queryKey: ["session-model"] });
-      expect(apiMocks.fetchSessionModelUsage).toHaveBeenLastCalledWith({ refresh: true });
+      expect(apiMocks.fetchSessionModelUsage).toHaveBeenLastCalledWith({ refresh: true, includeArchived: false });
 
       const pollsWhenFinished = apiMocks.fetchSessionModelMove.mock.calls.length;
       await advanceTimersByTimeAct(harness.act, 6_000);
@@ -247,31 +253,46 @@ describe("ModelMoveDisclosure", () => {
     }
   });
 
-  it("offers to compact the chats that were too long, and to retry the busy ones", async () => {
+  it("keeps the archive opt-in for retries but not for a new move", async () => {
     const finished = job({
+      includeArchived: true,
       status: "completed",
-      processed: 12,
-      counts: { moved: 9, busy: 2, "needs-compaction": 1, changed: 0, failed: 0 },
+      total: 16,
+      processed: 16,
+      counts: { moved: 13, busy: 2, "needs-compaction": 1, changed: 0, failed: 0 },
     });
     apiMocks.startSessionModelMove.mockResolvedValue(finished);
     const harness = await renderSection();
     try {
       await openAndChoose(harness);
-      await click(harness, "Move 12 chats");
-      await waitUntilAct(harness.act, () => text(harness).includes("Moved 9 of 12 chats"));
+      apiMocks.fetchSessionModelUsage.mockResolvedValueOnce({
+        ...USAGE, sessionCount: 16, models: [{ model: "model-old", sessionCount: 16, busyCount: 1 }],
+      });
+      await setArchiveScope(harness, true);
+      expect(apiMocks.fetchSessionModelUsage).toHaveBeenLastCalledWith({ refresh: false, includeArchived: true });
+      await click(harness, "Move 16 chats");
+      expect(apiMocks.startSessionModelMove).toHaveBeenLastCalledWith({
+        fromModel: "model-old", toModel: "model-new", includeArchived: true,
+      });
+      await waitUntilAct(harness.act, () => text(harness).includes("Moved 13 of 16 chats"));
 
       await click(harness, "Compact and move 1 chat");
       expect(apiMocks.startSessionModelMove).toHaveBeenLastCalledWith({
         fromModel: "model-old",
         toModel: "model-new",
         compact: true,
+        includeArchived: true,
       });
 
       await click(harness, "Try the rest again");
-      expect(apiMocks.startSessionModelMove).toHaveBeenLastCalledWith({ fromModel: "model-old", toModel: "model-new" });
+      expect(apiMocks.startSessionModelMove).toHaveBeenLastCalledWith({
+        fromModel: "model-old", toModel: "model-new", includeArchived: true,
+      });
 
       await click(harness, "Move other chats");
       expect(findAllByTag(harness.dom.container, "SELECT")).toHaveLength(4);
+      expect(getReactProps(findAllByTag(harness.dom.container, "INPUT")[0])?.checked).toBe(false);
+      expect(button(harness, "Move 12 chats")).toBeDefined();
     } finally {
       await harness.cleanup();
     }
@@ -293,7 +314,7 @@ describe("ModelMoveDisclosure", () => {
       await click(harness, OPEN_LABEL);
       await waitUntilAct(harness.act, () => findAllByTag(harness.dom.container, "SELECT").length === 1);
 
-      expect(apiMocks.fetchSessionModelUsage).toHaveBeenCalledWith({ refresh: false });
+      expect(apiMocks.fetchSessionModelUsage).toHaveBeenCalledWith({ refresh: false, includeArchived: false });
       const [from] = findAllByTag(harness.dom.container, "SELECT");
       expect(findAllByTag(from, "OPTION").map((option) => option.textContent)).toEqual([
         "Choose a model",
@@ -392,6 +413,25 @@ describe("ModelMoveDisclosure", () => {
       await click(harness, "Retry");
       await waitUntilAct(harness.act, () => findAllByTag(harness.dom.container, "SELECT").length === 1);
       expect(text(harness)).not.toContain("Session list is unavailable");
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("cannot move using a late count from the other archive scope", async () => {
+    const harness = await renderSection();
+    try {
+      await openAndChoose(harness);
+      let finish!: (usage: SessionModelUsage) => void;
+      apiMocks.fetchSessionModelUsage.mockReturnValueOnce(new Promise<SessionModelUsage>((resolve) => { finish = resolve; }));
+      await setArchiveScope(harness, true);
+      expect(getReactProps(button(harness, "Move chats"))?.disabled).toBe(true);
+      await setArchiveScope(harness, false);
+      await harness.act(async () => {
+        finish({ ...USAGE, models: [{ model: "only-in-archive", sessionCount: 5, busyCount: 0 }] });
+      });
+      expect(button(harness, "Move 12 chats")).toBeDefined();
+      expect(text(harness)).not.toContain("only-in-archive");
     } finally {
       await harness.cleanup();
     }

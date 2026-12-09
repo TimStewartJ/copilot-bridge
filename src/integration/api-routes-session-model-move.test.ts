@@ -51,6 +51,11 @@ describe("session model move routes", () => {
   it("previews a model move without edits, then moves only those chats and unloads them", async () => {
     const { app, models, setSessionModel, unloadIdleSession } = createMoveApp();
 
+    const all = await request(app).get("/api/session-model-move/models?includeArchived=true").expect(200);
+    expect(all.body.models[0]).toMatchObject({ model: OLD, sessionCount: 3 });
+    const open = await request(app).get("/api/session-model-move/models").expect(200);
+    expect(open.body.models[0]).toMatchObject({ model: OLD, sessionCount: 2 });
+
     const res = await request(app).post("/api/session-model-move").send({ fromModel: OLD, toModel: NEW, dryRun: true });
 
     expect(res.status).toBe(200);
@@ -86,6 +91,16 @@ describe("session model move routes", () => {
       { model: NEW, sessionCount: 2, busyCount: 0 },
       { model: "model-other", sessionCount: 1, busyCount: 0 },
     ]);
+
+    const withArchived = { fromModel: OLD, toModel: NEW, includeArchived: true };
+    const plan = await request(app).post("/api/session-model-move").send({ ...withArchived, dryRun: true }).expect(200);
+    expect(plan.body.sessions).toMatchObject([{ sessionId: SESSIONS.archived }]);
+    const inclusive = await request(app).post("/api/session-model-move").send(withArchived).expect(202);
+    expect(inclusive.body.job).toMatchObject({ includeArchived: true, total: 1 });
+    expect(await waitForMoveToFinish(app)).toMatchObject({ counts: { moved: 1 } });
+    expect(models.get(SESSIONS.archived)).toBe(NEW);
+    const stillOpen = await request(app).get("/api/session-model-move/models").expect(200);
+    expect(stillOpen.body.models[0]).toMatchObject({ model: NEW, sessionCount: 2 });
   });
 
   it("refuses a second move while one runs, and stops the running one on cancel", async () => {

@@ -2266,11 +2266,12 @@ export function createApiRouter(
 
   const sessionModelMover = createSessionModelMover({
     // The same chats the session list shows, newest first, so the chats in use move first.
-    listSessions: async () => (await sessionList.read())
+    listSessions: async (includeArchived) => (await sessionList.read(includeArchived))
       .map((session) => ({
         sessionId: session.sessionId,
         ...(typeof session.summary === "string" && session.summary ? { title: session.summary } : {}),
       })),
+    isSessionArchived: (sessionId) => ctx.sessionMetaStore.isArchived(sessionId),
     getSessionModelState: (sessionId) => ctx.sessionManager.getSessionModelState(sessionId),
     isSessionBusy: (sessionId) => ctx.sessionManager.isSessionBusy(sessionId),
     isSessionLoaded: (sessionId) => ctx.sessionManager.isSessionWarm(sessionId),
@@ -2280,12 +2281,15 @@ export function createApiRouter(
     listModels: () => ctx.sessionManager.listModels(),
   });
 
-  // GET /session-model-move/models — how many chats that are not archived use each model
+  // GET /session-model-move/models — how many chats in the requested scope use each model
   router.get("/session-model-move/models", async (req, res) => {
     try {
       const refresh = Array.isArray(req.query.refresh) ? req.query.refresh[0] : req.query.refresh;
-      // agent-text-audit: format (query flag)
-      res.json(await sessionModelMover.getUsage({ refresh: /^(1|true|yes|on)$/i.test(String(refresh ?? "")) }));
+      res.json(await sessionModelMover.getUsage({
+        // agent-text-audit: format (query flag)
+        refresh: /^(1|true|yes|on)$/i.test(String(refresh ?? "")),
+        includeArchived: req.query.includeArchived === "true",
+      }));
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }
@@ -2296,7 +2300,7 @@ export function createApiRouter(
     res.json({ job: sessionModelMover.getJob() ?? null });
   });
 
-  // POST /session-model-move — move unarchived chats to a model; 202 once counted, then background.
+  // POST /session-model-move — 202 once counted, then the move runs in the background.
   router.post("/session-model-move", async (req, res) => {
     if (rejectCrossSiteUiMutation(req, res, "Moving chats to another model")) return;
     const parsed = parseSessionModelMoveRequest(req.body);

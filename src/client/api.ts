@@ -19,6 +19,7 @@ import type {
   SessionModelMoveRequest,
   SessionModelMoveState,
   SessionModelUsage,
+  SessionModelUsageOptions,
 } from "../shared/session-model-move.js";
 import type { UnifiedHelmSettings } from "../shared/helm-settings.js";
 import type { SpeechCoverage, VoiceReviewReason } from "../shared/chat-mic.js";
@@ -1317,10 +1318,12 @@ export async function patchSessionModel(
   return res.json();
 }
 
-/** Unarchived chats per model; reads every chat's model, so it takes seconds. */
-export function fetchSessionModelUsage(options: { refresh?: boolean } = {}): Promise<SessionModelUsage> {
+export function fetchSessionModelUsage(options: SessionModelUsageOptions = {}): Promise<SessionModelUsage> {
+  const query = new URLSearchParams();
+  if (options.includeArchived) query.set("includeArchived", "true");
+  if (options.refresh) query.set("refresh", "true");
   return apiFetch<SessionModelUsage>(
-    `/api/session-model-move/models${options.refresh ? "?refresh=true" : ""}`,
+    `/api/session-model-move/models${query.size ? `?${query}` : ""}`,
     undefined,
     { reportTelemetry: false },
   );

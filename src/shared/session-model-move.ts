@@ -1,6 +1,10 @@
 import type { CopilotContextTier } from "./copilot-context.js";
 
-/** How many chats that are not archived use one model. */
+export interface SessionModelUsageOptions {
+  includeArchived?: boolean;
+  refresh?: boolean;
+}
+
 export interface SessionModelUsageEntry {
   model: string;
   sessionCount: number;
@@ -10,7 +14,7 @@ export interface SessionModelUsageEntry {
 
 export interface SessionModelUsage {
   scannedAt: string;
-  /** Chats that are not archived. */
+  /** Listed chats in the requested scope. */
   sessionCount: number;
   /** Chats whose model could not be read from the runtime or the event log. */
   unknownCount: number;
@@ -21,6 +25,8 @@ export interface SessionModelUsage {
 export interface SessionModelMoveRequest {
   fromModel: string;
   toModel: string;
+  /** Omitted or false leaves archived chats alone, even when named in sessionIds. */
+  includeArchived?: boolean;
   /** Omitted: each chat keeps its effort, or the nearest one the new model supports. */
   reasoningEffort?: string;
   /** Omitted: a chat keeps as large a window as it has, if the new model offers one. */
@@ -51,7 +57,7 @@ export interface SessionModelMovePlan {
 
 export const SESSION_MODEL_MOVE_OUTCOMES = ["moved", "busy", "needs-compaction", "changed", "failed"] as const;
 
-/** busy: mid-turn, left alone; needs-compaction: too big, not asked; changed: off the old model. */
+/** changed: the chat left the source model or was archived outside the requested scope. */
 export type SessionModelMoveOutcome = typeof SESSION_MODEL_MOVE_OUTCOMES[number];
 
 export interface SessionModelMoveResult {
@@ -72,6 +78,7 @@ export interface SessionModelMoveJob {
   status: SessionModelMoveStatus;
   fromModel: string;
   toModel: string;
+  includeArchived: boolean;
   reasoningEffort?: string;
   contextTier?: CopilotContextTier;
   compact: boolean;

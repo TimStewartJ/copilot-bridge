@@ -18,6 +18,7 @@ import {
   type SessionModelMoveRequest,
   type SessionModelMoveResult,
   type SessionModelUsage,
+  type SessionModelUsageOptions,
 } from "../shared/session-model-move.js";
 import { isCanonicalSessionId } from "./outbound-attachments.js";
 import type { SessionModelSwitchResult } from "./session-manager.js";
@@ -38,8 +39,8 @@ export interface SessionModelMoveSessionState {
 }
 
 export interface SessionModelMoverDeps {
-  /** Chats that are not archived, in the order a move should take them. */
-  listSessions(): Promise<Array<{ sessionId: string; title?: string }>>;
+  listSessions(includeArchived: boolean): Promise<Array<{ sessionId: string; title?: string }>>;
+  isSessionArchived(sessionId: string): boolean;
   getSessionModelState(sessionId: string): Promise<SessionModelMoveSessionState>;
   isSessionBusy(sessionId: string): boolean;
   isSessionLoaded(sessionId: string): boolean;
@@ -127,7 +128,7 @@ export function parseSessionModelMoveRequest(
   body: unknown,
 ): { request: SessionModelMoveRequest } | { error: string } {
   if (!isRecord(body)) return { error: "A JSON body with fromModel and toModel is required" };
-  const { fromModel, toModel, reasoningEffort, contextTier, compact, sessionIds, dryRun } = body;
+  const { fromModel, toModel, reasoningEffort, contextTier, compact, sessionIds, dryRun, includeArchived } = body;
   if (typeof fromModel !== "string" || !fromModel.trim()) return { error: "fromModel must be a non-empty string" };
   if (typeof toModel !== "string" || !toModel.trim()) return { error: "toModel must be a non-empty string" };
   if (reasoningEffort !== undefined && (typeof reasoningEffort !== "string" || !reasoningEffort.trim())) {
@@ -141,6 +142,9 @@ export function parseSessionModelMoveRequest(
   }
   if (compact !== undefined && typeof compact !== "boolean") return { error: "compact must be a boolean" };
   if (dryRun !== undefined && typeof dryRun !== "boolean") return { error: "dryRun must be a boolean" };
+  if (includeArchived !== undefined && typeof includeArchived !== "boolean") {
+    return { error: "includeArchived must be a boolean" };
+  }
   if (
     sessionIds !== undefined
     && (!Array.isArray(sessionIds) || sessionIds.length === 0 || !sessionIds.every(isCanonicalSessionId))
@@ -155,6 +159,7 @@ export function parseSessionModelMoveRequest(
       ...(contextTier ? { contextTier } : {}),
       ...(compact ? { compact } : {}),
       ...(sessionIds ? { sessionIds: sessionIds as string[] } : {}),
+      ...(includeArchived ? { includeArchived } : {}),
       ...(dryRun ? { dryRun } : {}),
     },
   };
@@ -165,10 +170,10 @@ export function createSessionModelMover(deps: SessionModelMoverDeps) {
   const createId = deps.createId ?? randomUUID;
   const schedule = deps.schedule ?? ((run: () => Promise<void>) => { setImmediate(() => { void run(); }); });
   let job: SessionModelMoveJob | undefined;
-  let usageScan: { at: number; scan: Promise<ScannedSession[]> } | undefined;
+  const usageScans = new Map<boolean, { at: number; scan: Promise<ScannedSession[]> }>();
 
-  async function scanSessions(): Promise<ScannedSession[]> {
-    const sessions = await deps.listSessions();
+  async function scanSessions(includeArchived: boolean): Promise<ScannedSession[]> {
+    const sessions = await deps.listSessions(includeArchived);
     const scanned = new Array<ScannedSession>(sessions.length);
     let next = 0;
     const reader = async () => {
@@ -194,19 +199,19 @@ export function createSessionModelMover(deps: SessionModelMoverDeps) {
     return scanned;
   }
 
-  function scanSessionsOnce(refresh: boolean): { at: number; scan: Promise<ScannedSession[]> } {
-    if (!refresh && usageScan && now() - usageScan.at < USAGE_CACHE_MS) return usageScan;
-    const entry = { at: now(), scan: scanSessions() };
-    usageScan = entry;
+  function scanSessionsOnce({ includeArchived = false, refresh = false }: SessionModelUsageOptions) {
+    const cached = usageScans.get(includeArchived);
+    if (!refresh && cached && now() - cached.at < USAGE_CACHE_MS) return cached;
+    const entry = { at: now(), scan: scanSessions(includeArchived) };
+    usageScans.set(includeArchived, entry);
     entry.scan.catch(() => {
-      if (usageScan === entry) usageScan = undefined;
+      if (usageScans.get(includeArchived) === entry) usageScans.delete(includeArchived);
     });
     return entry;
   }
 
-  /** Counts the chats that are not archived by the model they are on. */
-  async function getUsage(options: { refresh?: boolean } = {}): Promise<SessionModelUsage> {
-    const entry = scanSessionsOnce(options.refresh === true);
+  async function getUsage(options: SessionModelUsageOptions = {}): Promise<SessionModelUsage> {
+    const entry = scanSessionsOnce(options);
     const scanned = await entry.scan;
     const scannedAt = new Date(entry.at).toISOString();
     const byModel = new Map<string, { sessionCount: number; busyCount: number }>();
@@ -244,8 +249,9 @@ export function createSessionModelMover(deps: SessionModelMoverDeps) {
   /** The chats on the old model as of the latest count. */
   async function findCandidates(request: SessionModelMoveRequest): Promise<ScannedSession[]> {
     const only = request.sessionIds ? new Set(request.sessionIds) : undefined;
-    return (await scanSessionsOnce(false).scan)
-      .filter((session) => session.model === request.fromModel && (!only || only.has(session.sessionId)));
+    return (await scanSessionsOnce(request).scan)
+      .filter(({ model, sessionId }) => model === request.fromModel && (!only || only.has(sessionId))
+        && (request.includeArchived || !deps.isSessionArchived(sessionId)));
   }
 
   async function plan(rawRequest: SessionModelMoveRequest): Promise<SessionModelMovePlan> {
@@ -291,6 +297,10 @@ export function createSessionModelMover(deps: SessionModelMoverDeps) {
       };
     }
 
+    const outOfScope = () => !active.includeArchived && deps.isSessionArchived(sessionId);
+    const archived: SessionModelMoveResult = { ...base, outcome: "changed", detail: "Archived since the count" };
+    if (outOfScope()) return archived;
+
     const previous = {
       ...(state.reasoningEffort ? { previousReasoningEffort: state.reasoningEffort } : {}),
       ...(state.contextTier ? { previousContextTier: state.contextTier } : {}),
@@ -317,6 +327,7 @@ export function createSessionModelMover(deps: SessionModelMoverDeps) {
             detail: `${currentTokens.toLocaleString("en-US")} tokens, and ${active.toModel} takes ${targetLimit.toLocaleString("en-US")}`,
           };
         }
+        if (outOfScope()) return archived;
         result = await deps.setSessionModel(sessionId, active.toModel, reasoningEffort, contextTier, {
           compactionDecision: "compact",
         });
@@ -384,7 +395,7 @@ export function createSessionModelMover(deps: SessionModelMoverDeps) {
     delete active.currentSessionId;
     active.completedAt = new Date(now()).toISOString();
     active.updatedAt = active.completedAt;
-    usageScan = undefined;
+    usageScans.clear();
     const { counts } = active;
     console.log(
       `[model-move] ${active.status}: ${active.fromModel} -> ${active.toModel}, ${counts.moved} moved, `
@@ -416,6 +427,7 @@ export function createSessionModelMover(deps: SessionModelMoverDeps) {
       status: candidates.length > 0 ? "running" : "completed",
       fromModel: request.fromModel,
       toModel: request.toModel,
+      includeArchived: request.includeArchived === true,
       ...(request.reasoningEffort ? { reasoningEffort: request.reasoningEffort } : {}),
       ...(request.contextTier ? { contextTier: request.contextTier } : {}),
       compact: request.compact === true,
