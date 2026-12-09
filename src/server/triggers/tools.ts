@@ -5,6 +5,8 @@ import { defineBridgeTool, registerBridgeToolDefinitions } from "../agent-tools-
 import type { BridgeToolDefinition, BridgeToolsMcpServer } from "../agent-tools-mcp/server.js";
 import { toolFailure } from "../tool-results.js";
 import type { ModelPresetSlot } from "../../shared/model-presets.js";
+import type { TriggerDecisionSpec } from "../../shared/trigger-decision.js";
+import { MAX_DECISION_MESSAGE, MAX_DECISION_QUESTION } from "./decision.js";
 import { TRIGGER_CHECK_EXIT_FIRE, TRIGGER_CHECK_EXIT_FIRE_AND_STOP, TRIGGER_CHECK_MAX_TIMEOUT_SECONDS } from "./check.js";
 import { triggerDeliverySourceIds } from "./messages.js";
 import { TRIGGER_MAX_NEW_TASK_RUNS, type TriggerResult, type TriggerCreateInput, type TriggerService, type TriggerThen } from "./service.js";
@@ -48,8 +50,9 @@ export function formatTriggerForTool(trigger: Trigger, parentDelivery?: { status
     ...(action.kind !== "chat" && action.playbook ? { playbook: action.playbook } : {}),
     ...(action.kind === "new_chat" && action.keepChats !== undefined ? { keepChats: action.keepChats } : {}),
     ...(trigger.check ? { check: trigger.check } : {}),
-    ...(trigger.lastCheck ? { lastCheck: { at: trigger.lastCheck.at, outcome: trigger.lastCheck.outcome, exitCode: trigger.lastCheck.output?.exitCode } } : {}),
-    ...(trigger.checkPending ? { checkPending: { at: trigger.checkPending.at, exitCode: trigger.checkPending.exitCode } } : {}),
+    ...(action.kind === "chat" && action.via === "worker" && action.decision ? { decision: action.decision } : {}),
+    ...(trigger.lastCheck ? { lastCheck: { at: trigger.lastCheck.at, outcome: trigger.lastCheck.outcome, exitCode: trigger.lastCheck.output?.exitCode, decision: trigger.lastCheck.decision } } : {}),
+    ...(trigger.checkPending ? { checkPending: { at: trigger.checkPending.at, exitCode: trigger.checkPending.exitCode, decision: trigger.checkPending.decision } } : {}),
     ...(trigger.checkpoint ? { checkpoint: trigger.checkpoint } : {}),
     ...(trigger.lastRunAt ? { lastRunAt: trigger.lastRunAt } : {}),
     ...(trigger.lastSessionId && action.kind !== "chat" ? { lastSessionId: trigger.lastSessionId } : {}),
@@ -75,6 +78,17 @@ const CHECK_SCHEMA = {
     fireOnFirstRun: { type: "boolean", description: "change checks only: fire on the first result too. Default false." },
   },
   required: ["command"],
+} as const;
+
+const DECISION_SCHEMA = {
+  type: "object",
+  description: "Optional on a recurring worker with a check. On a fresh non-final fire, ask the account's decision model before opening a worker. Supply narrowly scoped stdout safe to send to the model. A clear no continues silently; a clear yes sends notifyMessage and quoted current stdout to this chat. Ambiguity, refusal or failure runs the ordinary worker prompt. Use code alone for exact conditions. Run now skips both check and decision.",
+  properties: {
+    question: { type: "string", minLength: 1, maxLength: MAX_DECISION_QUESTION, description: "Yes/no question that current and previous check stdout can answer. Yes means notify." },
+    notifyMessage: { type: "string", minLength: 1, maxLength: MAX_DECISION_MESSAGE, description: "Fixed message for a yes. Include any changing source link in check stdout." },
+  },
+  required: ["question", "notifyMessage"],
+  additionalProperties: false,
 } as const;
 
 const TIMING_PROPERTIES = {
@@ -107,6 +121,7 @@ type TriggerCreateArgs = TriggerTimingArgs & TriggerActionArgs & {
   then?: TriggerThen;
   taskId?: string;
   check?: TriggerCheckArgs;
+  decision?: TriggerDecisionSpec;
   maxRuns?: number;
   expiresAt?: string;
 };
@@ -116,6 +131,7 @@ type TriggerUpdateArgs = TriggerTimingArgs & TriggerActionArgs & {
   prompt?: string;
   name?: string;
   check?: TriggerCheckArgs | null;
+  decision?: TriggerDecisionSpec | null;
   maxRuns?: number | null;
   expiresAt?: string | null;
   active?: boolean;
@@ -151,6 +167,7 @@ export function createTriggerToolDefinitions(ctx: AppContext): BridgeToolDefinit
         "- new_chat: start a fresh chat in a task (taskId, defaults to this chat's task) with the prompt. For durable task automation such as a daily review.",
         `- new_task: create a task (title) in the same group as taskId and start its first chat. Needs maxRuns (at most ${TRIGGER_MAX_NEW_TASK_RUNS}) or expiresAt, and waits while the task it made last is still open.`,
         "Use a check whenever the condition is machine-checkable; it runs cheaply and often. Recurring chat triggers stop after 7 days unless maxRuns or expiresAt is set. Do not chain one-time triggers for polling; use intervalSeconds or cron.",
+        "For a recurring worker whose check returns text needing interpretation, add decision to handle clear cases without a worker. Keep the prompt usable for fallback.",
       ].join("\n"),
       parameters: {
         type: "object",
@@ -161,6 +178,7 @@ export function createTriggerToolDefinitions(ctx: AppContext): BridgeToolDefinit
           taskId: { type: "string", description: "new_chat and new_task: the task it belongs to. Defaults to this chat's task." },
           ...TIMING_PROPERTIES,
           check: CHECK_SCHEMA,
+          decision: DECISION_SCHEMA,
           maxRuns: { type: "integer", minimum: 1, description: "Stop after this many runs (checks included)." },
           expiresAt: { type: "string", description: "Stop at this ISO timestamp." },
           ...ACTION_PROPERTIES,
@@ -218,7 +236,7 @@ export function createTriggerToolDefinitions(ctx: AppContext): BridgeToolDefinit
     }),
 
     defineBridgeTool("trigger_update", {
-      description: "Change a trigger: its prompt, name, timing, check (null removes it), limits, or new_chat/new_task options. active: false pauses it; active: true resumes a paused one or restarts a cancelled, expired, failed or completed one. A trigger that is running right now cannot be changed until its run ends.",
+      description: "Change a trigger: its prompt, name, timing, check, decision, limits, or new_chat/new_task options. Set decision to null to remove it; remove the decision when removing its check. active: false pauses it; active: true resumes a paused one or restarts a cancelled, expired, failed or completed one. A running trigger cannot be changed until its run ends.",
       parameters: {
         type: "object",
         properties: {
@@ -227,6 +245,7 @@ export function createTriggerToolDefinitions(ctx: AppContext): BridgeToolDefinit
           name: { type: "string" },
           ...TIMING_PROPERTIES,
           check: { ...CHECK_SCHEMA, type: ["object", "null"] },
+          decision: { ...DECISION_SCHEMA, type: ["object", "null"] },
           maxRuns: { type: ["integer", "null"], minimum: 1 },
           expiresAt: { type: ["string", "null"] },
           active: { type: "boolean", description: "false pauses; true resumes or restarts." },

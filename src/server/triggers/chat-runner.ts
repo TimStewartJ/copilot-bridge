@@ -6,22 +6,25 @@ import {
   LEASE_EXPIRED_ERROR,
   LEASE_MS,
   MAX_ATTEMPTS,
+  type ChatWorkGateOutcome,
   type ChatWorkOptions,
 } from "../chat-work-runner.js";
 import { createDeferDeliveryGuard, type DeferDeliveryGuard } from "../defer-delivery-guard.js";
 import type { GlobalBus } from "../global-bus.js";
 import type { SessionManager } from "../session-manager.js";
 import { evaluateTriggerCheck, runTriggerCheck, type TriggerCheckChange, type TriggerCheckOutcome, type TriggerCheckSpec } from "./check.js";
+import { createTriggerDecisionGate, parseTriggerDecision } from "./decision.js";
 import {
   createFailedTriggerDelivery,
   createFailingTriggerDelivery,
+  createDecisionNotification,
   createTriggerMessageDelivery,
   createTriggerResultDelivery,
   type TriggerDelivery,
 } from "./messages.js";
 import { occurrenceStatus, type TriggerStore } from "./store.js";
 import { describeTriggerWhen, nextRunAfter } from "./timing.js";
-import type { Trigger } from "./types.js";
+import type { Trigger, TriggerPendingCheck } from "./types.js";
 import type { TriggerWorkerInput } from "./worker.js";
 
 /** A trigger in the chat lane: it always has the chat that owns it. */
@@ -66,7 +69,7 @@ function checkChange(trigger: Trigger): TriggerCheckChange | undefined {
 
 function settledCheck(trigger: Trigger) {
   const pending = trigger.checkPending;
-  return pending ? { check: { result: pending, at: pending.at, outcome: pendingOutcome(trigger) } } : {};
+  return pending ? { check: { result: pending, at: pending.at, outcome: pendingOutcome(trigger), decision: pending.decision } } : {};
 }
 
 function endMessage(trigger: Trigger, status: EndStatus): string {
@@ -118,6 +121,7 @@ export function createTriggerChatRunner(
     attention(sessionId);
     options.onParentMessageQueued?.();
   };
+  const classify = createTriggerDecisionGate(request => sessionManager.askDecision(request));
 
   return createChatWorkRunner<ChatTrigger>({
     sessionManager,
@@ -177,6 +181,32 @@ export function createTriggerChatRunner(
         return updated !== undefined;
       }
 
+      async function routeFiringCheck(
+        trigger: ChatTrigger, pending: TriggerPendingCheck, outcome: "changed" | "fired", token: string,
+      ): Promise<ChatWorkGateOutcome> {
+        const wake = (check: TriggerPendingCheck) => store.savePendingCheck(trigger.id, token, check) ? "wake" : "settled";
+        const canContinue = (next: string | undefined) => occurrenceStatus(trigger, trigger.runCount + 1, next) === "active";
+        const action = trigger.action;
+        if (action.kind !== "chat" || action.via !== "worker" || !action.decision || !isRecurringTrigger(trigger)
+          || pending.stop || !canContinue(scheduledNextRunAt(trigger, new Date(pending.at)))) return wake(pending);
+        const parsed = parseTriggerDecision(action.decision);
+        if (!("spec" in parsed) || !parsed.spec) return wake(pending);
+        if (store.get(trigger.id)?.claimToken !== token) return "settled";
+        const route = await classify(parsed.spec, pending, trigger.lastCheck?.output);
+        if (route.route === "worker") return wake({ ...pending, decision: route });
+        const now = new Date();
+        const nextRunAt = scheduledNextRunAt(trigger, now);
+        if (!canContinue(nextRunAt)) return wake(pending);
+        const delivery = route.route === "notify"
+          ? createDecisionNotification(ref(trigger), parsed.spec.notifyMessage, pending.stdout) : undefined;
+        const updated = store.settleOccurrence(trigger.id, token, {
+          nextRunAt, fired: true, delivery,
+          check: { result: pending, at: pending.at, outcome, decision: route },
+        }, now.toISOString());
+        if (updated && delivery) delivered(trigger.sessionId, ctx.recordSessionAttention);
+        return "settled";
+      }
+
       /** Runs the check with no worker held; a quiet result settles as the new baseline. */
       async function runCheckGate(trigger: ChatTrigger, check: TriggerCheckSpec, claimToken: string) {
         const cwd = check.cwd ?? sessionManager.getEffectiveSessionCwd?.(trigger.sessionId) ?? process.cwd();
@@ -184,13 +214,10 @@ export function createTriggerChatRunner(
         const at = new Date();
         const decision = evaluateTriggerCheck(check, result, trigger.lastCheck?.fingerprint);
         if (decision.fire) {
-          return store.savePendingCheck(trigger.id, claimToken, {
-            ...result,
-            at: at.toISOString(),
+          return routeFiringCheck(trigger, {
+            ...result, at: at.toISOString(),
             ...(decision.stop ? { stop: true } : {}),
-          })
-            ? "wake" as const
-            : "settled" as const;
+          }, decision.outcome, claimToken);
         }
         const next = scheduledNextRunAt(trigger, at);
         const status = occurrenceStatus(trigger, trigger.runCount + 1, next);
@@ -238,7 +265,9 @@ export function createTriggerChatRunner(
         gate: (trigger) => {
           const { check } = trigger;
           if (!check || trigger.checkPending || trigger.runNow) return undefined;
-          return (claimed, claimToken) => runCheckGate(claimed, check, claimToken);
+          return (claimed, claimToken) => claimed.check && !claimed.checkPending && !claimed.runNow
+            ? runCheckGate(claimed, claimed.check, claimToken)
+            : Promise.resolve("wake");
         },
         reachesArchived: () => false,
         orphaned: (trigger) => {

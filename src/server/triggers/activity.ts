@@ -9,6 +9,7 @@ import {
 } from "../deferred-prompt-store.js";
 import type { TelemetrySpan, TelemetryStore } from "../telemetry-store.js";
 import type { ModelPresetSlot } from "../../shared/model-presets.js";
+import type { TriggerDecisionSpec, TriggerDecisionResult } from "../../shared/trigger-decision.js";
 import type { TriggerCheckOutcome, TriggerCheckSpec } from "./check.js";
 import { describeTriggerWhen } from "./timing.js";
 import { isTerminalTriggerStatus, type Trigger, type TriggerStatus, type TriggerWhen } from "./types.js";
@@ -26,7 +27,8 @@ export interface TriggerView {
   when: TriggerWhen;
   whenLabel: string;
   check?: TriggerCheckSpec;
-  lastCheck?: { outcome: TriggerCheckOutcome; at: string; exitCode?: number; actionPending?: boolean };
+  decision?: TriggerDecisionSpec;
+  lastCheck?: { outcome: TriggerCheckOutcome; at: string; exitCode?: number; actionPending?: boolean; decision?: TriggerDecisionResult };
   status: TriggerStatus;
   nextRunAt?: string;
   runNow: boolean;
@@ -89,9 +91,9 @@ export function toTriggerView(trigger: Trigger, options: { failedDelivery?: bool
   const action = trigger.action;
   const stopped = isTerminalTriggerStatus(trigger.status);
   const lastCheck = trigger.checkPending
-    ? { outcome: (trigger.check?.fireOn === "exit_code" ? "fired" : "changed") as TriggerCheckOutcome, at: trigger.checkPending.at, exitCode: trigger.checkPending.exitCode, actionPending: true }
+    ? { outcome: (trigger.check?.fireOn === "exit_code" ? "fired" : "changed") as TriggerCheckOutcome, at: trigger.checkPending.at, exitCode: trigger.checkPending.exitCode, actionPending: true, decision: trigger.checkPending.decision }
     : trigger.lastCheck
-      ? { outcome: trigger.lastCheck.outcome, at: trigger.lastCheck.at, ...(trigger.lastCheck.output ? { exitCode: trigger.lastCheck.output.exitCode } : {}) }
+      ? { outcome: trigger.lastCheck.outcome, at: trigger.lastCheck.at, decision: trigger.lastCheck.decision, ...(trigger.lastCheck.output ? { exitCode: trigger.lastCheck.output.exitCode } : {}) }
       : undefined;
   return {
     id: trigger.id,
@@ -103,6 +105,7 @@ export function toTriggerView(trigger: Trigger, options: { failedDelivery?: bool
     when: trigger.when,
     whenLabel: describeTriggerWhen(trigger.when),
     ...(trigger.check ? { check: trigger.check } : {}),
+    ...(action.kind === "chat" && action.via === "worker" && action.decision ? { decision: action.decision } : {}),
     ...(lastCheck ? { lastCheck } : {}),
     status: trigger.status,
     // A paused or stopped trigger has no next run.

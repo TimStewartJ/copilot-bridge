@@ -44,18 +44,26 @@ describe("Trigger routes", () => {
   });
 
   it("lists a chat's triggers with their runs and messages, and accepts an id the trigger had as a defer", async () => {
+    const decision = { question: "Is a review requested?", notifyMessage: "Review needed." };
     const created = await request(app).post("/api/triggers").send({
-      prompt: "Check the PR", then: "worker", sessionId: CHAT, intervalSeconds: 60, check: { command: ["status-cli"], fireOn: "exit_code" },
+      prompt: "Check the PR", then: "worker", sessionId: CHAT, intervalSeconds: 60, check: { command: ["status-cli"], fireOn: "exit_code" }, decision,
     });
     expect(created.status).toBe(201);
     const listed = await request(app).get(`/api/triggers?sessionId=${CHAT}`);
     expect(listed.body).toMatchObject({
       sessionId: CHAT,
-      triggers: [{ id: created.body.id, then: "worker", check: { command: ["status-cli"], fireOn: "exit_code" } }],
+      triggers: [{ id: created.body.id, then: "worker", check: { command: ["status-cli"], fireOn: "exit_code" }, decision }],
       recentRuns: [],
       recentDeliveries: [],
     });
-    expect((await request(app).patch(`/api/triggers/interval_${created.body.id}`).send({ name: "PR watch" })).body).toMatchObject({ name: "PR watch" });
+    const url = `/api/triggers/interval_${created.body.id}`;
+    expect((await request(app).patch(url).send({ name: "PR watch" })).body).toMatchObject({ name: "PR watch", decision });
+    const replacement = { ...decision, question: "Did the requested change get accepted?" };
+    expect((await request(app).patch(url).send({ decision: replacement })).body.decision).toEqual(replacement);
+    expect((await request(app).patch(url).send({ intervalSeconds: 600, check: null })).status).toBe(400);
+    const removed = await request(app).patch(url).send({ intervalSeconds: 600, check: null, decision: null });
+    expect(removed.status).toBe(200);
+    expect(removed.body).not.toHaveProperty("decision");
   });
 
   it.each([

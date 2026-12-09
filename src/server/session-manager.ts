@@ -243,6 +243,7 @@ import { getLastHostResume } from "./host-suspend.js";
 import type {
   AgentBackendDisconnect,
   AgentContextInfo,
+  AgentDecisionRequest,
   AgentTrajectoryClassifyRequest,
   AgentTrajectoryClassifyResult,
   AgentUsageCodeChanges,
@@ -4044,6 +4045,12 @@ export class SessionManager {
     const user = await client.fetchAccountCopilotUser();
     this.recordSpan("session.fetchAccountCopilotUser", Date.now() - t0);
     return user;
+  }
+
+  async askDecision(request: AgentDecisionRequest) {
+    const client = this.getBackend();
+    if (!client.askDecision) throw new Error("The agent backend does not offer decision models.");
+    return client.askDecision(request);
   }
 
   /** Runs the runtime's trajectory classifiers over a recorded chat (chat-grading.ts). */

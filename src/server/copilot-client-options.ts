@@ -48,6 +48,7 @@ export function buildCopilotClientOptions(
   ]);
   const env: Record<string, string | undefined> = {
     ...inheritedEnv,
+    DECISIONS_API: inheritedEnv.DECISIONS_API ?? "true",
     COPILOT_CLI_ENABLED_FEATURE_FLAGS: [...enabledFlags].join(","),
     [AGENT_BROWSER_IDLE_TIMEOUT_ENV]: normalizeOptionalEnvValue(inheritedEnv[AGENT_BROWSER_IDLE_TIMEOUT_ENV])
       ?? String(AGENT_SHELL_BROWSER_IDLE_TIMEOUT_MS),

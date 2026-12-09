@@ -2,6 +2,7 @@
 
 import type { DeferCheckpoint } from "../../shared/defer-checkpoint.js";
 import type { ModelPresetSlot } from "../../shared/model-presets.js";
+import type { TriggerDecisionResult, TriggerDecisionSpec } from "../../shared/trigger-decision.js";
 import type { TriggerCheckOutcome, TriggerCheckOutput, TriggerCheckResult, TriggerCheckSpec } from "./check.js";
 
 export type TriggerStatus = "active" | "running" | "paused" | "completed" | "cancelled" | "expired" | "failed";
@@ -21,7 +22,8 @@ export type TriggerWhen =
 
 export type TriggerAction =
   /** Wake the owning chat through a temporary worker, or by sending the prompt straight in. */
-  | { kind: "chat"; via: "worker" | "message" }
+  | { kind: "chat"; via: "worker"; decision?: TriggerDecisionSpec }
+  | { kind: "chat"; via: "message" }
   /** Start a fresh chat in the task that owns the trigger. */
   | { kind: "new_chat"; modelTier?: ModelPresetSlot; playbook?: string; keepChats?: number }
   /** Create a task in the owner's group and start its first chat. */
@@ -39,6 +41,7 @@ export function triggerLane(action: TriggerAction): TriggerLane {
 export interface TriggerLastCheck {
   at: string;
   outcome: TriggerCheckOutcome;
+  decision?: TriggerDecisionResult;
   fingerprint?: string;
   output?: TriggerCheckOutput;
 }
@@ -46,6 +49,7 @@ export interface TriggerLastCheck {
 /** A firing check result waiting for its action. */
 export interface TriggerPendingCheck extends TriggerCheckResult {
   at: string;
+  decision?: Extract<TriggerDecisionResult, { route: "worker" }>;
   /** The check asked to stop the trigger after this fire (exit code 11). */
   stop?: boolean;
 }

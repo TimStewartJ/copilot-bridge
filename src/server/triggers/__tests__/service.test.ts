@@ -33,6 +33,7 @@ function setup() {
 }
 
 const check = { command: ["status-cli"] };
+const decision = { question: "Is a review requested?", notifyMessage: "Review requested." };
 
 describe("trigger service: create", () => {
   it.each([
@@ -41,6 +42,10 @@ describe("trigger service: create", () => {
     { name: "a checked interval under 30 seconds", input: { intervalSeconds: 10, check }, error: /at least 30 with a check/ },
     { name: "an unchecked cron every minute", input: { cron: "* * * * *" }, error: /60 seconds apart; without a check the minimum is 300/ },
     { name: "two timings", input: { delaySeconds: 60, intervalSeconds: 600 }, error: /exactly one timing/ },
+    { name: "a decision without a check", input: { intervalSeconds: 600, decision }, error: /recurring worker trigger with a check/ },
+    { name: "a decision on a message trigger", input: { intervalSeconds: 600, then: "message", check, decision }, error: /recurring worker trigger/ },
+    { name: "an unknown decision option", input: { intervalSeconds: 600, check, decision: { ...decision, action: "finish" } }, error: /Unknown field/ },
+    { name: "a decision without a preset notification", input: { intervalSeconds: 600, check, decision: { ...decision, notifyMessage: " " } }, error: /notifyMessage/ },
     { name: "an exit_code check that also fires on its first run", input: { intervalSeconds: 60, check: { ...check, fireOn: "exit_code", fireOnFirstRun: true } }, error: /applies only to change checks/ },
   ])("refuses $name", ({ input, error }) => {
     const { service } = setup();

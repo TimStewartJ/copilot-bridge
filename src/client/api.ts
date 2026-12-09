@@ -1,4 +1,5 @@
 import type { TaskStartersResponse } from "../shared/task-starters.js";
+import type { TriggerDecisionResult, TriggerDecisionSpec } from "../shared/trigger-decision.js";
 import type { ModelRoles, ModelRolesView } from "../shared/model-roles.js";
 import type {
   ModelAbTestRejudgeProgress,
@@ -249,7 +250,8 @@ export interface TriggerView {
   when: TriggerWhen;
   whenLabel: string;
   check?: TriggerCheckSpec;
-  lastCheck?: { outcome: TriggerCheckOutcome; at: string; exitCode?: number; actionPending?: boolean };
+  decision?: TriggerDecisionSpec;
+  lastCheck?: { outcome: TriggerCheckOutcome; at: string; exitCode?: number; actionPending?: boolean; decision?: TriggerDecisionResult };
   status: TriggerStatus;
   nextRunAt?: string;
   runNow: boolean;
@@ -343,6 +345,7 @@ export interface TriggerCreateInput extends TriggerTimingInput {
   playbook?: string;
   keepChats?: number;
   check?: TriggerCheckSpec;
+  decision?: TriggerDecisionSpec;
   maxRuns?: number;
   expiresAt?: string;
 }
@@ -356,6 +359,7 @@ export interface TriggerUpdateInput extends TriggerTimingInput {
   keepChats?: number | null;
   /** null removes the check. */
   check?: TriggerCheckSpec | null;
+  decision?: TriggerDecisionSpec | null;
   maxRuns?: number | null;
   expiresAt?: string | null;
   /** false pauses; true resumes a paused trigger or restarts a stopped one. */

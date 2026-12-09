@@ -3,6 +3,8 @@
 import type {
   CopilotClient,
   CopilotSession,
+  DecisionsAskRequest,
+  DecisionsAskResult,
   Model,
   PermissionHandler,
   PermissionRequest,
@@ -49,6 +51,8 @@ export type AgentModelInfo = Omit<Model, "supportedReasoningEfforts" | "defaultR
     defaultReasoningEffort?: string;
   };
 export type AgentSectionOverride = SectionOverride;
+export type AgentDecisionRequest = Pick<DecisionsAskRequest, "context" | "questions" | "timeoutMs">;
+export type AgentDecisionAnswer = DecisionsAskResult["answers"][number];
 // Step 3: replace these Copilot-shaped aliases with backend-neutral permission types.
 export type AgentPermissionRequest = PermissionRequest;
 export type AgentPermissionDecision = PermissionRequestResult;
@@ -552,6 +556,7 @@ export interface AgentBackend {
 
   /** Runs the trajectory classifiers on a chat; billed unless `validateOnly`. Optional: new RPC. */
   classifyTrajectory?(request: AgentTrajectoryClassifyRequest): Promise<AgentTrajectoryClassifyResult>;
+  askDecision?(request: AgentDecisionRequest): Promise<AgentDecisionAnswer[]>;
 }
 
 export type AgentBackendFactory = () => AgentBackend;

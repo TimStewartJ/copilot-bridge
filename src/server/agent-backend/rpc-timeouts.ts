@@ -37,6 +37,7 @@ export const AGENT_RPC_TIMEOUTS_MS = {
   "session.removeTask": 60_000,
   // Backend-scoped
   "backend.listModels": 60_000,
+  "backend.askDecision": 6_000,
   "backend.listSessions": 120_000,
   "backend.checkSessionsInUse": 10_000,
   "backend.deleteSession": 60_000,

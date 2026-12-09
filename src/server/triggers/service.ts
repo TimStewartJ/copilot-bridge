@@ -6,6 +6,7 @@ import type { TaskStore } from "../task-store.js";
 import { isModelPresetSlot, type ModelPresetSlot } from "../../shared/model-presets.js";
 import { isPlaybookName } from "../../shared/workflow-vocabulary.js";
 import { parseTriggerCheckSpec, type TriggerCheckSpec } from "./check.js";
+import { parseTriggerDecision } from "./decision.js";
 import { triggerDeliverySourceIds } from "./messages.js";
 import type { TriggerStore, TriggerUpdate } from "./store.js";
 import {
@@ -41,6 +42,7 @@ export interface TriggerCreateInput extends TriggerWhenInput {
   playbook?: unknown;
   keepChats?: unknown;
   check?: unknown;
+  decision?: unknown;
   maxRuns?: unknown;
   expiresAt?: unknown;
 }
@@ -54,6 +56,8 @@ export interface TriggerUpdateInput extends TriggerWhenInput {
   keepChats?: unknown;
   /** null removes the check. */
   check?: unknown;
+  /** null removes the decision while retaining the ordinary worker. */
+  decision?: unknown;
   maxRuns?: unknown;
   expiresAt?: unknown;
   /** false pauses, true resumes a paused trigger or restarts a stopped one. */
@@ -190,6 +194,11 @@ export function createTriggerService(deps: TriggerServiceDeps) {
     if (!hasTriggerWhenInput(input)) return bad("Give the timing: delaySeconds, runAt, intervalSeconds or cron.");
     const when = parseTriggerWhen(input, { hasCheck: Boolean(check.check), now });
     if ("error" in when) return bad(when.error);
+    const decision = parseTriggerDecision(input.decision);
+    if ("error" in decision) return bad(decision.error);
+    if (input.decision !== undefined && (!decision.spec || then !== "worker" || !check.check || when.when.kind === "at")) {
+      return bad("decision requires a recurring worker trigger with a check.");
+    }
     const maxRuns = parseMaxRuns(input.maxRuns);
     if ("error" in maxRuns) return bad(maxRuns.error);
     const expiresAt = parseExpiresAt(input.expiresAt, now);
@@ -202,7 +211,9 @@ export function createTriggerService(deps: TriggerServiceDeps) {
       if (input.title !== undefined || input.modelTier !== undefined || input.playbook !== undefined || input.keepChats !== undefined) {
         return bad("title, modelTier, playbook and keepChats apply only to new_chat and new_task triggers.");
       }
-      action = { kind: "chat", via: then };
+      action = then === "worker"
+        ? { kind: "chat", via: "worker", ...(decision.spec ? { decision: decision.spec } : {}) }
+        : { kind: "chat", via: "message" };
       owner = { sessionId };
     } else {
       if (!taskId) return bad(`A ${then} trigger needs the task it belongs to (taskId).`);
@@ -290,6 +301,20 @@ export function createTriggerService(deps: TriggerServiceDeps) {
         { hasCheck, now },
       );
       if ("error" in recheck && !(current.kind === "at" && Date.parse(current.at) <= now.getTime())) return bad(recheck.error);
+    }
+    const action = existing.action;
+    if (input.decision !== undefined && (action.kind !== "chat" || action.via !== "worker")) {
+      return bad("decision applies only to worker triggers.");
+    }
+    if (action.kind === "chat" && action.via === "worker") {
+      const decision = parseTriggerDecision(input.decision === undefined ? action.decision : input.decision);
+      if ("error" in decision) return bad(decision.error);
+      if (decision.spec && (!hasCheck || (patch.when ?? existing.when).kind === "at")) {
+        return bad("A decision needs a recurring check. Set decision to null to remove it.");
+      }
+      if (input.decision !== undefined) {
+        patch.action = { kind: "chat", via: "worker", ...(decision.spec ? { decision: decision.spec } : {}) };
+      }
     }
     const maxRuns = parseMaxRuns(input.maxRuns);
     if ("error" in maxRuns) return bad(maxRuns.error);

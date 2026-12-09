@@ -22,6 +22,7 @@ import {
   type TriggerWhen,
 } from "./types.js";
 import type { TriggerCheckSpec } from "./check.js";
+import type { TriggerDecisionResult } from "../../shared/trigger-decision.js";
 
 /** A reactivated trigger gets at least this long before a passed expiry stops it again. */
 const REACTIVATED_EXPIRY_MIN_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
@@ -59,7 +60,7 @@ export interface SettleOptions {
   /** The occurrence failed: it still counts, and the failure streak in attempts is kept. */
   error?: string;
   /** The check result this occurrence settles; becomes the baseline for the next check. */
-  check?: { result: TriggerCheckResult; at: string; outcome: TriggerCheckOutcome };
+  check?: { result: TriggerCheckResult; at: string; outcome: TriggerCheckOutcome; decision?: TriggerDecisionResult };
   /** Keep a firing result that could not act yet, so the next occurrence acts on it. */
   keepPending?: boolean;
 }
@@ -535,6 +536,7 @@ export function createTriggerStore(db: DatabaseSync) {
         ? {
             at: options.check.at,
             outcome: options.check.outcome,
+            ...(options.check.decision ? { decision: options.check.decision } : {}),
             fingerprint: options.check.result.fingerprint,
             output: { exitCode: options.check.result.exitCode, stdout: options.check.result.stdout, stderr: options.check.result.stderr },
           }

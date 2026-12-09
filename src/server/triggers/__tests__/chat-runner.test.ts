@@ -31,6 +31,14 @@ afterEach(() => {
 });
 
 const command = ["fixture-status-cli", "pr", "checks", "7"];
+const workerDecision = {
+  kind: "chat", via: "worker",
+  decision: { question: "Does the new comment ask for a review?", notifyMessage: "A review was requested." },
+} as const;
+const choice = (value: "notify" | "continue" | "worker") => [{
+  kind: "choice", name: "route", value, tied: false, confidence: 1,
+  probabilities: ["notify", "continue", "worker"].map(v => ({ value: v, probability: v === value ? 1 : 0 })),
+}];
 const exited = (code: number, stdout: string) =>
   new HostExecError({ message: `Command failed with exit code ${code}`, code }, stdout, "");
 
@@ -111,6 +119,97 @@ describe("trigger chat runner", () => {
     expect(settled).toMatchObject({ runCount: 3, fireCount: 1, lastCheck: { outcome: "changed", output: { exitCode: 0 } } });
     expect(settled.checkPending).toBeUndefined();
     runner.shutdown();
+  });
+
+  describe("pre-worker decisions", () => {
+    it("settles clear decisions before acquiring a worker, delivering only the preset and quoted evidence", async () => {
+      const { store, outbox, trigger, sm, execFile, runner } = setup({
+        check: { command, timeoutSeconds: 60, fireOn: "change" }, action: workerDecision,
+      });
+      const lease = vi.spyOn(sm, "tryAcquireDeferWorker");
+      sm.askDecision = vi.fn().mockResolvedValueOnce(choice("continue")).mockResolvedValueOnce(choice("notify"));
+      execFile.mockResolvedValueOnce({ stdout: "initial", stderr: "" })
+        .mockResolvedValueOnce({ stdout: "routine", stderr: "" })
+        .mockResolvedValueOnce({ stdout: "<review-request>", stderr: "" });
+      runner.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sm.askDecision).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(store.get(trigger.id)).toMatchObject({
+        runCount: 2, fireCount: 1, lastCheck: { outcome: "changed", decision: { route: "continue" } },
+      });
+      expect(outbox.listDeliveriesForSession("session-1")).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(300_000);
+      const [delivery] = outbox.listDeliveriesForSession("session-1");
+      expect(delivery?.prompt).toContain(workerDecision.decision.notifyMessage);
+      expect(delivery?.prompt).toContain("\\u003creview-request>");
+      expect(sm.askDecision.mock.calls[1][0].context.value).toEqual({
+        previous: { stdout: "routine", exitCode: 0 }, current: { stdout: "<review-request>", exitCode: 0 },
+      });
+      expect(store.get(trigger.id)).toMatchObject({ runCount: 3, fireCount: 2, lastCheck: { decision: { route: "notify" } } });
+      expect(lease).not.toHaveBeenCalled();
+      runner.shutdown();
+    });
+
+    it("retains a firing check across capacity waits when decision inference fails", async () => {
+      const { store, trigger, sm, execFile, runner } = setup({
+        check: { command, timeoutSeconds: 60, fireOn: "exit_code" }, action: workerDecision,
+      });
+      sm.askDecision = vi.fn().mockRejectedValue(new Error("Unavailable"));
+      sm.runDeferWorker = vi.fn(async () => ({ action: "continue" }));
+      sm.getSessionCapacityWait = () => "No worker capacity";
+      execFile.mockRejectedValue(exited(10, "new comment"));
+      runner.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(store.get(trigger.id)).toMatchObject({
+        runCount: 0, checkPending: { stdout: "new comment", decision: { route: "worker", reason: "unavailable" } },
+      });
+      expect(sm.runDeferWorker).not.toHaveBeenCalled();
+      sm.getSessionCapacityWait = () => undefined;
+      runner.poke();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sm.runDeferWorker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        check: expect.objectContaining({ current: { stdout: "new comment", exitCode: 10, stderr: "" } }),
+      }));
+      expect(sm.askDecision).toHaveBeenCalledOnce();
+      expect(execFile).toHaveBeenCalledOnce();
+      expect(store.get(trigger.id)?.lastCheck?.decision).toEqual({ route: "worker", reason: "unavailable" });
+      runner.shutdown();
+    });
+
+    it("does not deliver a decision that arrives after cancellation", async () => {
+      const { store, trigger, sm, execFile, runner, outbox } = setup({
+        check: { command, timeoutSeconds: 60, fireOn: "exit_code" }, action: workerDecision,
+      });
+      let finish!: (result: ReturnType<typeof choice>) => void;
+      const decision = new Promise<ReturnType<typeof choice>>(resolve => { finish = resolve; });
+      sm.askDecision = vi.fn(() => decision);
+      execFile.mockRejectedValue(exited(10, "new comment"));
+      runner.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sm.askDecision).toHaveBeenCalledOnce();
+      expect(store.cancel(trigger.id)).toBe(true);
+      finish(choice("notify"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(store.get(trigger.id)).toMatchObject({ status: "cancelled", runCount: 0 });
+      expect(outbox.listDeliveriesForSession("session-1")).toHaveLength(0);
+      runner.shutdown();
+    });
+
+    it.each([[10, 1], [11, 3]])("keeps the worker's final report for exit %i with limit %i", async (code, maxRuns) => {
+      const { store, trigger, sm, execFile, runner } = setup({
+        check: { command, timeoutSeconds: 60, fireOn: "exit_code" }, action: workerDecision, maxRuns,
+      });
+      sm.askDecision = vi.fn();
+      sm.runDeferWorker = vi.fn(async () => ({ action: "return", message: "Finished" }));
+      execFile.mockRejectedValue(exited(code, "final status"));
+      runner.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sm.askDecision).not.toHaveBeenCalled();
+      expect(sm.runDeferWorker).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ isFinalRun: true }));
+      expect(store.get(trigger.id)?.status).toBe("completed");
+      runner.shutdown();
+    });
   });
 
   it("lets an exit_code check send its output straight into the chat and stop the trigger, without a worker", async () => {
@@ -202,14 +301,17 @@ describe("trigger chat runner", () => {
     const { store, trigger, sm, execFile, runner } = setup({
       when: { kind: "cron", cron: "0 * * * *", timezone: "UTC" },
       check: { command, timeoutSeconds: 60, fireOn: "change" },
+      action: workerDecision,
       nextRunAt: nextSlot,
     });
     sm.runDeferWorker = vi.fn(async () => ({ action: "continue" }));
+    sm.askDecision = vi.fn();
     expect(store.requestRunNow(trigger.id)).toBe(true);
 
     runner.start();
     await vi.advanceTimersByTimeAsync(0);
     expect(execFile).not.toHaveBeenCalled();
+    expect(sm.askDecision).not.toHaveBeenCalled();
     expect(sm.runDeferWorker).toHaveBeenCalledOnce();
     expect(store.get(trigger.id)).toMatchObject({ status: "active", runNow: false, nextRunAt: nextSlot, fireCount: 1 });
     runner.shutdown();

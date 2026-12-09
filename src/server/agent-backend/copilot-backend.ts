@@ -49,6 +49,7 @@ import type {
   AgentBackgroundTask,
   AgentCapabilities,
   AgentCurrentModel,
+  AgentDecisionRequest,
   AgentElicitationResponse,
   AgentMcpOauthLoginOptions,
   AgentCompactionResult,
@@ -1630,6 +1631,12 @@ export class CopilotBackend implements AgentBackend {
     });
     if (!response.ok) throw new Error(`Copilot user lookup failed with HTTP ${response.status}`);
     return response.json();
+  }
+
+  async askDecision(request: AgentDecisionRequest) {
+    // Slow inference is not a transport failure; do not recycle the shared chat backend.
+    const result = await boundRpc("backend.askDecision", () => this.client.rpc.decisions.ask(request));
+    return result.answers;
   }
 
   async classifyTrajectory(request: AgentTrajectoryClassifyRequest): Promise<AgentTrajectoryClassifyResult> {

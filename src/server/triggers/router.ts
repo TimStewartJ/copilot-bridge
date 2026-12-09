@@ -16,11 +16,11 @@ type RejectCrossSite = (req: express.Request, res: express.Response, actionLabel
 
 const CREATE_FIELDS = [
   "name", "prompt", "then", "sessionId", "taskId", "title", "modelTier", "playbook", "keepChats",
-  "delaySeconds", "runAt", "intervalSeconds", "cron", "timezone", "check", "maxRuns", "expiresAt",
+  "delaySeconds", "runAt", "intervalSeconds", "cron", "timezone", "check", "decision", "maxRuns", "expiresAt",
 ];
 const UPDATE_FIELDS = [
   "name", "prompt", "title", "modelTier", "playbook", "keepChats",
-  "delaySeconds", "runAt", "intervalSeconds", "cron", "timezone", "check", "maxRuns", "expiresAt", "active",
+  "delaySeconds", "runAt", "intervalSeconds", "cron", "timezone", "check", "decision", "maxRuns", "expiresAt", "active",
 ];
 
 export function registerTriggerRoutes(router: express.Router, ctx: AppContext, rejectCrossSite: RejectCrossSite): void {
