@@ -32,7 +32,7 @@ export default function SessionModelSummary({
   modelHidden?: boolean;
 }) {
   const name = title
-    ? <span className="hidden min-w-0 truncate font-medium text-text-secondary md:block" title={title}>{title}</span>
+    ? <span className="hidden min-w-0 max-w-max flex-1 truncate font-medium text-text-secondary md:block" title={title}>{title}</span>
     : null;
   const retry = (
     <button
@@ -83,7 +83,7 @@ export default function SessionModelSummary({
 
   return line(
     <span
-      className="inline-flex min-w-0 items-center gap-2 md:shrink-0"
+      className="inline-flex min-w-0 items-center gap-2"
       role="group"
       aria-busy={loading}
       aria-label={`Session configuration: ${label}${error ? ". Last refresh failed." : ""}`}
@@ -105,7 +105,7 @@ export default function SessionModelSummary({
           <ChevronDown className="h-3 w-3 shrink-0 text-text-faint" aria-hidden="true" />
         </button>
       ) : (
-        <span className="min-w-0 truncate">{label}</span>
+        <span className="min-w-0 truncate" title={label}>{label}</span>
       )}
       {error && retry}
     </span>,

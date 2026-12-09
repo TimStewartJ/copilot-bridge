@@ -3060,7 +3060,7 @@ export default function ChatView({
       icon={<Paperclip size={13} aria-hidden="true" />}
       onClick={handleToggleAttachments}
     >
-      <span className="hidden sm:inline">Attachments</span>
+      <span className="max-sm:hidden @max-[40rem]/chat-header:hidden">Attachments</span>
       {attachmentsCount > 0 && (
         <span className="tabular-nums text-text-faint">{attachmentsCount}</span>
       )}

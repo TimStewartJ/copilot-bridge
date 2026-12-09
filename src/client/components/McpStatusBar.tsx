@@ -137,12 +137,14 @@ export default function McpStatusBar({
   const toolsNeedAttention = Boolean(toolReadiness && toolReadiness.state !== "ready");
   const hasHeaderAttention = mcpNeedsAttention || toolFailures.length > 0
     || toolReadiness?.state === "initializing" || toolReadiness?.state === "failed";
-  const metricClass = leading && hasHeaderAttention ? "hidden sm:flex" : "flex";
+  // In a narrow pane, problems take priority; the figures stay in Session details.
+  const wideOnly = leading ? "@max-[40rem]/chat-header:hidden" : undefined;
+  const metricClass = cx("flex", hasHeaderAttention && wideOnly);
 
   return (
-    <div className="shrink-0 border-b border-border">
-      <div className={DS.layout.headerBar}>
-        {leading && <div className="flex min-w-0 flex-1 items-center gap-2">{leading}</div>}
+    <div className="@container/chat-header shrink-0 border-b border-border">
+      <div className={cx(DS.layout.headerBar, "flex-wrap gap-y-0")}>
+        {leading && <div className="flex min-w-0 grow basis-28 items-center gap-2">{leading}</div>}
         {actions}
         {hasSignals && (
           <button
@@ -153,12 +155,11 @@ export default function McpStatusBar({
             className={cx(
               "-mr-1.5 flex min-h-10 min-w-0 items-center gap-2 rounded-md px-1.5 py-1 transition-colors hover:bg-bg-hover/60 md:min-h-6",
               DS.focus,
-              leading ? "max-w-[65%] shrink-0 sm:max-w-none" : "flex-1 justify-between",
+              leading ? "ml-auto max-w-full" : "flex-1 justify-between",
             )}
           >
             <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 tabular-nums">
-              {/* A healthy count is detail; on a phone it gives way to the model name. */}
-              {hasMcpSignal && <span className={cx("items-center gap-1.5", mcpNeedsAttention || !leading ? "flex" : "hidden sm:flex")} title={`${connected} of ${servers.length} MCP servers connected`}>
+              {hasMcpSignal && <span className={cx("flex items-center gap-1.5", !mcpNeedsAttention && wideOnly)} title={`${connected} of ${servers.length} MCP servers connected`}>
                 <Plug size={12} className="text-text-faint" />
                 <span>
                   {statusSummary}
@@ -180,7 +181,6 @@ export default function McpStatusBar({
                   {toolFailures.length} tool issue{toolFailures.length === 1 ? "" : "s"}
                 </span>
               )}
-              {/* Phones show problems first; the figures stay in details. */}
               {hasContextSignal && <span
                 className={cx(
                   metricClass,
@@ -200,14 +200,14 @@ export default function McpStatusBar({
                     />
                   </span>
                 ) : <Activity size={12} className="text-text-faint" />}
-                <span><span className={leading ? "hidden sm:inline" : undefined}>Context </span>{contextSummary}</span>
+                <span><span className={wideOnly}>Context </span>{contextSummary}</span>
               </span>}
               {hasSessionCostSignal && (
                 <span
                   className={cx(metricClass, "items-center gap-1 text-text-secondary")}
                   title="SDK-reported cost for this session, not an invoice"
                 >
-                  <span className={leading ? "hidden sm:inline" : undefined}>Cost </span>{sessionCostLabel}
+                  <span className={wideOnly}>Cost </span>{sessionCostLabel}
                   {sessionCostError && <AlertTriangle size={10} className="text-warning" aria-label="Cost refresh failed" />}
                 </span>
               )}

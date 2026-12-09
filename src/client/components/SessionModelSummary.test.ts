@@ -26,7 +26,9 @@ describe("SessionModelSummary editing", () => {
         loading: false,
         onRetry: vi.fn(),
       }));
-      expect(harness.dom.container.textContent).toContain("GPT-5.6 · High");
+      const label = harness.dom.container.textContent;
+      expect(label).toContain("GPT-5.6 · High");
+      expect(findAllByTag(harness.dom.container, "SPAN").some((span) => span.getAttribute("title") === label)).toBe(true);
       expect(findEditButton(harness.dom.container)).toBeUndefined();
     } finally {
       await harness.cleanup();
