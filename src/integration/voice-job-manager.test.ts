@@ -330,7 +330,7 @@ describe("voice job restart gating", () => {
       "skip that, do this",
       undefined,
       `voice-job-${accepted.id}`,
-      { skipOpenQuestions: true },
+      { sender: { kind: "user" } },
     );
     expect(harness.sessionManager.startWork).not.toHaveBeenCalled();
     expect(harness.store.getVoiceJob(accepted.id)).toMatchObject({ status: "done", transcript: "skip that, do this" });

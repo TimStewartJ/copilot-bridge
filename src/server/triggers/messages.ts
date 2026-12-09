@@ -25,6 +25,11 @@ const LEGACY_RESULT_PATTERN = new RegExp([
   "(\\r?\\ncontinues: true)?",
   "\\r?\\n</deferred-work-result>",
 ].join(""));
+const MESSAGE_PATTERN = new RegExp([
+  `^${TRIGGER_MESSAGE_PROMPT_PREFIX}\\r?\\n`,
+  "triggerId: ([^\\r\\n]+)",
+  "(?:\\r?\\nname: ([^\\r\\n]+))?",
+].join(""));
 
 /** A message for a chat, queued in the outbox. */
 export interface TriggerDelivery {
@@ -128,6 +133,20 @@ export function createTriggerMessageDelivery(
       input.prompt,
     ].join("\n"),
   };
+}
+
+/** The trigger and its name from a prompt createTriggerMessageDelivery wrote. */
+export function parseTriggerMessagePrompt(prompt: string): { triggerId: string; name?: string } | undefined {
+  const match = MESSAGE_PATTERN.exec(prompt);
+  if (!match) return undefined;
+  let name: string | undefined;
+  try {
+    const parsed: unknown = match[2] ? JSON.parse(match[2]) : undefined;
+    if (typeof parsed === "string" && parsed.trim()) name = parsed;
+  } catch {
+    name = undefined;
+  }
+  return { triggerId: match[1]!, ...(name ? { name } : {}) };
 }
 
 export function parseTriggerResultPrompt(prompt: string): ParsedTriggerResult | undefined {

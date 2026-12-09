@@ -102,7 +102,7 @@ export function createLocalSource(ctx: AppContext, readSessions: () => Promise<u
       await ctx.sessionManager.submitUserInputResponse(sessionId, requestId, { answer, wasFreeform });
     },
     async send(sessionId, message, clientMessageId) {
-      await sendChatMessage(ctx, sessionId, message, { queue: "on_failure", clientMessageId });
+      await sendChatMessage(ctx, sessionId, message, { queue: "on_failure", clientMessageId, sender: { kind: "helm" } });
     },
     async tick(actionId) {
       if (!ctx.checklistStore) throw new HelmSourceError("Checklists are not available on this Bridge.");

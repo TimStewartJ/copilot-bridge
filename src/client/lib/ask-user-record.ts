@@ -14,6 +14,8 @@ export type AskUserOutcome =
   | "autopilot"
   /** The user sent a message instead of answering. */
   | "skipped"
+  /** Helm, an agent or a trigger sent a message, so the question was set aside unanswered. */
+  | "set_aside"
   | "failed"
   | "unanswered"
   | "other";

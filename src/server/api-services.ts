@@ -158,7 +158,7 @@ export function createApiServices(ctx: AppContext, options: ApiServiceOptions = 
     },
     sendMessage: async (sessionId, prompt) => {
       console.log(`[helm] [${sessionId.slice(0, 8)}] "${prompt.slice(0, 80)}"`);
-      const { delivery } = await sendChatMessage(ctx, sessionId, prompt, { queue: "none" });
+      const { delivery } = await sendChatMessage(ctx, sessionId, prompt, { queue: "none", sender: { kind: "helm" } });
       return delivery === "started" ? "started" : "steered";
     },
     createSession: async ({ taskId, model, reasoningEffort }) => {

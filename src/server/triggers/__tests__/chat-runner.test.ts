@@ -140,6 +140,20 @@ describe("trigger chat runner", () => {
     runner.shutdown();
   });
 
+  it("queues a message trigger's prompt while its chat is busy only because it waits on a question", async () => {
+    const { store, outbox, trigger, sm, runner } = setup({ action: { kind: "chat", via: "message" }, name: "Version watch" });
+    sm.isSessionBusy = () => true;
+    sm.getPendingUserInputCount = () => 1;
+
+    runner.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.get(trigger.id)).toMatchObject({ fireCount: 1 });
+    expect(outbox.listDeliveriesForSession("session-1")).toEqual([
+      expect.objectContaining({ sourceId: `trigger:${trigger.id}`, status: "pending" }),
+    ]);
+    runner.shutdown();
+  });
+
   it("fails a check with an exit code outside the contract, keeping the trigger active", async () => {
     const { store, trigger, execFile, runner } = setup({ check: { command, timeoutSeconds: 60, fireOn: "exit_code" } });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});

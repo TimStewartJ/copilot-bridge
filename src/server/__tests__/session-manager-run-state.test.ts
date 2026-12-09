@@ -2423,7 +2423,12 @@ describe("SessionManager run state", () => {
     expect(manager.getSessionRunState(sessionId)).toBe("idle");
   });
 
-  it("answers the open questions as skipped once a message the user sent instead is with the runtime", async () => {
+  it.each([
+    { sender: { kind: "user" } as const, names: [] },
+    { sender: { kind: "helm" } as const, names: ["Helm", "on the user's behalf"] },
+    { sender: { kind: "agent", name: "Draft review" } as const, names: ["Another agent", "\"Draft review\""] },
+    { sender: { kind: "trigger", name: "Release watch" } as const, names: ["The trigger \"Release watch\""] },
+  ])("sets the open questions aside once a message from $sender.kind is with the runtime", async ({ sender, names }) => {
     const sessionId = "session-skip-questions";
     const { manager, eventBusRegistry } = createManager();
     const { session, getHandler, getReleaseSend } = makeSession();
@@ -2463,19 +2468,25 @@ describe("SessionManager run state", () => {
     });
     await flushMicrotasks();
 
-    // A message from a tool or another chat leaves the user's questions alone.
+    // With no sender, as for a slash command, the questions stay open.
     await manager.steerSession(sessionId, "from a tool");
     expect(order).toEqual(["send:from a tool"]);
 
-    await manager.steerSession(sessionId, "wait, first explain X", undefined, undefined, { skipOpenQuestions: true });
+    await manager.steerSession(sessionId, "wait, first explain X", undefined, undefined, { sender });
     await flushMicrotasks();
 
     expect(order[1]).toBe("send:wait, first explain X");
-    expect(session.respondToUserInput.mock.calls).toEqual([
-      ["ui-1", { answer: AUTOMATIC_ANSWERS.skipped, wasFreeform: true }],
-    ]);
+    const reply = (session.respondToUserInput.mock.calls[0] as unknown[])[1] as { answer: string; wasFreeform: boolean };
+    if (sender.kind === "user") {
+      expect(reply).toEqual({ answer: AUTOMATIC_ANSWERS.skipped, wasFreeform: true });
+    } else {
+      for (const name of names) expect(reply.answer).toContain(name);
+      expect(reply.answer).toContain("set aside unanswered");
+      expect(reply.answer).toContain("neither the user's answer nor an approval");
+      expect(reply.answer).toContain("ask this question again");
+    }
     expect(session.tryRespondToElicitation.mock.calls).toEqual([
-      ["el-ask", { action: "accept", content: { approved: AUTOMATIC_ANSWERS.skipped } }],
+      ["el-ask", { action: "accept", content: { approved: reply.answer } }],
       ["el-mcp", { action: "cancel" }],
     ]);
     expect(eventBusRegistry.getBus(sessionId)?.getPendingInteractionIndex()).toEqual({

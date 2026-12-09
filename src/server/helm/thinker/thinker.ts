@@ -761,7 +761,7 @@ export class HelmThinker {
       }, remaining);
     });
     try {
-      await sendChatMessage(this.ctx, sessionId, prompt, { queue: "none" });
+      await sendChatMessage(this.ctx, sessionId, prompt, { queue: "none", sender: { kind: "helm" } });
       await idle;
     } finally {
       unsubscribe();

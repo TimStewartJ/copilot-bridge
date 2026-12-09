@@ -614,7 +614,7 @@ export function createHelmToolDefinitions(
     }),
     createReadSessionTool(ctx, { getFacade: () => facade }),
     defineBridgeTool("send_to_session", {
-      description: "Send the user's message or instructions to an existing session. If it's running, the message steers it immediately. Write a complete, self-contained message.",
+      description: "Send the user's message or instructions to an existing session. If it's running, the message steers it immediately; a question or form it is waiting on is set aside unanswered, and the session is told Helm sent the message. Write a complete, self-contained message.",
       parameters: {
         type: "object",
         properties: {
@@ -629,9 +629,24 @@ export function createHelmToolDefinitions(
         const message = String(args.message ?? "").trim();
         if (!message) return toolFailure("message is required");
         try {
-          const mode = await facade.sendMessage(resolution.session.sessionId, message);
-          runtime.watchSession(invocation.sessionId, resolution.session.sessionId);
-          return { success: true, ...describeSessionTarget(resolution.session), delivery: mode };
+          const sessionId = resolution.session.sessionId;
+          const waiting = ctx.sessionManager.getPendingUserInputCount(sessionId) > 0;
+          const mode = await facade.sendMessage(sessionId, message);
+          runtime.watchSession(invocation.sessionId, sessionId);
+          if (mode === "steered" && ctx.sessionManager.getPendingUserInputCount(sessionId) > 0) {
+            return {
+              success: true,
+              ...describeSessionTarget(resolution.session),
+              delivery: "queued_behind_question",
+              message: "It is still waiting on a prompt only the user can answer in the Bridge UI, so it sees this message after that.",
+            };
+          }
+          return {
+            success: true,
+            ...describeSessionTarget(resolution.session),
+            delivery: mode,
+            ...(waiting && mode === "steered" ? { setAsideQuestion: true } : {}),
+          };
         } catch (error) {
           return toolFailure(error instanceof Error ? error.message : String(error));
         }
@@ -730,8 +745,13 @@ export function createHelmToolDefinitions(
       handler: async (args: AnswerSessionQuestionArgs, invocation: BridgeToolInvocation) => {
         const resolution = await findDestination(args.session);
         if (!resolution.ok) return resolutionFailure(resolution);
-        const request = pendingQuestions(ctx, resolution.session.sessionId).userInputs[0];
-        if (!request) return toolFailure(`${resolution.session.title} isn't waiting on a question. Forms must be answered in the Bridge UI.`);
+        const pending = pendingQuestions(ctx, resolution.session.sessionId);
+        const request = pending.userInputs[0];
+        if (!request) {
+          return toolFailure(pending.elicitations.length > 0
+            ? `${resolution.session.title} is waiting on a form, which only the Bridge UI can fill in. To give it the user's instructions instead, use send_to_session; that sets the form aside.`
+            : `${resolution.session.title} isn't waiting on a question.`);
+        }
         const answer = String(args.answer ?? "").trim();
         if (!answer) return toolFailure("answer is required");
         const choice = request.choices?.find((candidate) => normalizeTitle(candidate) === normalizeTitle(answer))

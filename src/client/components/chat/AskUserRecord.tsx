@@ -22,6 +22,8 @@ function describeOutcome(outcome: AskUserOutcome, durationMs: number | undefined
       return "Autopilot went on without you";
     case "skipped":
       return "you sent a message instead";
+    case "set_aside":
+      return "set aside by another message, not answered";
     case "failed":
       return "the question failed";
     case "unanswered":

@@ -64,6 +64,7 @@ function createContext() {
     },
     sessionManager: {
       submitUserInputResponse,
+      getPendingUserInputCount: vi.fn(() => 0),
       readMessagesFromDisk: vi.fn(async () => ({
         messages: [
           { type: "message", role: "user", content: "Fix the transition bands" },
@@ -293,6 +294,21 @@ describe("Helm tools", () => {
     expect(runtime.watchSession).toHaveBeenCalledWith(HELM_SESSION_ID, "bbbbbbbb-2222-4000-8000-000000000002");
   });
 
+  it("says when a send set a waiting question aside, and when the session is still behind one", async () => {
+    const { ctx } = createContext();
+    const facade = createFacade();
+    let waiting = 1;
+    vi.mocked(ctx.sessionManager.getPendingUserInputCount).mockImplementation(() => waiting);
+    facade.sendMessage = async () => { waiting = 0; return "steered"; };
+    const { run } = tool(ctx, facade, "send_to_session");
+    expect(await run({ session: "bbbbbbbb", message: "Use the corrected draft" }))
+      .toMatchObject({ success: true, delivery: "steered", setAsideQuestion: true });
+    facade.sendMessage = async () => "steered";
+    waiting = 1;
+    expect(await run({ session: "bbbbbbbb", message: "Use the corrected draft" }))
+      .toMatchObject({ success: true, delivery: "queued_behind_question" });
+  });
+
   it("starts a session with a prompt", async () => {
     const { ctx } = createContext();
     const facade = createFacade();
@@ -380,6 +396,20 @@ describe("Helm tools", () => {
     const result = await tool(ctx, createFacade(), "answer_session_question").run({ session: "cccccccc", answer: "yes deploy" });
     expect(result).toMatchObject({ success: true, answer: "Yes, deploy" });
     expect(submitUserInputResponse).toHaveBeenCalledWith("cccccccc-3333-4000-8000-000000000003", "req-1", { answer: "Yes, deploy", wasFreeform: false });
+  });
+
+  it("points a form it cannot fill to send_to_session", async () => {
+    const { ctx } = createContext();
+    Object.assign(ctx, {
+      eventBusRegistry: {
+        getBus: () => ({
+          getPendingInteractionIndex: () => ({ pendingUserInputs: [], pendingElicitations: [{ requestId: "el-1" }] }),
+        }),
+      },
+    });
+    const result = await tool(ctx, createFacade(), "answer_session_question").run({ session: "cccccccc", answer: "yes" });
+    expect(result.resultType).toBe("failure");
+    expect(JSON.stringify(result)).toContain("send_to_session");
   });
 
   it("requires confirmation before stopping a session", async () => {

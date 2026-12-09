@@ -2572,7 +2572,7 @@ export function createApiRouter(
         attachments, mode, waitForDelivery, clientMessageId,
         // A person's message from the chat: kept if the agent never gets it, and never sent twice.
         ...(clientMessageId ? { keepUndelivered: true } : {}),
-        skipOpenQuestions: true,
+        sender: { kind: "user" },
       });
       noteUserMessage(sessionId);
       ctx.modelComparisons?.onFirstMessage(sessionId, prompt, attachments, mode, delivery);
@@ -2628,7 +2628,7 @@ export function createApiRouter(
         ...(claimed.mode ? { mode: claimed.mode } : {}),
         clientMessageId,
         keepUndelivered: true,
-        skipOpenQuestions: true,
+        sender: { kind: "user" },
       });
       accepted = true;
       noteUserMessage(sessionId);

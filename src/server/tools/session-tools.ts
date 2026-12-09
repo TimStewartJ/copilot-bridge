@@ -38,6 +38,18 @@ interface SessionStartArgs {
 type SessionRenameArgs = { sessionId?: string; title: string };
 type SessionSetWorkspaceArgs = { sessionId?: string; cwd?: string; taskId?: string; reset?: boolean };
 type SessionArchiveArgs = { sessionIds: string[]; archived?: boolean };
+
+/** A chat's title as the user sees it, or undefined when it cannot be read. */
+async function chatTitle(ctx: AppContext, sessionId: string): Promise<string | undefined> {
+  const override = ctx.sessionTitles?.getTitle(sessionId);
+  if (override) return override;
+  try {
+    const [session] = await ctx.sessionManager.readSessionsFromDisk([sessionId], { includeArchived: true });
+    return typeof session?.summary === "string" && session.summary.trim() ? session.summary.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
 // Only trim: the title normalizer would corrupt an opaque id.
 function targetSessionId(args: { sessionId?: string }, invocation: SessionBridgeToolInvocation): string {
   const explicit = typeof args.sessionId === "string" ? args.sessionId.trim() : "";
@@ -133,14 +145,15 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
       + "Use write_agent for follow-ups to helper agents. Pass the exact target chat ID and a self-contained message; this chat's history is not copied. "
       + "The target keeps its own task, workspace and model. Sending restores an archived chat. "
       + "An idle chat starts a new turn; an active turn is steered. If Bridge cannot dispatch yet, the message may be saved for later and reported as queued, not delivered. "
-      + "This does not answer a pending question or form. Results and questions stay in the target chat; no reply is forwarded here. "
+      + "If the target is waiting on a question or form, the question is set aside unanswered and the target is told this chat sent the message, not the user; it asks again later if still needed. "
+      + "Results and questions stay in the target chat; no reply is forwarded here. "
       + "Returns delivery status, not the answer. Include the returned Markdown link in your reply.",
     parameters: {
       type: "object",
       additionalProperties: false,
       properties: {
         sessionId: { type: "string", description: "Exact ID of an existing Bridge chat, from session_start or a known chat link. Not a sub-agent ID or the current chat." },
-        message: { type: "string", description: "Message to send, with all context the target chat needs. Normal text only, not a slash command or a response to a pending form." },
+        message: { type: "string", description: "Message to send, with all context the target chat needs. Normal text only, not a slash command. It never counts as the user's answer to a question." },
       },
       required: ["sessionId", "message"],
     },
@@ -159,11 +172,8 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
           return toolFailure(`Chat ${sessionId} was not found`);
         }
         invocation.signal?.throwIfAborted();
-        if (ctx.sessionManager.getPendingUserInputCount(sessionId) > 0) {
-          return toolFailure("The target chat is waiting for an answer to a question or form. This message was not sent.", {
-            detail: `Answer it in the target chat first: [Open the target chat](${link}).`,
-          });
-        }
+        const waiting = ctx.sessionManager.getPendingUserInputCount(sessionId) > 0;
+        const senderName = await chatTitle(ctx, invocation.sessionId);
         attempting = true;
         const result = await sendChatMessage(ctx, sessionId, message, {
           waitForDelivery: true,
@@ -172,16 +182,22 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
             ? `session-send:${invocation.sessionId}:${invocation.toolCallId}`
             : undefined,
           signal: invocation.signal,
+          sender: { kind: "agent", ...(senderName ? { name: senderName } : {}) },
         });
+        const stillWaiting = result.delivery === "steered" && ctx.sessionManager.getPendingUserInputCount(sessionId) > 0;
         return {
           success: true,
           sessionId,
           link,
           markdown: `[Open the target chat](${link})`,
           ...result,
+          ...(stillWaiting ? { delivery: "queued_behind_question" } : {}),
+          ...(waiting && !stillWaiting && result.delivery === "steered" ? { setAsideQuestion: true } : {}),
           message: result.delivery === "queued"
             ? "The message is saved for later, not yet delivered. Do not resend it. Results and questions will stay in the target chat."
-            : "Message acceptance confirmed. Results and questions stay in the target chat; no answer is forwarded here.",
+            : stillWaiting
+              ? "The target is still waiting on a prompt only the user can answer, so it will see this message after that. Do not resend it."
+              : "Message acceptance confirmed. Results and questions stay in the target chat; no answer is forwarded here.",
         };
       } catch (error) {
         return toolFailure(error instanceof Error ? error.message : String(error), {

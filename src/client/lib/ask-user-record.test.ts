@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ToolArgs, ToolCall } from "../api";
-import { AUTOMATIC_ANSWERS } from "../../shared/automatic-answer.js";
+import { AUTOMATIC_ANSWERS, setAsideQuestionAnswer } from "../../shared/automatic-answer.js";
 import { readAskUserRecord } from "./ask-user-record";
 
 function call(args: ToolArgs, result?: string, partial: Partial<ToolCall> = {}): ToolCall {
@@ -90,6 +90,11 @@ describe("readAskUserRecord", () => {
         expect(record?.outcome).toBe(outcome);
         expect(record?.answer).toBeUndefined();
       }
+    }
+    for (const sender of [{ kind: "helm" }, { kind: "trigger", name: "Release watch" }] as const) {
+      const record = readAskUserRecord(call(FORM, `User responded: ${setAsideQuestionAnswer(sender)}`));
+      expect(record).toMatchObject({ outcome: "set_aside" });
+      expect(record?.answer).toBeUndefined();
     }
   });
 

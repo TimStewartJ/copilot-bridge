@@ -84,7 +84,7 @@ describe("session_send", () => {
     sessionManager.hasRunInFlight = vi.fn(() => true);
     expect(await call()).toMatchObject({ success: true, delivery: "steered" });
     expect(sessionManager.steerSession).toHaveBeenCalledWith(
-      TARGET, "Continue the proposal.", undefined, `session-send:${CALLER}:send-1`,
+      TARGET, "Continue the proposal.", undefined, `session-send:${CALLER}:send-1`, { sender: { kind: "agent" } },
     );
     expect(sessionManager.startWorkAndWaitForDelivery).not.toHaveBeenCalled();
   });
@@ -134,17 +134,30 @@ describe("session_send", () => {
     expect(await call()).toMatchObject({ delivery: "accepted" });
   });
 
-  it("leaves a pending question untouched and puts its link in both native and MCP failure text", async () => {
+  it("sets a waiting question aside, naming the sending chat, and reports it", async () => {
     const { call, sessionManager, sessionMetaStore } = fixture();
-    sessionMetaStore.setArchived(TARGET, true);
+    let waiting = 1;
+    sessionManager.isSessionBusy = vi.fn(() => true);
+    sessionManager.hasRunInFlight = vi.fn(() => true);
+    sessionManager.getPendingUserInputCount = vi.fn(() => waiting);
+    sessionManager.readSessionsFromDisk = vi.fn(async () => [{ sessionId: CALLER, summary: "Draft review" }]);
+    sessionManager.steerSession = vi.fn(async () => { waiting = 0; });
+    expect(await call()).toMatchObject({ success: true, delivery: "steered", setAsideQuestion: true });
+    expect(sessionManager.steerSession).toHaveBeenCalledWith(
+      TARGET, "Continue the proposal.", undefined, `session-send:${CALLER}:send-1`,
+      { sender: { kind: "agent", name: "Draft review" } },
+    );
+    expect(sessionMetaStore.isArchived(TARGET)).toBe(false);
+  });
+
+  it("reports a message still behind a prompt only the user can answer, not steered", async () => {
+    const { call, sessionManager } = fixture();
+    sessionManager.isSessionBusy = vi.fn(() => true);
+    sessionManager.hasRunInFlight = vi.fn(() => true);
     sessionManager.getPendingUserInputCount = vi.fn(() => 1);
     const result = await call();
-    expect(text(result)).toContain("This message was not sent");
-    expect(text(result)).toContain(`bridge://session/${TARGET}`);
-    expect(JSON.stringify(normalizeToolResult(result).content)).toContain(`bridge://session/${TARGET}`);
-    expect(sessionMetaStore.isArchived(TARGET)).toBe(true);
-    expect(sessionManager.steerSession).not.toHaveBeenCalled();
-    expect(sessionManager.startWorkAndWaitForDelivery).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ success: true, delivery: "queued_behind_question" });
+    expect(text(result)).toContain("Do not resend it");
   });
 
   it.each(["before lookup", "during lookup"])("stops cancellation %s without changing the target", async (phase) => {

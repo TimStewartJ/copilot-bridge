@@ -57,7 +57,13 @@ import { buildBridgeContextSections, emptyBridgeContextHashes, renderBridgeConte
 import { HELM_PLAYBOOK, NO_PLAYBOOK, type PlaybookSource, type SessionPlaybookView } from "../shared/workflow-vocabulary.js";
 import { isRecord } from "../shared/is-record.js";
 import type { CustomAutopilot, SendMode } from "../shared/send-mode.js";
-import { AUTOMATIC_ANSWERS, unshowableQuestionAnswer, type AutomaticAnswerReason } from "../shared/automatic-answer.js";
+import {
+  AUTOMATIC_ANSWERS,
+  setAsideQuestionAnswer,
+  unshowableQuestionAnswer,
+  type AutomaticAnswerReason,
+  type MessageSender,
+} from "../shared/automatic-answer.js";
 import type { PreviousRunReport } from "./scheduled-run-report.js";
 import type { SessionMetaStore } from "./session-meta-store.js";
 import type { InterruptedRunStore } from "./interrupted-run-store.js";
@@ -5299,16 +5305,16 @@ export class SessionManager {
     attachments?: StartWorkAttachment[],
     clientMessageId?: string,
     options: {
-      /** The user wrote instead of answering: the questions open now are answered as skipped. */
-      skipOpenQuestions?: boolean;
+      /** Who sent it: the questions open now are set aside, telling the agent who wrote. */
+      sender?: MessageSender;
     } = {},
   ): Promise<void> {
     // A message steered into the turn being paused would be lost with it.
     if (this.imageBudget.isPausing(sessionId)) {
       throw new Error("Bridge is summarizing the images in this chat. Send your message again in a minute.");
     }
-    // Only the questions the user had in front of them when they sent the message.
-    const open = options.skipOpenQuestions ? this.busPendingInteractionIndex(sessionId) : undefined;
+    // Only the questions open when the message was sent.
+    const open = options.sender ? this.busPendingInteractionIndex(sessionId) : undefined;
     const openQuestions = open && {
       pendingUserInputs: [...open.pendingUserInputs],
       pendingElicitations: [...open.pendingElicitations],
@@ -5316,18 +5322,23 @@ export class SessionManager {
       pendingShellAuths: [],
     };
     await this.sessionRunner.steerSession(sessionId, prompt, attachments, clientMessageId);
-    this.noteUserPrompt(sessionId);
+    this.noteUserPrompt(sessionId, options.sender?.kind === "trigger" ? { origin: "defer" } : undefined);
     // After the send, so the runtime has the message when ask_user returns to the agent.
-    if (openQuestions) await this.skipOpenQuestions(sessionId, openQuestions);
+    if (openQuestions && options.sender) await this.setAsideOpenQuestions(sessionId, openQuestions, options.sender);
   }
 
   /** MCP forms are cancelled, never answered with invented input. Never rejects. */
-  private async skipOpenQuestions(sessionId: string, open: PendingInteractionSnapshot): Promise<void> {
+  private async setAsideOpenQuestions(
+    sessionId: string,
+    open: PendingInteractionSnapshot,
+    sender: MessageSender,
+  ): Promise<void> {
     if (open.pendingUserInputs.length === 0 && open.pendingElicitations.length === 0) return;
     const session = this.sessionObjects.get(sessionId);
     const bus = this.deps.eventBusRegistry.getBus(sessionId);
     if (!session || !bus || bus.complete) return;
     const timestamp = new Date().toISOString();
+    const notice = setAsideQuestionAnswer(sender);
     const skip = async (
       kind: "user_input" | "elicitation",
       requestId: string,
@@ -5343,7 +5354,7 @@ export class SessionManager {
           action: "skip",
           answered,
           waitedMs: 0,
-          reason: "skipped",
+          reason: sender.kind === "user" ? "skipped" : "set_aside",
         });
       } catch (error) {
         console.warn(
@@ -5355,7 +5366,7 @@ export class SessionManager {
 
     await Promise.all([
       ...open.pendingUserInputs.map((request) => {
-        const response = { answer: AUTOMATIC_ANSWERS.skipped, wasFreeform: true };
+        const response = { answer: notice, wasFreeform: true };
         return skip(
           "user_input",
           request.requestId,
@@ -5366,8 +5377,9 @@ export class SessionManager {
         );
       }),
       ...open.pendingElicitations.map((request) => {
-        const response: AgentElicitationResponse = automaticFormAnswer(request, "skipped")
-          ?? CANCELED_ELICITATION_RESPONSE;
+        const response: AgentElicitationResponse = formAnswer(
+          request.requestedSchema?.properties, request.elicitationSource, notice,
+        ) ?? CANCELED_ELICITATION_RESPONSE;
         return skip(
           "elicitation",
           request.requestId,

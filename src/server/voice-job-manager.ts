@@ -392,7 +392,7 @@ export function createVoiceJobManager({
         const { delivery } = await sendChatMessage(chatDelivery, sessionId, transcript, {
           clientMessageId: `voice-job-${job.id}`,
           keepUndelivered: true,
-          skipOpenQuestions: true,
+          sender: { kind: "user" },
           queue: "none",
           ...(job.mode ? { mode: job.mode } : {}),
         });

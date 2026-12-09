@@ -1,4 +1,5 @@
 import { DEFAULT_SEND_MODE, encodeSendMode, type SendMode } from "../shared/send-mode.js";
+import type { MessageSender } from "../shared/automatic-answer.js";
 import type { AppContext } from "./app-context.js";
 import { isBackendUnavailableError } from "./backend-availability.js";
 import { queueChatMessageDelivery } from "./chat-message-outbox.js";
@@ -38,8 +39,8 @@ export interface ChatMessageDeliveryOptions {
   signal?: AbortSignal;
   /** A person's message: kept as not sent if its run ends first; sent once per clientMessageId. */
   keepUndelivered?: boolean;
-  /** Typed while the agent waited on a question: skip the question so the message arrives now. */
-  skipOpenQuestions?: boolean;
+  /** Who wrote it. A busy chat's open questions are set aside, and the agent is told who wrote. */
+  sender: MessageSender;
 }
 
 export interface ChatMessageDelivery {
@@ -88,7 +89,7 @@ export async function sendChatMessage(
   ctx: ChatMessageDeliveryContext,
   sessionId: string,
   prompt: string,
-  options: ChatMessageDeliveryOptions = {},
+  options: ChatMessageDeliveryOptions,
 ): Promise<ChatMessageDelivery> {
   const manager = ctx.sessionManager;
   const store = ctx.deferredPromptStore;
@@ -187,10 +188,9 @@ export async function sendChatMessage(
       if (busyAtSend) {
         if (typeof mode === "object") throw new Error("Not accepting steering with minimums. Wait for this run to finish.");
         const isCommand = Boolean(parseSlashCommandPrompt(prompt));
-        // A person writing instead of answering sets the open questions aside; a command does not.
-        const steerOptions = options.skipOpenQuestions && !isCommand ? { skipOpenQuestions: true } : undefined;
-        if (steerOptions) {
-          await manager.steerSession(sessionId, prompt, attachments, clientMessageId, steerOptions);
+        // Any message sets the open questions aside so it is acted on now; a command does not.
+        if (!isCommand) {
+          await manager.steerSession(sessionId, prompt, attachments, clientMessageId, { sender: options.sender });
         } else if (clientMessageId) {
           await manager.steerSession(sessionId, prompt, attachments, clientMessageId);
         } else {

@@ -25,7 +25,11 @@ describe("Helm routes", () => {
     });
     expect(JSON.stringify(result)).toContain(state === "busy" ? "steered" : "started");
     expect(ctx.sessionMetaStore.isArchived(targetId)).toBe(false);
-    if (state === "busy") expect(sessionManager.steerSession).toHaveBeenCalledWith(targetId, "Continue the proposal.", undefined);
+    if (state === "busy") {
+      expect(sessionManager.steerSession).toHaveBeenCalledWith(
+        targetId, "Continue the proposal.", undefined, undefined, { sender: { kind: "helm" } },
+      );
+    }
     else expect(sessionManager.startWork).toHaveBeenCalledWith(targetId, "Continue the proposal.", undefined);
     expect(ctx.deferredPromptStore?.listDeliveriesForSession(targetId)).toEqual([]);
   });

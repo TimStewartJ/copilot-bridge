@@ -145,7 +145,10 @@ class ConversationSession implements VoiceClientSink {
         isBusy: () => ctx.sessionManager.isSessionBusy(sessionId),
         getBus: () => ctx.eventBusRegistry.getBus(sessionId),
         deliver: async (text, clientMessageId) => {
-          const { delivery } = await sendChatMessage(ctx, sessionId, text, clientMessageId ? { clientMessageId } : {});
+          const { delivery } = await sendChatMessage(ctx, sessionId, text, {
+            ...(clientMessageId ? { clientMessageId } : {}),
+            sender: { kind: "user" },
+          });
           try { ctx.taskStore.recordUserMessage(sessionId); } catch { /* bookkeeping only */ }
           // Spoken messages are not kept as not sent, so "stopped" never comes back here.
           return delivery === "accepted" || delivery === "stopped" ? "started" : delivery;

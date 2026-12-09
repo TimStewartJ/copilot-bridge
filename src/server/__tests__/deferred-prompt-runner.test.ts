@@ -16,7 +16,7 @@ import {
 } from "../chat-work-runner.js";
 import { createGlobalBus } from "../global-bus.js";
 import { createTelemetryStore } from "../telemetry-store.js";
-import { createTriggerResultDelivery } from "../triggers/messages.js";
+import { createTriggerMessageDelivery, createTriggerResultDelivery } from "../triggers/messages.js";
 import { queueChatMessageDelivery } from "../chat-message-outbox.js";
 import { createBackgroundCommandStore } from "../background-command-store.js";
 import { queueStoppedCommandWake } from "../background-commands.js";
@@ -475,6 +475,56 @@ describe("deferred-prompt-runner", () => {
       ]);
       expect(store.listForSession("busy-session")[0].status).toBe("completed");
       expect(store.get(other.id)?.status).toBe("completed");
+      runner.shutdown();
+    });
+
+    it("steers a trigger's message into a chat waiting on a question, naming the trigger", async () => {
+      const store = createDeferredPromptStore(db);
+      const bus = createGlobalBus();
+      const message = createTriggerMessageDelivery({
+        triggerId: "trigger-1", parentSessionId: "waiting-session", name: "Release watch", prompt: "Check the build", continues: true,
+      });
+      store.enqueueDelivery(message);
+      const steerSession = vi.fn(async () => {});
+      const startWorkAndWaitForDelivery = vi.fn(async () => {});
+      const sm = {
+        readSessionsFromDisk: sessionsOnDisk(async () => [{ sessionId: "waiting-session" }]),
+        isSessionBusy: () => true,
+        getPendingUserInputCount: () => 1,
+        steerSession,
+        startWorkAndWaitForDelivery,
+      };
+      const runner = createDeferredPromptRunner(store, sm as any, bus);
+      runner.start();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(steerSession).toHaveBeenCalledExactlyOnceWith(
+        "waiting-session", message.prompt, undefined, undefined, { sender: { kind: "trigger", name: "Release watch" } },
+      );
+      expect(startWorkAndWaitForDelivery).not.toHaveBeenCalled();
+      expect(store.get(message.id)?.status).toBe("completed");
+      runner.shutdown();
+    });
+
+    it("keeps other queued messages waiting while the chat waits on a question", async () => {
+      const store = createDeferredPromptStore(db);
+      const bus = createGlobalBus();
+      const result = createTriggerResultDelivery({ triggerId: "trigger-1", parentSessionId: "waiting-session" }, "Build passed");
+      store.enqueueDelivery(result);
+      const steerSession = vi.fn(async () => {});
+      const sm = {
+        readSessionsFromDisk: sessionsOnDisk(async () => [{ sessionId: "waiting-session" }]),
+        isSessionBusy: () => true,
+        getPendingUserInputCount: () => 1,
+        steerSession,
+        startWorkAndWaitForDelivery: vi.fn(async () => {}),
+      };
+      const runner = createDeferredPromptRunner(store, sm as any, bus);
+      runner.start();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(steerSession).not.toHaveBeenCalled();
+      expect(store.get(result.id)?.status).toBe("pending");
       runner.shutdown();
     });
   });

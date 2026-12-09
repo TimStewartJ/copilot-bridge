@@ -12,6 +12,7 @@ import {
   type ChatWorkOptions,
 } from "./chat-work-runner.js";
 import { chatMessageDeliveryClientId, isChatMessageDeliveryId } from "./chat-message-outbox.js";
+import { parseTriggerMessagePrompt } from "./triggers/messages.js";
 
 export type DeferredPromptRunnerOptions = ChatWorkOptions;
 
@@ -78,6 +79,10 @@ export function createDeferredPromptRunner(
           return undefined;
         },
         noteWait: (item, reason) => store.noteWait(item.id, reason),
+        // A trigger's own message is not left waiting behind a question.
+        steersPastQuestions: (item) => isDelivery(item)
+          && !isChatMessageDeliveryId(item.id)
+          && parseTriggerMessagePrompt(item.prompt) !== undefined,
         claim: (id) => {
           const claimed = store.claimDue(id, LEASE_MS);
           return claimed && { item: claimed.prompt, claimToken: claimed.claimToken };
@@ -87,6 +92,18 @@ export function createDeferredPromptRunner(
 
         run: async (item, claimToken) => {
           const clientMessageId = chatMessageDeliveryClientId(item.id);
+          const trigger = clientMessageId ? undefined : parseTriggerMessagePrompt(item.prompt);
+          if (
+            trigger
+            && sessionManager.isSessionBusy(item.sessionId)
+            && sessionManager.getPendingUserInputCount(item.sessionId) > 0
+          ) {
+            await sessionManager.steerSession(item.sessionId, item.prompt, undefined, undefined, {
+              sender: { kind: "trigger", ...(trigger.name ? { name: trigger.name } : {}) },
+            });
+            store.complete(item.id, { claimToken });
+            return;
+          }
           await sessionManager.startWorkAndWaitForDelivery(item.sessionId, item.prompt, undefined, {
             completionAttention: true,
             origin: "defer",

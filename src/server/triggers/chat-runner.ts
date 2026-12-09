@@ -232,6 +232,8 @@ export function createTriggerChatRunner(
           return trigger?.status === "active" && isChatTrigger(trigger) ? trigger : undefined;
         },
         usesWorker: (trigger) => trigger.action.kind === "chat" && trigger.action.via === "worker",
+        // A message only queues its prompt; the outbox sets a waiting question aside for it.
+        steersPastQuestions: (trigger) => trigger.action.kind === "chat" && trigger.action.via === "message",
         // Run the check first, unless a firing result is waiting or a run-now was asked for.
         gate: (trigger) => {
           const { check } = trigger;

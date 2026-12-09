@@ -76,6 +76,8 @@ export interface ChatWork<Item extends { id: string; sessionId: string }> {
   renew(id: string, claimToken: string): boolean;
   /** Give the claim back without counting the try. */
   release(id: string, claimToken: string, reason?: string): boolean;
+  /** True when the item should reach a busy chat waiting on a question, setting it aside. */
+  steersPastQuestions?(item: Item): boolean;
   /** Do the work and record its outcome. Throwing means this try did not produce one. */
   run(item: Item, claimToken: string, lease: TriggerWorkerLease | undefined): Promise<void>;
   /** The work was tried and failed: apply this kind's policy. */
@@ -356,7 +358,12 @@ export function createChatWorkRunner<Item extends { id: string; sessionId: strin
     if (!started) return "unchanged";
 
     // session:idle is the fast path for a busy chat; the watchdog also retries overdue items.
-    if (sessionManager.isSessionBusy(sessionId)) return "blocked";
+    if (
+      sessionManager.isSessionBusy(sessionId)
+      && !(work.steersPastQuestions?.(item) && sessionManager.getPendingUserInputCount(sessionId) > 0)
+    ) {
+      return "blocked";
+    }
     // A gate needs neither a worker nor the chat's context, so it does not wait for capacity.
     const gate = work.gate?.(item);
     const usesWorker = !gate && work.usesWorker(item);

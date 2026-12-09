@@ -551,7 +551,7 @@ describe("Session routes (mocked)", () => {
       "adjust course",
       undefined,
       "client-message-2",
-      { skipOpenQuestions: true },
+      { sender: { kind: "user" } },
     );
   });
 

@@ -28,6 +28,42 @@ export const AUTOMATIC_ANSWERS: Readonly<Record<AutomaticAnswerReason, string>> 
   unshowable: `${OPENINGS.unshowable} ${UNSHOWABLE_GUIDANCE}`,
 };
 
+/** Who sent a message that arrived while the agent waited on a question. */
+export type MessageSender =
+  | { kind: "user" }
+  | { kind: "helm" }
+  | { kind: "agent"; name?: string }
+  | { kind: "trigger"; name?: string };
+
+const SET_ASIDE = "so this question was set aside unanswered.";
+
+const SET_ASIDE_GUIDANCE =
+  "Nobody has answered it, and that message is neither the user's answer nor an approval. "
+  + "Act on the message, which follows this result, then ask this question again "
+  + "unless the message makes it moot.";
+
+function quoted(name: string | undefined): string {
+  const trimmed = name?.replace(/\s+/g, " ").trim().replace(/"/g, "'");
+  return trimmed ? ` "${trimmed.slice(0, 80)}"` : "";
+}
+
+function senderPhrase(sender: Exclude<MessageSender, { kind: "user" }>): string {
+  switch (sender.kind) {
+    case "helm":
+      return "Helm, the user's assistant, sent a message on the user's behalf";
+    case "trigger":
+      return `The trigger${quoted(sender.name)} sent a message`;
+    case "agent":
+      return sender.name ? `Another agent, from the chat${quoted(sender.name)}, sent a message` : "Another agent sent a message";
+  }
+}
+
+/** The reply to a question set aside by a message; only the user's own skips it. */
+export function setAsideQuestionAnswer(sender: MessageSender): string {
+  if (sender.kind === "user") return AUTOMATIC_ANSWERS.skipped;
+  return `${senderPhrase(sender)}, ${SET_ASIDE} ${SET_ASIDE_GUIDANCE}`;
+}
+
 /** The reply to a question Bridge could not show, naming what was wrong with it. */
 export function unshowableQuestionAnswer(problem: string): string {
   const detail = problem.trim().replace(/\.+$/, "");
@@ -37,10 +73,11 @@ export function unshowableQuestionAnswer(problem: string): string {
 }
 
 /** Why an `ask_user` result was answered without the user, from Bridge's own opening sentence. */
-export function readAutomaticAnswerReason(result: string): AutomaticAnswerReason | undefined {
+export function readAutomaticAnswerReason(result: string): AutomaticAnswerReason | "set_aside" | undefined {
   if (result.includes(OPENINGS.autopilot)) return "autopilot";
   if (result.includes(OPENINGS.unanswered)) return "unanswered";
   if (result.includes(OPENINGS.skipped)) return "skipped";
   if (result.includes(OPENINGS.unshowable)) return "unshowable";
+  if (result.includes(SET_ASIDE)) return "set_aside";
   return undefined;
 }

@@ -294,13 +294,14 @@ export function createAppContext(options: CreateAppContextOptions): CreatedAppCo
       return result.status === "applied";
     },
     sendMessage: async (sessionId, prompt) => {
-      await sendChatMessage(ctx, sessionId, prompt, { waitForDelivery: true });
+      await sendChatMessage(ctx, sessionId, prompt, { waitForDelivery: true, sender: { kind: "agent" } });
     },
     sendFirstMessage: async (sessionId, prompt, attachments, mode) => {
       await sendChatMessage(ctx, sessionId, prompt, {
         ...(attachments ? { attachments } : {}),
         ...(mode ? { mode } : {}),
         waitForDelivery: true,
+        sender: { kind: "user" },
       });
     },
     readEvents: (sessionId) => readChatEventsForGrading(resolveSessionEventsPath(copilotHome, sessionId)),

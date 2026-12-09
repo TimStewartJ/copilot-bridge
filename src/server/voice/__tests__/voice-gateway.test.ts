@@ -236,7 +236,7 @@ describe("VoiceGateway and chats", () => {
     expect(sessionManager.startWork).not.toHaveBeenCalled();
     expect(sendChatMessage).not.toHaveBeenCalled();
     gateway.acceptHttpControl(conversationId, token, { type: "text", text: "what's new?" });
-    await vi.waitFor(() => expect(sendChatMessage).toHaveBeenCalledWith(ctx, CHAT_SESSION_ID, "what's new?", {}));
+    await vi.waitFor(() => expect(sendChatMessage).toHaveBeenCalledWith(ctx, CHAT_SESSION_ID, "what's new?", { sender: { kind: "user" } }));
     expect(ctx.taskStore.recordUserMessage).toHaveBeenCalledWith(CHAT_SESSION_ID);
     expect(sink.events).toContainEqual(expect.objectContaining({ type: "user", text: "what's new?" }));
     await gateway.shutdown();
