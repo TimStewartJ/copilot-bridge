@@ -1,15 +1,19 @@
-// Helm reuses the normal chat view and composer, adding only its header and lifecycle.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+// Helm: open conversations side by side (auto grid on a desktop, overview and swipe on a phone).
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type TouchEvent } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Link } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
+  AudioLines,
   Brain,
   History,
+  LayoutGrid,
   Loader2,
-  MessageSquarePlus,
+  Maximize2,
+  Minimize2,
   MoreHorizontal,
   Pin,
   PinOff,
+  Plus,
   RotateCcw,
   Settings2,
   ShipWheel,
@@ -31,8 +35,9 @@ import type { Draft } from "../useDrafts";
 import { useHandsFree } from "../voice/HandsFreeProvider";
 import { useChatHandsFree } from "../voice/useChatHandsFree";
 import { useIsMobile } from "../useIsMobile";
-import { DEFAULT_SEND_MODE, type SendMode } from "../../shared/send-mode.js";
+import { DEFAULT_SEND_MODE } from "../../shared/send-mode.js";
 import {
+  closeHelmConversation,
   createHelmConversation,
   deleteHelmConversation,
   describeDuration,
@@ -40,13 +45,14 @@ import {
   helmStateQueryKey,
   resumeHelmConversation,
   setHelmConversationKept,
-  startFreshHelm,
   useHelmStateQuery,
   type HelmConversation,
   type HelmState,
 } from "./helm-api";
+import { helmColors, helmGridClass, helmPaneStatus, helmTileGridClass, splitHelmGrid, type HelmPaneStatus } from "./helm-layout";
+import { clearHelmScreen, updateHelmScreen } from "./helm-screen";
 import { DS, cx } from "../design/tokens";
-import { IconButton, StatusIcon } from "../design/primitives";
+import { IconButton, IdentitySwatch, StatusIcon } from "../design/primitives";
 import Sheet from "../design/Sheet";
 
 
@@ -56,6 +62,8 @@ const SUGGESTIONS = [
   "Review my oldest open Bridge tasks and help me close them out",
   "Tidy up: archive finished sessions I've already read",
 ];
+
+type CreateAndSend = NonNullable<ComponentProps<typeof ChatView>["onCreateAndSend"]>;
 
 export interface HelmViewProps {
   onMessageSent: () => void;
@@ -76,6 +84,8 @@ export interface HelmViewProps {
   sessionHistorySignals: Record<string, number>;
   /** How far the shown conversation has rendered, so seeing it marks Helm's reply read. */
   onRenderedReadThrough?: (sessionId: string, readThroughActivityAt: string) => void;
+  /** Helm replied in this conversation since the user last read it. */
+  isReplyUnread?: (conversation: HelmConversation) => boolean;
 }
 
 function conversationLabel(conversation: Pick<HelmConversation, "title">): string {
@@ -176,7 +186,7 @@ function HistoryPanel({
         </div>
         <div className="shrink-0 border-t border-border px-3 py-2 text-[11px] leading-relaxed text-text-faint">
           {/* copy-ok: when conversations expire */}
-          Helm opens fresh after {describeDuration(state.policy.freshAfterMs)} idle. Conversations stay resumable for {describeDuration(state.policy.retainMs)}, then expire unless kept.
+          An open Helm closes after {describeDuration(state.policy.freshAfterMs)} idle. Conversations stay resumable for {describeDuration(state.policy.retainMs)}, then expire unless kept.
         </div>
       </div>
     </div>
@@ -247,128 +257,392 @@ function HelmWelcome({
   );
 }
 
-export default function HelmView({
+const STATUS_TEXT: Record<Exclude<HelmPaneStatus, "idle">, string> = {
+  waiting: "Needs you",
+  listening: "Listening",
+  working: "Working",
+  unread: "New reply",
+};
+
+/** A pane's state in a glyph and a word; idle draws nothing. */
+function HelmStatus({ status, wordless = false }: { status: HelmPaneStatus; wordless?: boolean }) {
+  if (status === "idle") return null;
+  const glyph = status === "listening"
+    ? <AudioLines size={13} aria-hidden="true" className="shrink-0 text-text-secondary" />
+    : <StatusIcon kind={status === "waiting" ? "needs-input" : status === "working" ? "working" : "unread"} decorative={!wordless} />;
+  return (
+    <span className={cx("inline-flex shrink-0 items-center gap-1", status === "waiting" ? DS.text.attention : "text-xs text-text-secondary")}>
+      {glyph}
+      {!wordless && STATUS_TEXT[status]}
+    </span>
+  );
+}
+
+function upsertOpen(previous: HelmState, conversation: HelmConversation): HelmState {
+  const open = previous.open.some((entry) => entry.sessionId === conversation.sessionId)
+    ? previous.open.map((entry) => (entry.sessionId === conversation.sessionId ? conversation : entry))
+    : [...previous.open, conversation];
+  return {
+    ...previous,
+    current: conversation,
+    open,
+    resumable: null,
+    recent: previous.recent.filter((entry) => entry.sessionId !== conversation.sessionId),
+  };
+}
+
+interface HelmChatPaneProps {
+  wiring: HelmViewProps;
+  sessionId: string | null;
+  focused: boolean;
+  focusRequest: number;
+  emptyState?: ReactNode;
+  onCreateAndSend?: CreateAndSend;
+  ensureSessionId?: () => Promise<string>;
+  onSubmitVoiceCapture?: ComponentProps<typeof ChatView>["onSubmitVoiceCapture"];
+  onMessageSent: () => void;
+  onHandsFreeChange: () => void;
+  newWorkDisabled?: boolean;
+  newWorkDisabledHint?: string;
+  statusLine?: { target: HTMLElement | null; onProblemChange(problem: boolean): void; onAction(): void };
+  /** Narrow grid panes leave out the model, context and cost line; zoom shows it. */
+  hideStatusLine?: boolean;
+}
+
+/** One Helm conversation's chat, or the fresh composer that starts one. */
+function HelmChatPane({
+  wiring,
+  sessionId,
+  focused,
+  focusRequest,
+  emptyState,
+  onCreateAndSend,
+  ensureSessionId,
+  onSubmitVoiceCapture,
   onMessageSent,
-  getDraft,
-  setDraft,
-  clearDraft,
-  readDraft,
-  releaseDraft,
-  restoreDraft,
-  getVoiceJob,
-  startBackgroundVoiceJob,
-  retryVoiceJobUpload,
-  reviewVoiceJob,
-  clearVoiceJobError,
-  discardVoiceRecording,
-  sessionReloadSignals,
-  sessionBusySignals,
-  sessionHistorySignals,
-  onRenderedReadThrough,
-}: HelmViewProps) {
+  onHandsFreeChange,
+  newWorkDisabled,
+  newWorkDisabledHint,
+  statusLine,
+  hideStatusLine = false,
+}: HelmChatPaneProps) {
+  const handsFree = useHandsFree();
+  const composerKey = sessionId ?? HELM_DRAFT_COMPOSER_KEY;
+  const modelsQuery = useModelsQuery({ enabled: Boolean(sessionId) });
+  const sessionModelQuery = useSessionModelQuery(sessionId);
+  const chatHandsFree = useChatHandsFree(sessionId, { ensureSessionId, onChange: onHandsFreeChange });
+  const { setDraft, clearDraft } = wiring;
+  const handleDraftChange = useCallback((text: string, attachments?: Attachment[]) => {
+    setDraft(composerKey, text, attachments);
+  }, [composerKey, setDraft]);
+  const handleDraftClear = useCallback(() => clearDraft(composerKey), [clearDraft, composerKey]);
+
+  return (
+    <ChatView
+      // No `key`: a remount at the draft → conversation handoff would drop a first message.
+      composerKey={composerKey}
+      sessionId={sessionId}
+      sessionModelSummary={sessionId ? (
+        <SessionModelSummary
+          state={sessionModelQuery.data}
+          models={modelsQuery.data}
+          loading={sessionModelQuery.isLoading || sessionModelQuery.isFetching}
+          error={sessionModelQuery.error instanceof Error ? sessionModelQuery.error.message : undefined}
+          onRetry={() => {
+            void sessionModelQuery.refetch();
+          }}
+        />
+      ) : undefined}
+      onMessageSent={onMessageSent}
+      onRenderedReadThrough={wiring.onRenderedReadThrough}
+      draft={wiring.getDraft(composerKey)}
+      onDraftChange={handleDraftChange}
+      onDraftClear={handleDraftClear}
+      onCreateAndSend={sessionId ? undefined : onCreateAndSend}
+      emptyState={emptyState}
+      defaultSendMode={DEFAULT_SEND_MODE}
+      voiceJob={wiring.getVoiceJob(composerKey)}
+      onSubmitVoiceCapture={onSubmitVoiceCapture ?? wiring.startBackgroundVoiceJob}
+      onReviewVoiceJob={wiring.reviewVoiceJob}
+      onClearVoiceJobError={wiring.clearVoiceJobError}
+      onDiscardVoiceRecording={wiring.discardVoiceRecording}
+      onRetryVoiceJobUpload={wiring.retryVoiceJobUpload}
+      reloadToken={sessionId ? wiring.sessionReloadSignals[sessionId] ?? 0 : 0}
+      busySignal={sessionId ? wiring.sessionBusySignals[sessionId] ?? 0 : 0}
+      historySignal={sessionId ? wiring.sessionHistorySignals[sessionId] ?? 0 : 0}
+      newWorkDisabled={newWorkDisabled}
+      newWorkDisabledHint={newWorkDisabledHint}
+      composerAccessory={chatHandsFree.accessory}
+      composerTool={chatHandsFree.composerTool ?? undefined}
+      // One recorder at a time: only the pane being worked in offers the microphone.
+      hideVoiceInput={handsFree.active || !focused}
+      composerPlaceholder={chatHandsFree.here ? "Type to Helm. Replies are read back…" : "Ask Helm…"}
+      composerFocusRequest={focusRequest}
+      autoFocusComposer={false}
+      urlOwner={focused}
+      statusLineTarget={hideStatusLine ? null : statusLine?.target}
+      onStatusLineProblemChange={statusLine?.onProblemChange}
+      onStatusLineAction={statusLine?.onAction}
+    />
+  );
+}
+
+/** A pane's title bar in the grid: who it is, how it is doing, and zoom, keep and close. */
+function HelmPaneHeader({
+  conversation,
+  number,
+  color,
+  status,
+  zoomed,
+  focused,
+  closing,
+  onZoom,
+  onKeep,
+  onClose,
+}: {
+  conversation: HelmConversation;
+  number: number;
+  color: string | undefined;
+  status: HelmPaneStatus;
+  zoomed: boolean;
+  focused: boolean;
+  closing: boolean;
+  onZoom(): void;
+  onKeep(): void;
+  onClose(): void;
+}) {
+  const title = conversation.turnCount > 0 ? conversationLabel(conversation) : "New Helm";
+  return (
+    <div className={cx("flex min-h-9 shrink-0 items-center gap-2 border-b border-border pl-3 pr-1", focused ? DS.surface.selected : "bg-bg-secondary")}>
+      <IdentitySwatch color={color} size="md" />
+      <span title={number <= 9 ? `Alt+${number}` : undefined} className={cx("min-w-0 truncate text-[13px] text-text-primary", status === "unread" ? "font-semibold" : "font-medium")}>{title}</span>
+      <HelmStatus status={status} />
+      <span className="flex-1" />
+      {conversation.turnCount > 0 && (
+        <IconButton label={conversation.kept ? "Stop keeping this Helm" : "Keep this Helm"} aria-pressed={conversation.kept} onClick={onKeep}>
+          {conversation.kept ? <PinOff size={13} /> : <Pin size={13} />}
+        </IconButton>
+      )}
+      <IconButton label={zoomed ? "Back to the grid (Esc)" : "Zoom"} onClick={onZoom}>
+        {zoomed ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+      </IconButton>
+      <IconButton label="Close this Helm. It stays in history." disabled={closing} onClick={onClose}>
+        {closing ? <Loader2 size={13} className="animate-spin" /> : <X size={14} />}
+      </IconButton>
+    </div>
+  );
+}
+
+/** A Helm on the phone's overview: what it is doing and the start of its latest reply. */
+function HelmTile({
+  conversation,
+  color,
+  status,
+  onOpen,
+}: {
+  conversation: HelmConversation;
+  color: string | undefined;
+  status: HelmPaneStatus;
+  onOpen(): void;
+}) {
+  const title = conversation.turnCount > 0 ? conversationLabel(conversation) : "New Helm";
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className={cx(DS.surface.group, DS.focus, "flex min-h-0 flex-col gap-1.5 overflow-hidden rounded-xl p-3 text-left transition-colors hover:bg-surface-selected")}
+    >
+      <span className="flex min-w-0 items-center gap-2">
+        <IdentitySwatch color={color} size="md" />
+        <span className={cx("min-w-0 flex-1 truncate text-sm text-text-primary", status === "unread" ? "font-semibold" : "font-medium")}>{title}</span>
+      </span>
+      <span className={cx(DS.text.prose, "line-clamp-4")}>
+        {conversation.preview ?? (conversation.turnCount > 0 ? describeConversation(conversation) : "Ask Helm anything.")}
+      </span>
+      <span className="mt-auto flex min-h-5 items-center gap-2">
+        <HelmStatus status={status} />
+        <span className={cx(DS.text.meta, "ml-auto")}>{timeAgo(conversation.lastActiveAt)}</span>
+      </span>
+    </button>
+  );
+}
+
+const SWIPE_MIN_PX = 70;
+
+/** A pane's own page parameters (message links, overlays); a newly chosen pane drops them. */
+const PANE_PARAMS = ["message", "history", "search", "searchAfter", "searchBefore", "matchOffset", "from", "attachments", "sheet", "doc"];
+
+export default function HelmView(props: HelmViewProps) {
+  const { onMessageSent, readDraft, releaseDraft, restoreDraft, clearDraft, startBackgroundVoiceJob, isReplyUnread } = props;
   const queryClient = useQueryClient();
   const helmQuery = useHelmStateQuery();
   const handsFree = useHandsFree();
+  const phone = useIsMobile();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [searchParams] = useSearchParams();
   const [historyOpen, setHistoryOpen] = useState(false);
   const [pendingId, setPendingId] = useState<string | null>(null);
-  const [switching, setSwitching] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [pendingSuggestion, setPendingSuggestion] = useState<string | null>(null);
   const suggestionInFlight = useRef(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const creatingRef = useRef<Promise<HelmConversation> | null>(null);
-  const phone = useIsMobile();
   const [menuOpen, setMenuOpen] = useState(false);
   // While the phone menu is open, the chat's status line is drawn inside it.
   const [statusLineTarget, setStatusLineTarget] = useState<HTMLElement | null>(null);
   const [statusLineProblem, setStatusLineProblem] = useState(false);
+  const [focusedId, setFocusedId] = useState<string | null>(null);
+  const [zoomedId, setZoomedId] = useState<string | null>(null);
+  const [focusRequests, setFocusRequests] = useState<Record<string, number>>({});
+  // The conversation the fresh composer started keeps that composer's chat instance.
+  const [draftOwnerId, setDraftOwnerId] = useState<string | null>(null);
+  const [banner, setBanner] = useState<string | null>(null);
 
   const state = helmQuery.data;
-  const current = state?.current ?? null;
-  const sessionId = current?.sessionId ?? null;
-  const composerKey = sessionId ?? HELM_DRAFT_COMPOSER_KEY;
+  const open = useMemo(() => state?.open ?? [], [state?.open]);
+  const unread = useCallback((conversation: HelmConversation) => isReplyUnread?.(conversation) ?? false, [isReplyUnread]);
+  const colors = useMemo(() => helmColors(open), [open]);
+  const numbers = useMemo(() => new Map(open.map((conversation, index) => [conversation.sessionId, index + 1])), [open]);
+  const byId = useMemo(() => new Map(open.map((conversation) => [conversation.sessionId, conversation])), [open]);
 
-  const modelsQuery = useModelsQuery({ enabled: Boolean(sessionId) });
-  const sessionModelQuery = useSessionModelQuery(sessionId);
+  const mostRecentId = useMemo(() => [...open]
+    .sort((a, b) => Date.parse(b.lastActiveAt) - Date.parse(a.lastActiveAt))[0]?.sessionId ?? null, [open]);
+  const activeId = focusedId && byId.has(focusedId) ? focusedId : mostRecentId;
+  const phoneParam = searchParams.get("c");
+  const phoneZoomedId = phone && open.length > 1 && phoneParam && byId.has(phoneParam) ? phoneParam : null;
 
   const setHelmState = useCallback((update: (previous: HelmState) => HelmState) => {
     queryClient.setQueryData<HelmState>(helmStateQueryKey, (previous) => (previous ? update(previous) : previous));
   }, [queryClient]);
-
   const refreshHelm = useCallback(() => queryClient.invalidateQueries({ queryKey: helmStateQueryKey }), [queryClient]);
+  const reportError = (error: unknown) => setActionError(error instanceof Error ? error.message : String(error));
 
-  const adoptConversation = useCallback((conversation: HelmConversation) => {
-    setHelmState((previous) => ({
-      ...previous,
-      current: conversation,
-      resumable: null,
-      recent: [
-        ...(previous.current && previous.current.sessionId !== conversation.sessionId && previous.current.turnCount > 0 ? [previous.current] : []),
-        ...previous.recent.filter((entry) => entry.sessionId !== conversation.sessionId),
-      ],
-    }));
-  }, [setHelmState]);
+  // Bumped after the commit that mounts the target, whose composer ignores a value it mounted with.
+  const [pendingFocus, setPendingFocus] = useState<{ id: string } | null>(null);
+  useEffect(() => {
+    if (!pendingFocus) return;
+    setFocusRequests((previous) => ({ ...previous, [pendingFocus.id]: (previous[pendingFocus.id] ?? 0) + 1 }));
+  }, [pendingFocus]);
 
-  /** The current conversation, created on demand. Concurrent callers share one creation. */
-  const ensureConversation = useCallback(async (): Promise<string> => {
-    if (sessionId) return sessionId;
+  const focusedRef = useRef(focusedId);
+  focusedRef.current = focusedId;
+  const searchRef = useRef(location.search);
+  searchRef.current = location.search;
+  const selectPane = useCallback((sessionId: string) => {
+    const previous = focusedRef.current;
+    if (previous === sessionId) return;
+    const next = new URLSearchParams(searchRef.current);
+    if (previous && PANE_PARAMS.some((name) => next.has(name))) {
+      for (const name of PANE_PARAMS) next.delete(name);
+      navigate({ pathname: location.pathname, search: next.size ? `?${next}` : "" }, { replace: true });
+    }
+    focusedRef.current = sessionId;
+    setFocusedId(sessionId);
+  }, [location.pathname, navigate]);
+
+  const requestFocus = useCallback((sessionId: string) => {
+    selectPane(sessionId);
+    setZoomedId((zoomed) => (zoomed ? sessionId : zoomed));
+    setPendingFocus({ id: sessionId });
+  }, [selectPane]);
+
+  // Keep the chosen pane chosen: a reply elsewhere must not move reading and the microphone.
+  useEffect(() => {
+    if ((!focusedId || !byId.has(focusedId)) && mostRecentId) setFocusedId(mostRecentId);
+  }, [byId, focusedId, mostRecentId]);
+
+  const routeError = (location.state as { helmError?: unknown } | null)?.helmError;
+  useEffect(() => {
+    if (typeof routeError === "string") setActionError(routeError);
+  }, [routeError]);
+
+  // A link to one Helm (/helm?c=…) focuses it on a desktop; on a phone it is the zoomed one.
+  useEffect(() => {
+    if (phone || !phoneParam || !byId.has(phoneParam)) return;
+    requestFocus(phoneParam);
+    const next = new URLSearchParams(searchParams);
+    next.delete("c");
+    navigate({ pathname: location.pathname, search: next.size ? `?${next}` : "" }, { replace: true });
+  }, [byId, location.pathname, navigate, phone, phoneParam, requestFocus, searchParams]);
+
+  /** The fresh composer's conversation, made on demand; concurrent callers share one. */
+  const ensureDraftConversation = useCallback(async (): Promise<string> => {
+    if (draftOwnerId && byId.has(draftOwnerId)) return draftOwnerId;
     // The server picks Helm's model (Settings › Models), with its tier's effort and context.
     creatingRef.current ??= createHelmConversation().finally(() => {
       creatingRef.current = null;
     });
     const conversation = await creatingRef.current;
-    adoptConversation(conversation);
+    setDraftOwnerId(conversation.sessionId);
+    setFocusedId(conversation.sessionId);
+    setHelmState((previous) => upsertOpen(previous, conversation));
     return conversation.sessionId;
-  }, [adoptConversation, sessionId]);
+  }, [byId, draftOwnerId, setHelmState]);
 
-  const reportError = (error: unknown) => setActionError(error instanceof Error ? error.message : String(error));
-
-  const chatHandsFree = useChatHandsFree(sessionId, { ensureSessionId: ensureConversation, onChange: () => void refreshHelm() });
-  const handsFreeHere = chatHandsFree.here;
-
-  /** Hands-free speaks for one conversation; moving to another takes it along. */
-  const switchConversation = useCallback(async (move: () => Promise<string | null>) => {
+  const handleNewHelm = useCallback(async () => {
     setActionError(null);
-    setSwitching(true);
-    const wasHandsFree = handsFree.active;
+    if (open.length === 0) {
+      setPendingFocus({ id: HELM_DRAFT_COMPOSER_KEY });
+      return;
+    }
+    setCreating(true);
     try {
-      if (wasHandsFree) await handsFree.stop();
-      const nextSessionId = await move();
-      if (wasHandsFree) await handsFree.start(nextSessionId ?? (async () => (await createAndAdopt()).sessionId));
+      const conversation = await createHelmConversation();
+      setHelmState((previous) => upsertOpen(previous, conversation));
+      setZoomedId(null);
+      requestFocus(conversation.sessionId);
+      if (phone) navigate(`/helm?c=${encodeURIComponent(conversation.sessionId)}`);
     } catch (error) {
       reportError(error);
     } finally {
-      setSwitching(false);
+      setCreating(false);
+    }
+  }, [navigate, open.length, phone, requestFocus, setHelmState]);
+
+  const handleClose = useCallback(async (conversation: HelmConversation) => {
+    setActionError(null);
+    setPendingId(conversation.sessionId);
+    try {
+      if (handsFree.active && handsFree.sessionId === conversation.sessionId) await handsFree.stop();
+      queryClient.setQueryData<HelmState>(helmStateQueryKey, await closeHelmConversation(conversation.sessionId));
+      if (zoomedId === conversation.sessionId) setZoomedId(null);
+      if (draftOwnerId === conversation.sessionId) setDraftOwnerId(null);
+      if (phoneZoomedId === conversation.sessionId) navigate("/helm", { replace: true });
+    } catch (error) {
+      reportError(error);
+    } finally {
+      setPendingId(null);
+    }
+  }, [draftOwnerId, handsFree, navigate, phoneZoomedId, queryClient, zoomedId]);
+
+  const handleResume = useCallback(async (conversation: HelmConversation) => {
+    setHistoryOpen(false);
+    setActionError(null);
+    setPendingId(conversation.sessionId);
+    try {
+      const resumed = await resumeHelmConversation(conversation.sessionId);
+      setHelmState((previous) => upsertOpen(previous, resumed));
+      requestFocus(resumed.sessionId);
+      if (phone && open.length > 0) navigate(`/helm?c=${encodeURIComponent(resumed.sessionId)}`);
+    } catch (error) {
+      reportError(error);
+    } finally {
+      setPendingId(null);
       void refreshHelm();
     }
-    async function createAndAdopt() {
-      const conversation = await createHelmConversation();
-      adoptConversation(conversation);
-      return conversation;
-    }
-  }, [adoptConversation, handsFree, refreshHelm]);
-
-  const handleNewConversation = useCallback(() => switchConversation(async () => {
-    queryClient.setQueryData<HelmState>(helmStateQueryKey, await startFreshHelm());
-    return null;
-  }), [queryClient, switchConversation]);
-
-  const handleResume = useCallback((conversation: HelmConversation) => {
-    setHistoryOpen(false);
-    setPendingId(conversation.sessionId);
-    void switchConversation(async () => {
-      adoptConversation(await resumeHelmConversation(conversation.sessionId));
-      return conversation.sessionId;
-    }).finally(() => setPendingId(null));
-  }, [adoptConversation, switchConversation]);
+  }, [navigate, open.length, phone, refreshHelm, requestFocus, setHelmState]);
 
   const handleKeep = useCallback(async (conversation: HelmConversation, kept: boolean) => {
     setActionError(null);
     try {
       const updated = await setHelmConversationKept(conversation.sessionId, kept);
+      const swap = (entry: HelmConversation) => (entry.sessionId === updated.sessionId ? updated : entry);
       setHelmState((previous) => ({
         ...previous,
-        current: previous.current?.sessionId === updated.sessionId ? updated : previous.current,
-        recent: previous.recent.map((entry) => (entry.sessionId === updated.sessionId ? updated : entry)),
+        current: previous.current ? swap(previous.current) : previous.current,
+        open: previous.open.map(swap),
+        recent: previous.recent.map(swap),
       }));
     } catch (error) {
       reportError(error);
@@ -390,53 +664,36 @@ export default function HelmView({
     }
   }, [clearDraft, refreshHelm]);
 
-  // ── Chat wiring (the same contract SessionRoute fulfils for ordinary sessions) ──
-
-  const draft = getDraft(composerKey);
-  const handleDraftChange = useCallback((text: string, attachments?: Attachment[]) => {
-    setDraft(composerKey, text, attachments);
-  }, [composerKey, setDraft]);
-  const handleDraftClear = useCallback(() => clearDraft(composerKey), [clearDraft, composerKey]);
-
   const handleMessageSent = useCallback(() => {
     onMessageSent();
     void refreshHelm();
   }, [onMessageSent, refreshHelm]);
 
-  const currentSessionIdRef = useRef<string | null>(current?.sessionId ?? null);
-  currentSessionIdRef.current = current?.sessionId ?? null;
+  const openCountRef = useRef(open.length);
+  openCountRef.current = open.length;
 
-  const onCreateAndSend = useCallback(async (
-    prompt: string,
-    attachments?: Attachment[],
-    mode?: SendMode,
-    clientMessageId?: string,
-    onSessionCreated?: (sessionId: string) => void,
-  ): Promise<void> => {
+  const onCreateAndSend = useCallback<CreateAndSend>(async (prompt, attachments, mode, clientMessageId, onSessionCreated) => {
     const sentDraft = readDraft(HELM_DRAFT_COMPOSER_KEY);
-    const newSessionId = await ensureConversation();
+    const newSessionId = await ensureDraftConversation();
     onSessionCreated?.(newSessionId);
     // Release now: waiting for delivery would wipe text typed in a fresh Helm started meanwhile.
     releaseDraft(HELM_DRAFT_COMPOSER_KEY, sentDraft);
     try {
       await sendMaterializedFirstPrompt({ sessionId: newSessionId, prompt, attachments, mode, clientMessageId });
     } catch (error) {
-      if (sentDraft) {
-        const switchedElsewhere = currentSessionIdRef.current !== null && currentSessionIdRef.current !== newSessionId;
-        restoreDraft(switchedElsewhere ? newSessionId : HELM_DRAFT_COMPOSER_KEY, sentDraft);
-      }
+      if (sentDraft) restoreDraft(openCountRef.current > 1 ? newSessionId : HELM_DRAFT_COMPOSER_KEY, sentDraft);
       throw error;
     }
-  }, [ensureConversation, readDraft, releaseDraft, restoreDraft]);
+  }, [ensureDraftConversation, readDraft, releaseDraft, restoreDraft]);
 
-  const handleSuggestion = useCallback(async (prompt: string) => {
+  const handleSuggestion = useCallback(async (target: string | null, prompt: string) => {
     if (suggestionInFlight.current) return;
     suggestionInFlight.current = true;
     setPendingSuggestion(prompt);
     setActionError(null);
     try {
-      const target = await ensureConversation();
-      await sendChatMessage(target, prompt, undefined, undefined, { waitForDelivery: true });
+      const sessionId = target ?? await ensureDraftConversation();
+      await sendChatMessage(sessionId, prompt, undefined, undefined, { waitForDelivery: true });
       handleMessageSent();
     } catch (error) {
       reportError(error);
@@ -444,54 +701,234 @@ export default function HelmView({
       suggestionInFlight.current = false;
       setPendingSuggestion(null);
     }
-  }, [ensureConversation, handleMessageSent]);
+  }, [ensureDraftConversation, handleMessageSent]);
 
   /** A recording made before any conversation exists still belongs to Helm, not a quick chat. */
-  const handleSubmitVoiceCapture = useCallback(async (capture: VoiceCaptureSubmission) => {
+  const handleDraftVoiceCapture = useCallback(async (capture: VoiceCaptureSubmission) => {
     // A transcript for the composer stays there; sending it starts the conversation.
     if (capture.submitMode === "insert") return startBackgroundVoiceJob(capture);
-    const target = await ensureConversation();
+    const target = await ensureDraftConversation();
     return startBackgroundVoiceJob({ ...capture, composerKey: target });
-  }, [ensureConversation, startBackgroundVoiceJob]);
+  }, [ensureDraftConversation, startBackgroundVoiceJob]);
 
-  const showResumable = !current || current.turnCount === 0;
   const sendingSuggestion = pendingSuggestion !== null;
-  const newWorkDisabled = switching || sendingSuggestion || helmQuery.isLoading;
-  const newChatDisabled = newWorkDisabled || showResumable;
-  const emptyState = useMemo(() => (
+  const newWorkDisabled = creating || sendingSuggestion || helmQuery.isLoading;
+  const newWorkDisabledHint = sendingSuggestion ? "Sending to Helm…" : creating ? "Opening a Helm…" : undefined;
+
+  const welcome = useCallback((target: string | null) => (
     <HelmWelcome
-      resumable={showResumable ? state?.resumable ?? state?.recent.find((entry) => entry.turnCount > 0) ?? null : null}
-      resuming={pendingId !== null || switching}
+      resumable={target === null ? state?.resumable ?? state?.recent.find((entry) => entry.turnCount > 0) ?? null : null}
+      resuming={pendingId !== null}
       disabled={newWorkDisabled}
       pendingSuggestion={pendingSuggestion}
-      onResume={handleResume}
-      onSuggestion={handleSuggestion}
+      onResume={(conversation) => void handleResume(conversation)}
+      onSuggestion={(prompt) => void handleSuggestion(target, prompt)}
     />
-  ), [handleResume, handleSuggestion, newWorkDisabled, pendingId, pendingSuggestion, showResumable, state?.recent, state?.resumable, switching]);
+  ), [handleResume, handleSuggestion, newWorkDisabled, pendingId, pendingSuggestion, state?.recent, state?.resumable]);
 
-  const subtitle = current
-    ? current.turnCount > 0 ? `${conversationLabel(current)} · ${describeConversation(current)}` : "New conversation"
-    : helmQuery.isLoading ? "Loading…" : "New conversation";
-  const conversationTitle = current && current.turnCount > 0 ? conversationLabel(current) : !current && helmQuery.isLoading ? "Loading…" : "New conversation";
-  const conversationMeta = current && current.turnCount > 0
-    ? `${current.turnCount} turn${current.turnCount === 1 ? "" : "s"} · ${timeAgo(current.lastActiveAt)}`
-    : null;
+  const { grid, overflow } = useMemo(() => splitHelmGrid(open, { focusedId: activeId, isUnread: unread }), [activeId, open, unread]);
+  const zoomed = zoomedId && grid.some((conversation) => conversation.sessionId === zoomedId) ? zoomedId : null;
+  const phoneOverview = phone && open.length > 1 && !phoneZoomedId;
 
-  return (
-    <div className="flex min-h-0 flex-1 flex-col" data-helm-view={handsFreeHere ? "hands-free" : "chat"}>
-      {phone ? (
-        <header className="flex min-h-11 shrink-0 items-center gap-1 border-b border-border bg-bg-secondary py-1 pl-4 pr-1.5">
+  const renderedIds = useMemo(() => {
+    if (phone) return phoneZoomedId ? [phoneZoomedId] : open.length === 1 ? [open[0]!.sessionId] : [];
+    return (zoomed ? [zoomed] : grid.map((conversation) => conversation.sessionId));
+  }, [grid, open, phone, phoneZoomedId, zoomed]);
+  const screenFocusId = phone ? renderedIds[0] ?? null : open.length ? activeId : null;
+
+  useEffect(() => {
+    updateHelmScreen({ focusedId: screenFocusId, visibleIds: renderedIds, draftVisible: open.length === 0 });
+  }, [open.length, renderedIds, screenFocusId]);
+  useEffect(() => () => clearHelmScreen(), []);
+
+  // Desktop keys: Alt+number jumps to a Helm, Esc leaves a zoomed one.
+  useEffect(() => {
+    if (phone) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (event.key === "Escape" && zoomedId && !event.altKey && !event.metaKey && !event.ctrlKey) {
+        setZoomedId(null);
+        return;
+      }
+      if (!event.altKey || event.metaKey || event.ctrlKey) return;
+      const digit = /^Digit([1-9])$/.exec(event.code)?.[1];
+      const target = digit ? open[Number(digit) - 1] : undefined;
+      if (!target) return;
+      event.preventDefault();
+      if (zoomedId && zoomedId !== target.sessionId) setZoomedId(target.sessionId);
+      requestFocus(target.sessionId);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, phone, requestFocus, zoomedId]);
+
+  // On a phone, another Helm's new reply shows as a banner over the one being read.
+  const lastReplies = useRef(new Map<string, string | null>());
+  useEffect(() => {
+    const previous = lastReplies.current;
+    lastReplies.current = new Map(open.map((conversation) => [conversation.sessionId, conversation.lastReplyAt]));
+    if (!phoneZoomedId || previous.size === 0) return;
+    const fresh = open.find((conversation) => {
+      const before = previous.get(conversation.sessionId);
+      return conversation.sessionId !== phoneZoomedId && previous.has(conversation.sessionId) && !!conversation.lastReplyAt
+        && (!before || Date.parse(conversation.lastReplyAt) > Date.parse(before)) && unread(conversation);
+    });
+    if (fresh) setBanner(fresh.sessionId);
+  }, [open, phoneZoomedId, unread]);
+  useEffect(() => {
+    if (banner && banner === phoneZoomedId) setBanner(null);
+  }, [banner, phoneZoomedId]);
+  useEffect(() => {
+    if (!banner) return;
+    const timer = setTimeout(() => setBanner(null), 8_000);
+    return () => clearTimeout(timer);
+  }, [banner]);
+
+  const swipeStart = useRef<{ x: number; y: number } | null>(null);
+  const onTouchStart = (event: TouchEvent) => {
+    const touch = event.touches[0];
+    const target = event.target as HTMLElement | null;
+    // Code blocks and tables scroll sideways themselves.
+    swipeStart.current = touch && !target?.closest("pre, table, textarea, input, [data-no-swipe]") ? { x: touch.clientX, y: touch.clientY } : null;
+  };
+  const onTouchEnd = (event: TouchEvent) => {
+    const start = swipeStart.current;
+    swipeStart.current = null;
+    const touch = event.changedTouches[0];
+    if (!start || !touch || !phoneZoomedId) return;
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    if (Math.abs(dx) < SWIPE_MIN_PX || Math.abs(dy) > Math.abs(dx) / 2) return;
+    const index = open.findIndex((conversation) => conversation.sessionId === phoneZoomedId);
+    const next = open[(index + (dx < 0 ? 1 : -1) + open.length) % open.length];
+    if (next) navigate(`/helm?c=${encodeURIComponent(next.sessionId)}`, { replace: true });
+  };
+
+  const errorBar = (actionError || helmQuery.error || (handsFree.error && !renderedIds.includes(handsFree.sessionId ?? ""))) && (
+    <div role="alert" className={cx(DS.notice.surface, "flex shrink-0 items-start gap-2 border-b px-4 py-2 text-xs text-error")}>
+      <span className="min-w-0 flex-1 break-words">
+        {actionError ?? (helmQuery.error instanceof Error ? helmQuery.error.message : null) ?? handsFree.error}
+      </span>
+      {(actionError || (!helmQuery.error && handsFree.error)) && (
+        <button
+          type="button"
+          onClick={() => {
+            setActionError(null);
+            handsFree.clearError();
+          }}
+          aria-label="Dismiss"
+          className={cx(DS.button.base, DS.button.size.sm, DS.button.variant.ghost, "hover:bg-error/10")}
+        >
+          <X size={13} />
+        </button>
+      )}
+    </div>
+  );
+
+  const paneFor = (conversation: HelmConversation | null, options: { focused: boolean; statusLine?: HelmChatPaneProps["statusLine"]; hideStatusLine?: boolean }) => {
+    const sessionId = conversation?.sessionId ?? null;
+    const draftPane = sessionId === null || sessionId === draftOwnerId;
+    return (
+      <HelmChatPane
+        wiring={props}
+        sessionId={sessionId}
+        focused={options.focused}
+        focusRequest={focusRequests[sessionId ?? HELM_DRAFT_COMPOSER_KEY] ?? 0}
+        emptyState={welcome(sessionId)}
+        onCreateAndSend={draftPane ? onCreateAndSend : undefined}
+        ensureSessionId={sessionId ? undefined : ensureDraftConversation}
+        onSubmitVoiceCapture={sessionId ? undefined : handleDraftVoiceCapture}
+        onMessageSent={handleMessageSent}
+        onHandsFreeChange={() => void refreshHelm()}
+        newWorkDisabled={newWorkDisabled}
+        newWorkDisabledHint={newWorkDisabledHint}
+        statusLine={options.statusLine}
+        hideStatusLine={options.hideStatusLine}
+      />
+    );
+  };
+  const paneKey = (conversation: HelmConversation | null) => (
+    !conversation || conversation.sessionId === draftOwnerId ? "draft" : conversation.sessionId
+  );
+  const statusOf = (conversation: HelmConversation) => helmPaneStatus(conversation, unread(conversation));
+
+  const openIds = new Set(open.map((conversation) => conversation.sessionId));
+  const history = state ? { ...state, recent: state.recent.filter((conversation) => !openIds.has(conversation.sessionId)) } : undefined;
+  const historyButton = (
+    <button type="button" disabled={sendingSuggestion} onClick={() => setHistoryOpen(true)} aria-label="Recent conversations" title="Recent conversations" className={HEADER_BUTTON}>
+      <History size={15} />
+      {history && history.recent.length > 0 && <span className="tabular-nums text-text-faint">{history.recent.length}</span>}
+    </button>
+  );
+  const newButton = (label: string) => (
+    <button type="button" onClick={() => void handleNewHelm()} disabled={newWorkDisabled} title="Open another Helm beside these" aria-label={label} className={HEADER_BUTTON}>
+      {creating ? <Loader2 size={15} className="animate-spin" /> : <Plus size={15} />}
+      <span className="hidden lg:inline">New Helm</span>
+    </button>
+  );
+  const historyPanel = historyOpen && history && (
+    <HistoryPanel
+      state={history}
+      busyId={pendingId}
+      onResume={(conversation) => void handleResume(conversation)}
+      onKeep={(conversation, kept) => void handleKeep(conversation, kept)}
+      onDelete={(conversation) => void handleDelete(conversation)}
+      onClose={() => setHistoryOpen(false)}
+    />
+  );
+
+  if (phone) {
+    if (phoneOverview) {
+      const working = open.filter((conversation) => conversation.replying).length;
+      return (
+        <div className="flex min-h-0 flex-1 flex-col" data-helm-view="overview">
+          <header className="flex min-h-11 shrink-0 items-center gap-1 border-b border-border bg-bg-secondary py-1 pl-4 pr-1.5">
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-sm font-medium text-text-primary">Helms</div>
+              <div className="truncate text-xs tabular-nums text-text-muted">{open.length} open{working ? ` · ${working} working` : ""}</div>
+            </div>
+            <IconButton label="New Helm" disabled={newWorkDisabled} onClick={() => void handleNewHelm()}>
+              {creating ? <StatusIcon kind="working" /> : <Plus size={18} aria-hidden="true" />}
+            </IconButton>
+            <IconButton label="Recent conversations" onClick={() => setHistoryOpen(true)}><History size={18} aria-hidden="true" /></IconButton>
+          </header>
+          {errorBar}
+          <div className={cx("grid min-h-0 flex-1 content-start gap-2.5 overflow-y-auto p-3", helmTileGridClass(open.length))}>
+            {open.map((conversation) => (
+              <HelmTile
+                key={conversation.sessionId}
+                conversation={conversation}
+                color={colors.get(conversation.sessionId)}
+                status={statusOf(conversation)}
+                onOpen={() => navigate(`/helm?c=${encodeURIComponent(conversation.sessionId)}`)}
+              />
+            ))}
+          </div>
+          {historyPanel}
+        </div>
+      );
+    }
+
+    const shown = phoneZoomedId ? byId.get(phoneZoomedId) ?? null : open[0] ?? null;
+    const bannerConversation = banner ? byId.get(banner) : undefined;
+    const conversationTitle = shown && shown.turnCount > 0 ? conversationLabel(shown) : !shown && helmQuery.isLoading ? "Loading…" : "New Helm";
+    const conversationMeta = shown && shown.turnCount > 0
+      ? `${shown.turnCount} turn${shown.turnCount === 1 ? "" : "s"} · ${timeAgo(shown.lastActiveAt)}`
+      : null;
+    return (
+      <div className="relative flex min-h-0 flex-1 flex-col" data-helm-view={handsFree.active && handsFree.sessionId === shown?.sessionId ? "hands-free" : "chat"} onTouchStart={phoneZoomedId ? onTouchStart : undefined} onTouchEnd={phoneZoomedId ? onTouchEnd : undefined}>
+        <header className="flex min-h-11 shrink-0 items-center gap-1 border-b border-border bg-bg-secondary py-1 pl-1.5 pr-1.5">
+          {phoneZoomedId ? (
+            <IconButton label="All Helms" onClick={() => navigate("/helm")}><LayoutGrid size={18} aria-hidden="true" /></IconButton>
+          ) : <span className="w-2.5" />}
+          {phoneZoomedId && shown && <IdentitySwatch color={colors.get(shown.sessionId)} size="md" className="mr-1" />}
           <div className="min-w-0 flex-1">
             <div className="truncate text-sm font-medium text-text-primary">{conversationTitle}</div>
             {conversationMeta && <div className="truncate text-xs tabular-nums text-text-muted">{conversationMeta}</div>}
           </div>
-          <IconButton
-            label="New Helm chat"
-            title="Start a new conversation. This one stays in history."
-            disabled={newChatDisabled}
-            onClick={() => void handleNewConversation()}
-          >
-            {switching && pendingId === null ? <StatusIcon kind="working" /> : <MessageSquarePlus size={18} aria-hidden="true" />}
+          {shown && phoneZoomedId && <HelmStatus status={statusOf(shown)} wordless />}
+          <IconButton label="New Helm" title="Open another Helm. This one stays open." disabled={newWorkDisabled || !shown} onClick={() => void handleNewHelm()}>
+            {creating ? <StatusIcon kind="working" /> : <Plus size={18} aria-hidden="true" />}
           </IconButton>
           <IconButton
             label={statusLineProblem ? "Helm menu, something needs a look" : "Helm menu"}
@@ -505,154 +942,186 @@ export default function HelmView({
             </span>
           </IconButton>
         </header>
-      ) : (
-        <header className="flex shrink-0 items-center gap-2 border-b border-border bg-bg-secondary px-3 py-1.5 sm:px-4">
-          <ShipWheel size={18} aria-hidden="true" className="shrink-0 text-accent" />
-          <div className="min-w-0 flex-1">
-            <div className="text-sm font-semibold leading-tight text-text-primary">Helm</div>
-            <div className="truncate text-[11px] leading-tight text-text-muted">{subtitle}</div>
+        {phoneZoomedId && (
+          <div className="flex shrink-0 justify-center gap-1.5 py-1.5" aria-hidden="true">
+            {open.map((conversation) => (
+              <span key={conversation.sessionId} className={cx("h-1.5 rounded-full transition-all", conversation.sessionId === phoneZoomedId ? "w-4 bg-text-secondary" : "w-1.5 bg-border")} />
+            ))}
           </div>
+        )}
+        {errorBar}
+        <Fragment key={paneKey(shown)}>
+          {paneFor(shown, {
+            focused: true,
+            statusLine: { target: statusLineTarget, onProblemChange: setStatusLineProblem, onAction: () => setMenuOpen(false) },
+          })}
+        </Fragment>
+        {bannerConversation && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-24 z-10 flex justify-center px-4">
+            <button
+              type="button"
+              className={cx(DS.surface.floatingPill, "pointer-events-auto max-w-full")}
+              onClick={() => {
+                setBanner(null);
+                navigate(`/helm?c=${encodeURIComponent(bannerConversation.sessionId)}`, { replace: true });
+              }}
+            >
+              <IdentitySwatch color={colors.get(bannerConversation.sessionId)} size="md" />
+              <span className="truncate">{conversationLabel(bannerConversation)} replied</span>
+            </button>
+          </div>
+        )}
+        {menuOpen && (
+          <Sheet
+            title={conversationTitle}
+            detail={shown && shown.turnCount > 0 ? describeConversation(shown) : undefined}
+            closeLabel="Close Helm menu"
+            onClose={() => setMenuOpen(false)}
+            bodyClassName="px-2 pt-1"
+          >
+            <button
+              type="button"
+              className={DS.menu.item}
+              disabled={sendingSuggestion}
+              onClick={() => {
+                setMenuOpen(false);
+                setHistoryOpen(true);
+              }}
+            >
+              <History size={16} aria-hidden="true" />
+              <span className="flex-1">Recent conversations</span>
+              {history && history.recent.length > 0 && <span className={DS.row.trailing}>{history.recent.length}</span>}
+            </button>
+            {shown && shown.turnCount > 0 && (
+              <button type="button" className={DS.menu.item} aria-pressed={shown.kept} onClick={() => void handleKeep(shown, !shown.kept)}>
+                <Pin size={16} aria-hidden="true" />
+                <span className="flex-1">Keep this conversation</span>
+                <span className={DS.row.trailing}>{shown.kept ? "On" : "Off"}</span>
+              </button>
+            )}
+            {shown && (
+              <button
+                type="button"
+                className={DS.menu.item}
+                onClick={() => {
+                  setMenuOpen(false);
+                  void handleClose(shown);
+                }}
+              >
+                <X size={16} aria-hidden="true" />
+                <span className="flex-1">Close this Helm</span>
+              </button>
+            )}
+            <div ref={setStatusLineTarget} className="-mx-2 my-1 border-t border-border" />
+            <Link to="/helm/memory" className={DS.menu.item} onClick={() => setMenuOpen(false)}>
+              <Brain size={16} aria-hidden="true" />What Helm knows
+            </Link>
+            <Link to="/settings?group=helm" className={DS.menu.item} onClick={() => setMenuOpen(false)}>
+              <Settings2 size={16} aria-hidden="true" />Helm settings
+            </Link>
+          </Sheet>
+        )}
+        {historyPanel}
+      </div>
+    );
+  }
+
+  const single = open.length <= 1 ? open[0] ?? null : null;
+  const subtitle = open.length > 1
+    ? `${open.length} open`
+    : single && single.turnCount > 0 ? `${conversationLabel(single)} · ${describeConversation(single)}` : helmQuery.isLoading ? "Loading…" : "New conversation";
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col" data-helm-view={handsFree.active && renderedIds.includes(handsFree.sessionId ?? "") ? "hands-free" : "chat"}>
+      <header className="flex shrink-0 items-center gap-2 border-b border-border bg-bg-secondary px-3 py-1.5 sm:px-4">
+        <ShipWheel size={18} aria-hidden="true" className="shrink-0 text-accent" />
+        <div className="min-w-0 flex-1">
+          <div className="text-sm font-semibold leading-tight text-text-primary">Helm</div>
+          <div className="truncate text-[11px] leading-tight text-text-muted">{subtitle}</div>
+        </div>
+        {single && single.turnCount > 0 && (
           <button
             type="button"
-            onClick={() => void handleNewConversation()}
-            disabled={newChatDisabled}
-            title="Start a new conversation. This one stays in history."
-            aria-label="New conversation"
-            className={HEADER_BUTTON}
+            onClick={() => void handleKeep(single, !single.kept)}
+            aria-pressed={single.kept}
+            aria-label={single.kept ? "Stop keeping this conversation" : "Keep this conversation"}
+            title={single.kept ? "Kept: never expires. Click to let it expire normally." : "Keep this conversation so it never expires"}
+            className={cx(HEADER_BUTTON, single.kept ? cx(DS.button.base, DS.button.size.sm, DS.segmented.option, DS.segmented.selected) : "")}
           >
-            {switching ? <Loader2 size={15} className="animate-spin" /> : <MessageSquarePlus size={15} />}
-            <span className="hidden lg:inline">New</span>
+            <Pin size={15} />
           </button>
-          <button type="button" disabled={sendingSuggestion} onClick={() => setHistoryOpen(true)} aria-label="Recent conversations" title="Recent conversations" className={HEADER_BUTTON}>
-            <History size={15} />
-            {state && state.recent.length > 0 && <span className="tabular-nums text-text-faint">{state.recent.length}</span>}
+        )}
+        {newButton("New Helm")}
+        {historyButton}
+        {single && (
+          <button type="button" onClick={() => void handleClose(single)} disabled={pendingId === single.sessionId} aria-label="Close this Helm" title="Close this Helm. It stays in history." className={HEADER_BUTTON}>
+            <X size={15} />
           </button>
-          {current && current.turnCount > 0 && (
+        )}
+        <Link to="/settings?group=helm" aria-label="Helm settings" title="Helm settings" className={HEADER_BUTTON}>
+          <Settings2 size={15} />
+        </Link>
+      </header>
+      {errorBar}
+      <div className={cx("grid min-h-0 flex-1 gap-px bg-border", zoomed ? "grid-cols-1" : helmGridClass(grid.length))}>
+          {/* One array: the draft keeps its key and slot when its send opens a Helm. */}
+          {open.length === 0 ? [
+            <section key="draft" aria-label="New Helm" className="relative flex min-h-0 min-w-0 flex-col bg-surface-canvas">
+              {/* The header's slot, so the chat stays the section's second child either way. */}
+              {null}
+              {paneFor(null, { focused: true })}
+            </section>,
+          ] : grid.map((conversation) => {
+            const focused = conversation.sessionId === activeId;
+            const hidden = zoomed !== null && zoomed !== conversation.sessionId;
+            return (
+              <section
+                key={paneKey(conversation)}
+                aria-label={conversation.turnCount > 0 ? conversationLabel(conversation) : "New Helm"}
+                onPointerDownCapture={() => selectPane(conversation.sessionId)}
+                onFocusCapture={() => selectPane(conversation.sessionId)}
+                className={cx(
+                  "relative flex min-h-0 min-w-0 flex-col bg-surface-canvas",
+                  hidden && "hidden",
+                )}
+              >
+                {grid.length > 1 && (
+                  <HelmPaneHeader
+                    conversation={conversation}
+                    number={numbers.get(conversation.sessionId) ?? 0}
+                    color={colors.get(conversation.sessionId)}
+                    status={statusOf(conversation)}
+                    zoomed={zoomed === conversation.sessionId}
+                    focused={focused}
+                    closing={pendingId === conversation.sessionId}
+                    onZoom={() => setZoomedId(zoomed === conversation.sessionId ? null : conversation.sessionId)}
+                    onKeep={() => void handleKeep(conversation, !conversation.kept)}
+                    onClose={() => void handleClose(conversation)}
+                  />
+                )}
+                {paneFor(conversation, { focused, hideStatusLine: !zoomed && grid.length >= 3 })}
+              </section>
+            );
+          })}
+      </div>
+      {overflow.length > 0 && !zoomed && (
+        <div className="flex shrink-0 items-center gap-2 overflow-x-auto border-t border-border bg-bg-secondary px-3 py-1.5">
+          <span className={DS.text.meta}>{overflow.length} more</span>
+          {overflow.map((conversation) => (
             <button
+              key={conversation.sessionId}
               type="button"
-              onClick={() => void handleKeep(current, !current.kept)}
-              aria-pressed={current.kept}
-              aria-label={current.kept ? "Stop keeping this conversation" : "Keep this conversation"}
-              title={current.kept ? "Kept: never expires. Click to let it expire normally." : "Keep this conversation so it never expires"}
-              className={cx(HEADER_BUTTON, current.kept ? cx(DS.button.base, DS.button.size.sm, DS.segmented.option, DS.segmented.selected) : "")}
+              onClick={() => requestFocus(conversation.sessionId)}
+              className={cx(DS.button.base, DS.button.size.sm, DS.button.variant.secondary, "max-w-56")}
             >
-              <Pin size={15} />
+              <IdentitySwatch color={colors.get(conversation.sessionId)} size="md" />
+              <span className="truncate">{conversation.turnCount > 0 ? conversationLabel(conversation) : "New Helm"}</span>
+              <HelmStatus status={statusOf(conversation)} wordless />
             </button>
-          )}
-          <Link to="/settings?group=helm" aria-label="Helm settings" title="Helm settings" className={HEADER_BUTTON}>
-            <Settings2 size={15} />
-          </Link>
-        </header>
-      )}
-      {(actionError || helmQuery.error || (handsFree.error && !handsFreeHere)) && (
-        <div role="alert" className={cx(DS.notice.surface, "flex shrink-0 items-start gap-2 border-b px-4 py-2 text-xs text-error")}>
-          <span className="min-w-0 flex-1 break-words">
-            {actionError ?? (helmQuery.error instanceof Error ? helmQuery.error.message : null) ?? handsFree.error}
-          </span>
-          {(actionError || (!helmQuery.error && handsFree.error)) && (
-            <button
-              type="button"
-              onClick={() => {
-                setActionError(null);
-                handsFree.clearError();
-              }}
-              aria-label="Dismiss"
-              className={cx(DS.button.base, DS.button.size.sm, DS.button.variant.ghost, "hover:bg-error/10")}
-            >
-              <X size={13} />
-            </button>
-          )}
+          ))}
         </div>
       )}
-      <ChatView
-        // No `key`: a remount at the draft → conversation handoff would drop a first message.
-        composerKey={composerKey}
-        sessionId={sessionId}
-        sessionModelSummary={sessionId ? (
-          <SessionModelSummary
-            state={sessionModelQuery.data}
-            models={modelsQuery.data}
-            loading={sessionModelQuery.isLoading || sessionModelQuery.isFetching}
-            error={sessionModelQuery.error instanceof Error ? sessionModelQuery.error.message : undefined}
-            onRetry={() => {
-              void sessionModelQuery.refetch();
-            }}
-          />
-        ) : undefined}
-        onMessageSent={handleMessageSent}
-        onRenderedReadThrough={onRenderedReadThrough}
-        draft={draft}
-        onDraftChange={handleDraftChange}
-        onDraftClear={handleDraftClear}
-        onCreateAndSend={sessionId ? undefined : onCreateAndSend}
-        emptyState={emptyState}
-        defaultSendMode={DEFAULT_SEND_MODE}
-        voiceJob={getVoiceJob(composerKey)}
-        onSubmitVoiceCapture={handleSubmitVoiceCapture}
-        onReviewVoiceJob={reviewVoiceJob}
-        onClearVoiceJobError={clearVoiceJobError}
-        onDiscardVoiceRecording={discardVoiceRecording}
-        onRetryVoiceJobUpload={retryVoiceJobUpload}
-        reloadToken={sessionId ? sessionReloadSignals[sessionId] ?? 0 : 0}
-        busySignal={sessionId ? sessionBusySignals[sessionId] ?? 0 : 0}
-        historySignal={sessionId ? sessionHistorySignals[sessionId] ?? 0 : 0}
-        newWorkDisabled={newWorkDisabled}
-        newWorkDisabledHint={sendingSuggestion ? "Sending to Helm…" : switching ? "Switching conversations…" : undefined}
-        composerAccessory={chatHandsFree.accessory}
-        composerTool={chatHandsFree.composerTool ?? undefined}
-        hideVoiceInput={handsFree.active}
-        composerPlaceholder={handsFreeHere ? "Type to Helm. Replies are read back…" : "Ask Helm…"}
-        statusLineTarget={phone ? statusLineTarget : undefined}
-        onStatusLineProblemChange={phone ? setStatusLineProblem : undefined}
-        onStatusLineAction={phone ? () => setMenuOpen(false) : undefined}
-      />
-      {phone && menuOpen && (
-        <Sheet
-          title={conversationTitle}
-          detail={current && current.turnCount > 0 ? describeConversation(current) : undefined}
-          closeLabel="Close Helm menu"
-          onClose={() => setMenuOpen(false)}
-          bodyClassName="px-2 pt-1"
-        >
-          <button
-            type="button"
-            className={DS.menu.item}
-            disabled={sendingSuggestion}
-            onClick={() => {
-              setMenuOpen(false);
-              setHistoryOpen(true);
-            }}
-          >
-            <History size={16} aria-hidden="true" />
-            <span className="flex-1">Recent conversations</span>
-            {state && state.recent.length > 0 && <span className={DS.row.trailing}>{state.recent.length}</span>}
-          </button>
-          {current && current.turnCount > 0 && (
-            <button type="button" className={DS.menu.item} aria-pressed={current.kept} onClick={() => void handleKeep(current, !current.kept)}>
-              <Pin size={16} aria-hidden="true" />
-              <span className="flex-1">Keep this conversation</span>
-              <span className={DS.row.trailing}>{current.kept ? "On" : "Off"}</span>
-            </button>
-          )}
-          <div ref={setStatusLineTarget} className="-mx-2 my-1 border-t border-border" />
-          <Link to="/helm/memory" className={DS.menu.item} onClick={() => setMenuOpen(false)}>
-            <Brain size={16} aria-hidden="true" />What Helm knows
-          </Link>
-          <Link to="/settings?group=helm" className={DS.menu.item} onClick={() => setMenuOpen(false)}>
-            <Settings2 size={16} aria-hidden="true" />Helm settings
-          </Link>
-        </Sheet>
-      )}
-      {historyOpen && state && (
-        <HistoryPanel
-          state={state}
-          busyId={pendingId}
-          onResume={handleResume}
-          onKeep={(conversation, kept) => void handleKeep(conversation, kept)}
-          onDelete={(conversation) => void handleDelete(conversation)}
-          onClose={() => setHistoryOpen(false)}
-        />
-      )}
+      {historyPanel}
     </div>
   );
 }

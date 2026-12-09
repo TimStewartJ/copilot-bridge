@@ -207,12 +207,26 @@ interface ChatViewProps {
   composerPlaceholder?: string;
   /** Incremented to move focus into the composer (desktop only). */
   composerFocusRequest?: number;
+  /** Focus the composer when the chat opens (desktop only); off when chats share a screen. */
+  autoFocusComposer?: boolean;
+  /** Owns the page's overlay and message-link parameters; one chat per screen does. */
+  urlOwner?: boolean;
   /** Where a host such as Helm's phone menu renders the status line; null hides it. */
   statusLineTarget?: HTMLElement | null;
   /** Whether the status line has a problem, so a host that folds it away can mark its opener. */
   onStatusLineProblemChange?: (problem: boolean) => void;
   /** Called when a header action (Plan or Attachments) is invoked, e.g. to close a host menu. */
   onStatusLineAction?: () => void;
+}
+
+const NO_SEARCH_PARAMS = new URLSearchParams();
+const IGNORE_OVERLAY_CLOSE = () => undefined;
+
+type OverlayParam = ReturnType<typeof useOverlayParam>;
+
+/** A chat that does not own the page's URL sees its overlays shut and cannot close another's. */
+function ownedOverlay(overlay: OverlayParam, owner: boolean): OverlayParam {
+  return owner ? overlay : { ...overlay, isOpen: false, value: null, close: IGNORE_OVERLAY_CLOSE };
 }
 
 function useThrottledText(value: string, intervalMs: number): string {
@@ -579,11 +593,14 @@ export default function ChatView({
   statusLineTarget,
   onStatusLineProblemChange,
   onStatusLineAction,
+  autoFocusComposer = true,
+  urlOwner = true,
 }: ChatViewProps) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const location = useLocation();
-  const [routeSearchParams] = useSearchParams();
+  const [pageSearchParams] = useSearchParams();
+  const routeSearchParams = urlOwner ? pageSearchParams : NO_SEARCH_PARAMS;
   const targetSourceEventId = routeSearchParams.get("message");
   const historyOnlyMode = routeSearchParams.get("history") === "1";
   const searchQuery = routeSearchParams.get("search")?.trim() ?? "";
@@ -593,7 +610,7 @@ export default function ChatView({
   const requestedMatchOffset = parseNonNegativeInteger(routeSearchParams.get("matchOffset"));
   const returnToSearch = safeInternalPath(routeSearchParams.get("from"));
   const historicalMode = Boolean(sessionId && (targetSourceEventId || historyOnlyMode));
-  const attachmentsOverlay = useOverlayParam("attachments");
+  const attachmentsOverlay = ownedOverlay(useOverlayParam("attachments"), urlOwner);
   const showAttachments = Boolean(sessionId && attachmentsOverlay.isOpen);
   const visibleReadThrough = showAttachments ? undefined : onRenderedReadThrough;
   const keepViewportRef = useRef(false);
@@ -619,8 +636,8 @@ export default function ChatView({
   const [loading, setLoading] = useState(false);
   const [refreshingHistory, setRefreshingHistory] = useState(false);
   const [warming, setWarming] = useState(false);
-  const planOverlay = useOverlayParam("sheet");
-  const docOverlay = useOverlayParam("doc");
+  const planOverlay = ownedOverlay(useOverlayParam("sheet"), urlOwner);
+  const docOverlay = ownedOverlay(useOverlayParam("doc"), urlOwner);
   const referenceContext = useContext(BridgeReferenceContext);
   const modelHidden = isModelHidden(useModelComparisonQuery(sessionId).data);
   const docReferenceContext = useMemo(() => ({
@@ -3347,6 +3364,7 @@ export default function ChatView({
         extraTool={composerTool}
         placeholder={composerPlaceholder}
         focusRequest={composerFocusRequest}
+        autoFocus={autoFocusComposer}
       />}
       </div>
       {/* Plan sheet overlay */}

@@ -550,7 +550,7 @@ function initSchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_voice_jobs_taskId ON voice_jobs(taskId);
 
     -- Helm conversations: orchestration chats kept out of the normal session lists.
-    -- At most one row is current; older rows stay resumable until retention prunes them.
+    -- At most one row is current (the phone app's); any number are open side by side on the web.
     CREATE TABLE IF NOT EXISTS helm_conversations (
       sessionId TEXT PRIMARY KEY,
       createdAt TEXT NOT NULL,
@@ -1243,6 +1243,11 @@ function initSchema(db: DatabaseSync): void {
   }
 
   // Helm's sources per run and memory entry, its last reply per thread, and when briefs were seen.
+  const helmConversationColumns = new Set((db.prepare("PRAGMA table_info(helm_conversations)").all() as Array<{ name: string }>).map((entry) => entry.name));
+  if (!helmConversationColumns.has("isOpen")) {
+    db.exec("ALTER TABLE helm_conversations ADD COLUMN isOpen INTEGER NOT NULL DEFAULT 0");
+    db.exec("UPDATE helm_conversations SET isOpen = isCurrent");
+  }
   for (const [table, column] of [
     ["helm_memory", "fromSources"], ["helm_runs", "sourcesJson"], ["helm_runs", "fromSourcesJson"],
     ["helm_conversations", "lastReplyAt"], ["helm_runs", "seenAt"], ["helm_runs", "publishedKind"],

@@ -148,6 +148,8 @@ interface ChatInputProps {
   placeholder?: string;
   /** Incremented to request focus (desktop only, so touch devices do not raise the keyboard). */
   focusRequest?: number;
+  /** Focus the composer when its key changes (desktop only). */
+  autoFocus?: boolean;
 }
 
 /** A composer tool: a round button beside the record button, or a row in the phone's tools menu. */
@@ -223,6 +225,7 @@ export default function ChatInput({
   extraTool,
   placeholder = "Type a message...",
   focusRequest = 0,
+  autoFocus = true,
 }: ChatInputProps) {
   const [input, setInput] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -619,9 +622,11 @@ export default function ChatInput({
 
   // Auto-focus on session change (desktop only — avoids keyboard popup on mobile)
   useEffect(() => {
-    if (composerKey && hasFinePointer()) {
+    if (autoFocus && composerKey && hasFinePointer()) {
       textareaRef.current?.focus();
     }
+    // Only a new composer focuses itself; turning autoFocus on later must not steal focus.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [composerKey]);
 
   const handledFocusRequestRef = useRef(focusRequest);

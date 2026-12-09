@@ -71,6 +71,15 @@ export function createHelmRouter(helm: HelmService): express.Router {
     }
   });
 
+  /** Takes a conversation off the web's open set; nothing is deleted. */
+  router.post("/conversations/:id/close", async (req, res) => {
+    try {
+      res.json(await helm.closeConversation(req.params.id));
+    } catch (error) {
+      sendError(res, error);
+    }
+  });
+
   router.patch("/conversations/:id", async (req, res) => {
     const kept = (req.body as { kept?: unknown } | undefined)?.kept;
     if (typeof kept !== "boolean") return res.status(400).json({ error: "kept must be a boolean" });

@@ -124,7 +124,7 @@ const HelmMemory = lazy(() => import("./helm/HelmMemory"));
 const UsageView = lazy(() => import("./components/UsageView"));
 import CalendarScreen from "./calendar/CalendarScreen";
 import { useCalendarPresentation } from "./calendar/calendar-entry";
-import { helmStateQueryKey, resumeHelmConversation, useHelmStateQuery } from "./helm/helm-api";
+import { helmStateQueryKey, resumeHelmConversation, useHelmStateQuery, type HelmConversation } from "./helm/helm-api";
 import { calendarRootKey } from "./calendar/calendar-api";
 import { helmBriefKey, helmBriefStatusKey, markHelmBriefSeen, useHelmBriefStatusQuery, useLoadedHelmBriefRunId } from "./helm/thinker-api";
 import { HandsFreeProvider, useHandsFree } from "./voice/HandsFreeProvider";
@@ -141,6 +141,8 @@ import { MobileWorkSegments } from "./components/MobileWorkSegments";
 import { MobileDetailHeader } from "./components/MobileDetailHeader";
 import { useIsMobile, useMediaQuery } from "./useIsMobile";
 import { HELM_PAGE_WIDE_QUERY } from "./helm/HelmPage";
+import { useHelmScreen } from "./helm/helm-screen";
+import { HELM_BRIEF_FOLD_AT } from "./helm/helm-layout";
 import { useFavicon } from "./useFavicon";
 import { useDocumentTitle } from "./useDocumentTitle";
 import { resolveDocumentTitle } from "./lib/document-title";
@@ -184,7 +186,11 @@ function AppShell() {
     && homeSearch.get("view") !== "classic" && !homeSearch.has("section");
   // Wide Home shows the Helm conversation beside the brief, so no hands-free dock there either.
   const helmTalkVisible = isHelmRoute || (isHelmBriefRoute && helmPageWide);
-  const helmBriefVisible = isHelmBriefRoute || (isHelmRoute && helmPageWide);
+  const helmScreen = useHelmScreen();
+  const helmOpenCount = useHelmStateQuery().data?.open.length ?? 0;
+  // Beside many open Helms the brief folds to a tab, so it is not being read.
+  const helmBriefFolded = helmOpenCount >= HELM_BRIEF_FOLD_AT && !helmScreen.briefExpanded;
+  const helmBriefVisible = isHelmBriefRoute || (isHelmRoute && helmPageWide && !helmBriefFolded);
   const { hasAttention, hasAttentionRef } = usePageAttention();
   const pageHasAttention = hasAttention && !searchOpen;
   const searchOpenRef = useRef(searchOpen);
@@ -373,25 +379,34 @@ function AppShell() {
   const helmDraftKeys = useMemo(() => {
     const helmState = helmStateQuery.data;
     if (!helmState) return helmStateQuery.isError ? [] : null;
-    return [helmState.current, ...helmState.recent].flatMap((conversation) => (conversation ? [conversation.sessionId] : []));
+    return [...new Set([helmState.current, ...helmState.open, ...helmState.recent]
+      .flatMap((conversation) => (conversation ? [conversation.sessionId] : [])))];
   }, [helmStateQuery.data, helmStateQuery.isError]);
   const helmSessionIdsRef = useRef<ReadonlySet<string>>(new Set());
   helmSessionIdsRef.current = new Set(helmDraftKeys ?? []);
 
   // A deep link or search hit for a Helm conversation belongs in Helm, not in an orphan chat view.
+  const activeIsHelm = !!activeSessionId && !!helmDraftKeys?.includes(activeSessionId);
+  const helmLinkSearchRef = useRef(location.search);
+  helmLinkSearchRef.current = location.search;
   useEffect(() => {
-    if (!activeSessionId || !helmDraftKeys?.includes(activeSessionId)) return;
+    if (!activeSessionId || !activeIsHelm) return;
     let cancelled = false;
+    // Message and search links keep their parameters, so the Helm opens at that message.
+    const keep = new URLSearchParams(helmLinkSearchRef.current);
+    keep.set("c", activeSessionId);
     void resumeHelmConversation(activeSessionId)
-      .then(() => queryClient.invalidateQueries({ queryKey: helmStateQueryKey }))
-      .catch(() => undefined)
-      .finally(() => {
-        if (!cancelled) navigate("/helm", { replace: true });
+      .then(async () => {
+        await queryClient.invalidateQueries({ queryKey: helmStateQueryKey });
+        if (!cancelled) navigate(`/helm?${keep}`, { replace: true });
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) navigate("/helm", { replace: true, state: { helmError: error instanceof Error ? error.message : String(error) } });
       });
     return () => {
       cancelled = true;
     };
-  }, [activeSessionId, helmDraftKeys, navigate, queryClient]);
+  }, [activeIsHelm, activeSessionId, navigate, queryClient]);
   const renderedReadThroughRef = useRef<Record<string, string>>({});
   const [renderedReadThroughState, setRenderedReadThroughState] = useState<Record<string, string>>({});
   const rememberRenderedReadThrough = useCallback((sessionId: string, readThroughActivityAt: string) => {
@@ -685,7 +700,7 @@ function AppShell() {
   }, [activeSessionId, activeTaskId]);
 
   // The open chat, or Helm's conversation while on screen (it has no chat route of its own).
-  const readingSessionId = activeSessionId ?? (helmTalkVisible ? helmStateQuery.data?.current?.sessionId ?? null : null);
+  const readingSessionId = activeSessionId ?? (helmTalkVisible ? helmScreen.focusedId : null);
   const readingSessionIdRef = useRef(readingSessionId);
   readingSessionIdRef.current = readingSessionId;
   const markUnreadAndHold = useCallback((sessionId: string) => {
@@ -854,10 +869,15 @@ function AppShell() {
   const mobileChatAttention = useMemo(() => {
     return summarizeChatTabAttention(globalSessions, isUnread, activeSessionId);
   }, [globalSessions, isUnread, activeSessionId]);
-  const helmReplied = isHelmReplyUnread(helmStateQuery.data?.current, readStateHydrated, isUnread);
+  const helmOpen = helmStateQuery.data?.open ?? [];
+  const isHelmConversationUnread = useCallback(
+    (conversation: HelmConversation) => isHelmReplyUnread(conversation, readStateHydrated, isUnread),
+    [isUnread, readStateHydrated],
+  );
+  const helmReplied = helmOpen.some((conversation) => isHelmReplyUnread(conversation, readStateHydrated, isUnread));
   const newHelmBrief = !!helmBriefStatus?.runId && !helmBriefStatus.seen;
   const briefSignals = { newBrief: newHelmBrief, updating: helmBriefStatus?.running };
-  const chatSignals = { helmReplied, replying: helmStateQuery.data?.current?.replying };
+  const chatSignals = { helmReplied, replying: helmOpen.some((conversation) => conversation.replying) };
   const homeMark = homeMarkFor({ ...briefSignals, ...chatSignals });
   const mobileHomeMark = homeMarkFor(briefSignals);
   const mobileHelmMark = homeMarkFor(chatSignals);
@@ -953,11 +973,10 @@ function AppShell() {
 
   // The chat hands-free is on shows its dock; everywhere else gets the pill.
   const handsFreeSessionId = handsFree.sessionId;
-  // Helm's pane shows its current conversation, which may not be the one hands-free is on.
-  const helmCurrentSessionId = helmStateQuery.data?.current?.sessionId ?? null;
+  // Helm shows some of its open conversations, which may not include the one hands-free is on.
   const handsFreeChatVisible = handsFreeSessionId === null
     ? helmTalkVisible
-    : (helmTalkVisible && helmCurrentSessionId === handsFreeSessionId) || activeSessionId === handsFreeSessionId;
+    : (helmTalkVisible && helmScreen.visibleIds.includes(handsFreeSessionId)) || activeSessionId === handsFreeSessionId;
   const handleOpenHandsFreeChat = useCallback(() => {
     // A Helm conversation's own address resumes it in Helm.
     navigate(handsFreeSessionId ? `/sessions/${handsFreeSessionId}` : "/helm");
@@ -1150,7 +1169,7 @@ function AppShell() {
 
   // Helm's route names no chat, so recording recovery is told whose composer is on screen.
   const voiceComposerKey = helmTalkVisible
-    ? helmStateQuery.data?.current?.sessionId ?? HELM_DRAFT_COMPOSER_KEY
+    ? helmScreen.focusedId ?? HELM_DRAFT_COMPOSER_KEY
     : activeComposerKey;
   const {
     getJobForComposer,
@@ -1864,6 +1883,7 @@ function AppShell() {
         sessionBusySignals={sessionBusySignals}
         sessionHistorySignals={sessionHistorySignals}
         onRenderedReadThrough={rememberRenderedReadThrough}
+        isReplyUnread={isHelmConversationUnread}
       />
     </Suspense>
   );

@@ -1,4 +1,4 @@
-import { createElement, type ReactNode } from "react";
+import { createElement, useEffect, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { HELM_DRAFT_COMPOSER_KEY } from "../lib/composer-key";
@@ -30,6 +30,8 @@ const SENT_DRAFT = { text: "what needs me?" };
 const state = vi.hoisted(() => ({
   helm: null as unknown,
   chatViewProps: null as Record<string, any> | null,
+  chatViews: {} as Record<string, Record<string, any>>,
+  chatViewMounts: 0,
 }));
 
 const device = vi.hoisted(() => ({ phone: false }));
@@ -43,6 +45,7 @@ const settings = vi.hoisted(() => ({
 const api = vi.hoisted(() => ({
   createHelmConversation: vi.fn(),
   startFreshHelm: vi.fn(),
+  closeHelmConversation: vi.fn(),
   resumeHelmConversation: vi.fn(),
   setHelmConversationKept: vi.fn(),
   deleteHelmConversation: vi.fn(),
@@ -88,6 +91,10 @@ vi.mock("../components/SessionModelSummary", () => ({ default: () => null }));
 vi.mock("../components/ChatView", () => ({
   default: (props: Record<string, any>) => {
     state.chatViewProps = props;
+    state.chatViews[props.sessionId ?? "draft"] = props;
+    useEffect(() => {
+      state.chatViewMounts++;
+    }, []);
     return createElement("div", { "data-chat-view": "true" }, props.emptyState as ReactNode, props.composerAccessory as ReactNode);
   },
 }));
@@ -109,7 +116,9 @@ vi.mock("./helm-api", async () => {
 const { default: HelmView } = await import("./HelmView");
 
 function helmState(overrides: Partial<HelmState>): HelmState {
-  return { current: null, resumable: null, recent: [], policy: POLICY, ...overrides };
+  // As on the server, the phone app's current conversation is one of the open ones.
+  const open = overrides.open ?? (overrides.current ? [overrides.current] : []);
+  return { current: null, resumable: null, recent: [], policy: POLICY, ...overrides, open };
 }
 
 function createProps() {
@@ -143,14 +152,16 @@ describe("HelmView", () => {
   let harness: ReactDomHarness;
   let props: ReturnType<typeof createProps>;
 
-  async function render() {
-    await harness.render(createElement(MemoryRouter, { initialEntries: ["/helm"] }, createElement(HelmView, props)));
+  async function render(entry = "/helm") {
+    await harness.render(createElement(MemoryRouter, { initialEntries: [entry] }, createElement(HelmView, props)));
   }
 
   beforeEach(async () => {
     vi.clearAllMocks();
     settings.mutate.mockResolvedValue({});
     state.chatViewProps = null;
+    state.chatViews = {};
+    state.chatViewMounts = 0;
     device.phone = false;
     handsFree.active = false;
     handsFree.sessionId = null;
@@ -190,6 +201,9 @@ describe("HelmView", () => {
     expect((state.helm as HelmState).current?.sessionId).toBe(SESSION_B);
     expect(props.releaseDraft).toHaveBeenCalledWith(HELM_DRAFT_COMPOSER_KEY, SENT_DRAFT);
     expect(props.restoreDraft).not.toHaveBeenCalled();
+    // The chat that holds the pending first message is the same instance, now on the new Helm.
+    expect(state.chatViewProps).toMatchObject({ sessionId: SESSION_B });
+    expect(state.chatViewMounts).toBe(1);
   });
 
   it("puts a refused first message back in the fresh-Helm draft", async () => {
@@ -281,27 +295,68 @@ describe("HelmView", () => {
     expect(findAllByTag(harness.dom.container, "DIV").some((div) => getReactProps(div)?.["data-setup"])).toBe(true);
   });
 
-  it.each([false, true])("starts fresh from the header, keeping history and hands-free (phone: %s)", async (phone) => {
+  it.each([false, true])("opens another Helm beside the current one and leaves hands-free alone (phone: %s)", async (phone) => {
     device.phone = phone;
     const current = conversation({});
     state.helm = helmState({ current });
     handsFree.active = true;
     handsFree.sessionId = SESSION_A;
-    api.startFreshHelm.mockResolvedValue(helmState({ resumable: current, recent: [current] }));
-    api.createHelmConversation.mockResolvedValue(conversation({ sessionId: SESSION_B, turnCount: 0, title: null }));
+    const created = conversation({ sessionId: SESSION_B, turnCount: 0, title: null, createdAt: "2026-09-18T10:00:00.000Z" });
+    api.createHelmConversation.mockResolvedValue(created);
     await render();
 
     const header = findAllByTag(harness.dom.container, "HEADER")[0];
-    const reset = findButton(header, (buttonProps) => buttonProps["aria-label"] === (phone ? "New Helm chat" : "New conversation"));
-    await harness.act(() => reset.onClick());
-    await waitUntilAct(harness.act, () => handsFree.sessionId === SESSION_B);
+    const add = findButton(header, (buttonProps) => buttonProps["aria-label"] === "New Helm");
+    await harness.act(() => add.onClick());
+    await waitUntilAct(harness.act, () => (state.helm as HelmState).open.length === 2);
 
-    expect(handsFree.stop).toHaveBeenCalledOnce();
-    expect(api.startFreshHelm).toHaveBeenCalledOnce();
+    expect(handsFree.stop).not.toHaveBeenCalled();
+    expect(api.startFreshHelm).not.toHaveBeenCalled();
     expect(api.deleteHelmConversation).not.toHaveBeenCalled();
-    const next = state.helm as HelmState;
-    expect(next.current?.sessionId).toBe(SESSION_B);
-    expect(next.recent.map((entry) => entry.sessionId)).toEqual([SESSION_A]);
+    expect((state.helm as HelmState).open.map((entry) => entry.sessionId)).toEqual([SESSION_A, SESSION_B]);
+  });
+
+  it("shows open Helms side by side; only the pane being worked in owns the page and the microphone", async () => {
+    const first = conversation({});
+    const second = conversation({ sessionId: SESSION_B, title: "Dealer quotes", createdAt: "2026-09-18T08:30:00.000Z", lastActiveAt: "2026-09-18T08:45:00.000Z" });
+    state.helm = helmState({ current: first, open: [first, second] });
+    api.closeHelmConversation.mockResolvedValue(helmState({ current: null, open: [first], recent: [second] }));
+    await render();
+
+    const a = state.chatViews[SESSION_A]!;
+    const b = state.chatViews[SESSION_B]!;
+    // A pane that appears must not take the keyboard from the one being typed in.
+    expect([a.autoFocusComposer, b.autoFocusComposer]).toEqual([false, false]);
+    expect([a.urlOwner, b.urlOwner]).toEqual([true, false]);
+    expect([a.hideVoiceInput, b.hideVoiceInput]).toEqual([false, true]);
+
+    const paneB = findAllByTag(harness.dom.container, "SECTION").find((section) => getReactProps(section)?.["aria-label"] === "Dealer quotes")!;
+    await harness.act(() => getReactProps(paneB)!.onPointerDownCapture());
+    expect([state.chatViews[SESSION_A]!.urlOwner, state.chatViews[SESSION_B]!.urlOwner]).toEqual([false, true]);
+
+    const close = findButton(paneB, (buttonProps) => String(buttonProps["aria-label"]).startsWith("Close this Helm"));
+    await harness.act(() => close.onClick());
+    await waitUntilAct(harness.act, () => (state.helm as HelmState).open.length === 1);
+    expect(api.closeHelmConversation).toHaveBeenCalledWith(SESSION_B);
+    expect(api.deleteHelmConversation).not.toHaveBeenCalled();
+  });
+
+  it("on a phone, lists open Helms as tiles and shows one chat when a Helm is picked", async () => {
+    device.phone = true;
+    const first = conversation({ preview: "Two things are waiting on you" });
+    const second = conversation({ sessionId: SESSION_B, title: "Dealer quotes", replying: true, createdAt: "2026-09-18T08:30:00.000Z" });
+    state.helm = helmState({ current: first, open: [first, second] });
+    await render();
+    expect(Object.keys(state.chatViews)).toEqual([]);
+    expect(harness.dom.container.textContent).toContain("Two things are waiting on you");
+    expect(harness.dom.container.textContent).toContain("Working");
+
+    await harness.cleanup();
+    state.chatViews = {};
+    harness = await createReactDomHarness();
+    await render(`/helm?c=${SESSION_B}`);
+    expect(Object.keys(state.chatViews)).toEqual([SESSION_B]);
+    expect(state.chatViews[SESSION_B]!.urlOwner).toBe(true);
   });
 
   it("shows why hands-free could not start, and lets the message be dismissed", async () => {

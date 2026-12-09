@@ -1,4 +1,4 @@
-// Helm: one current conversation, typed or voice, on an ordinary session with the Helm profile.
+// Helm: open conversations side by side (one current for the phone app), on Helm-profile sessions.
 import { createListedSessionId } from "../unlisted-sessions.js";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -41,6 +41,8 @@ export const HELM_POLICY = {
   retainMs: 14 * 24 * 60 * 60_000,
   /** Most conversations retained (kept ones excluded). */
   maxConversations: 25,
+  /** Most conversations open side by side; opening another past this is refused. */
+  maxOpen: 8,
   /** How often retention runs while the server is up. */
   pruneIntervalMs: 60 * 60_000,
 } as const;
@@ -61,6 +63,12 @@ export interface HelmConversationView {
   handsFree: boolean;
   /** Visible activity time of Helm's latest reply, for read state; null before any. */
   lastReplyAt: string | null;
+  /** Shown side by side in Helm on the web. */
+  open: boolean;
+  /** Stopped to ask the user something. */
+  waiting: boolean;
+  /** The start of Helm's latest reply since the server started, when known. */
+  preview?: string;
   /** When retention will delete it; absent for kept conversations. */
   expiresAt?: string;
 }
@@ -68,11 +76,14 @@ export interface HelmConversationView {
 export interface HelmStateView {
   /** The gateway uses persistent Helm voice settings when startup overrides are omitted. */
   settingsSchemaVersion: 1;
+  /** The phone app's conversation; the web shows `open` instead. */
   current: HelmConversationView | null;
+  /** Conversations open side by side, oldest first. */
+  open: HelmConversationView[];
   /** The conversation to offer when Helm opened fresh: the most recent one with history. */
   resumable: HelmConversationView | null;
   recent: HelmConversationView[];
-  policy: { freshAfterMs: number; retainMs: number; maxConversations: number };
+  policy: { freshAfterMs: number; retainMs: number; maxConversations: number; maxOpen: number };
 }
 
 export class HelmError extends Error {
@@ -103,6 +114,8 @@ export class HelmService implements HelmToolRuntime {
   private readonly watched = new Map<string, Set<string>>();
   /** Session names, fed by title events; null means the session is known to be unnamed. */
   private readonly titles = new Map<string, string | null>();
+  /** The start of each conversation's latest reply, from idle events. */
+  private readonly previews = new Map<string, string>();
   private readonly unsubscribeBus: () => void;
   private pruneTimer?: NodeJS.Timeout;
   private pruning?: Promise<number>;
@@ -119,9 +132,11 @@ export class HelmService implements HelmToolRuntime {
         this.store.touch(event.sessionId, new Date(this.now()).toISOString());
         // Only a reply counts, timed like the chat's read state so viewing the chat clears it.
         const repliedAt = event.assistantPreview ? this.ctx.sessionMetaStore.getMeta(event.sessionId)?.lastVisibleActivityAt : undefined;
+        if (event.assistantPreview) this.previews.set(event.sessionId, event.assistantPreview);
         if (repliedAt && this.store.recordReply(event.sessionId, repliedAt)) this.announce();
       } else if (event.type === "session:history-truncated") {
         const latest = this.ctx.sessionMetaStore.getMeta(event.sessionId)?.lastVisibleActivityAt;
+        this.previews.delete(event.sessionId);
         if (this.store.clampReply(event.sessionId, latest)) this.announce();
       } else if (event.type === "session:title" && typeof event.title === "string") {
         this.titles.set(event.sessionId, event.title.trim() || null);
@@ -340,6 +355,9 @@ export class HelmService implements HelmToolRuntime {
         && this.ctx.sessionManager.getPendingUserInputCount(record.sessionId) === 0,
       handsFree: this.handsFree.has(record.sessionId),
       lastReplyAt: record.lastReplyAt,
+      open: record.isOpen,
+      waiting: this.ctx.sessionManager.getPendingUserInputCount(record.sessionId) > 0,
+      ...(this.previews.has(record.sessionId) ? { preview: this.previews.get(record.sessionId) } : {}),
       ...(expiresAt ? { expiresAt } : {}),
     };
   }
@@ -357,28 +375,38 @@ export class HelmService implements HelmToolRuntime {
         .some((delivery) => delivery.status === "pending" || delivery.status === "running") ?? false);
   }
 
-  /** Lets a conversation that has sat idle stop being current, so Helm opens fresh. */
-  private retireStaleCurrent(): void {
-    const current = this.store.getCurrent();
-    if (!current || this.isInUse(current.sessionId)) return;
-    if (this.now() - Date.parse(current.lastActiveAt) > HELM_POLICY.freshAfterMs) this.store.setCurrent(null);
+  /** Closes conversations that have sat idle, so Helm opens fresh. */
+  private retireStale(): boolean {
+    let closed = false;
+    for (const record of this.store.list()) {
+      if (!record.isOpen && !record.isCurrent) continue;
+      if (this.isInUse(record.sessionId)) continue;
+      if (this.now() - Date.parse(record.lastActiveAt) > HELM_POLICY.freshAfterMs) {
+        this.store.close(record.sessionId);
+        closed = true;
+      }
+    }
+    return closed;
   }
 
   async getState(): Promise<HelmStateView> {
-    this.retireStaleCurrent();
+    this.retireStale();
     const records = this.store.list();
     const current = records.find((record) => record.isCurrent);
     const others = records.filter((record) => record !== current);
     const resumable = current ? undefined : others.find((record) => record.turnCount > 0);
+    const open = this.store.listOpen();
     return {
       settingsSchemaVersion: 1,
       current: current ? await this.view(current) : null,
+      open: await Promise.all(open.map((record) => this.view(record))),
       resumable: resumable ? await this.view(resumable) : null,
-      recent: await Promise.all(others.map((record) => this.view(record))),
+      recent: await Promise.all(others.filter((record) => !record.isOpen).map((record) => this.view(record))),
       policy: {
         freshAfterMs: HELM_POLICY.freshAfterMs,
         retainMs: HELM_POLICY.retainMs,
         maxConversations: HELM_POLICY.maxConversations,
+        maxOpen: HELM_POLICY.maxOpen,
       },
     };
   }
@@ -393,8 +421,9 @@ export class HelmService implements HelmToolRuntime {
     return this.store.get(sessionId)?.turnCount ?? 0;
   }
 
-  /** Starts a new conversation and makes it current. The previous one stays in recent history. */
+  /** Opens a new conversation beside the others and makes it current. */
   async createConversation(options: { model?: string } = {}): Promise<HelmConversationView> {
+    this.retireStale();
     const previous = this.store.getCurrent();
     const models = await this.ctx.sessionManager.listModels().catch(() => []);
     const selection = chooseHelmModel(this.ctx.settingsStore.getSettings(), models, {
@@ -403,7 +432,7 @@ export class HelmService implements HelmToolRuntime {
     });
     const sessionId = createListedSessionId();
     // Registered first so the session gets the Helm profile from its first config.
-    this.store.create(sessionId, new Date(this.now()).toISOString());
+    if (!this.store.create(sessionId, new Date(this.now()).toISOString(), HELM_POLICY.maxOpen)) throw tooManyOpen();
     try {
       await this.ctx.sessionManager.createSession({
         expectedSessionId: sessionId,
@@ -412,22 +441,21 @@ export class HelmService implements HelmToolRuntime {
         ...(selection.contextTier ? { contextTier: selection.contextTier } : {}),
       });
     } catch (error) {
+      const failed = this.store.get(sessionId);
       this.store.remove(sessionId);
-      if (previous) this.store.setCurrent(previous.sessionId);
+      // Only undo this create's own claim; a newer create or reset may have moved it on since.
+      if (failed?.isCurrent && previous && this.store.get(previous.sessionId)?.isOpen) this.store.setCurrent(previous.sessionId);
       throw error;
-    }
-    if (previous && previous.turnCount === 0 && !this.isInUse(previous.sessionId)) {
-      void this.removeConversation(previous.sessionId).catch(() => undefined);
     }
     this.announce();
     return this.view(this.store.get(sessionId)!);
   }
 
-  /** Clears the current conversation so the next message starts a new one. Nothing is deleted. */
+  /** The phone app's reset: closes its conversation so the next message starts anew. */
   startFresh(): Promise<HelmStateView> {
     const current = this.store.getCurrent();
-    this.store.setCurrent(null);
-    if (current && current.turnCount === 0 && !this.isInUse(current.sessionId)) {
+    if (current) this.store.close(current.sessionId);
+    if (current && current.turnCount === 0 && !this.isInUse(current.sessionId) && !this.hasPendingWork(current.sessionId)) {
       void this.removeConversation(current.sessionId).catch(() => undefined);
     }
     this.announce();
@@ -437,10 +465,19 @@ export class HelmService implements HelmToolRuntime {
   async resumeConversation(sessionId: string): Promise<HelmConversationView> {
     const record = this.store.get(sessionId);
     if (!record) throw new HelmError("Helm conversation not found", 404);
-    this.store.setCurrent(sessionId);
+    this.retireStale();
+    if (!this.store.open(sessionId, HELM_POLICY.maxOpen)) throw tooManyOpen();
     this.store.touch(sessionId, new Date(this.now()).toISOString());
     this.announce();
     return this.view(this.store.get(sessionId)!);
+  }
+
+  /** Takes a conversation off the screen; it stays in history and is never deleted here. */
+  async closeConversation(sessionId: string): Promise<HelmStateView> {
+    if (!this.store.get(sessionId)) throw new HelmError("Helm conversation not found", 404);
+    this.store.close(sessionId);
+    this.announce();
+    return this.getState();
   }
 
   async setKept(sessionId: string, kept: boolean): Promise<HelmConversationView> {
@@ -468,6 +505,7 @@ export class HelmService implements HelmToolRuntime {
       this.store.remove(sessionId);
       this.watched.delete(sessionId);
       this.titles.delete(sessionId);
+      this.previews.delete(sessionId);
       this.announce();
     }
   }
@@ -481,8 +519,9 @@ export class HelmService implements HelmToolRuntime {
   }
 
   private async runPrune(): Promise<number> {
+    if (this.retireStale()) this.announce();
     const now = this.now();
-    const candidates = this.store.list().filter((record) => !record.kept && !record.isCurrent
+    const candidates = this.store.list().filter((record) => !record.kept && !record.isCurrent && !record.isOpen
       && !this.isInUse(record.sessionId) && !this.hasPendingWork(record.sessionId));
     const expired = new Set<string>();
     for (const record of candidates) {
@@ -493,6 +532,9 @@ export class HelmService implements HelmToolRuntime {
     for (const record of surviving.slice(HELM_POLICY.maxConversations)) expired.add(record.sessionId);
     let removed = 0;
     for (const sessionId of expired) {
+      // Reopened or put to use while earlier deletions ran.
+      const latest = this.store.get(sessionId);
+      if (!latest || latest.isOpen || latest.isCurrent || latest.kept || this.isInUse(sessionId)) continue;
       try {
         await this.removeConversation(sessionId);
         removed++;
@@ -503,4 +545,8 @@ export class HelmService implements HelmToolRuntime {
     if (removed > 0) console.log(`[helm] Retention removed ${removed} conversation${removed === 1 ? "" : "s"}`);
     return removed;
   }
+}
+
+function tooManyOpen(): HelmError {
+  return new HelmError(`${HELM_POLICY.maxOpen} Helms are open. Close one to open another.`, 409);
 }

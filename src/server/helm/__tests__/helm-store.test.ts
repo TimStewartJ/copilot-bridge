@@ -18,6 +18,7 @@ describe("helm store", () => {
     store.create(B, "2026-09-18T11:00:00.000Z");
     expect(store.getCurrent()?.sessionId).toBe(B);
     expect(store.list().map((record) => [record.sessionId, record.isCurrent])).toEqual([[B, true], [A, false]]);
+    expect(store.listOpen().map((record) => record.sessionId)).toEqual([A, B]);
 
     store.setCurrent(A);
     expect(store.list().filter((record) => record.isCurrent).map((record) => record.sessionId)).toEqual([A]);
@@ -45,5 +46,17 @@ describe("helm store", () => {
     expect(store.remove(A)).toBe(false);
     expect(store.isHelmSession(A)).toBe(false);
     expect(store.list()).toEqual([]);
+  });
+
+  it("never opens past the limit, even for a new row", () => {
+    const store = createHelmStore(setupTestDb());
+    expect(store.create(A, "2026-09-18T10:00:00.000Z", 1)?.isOpen).toBe(true);
+    expect(store.create(B, "2026-09-18T11:00:00.000Z", 1)).toBeUndefined();
+    expect(store.isHelmSession(B)).toBe(false);
+    store.close(A);
+    expect(store.getCurrent()).toBeUndefined();
+    expect(store.create(B, "2026-09-18T11:00:00.000Z", 1)?.isOpen).toBe(true);
+    expect(store.open(A, 1)).toBe(false);
+    expect(store.open(B, 1)).toBe(true);
   });
 });

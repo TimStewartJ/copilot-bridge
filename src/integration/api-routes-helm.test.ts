@@ -38,8 +38,8 @@ describe("Helm routes", () => {
     const { app } = createTestApp();
     const res = await request(app).get("/api/helm");
     expect(res.status).toBe(200);
-    expect(res.body).toMatchObject({ current: null, resumable: null, recent: [] });
-    expect(res.body.policy).toEqual({ freshAfterMs: 6 * 3_600_000, retainMs: 14 * 86_400_000, maxConversations: 25 });
+    expect(res.body).toMatchObject({ current: null, open: [], resumable: null, recent: [] });
+    expect(res.body.policy).toEqual({ freshAfterMs: 6 * 3_600_000, retainMs: 14 * 86_400_000, maxConversations: 25, maxOpen: 8 });
   });
 
   it("takes a model and effort of Helm's own in the Helm role", async () => {

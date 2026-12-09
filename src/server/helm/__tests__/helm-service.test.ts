@@ -204,12 +204,37 @@ describe("HelmService conversations", () => {
     expect(store.getCurrent()?.sessionId).toBe(first.sessionId);
   });
 
-  it("drops a conversation nobody spoke in when it is replaced", async () => {
+  it("opens new conversations beside the others, up to the limit, and closing deletes nothing", async () => {
+    const { helm, deleted } = createHarness();
+    const first = await helm.createConversation();
+    const opened = [first.sessionId];
+    for (let index = 1; index < HELM_POLICY.maxOpen; index++) opened.push((await helm.createConversation()).sessionId);
+    const state = await helm.getState();
+    expect(state.open.map((conversation) => conversation.sessionId)).toEqual(opened);
+    expect(state.current?.sessionId).toBe(opened.at(-1));
+    expect(state.recent).toEqual([]);
+    await expect(helm.createConversation()).rejects.toMatchObject({ status: 409 });
+
+    const closed = await helm.closeConversation(first.sessionId);
+    expect(closed.open.map((conversation) => conversation.sessionId)).toEqual(opened.slice(1));
+    expect(closed.recent.map((conversation) => conversation.sessionId)).toEqual([first.sessionId]);
+    // Resuming reopens it in its old place, and an open one can be resumed at the limit.
+    await helm.createConversation();
+    await expect(helm.resumeConversation(first.sessionId)).rejects.toMatchObject({ status: 409 });
+    await helm.resumeConversation(opened[1]);
+    expect(deleted).toEqual([]);
+  });
+
+  it("the phone app's reset drops a conversation nobody spoke in and leaves the others open", async () => {
     const { helm, deleted, store } = createHarness();
+    const spoken = await helm.createConversation();
+    helm.recordTurn(spoken.sessionId);
     const empty = await helm.createConversation();
-    const next = await helm.createConversation();
+    const state = await helm.startFresh();
+    expect(state.current).toBeNull();
+    expect(state.open.map((conversation) => conversation.sessionId)).toEqual([spoken.sessionId]);
     await vi.waitFor(() => expect(deleted).toEqual([empty.sessionId]));
-    expect(store.list().map((record) => record.sessionId)).toEqual([next.sessionId]);
+    expect(store.list().map((record) => record.sessionId)).toEqual([spoken.sessionId]);
   });
 
   it("opens fresh after a long idle but never while the conversation is in use", async () => {
@@ -311,7 +336,7 @@ describe("HelmService conversations", () => {
 });
 
 describe("HelmService retention", () => {
-  it("expires idle conversations but spares kept, current, in-use and waiting ones", async () => {
+  it("expires idle conversations but spares kept, open, in-use and waiting ones", async () => {
     const { helm, advance, deleted, busy, store, ctx } = createHarness();
     const old = await helm.createConversation();
     helm.recordTurn(old.sessionId);
@@ -333,14 +358,20 @@ describe("HelmService retention", () => {
       },
       triggerStore: { hasActiveForSession: (sessionId: string) => sessionId === deferring.sessionId },
     });
+    for (const sessionId of [old, keeper, working, deferring, awaitingResult].map((entry) => entry.sessionId)) await helm.closeConversation(sessionId);
+    const stillOpen = await helm.createConversation();
+    helm.recordTurn(stillOpen.sessionId);
     const current = await helm.createConversation();
     helm.recordTurn(current.sessionId);
 
     advance(HELM_POLICY.retainMs + DAY);
+    // Open ones still in use; an open one left idle closes first and is pruned like the rest.
+    helm.recordTurn(stillOpen.sessionId);
+    helm.recordTurn(current.sessionId);
     expect(await helm.prune()).toBe(1);
     expect(deleted).toEqual([old.sessionId]);
     expect(store.list().map((record) => record.sessionId).sort())
-      .toEqual([keeper.sessionId, working.sessionId, deferring.sessionId, awaitingResult.sessionId, current.sessionId].sort());
+      .toEqual([keeper.sessionId, working.sessionId, deferring.sessionId, awaitingResult.sessionId, stillOpen.sessionId, current.sessionId].sort());
     expect((await helm.getConversation(keeper.sessionId))?.expiresAt).toBeUndefined();
     expect((await helm.getConversation(working.sessionId))?.expiresAt).toEqual(expect.any(String));
   });
@@ -351,6 +382,8 @@ describe("HelmService retention", () => {
     for (let index = 0; index < HELM_POLICY.maxConversations + 3; index++) {
       const conversation = await helm.createConversation();
       helm.recordTurn(conversation.sessionId);
+      // The newest stays open, and open conversations are never pruned.
+      if (index < HELM_POLICY.maxConversations + 2) await helm.closeConversation(conversation.sessionId);
       created.push(conversation.sessionId);
       advance(60_000);
     }

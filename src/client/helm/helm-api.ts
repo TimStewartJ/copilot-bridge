@@ -14,17 +14,26 @@ export interface HelmConversation {
   handsFree: boolean;
   /** Visible activity time of Helm's latest finished reply; null before any reply. */
   lastReplyAt: string | null;
+  /** Shown side by side in Helm. */
+  open?: boolean;
+  /** Stopped to ask the user something. */
+  waiting?: boolean;
+  /** The start of Helm's latest reply, when the server has it. */
+  preview?: string;
   /** When retention deletes it; absent for kept conversations. */
   expiresAt?: string;
 }
 
 export interface HelmState {
   settingsSchemaVersion?: 1;
+  /** The phone app's single conversation; the web shows `open`. */
   current: HelmConversation | null;
+  /** Conversations open side by side, oldest first. */
+  open: HelmConversation[];
   /** Offered when Helm opened fresh: the most recent conversation with history. */
   resumable: HelmConversation | null;
   recent: HelmConversation[];
-  policy: { freshAfterMs: number; retainMs: number; maxConversations: number };
+  policy: { freshAfterMs: number; retainMs: number; maxConversations: number; maxOpen?: number };
 }
 
 async function helmRequest<T>(path: string, init?: RequestInit): Promise<T> {
@@ -42,6 +51,8 @@ async function helmRequest<T>(path: string, init?: RequestInit): Promise<T> {
 export const fetchHelmState = (signal?: AbortSignal) => helmRequest<HelmState>("", { signal });
 export const createHelmConversation = (options: { model?: string } = {}) =>
   helmRequest<HelmConversation>("/conversations", { method: "POST", body: JSON.stringify(options) });
+export const closeHelmConversation = (sessionId: string) =>
+  helmRequest<HelmState>(`/conversations/${encodeURIComponent(sessionId)}/close`, { method: "POST" });
 export const startFreshHelm = () => helmRequest<HelmState>("/fresh", { method: "POST" });
 export const resumeHelmConversation = (sessionId: string) =>
   helmRequest<HelmConversation>(`/conversations/${encodeURIComponent(sessionId)}/resume`, { method: "POST" });
