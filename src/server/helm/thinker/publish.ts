@@ -19,7 +19,6 @@ import {
 } from "../../../shared/helm-thinker.js";
 import { validateTaskStarters, type TaskStarterDraft } from "../../../shared/task-starters.js";
 import type { PacketBridge, ThinkerPacket } from "./context.js";
-import { formatDay, localDateKey } from "../attention.js";
 import { isRecord } from "../../../shared/is-record.js";
 
 // helm_publish states these limits in its tool descriptions, so a run sees them before it writes.
@@ -281,11 +280,6 @@ export function validatePublication(raw: unknown, packet: ThinkerPacket, memory:
     if (!watchText) errors.push(`${where}: text is required (at most ${MAX_CHARS.watching} characters)`);
     if (!bridge || !watchText) return;
     const task = typeof rawWatch.taskId === "string" ? bridge.tasks.find((candidate) => candidate.taskId === rawWatch.taskId) : undefined;
-    // Watching is for what waits on others; live fields decide that, not Helm's thread line.
-    if (task?.onUser === "fields") {
-      errors.push(`${where}: "${task.title}" waits on no one but the user: no agent is working on it and it is not waiting on anyone else${task.needsUser?.length ? ` (${task.needsUser.join("; ")})` : ""}. Don't watch it; raise it as an item, or leave it out and Home lists it under On you.`);
-      return;
-    }
     watching.push({ text: watchText, bridge: bridge.id, ...(task ? { taskId: task.taskId } : {}) });
   });
 
@@ -384,9 +378,6 @@ function validateMemory(raw: unknown, packet: ThinkerPacket, memory: readonly He
   }
 
   const bridgeTasks = new Map(packet.bridges.filter((bridge) => bridge.ok).map((bridge) => [bridge.id, new Map(bridge.tasks.map((task) => [task.taskId, task]))]));
-  const today = localDateKey(packet.now, packet.timezone);
-  // A pause on the user's own work ends before they go away, so it comes up while they can act.
-  const nextAway = (packet.away ?? []).filter((away) => away.start > today).sort((a, b) => a.start.localeCompare(b.start))[0];
   for (const [index, thread] of (Array.isArray(input.threads) ? input.threads : []).entries()) {
     const where = `memory.threads ${index + 1}`;
     const task = bridgeTasks.get(thread?.bridge)?.get(thread?.taskId);
@@ -396,17 +387,8 @@ function validateMemory(raw: unknown, packet: ThinkerPacket, memory: readonly He
     if (!task) { errors.push(`${where}: needs bridge and taskId of a task listed in the packet`); continue; }
     if (!threadText) { errors.push(`${where}: text is required (at most ${HELM_ENTRY_MAX_CHARS} characters)`); continue; }
     if (!owner) { errors.push(`${where}: owner is required: ${HELM_THREAD_OWNERS.join(", ")}`); continue; }
-    if (task.onUser === "fields" && owner !== "user") {
-      errors.push(`${where}: "${task.title}" is the user's move: no agent is working on it and it waits on no one else${task.needsUser?.length ? ` (${task.needsUser.join("; ")})` : ""}. Its owner must be user.`);
-      continue;
-    }
     if (holdUntil !== null && (!/^\d{4}-\d{2}-\d{2}$/.test(holdUntil) || Number.isNaN(Date.parse(`${holdUntil}T00:00:00Z`)))) {
       errors.push(`${where}: holdUntil must be a date like 2026-11-20, or left out`);
-      continue;
-    }
-    if (owner === "user" && holdUntil && nextAway && holdUntil >= nextAway.start) {
-      const latest = new Date(Date.parse(`${nextAway.start}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
-      errors.push(`${where}: The user is away from ${formatDay(nextAway.start)} (${nextAway.title}); a pause on their own work must end by ${latest}.`);
       continue;
     }
     const key = `${thread.bridge}:${thread.taskId}`;

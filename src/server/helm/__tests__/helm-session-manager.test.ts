@@ -183,7 +183,7 @@ describe("SessionManager with the Helm profile", () => {
     }
   });
 
-  it("builds and resumes a look as Helm only, without capabilities ordinary sessions gain", async () => {
+  it("builds and resumes a look as an ordinary session with Helm's prompt and tools", async () => {
     const lookId = crypto.randomUUID();
     const plainId = crypto.randomUUID();
     const { manager, backend, db } = createManager(new Set(), { computerUsePluginDirectory: "/plugins/computer-use", lookSessionIds: new Set([lookId]) });
@@ -194,18 +194,16 @@ describe("SessionManager with the Helm profile", () => {
       await manager.evictAllCachedSessions();
       await manager.warmSession(lookId);
 
-      // The setting is on, and an ordinary session really does get mouse and keyboard control...
-      expect(backend.createSession.mock.calls[0]![0].pluginDirectories).toEqual(["/plugins/computer-use"]);
       const [, resumeConfig] = backend.resumeSession.mock.calls.find(([sessionId]) => sessionId === lookId)!;
-      // ...but a look gets it neither when it is created nor when it is resumed.
       for (const config of [backend.createSession.mock.calls[1]![0], resumeConfig]) {
-        expect(config.pluginDirectories).toBeUndefined();
+        expect(config.clientName).toBe("Copilot Bridge Helm");
         expect(config.systemMessage).toEqual({ mode: "replace", content: "You are Helm's look." });
-        expect(config.availableTools).toEqual(["bridge_overview", "task_list"]);
-        expect(config.tools.map((tool: { name: string }) => tool.name)).not.toContain("staging_deploy");
-        expect(config.mcpServers).toEqual({});
-        // A look can use none of GitHub's tools, and connecting them holds its first reply back.
-        expect(config.disabledMcpServers).toEqual(["github-mcp-server"]);
+        expect(config.availableTools).toBeUndefined();
+        expect(config.tools.map((tool: { name: string }) => tool.name)).toEqual(expect.arrayContaining(["staging_deploy", "bridge_overview", "task_list"]));
+        expect(config.skillDirectories.length).toBeGreaterThan(0);
+        // Nobody can answer a look, and its browser stays signed out.
+        expect(config.excludedTools).toEqual(expect.arrayContaining(["ask_user", "browser_exec", "browser_sign_in"]));
+        expect(config.tools.map((tool: { name: string }) => tool.name)).not.toContain("browser_session_start");
         expect(config.memory).toEqual({ enabled: false });
       }
     } finally {

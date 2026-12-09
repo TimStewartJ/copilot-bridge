@@ -153,11 +153,7 @@ describe("a task whose next step is the user's", () => {
     expect(task.threadOutOfDate).toBe(outOfDate ? true : undefined);
     expect(task.basis).toBeUndefined();
 
-    // Helm can't call it an agent's again or watch it; the user's owner stamps the fields it read.
-    const asAgent = validatePublication({ summary: "x", items: [], memory: { threads: [{ bridge: "local", taskId: "t-retreat", text: thread, owner: "agent" }] } }, packet, [memory]);
-    expect(asAgent.ok ? [] : asAgent.errors).toEqual([expect.stringMatching(/"Retreat trip finances" is the user's move: no agent is working on it .* Its owner must be user\.$/)]);
-    const watched = validatePublication({ summary: "x", items: [], watching: [{ bridge: "local", taskId: "t-retreat", text: "The agent is working through the digest before locking the sheet." }] }, packet, [memory]);
-    expect(watched.ok ? [] : watched.errors).toEqual([expect.stringMatching(/"Retreat trip finances" waits on no one but the user/)]);
+    // The user's owner stamps the fields it read.
     const asUser = validatePublication({ summary: "x", items: [], memory: { threads: [{ bridge: "local", taskId: "t-retreat", text: "The user nudges the stragglers, then sends amounts.", owner: "user" }] } }, packet, [memory]);
     expect(asUser.ok && asUser.memory).toEqual([expect.objectContaining({ owner: "user", holdUntil: null, basis: taskBasis(row) })]);
 
@@ -172,8 +168,6 @@ describe("a task whose next step is the user's", () => {
     const bare = { nextAction: undefined, waitingOn: undefined, state: "no_next_step", idleDays: 9 };
     const packet = await build("2026-11-13T18:00:00.000Z", "2026-11-13T02:00:00.000Z", bare, []);
     const pause = (holdUntil: string) => validatePublication({ summary: "x", items: [], memory: { threads: [{ bridge: "local", taskId: "t-retreat", text: "Needs the user's amount; shares by Dec 31.", owner: "user", holdUntil }] } }, packet, []);
-    const december = pause("2026-12-01");
-    expect(december.ok ? [] : december.errors).toEqual(["memory.threads 1: The user is away from Sun, Nov 22 (Mission trip); a pause on their own work must end by 2026-11-21."]);
     expect(pause("2026-11-20").ok).toBe(true);
 
     const later = await build("2026-11-20T18:00:00.000Z", "2026-11-20T02:00:00.000Z", bare, [line("2026-11-13T18:00:00.000Z", { owner: "user", holdUntil: "2026-11-20", basis: taskBasis({}) })]);

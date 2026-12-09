@@ -37,7 +37,7 @@ import {
 } from "../../../shared/helm-thinker.js";
 import { HelmError } from "../helm-service.js";
 import { chooseHelmModel, usableModels } from "../helm-model.js";
-import { applyHelmSessionProfile } from "../helm-session-profile.js";
+import { applyHelmSessionProfile, HELM_LOOK_EXCLUDED_TOOLS } from "../helm-session-profile.js";
 import { createHelmToolDefinitions, type HelmBridgeFacade, type HelmToolRuntime } from "../helm-tools.js";
 import { bridgeStatuses, buildThinkerPacket, countChanges, readBridgeForChat, renderThinkerPacket, tasksNeedingUser, type ChatBridgeView, type ThinkerPacket } from "./context.js";
 import { localAttentionInputs } from "../attention-live.js";
@@ -65,8 +65,6 @@ const KEEP_RECENT_SESSIONS = 5;
 const DEFAULT_LOOK_EFFORT = "high";
 /** Minimum gap between automatic event-triggered looks; manual runs bypass this. */
 const EVENT_COALESCE_MS = 5 * 60_000;
-const HELM_RESEARCH_BUILTIN_TOOLS = ["task", "read_agent", "web_fetch", "web_search"] as const;
-const HELM_RESEARCHER_BUILTIN_TOOLS = ["web_fetch", "web_search"] as const;
 
 /** Read-only Bridge tools the thinker may use besides its own. */
 const THINKER_TOOL_NAMES = new Set([
@@ -357,25 +355,20 @@ export class HelmThinker {
 
   getSessionProfile(): SessionConfigProfile {
     const tools = this.getTools();
-    const researcherTools = [
-      ...tools.filter((tool) => tool.name !== "helm_publish").map((tool) => tool.name),
-      ...HELM_RESEARCHER_BUILTIN_TOOLS,
-    ];
-    const expected = tools.map((tool) => tool.name);
+    const own = tools.map((tool) => tool.name);
+    const excluded = new Set<string>(HELM_LOOK_EXCLUDED_TOOLS);
     return {
-      expectedToolNames: () => expected,
+      expectedToolNames: (bridgeToolNames) => [...new Set([...bridgeToolNames, ...own])].filter((name) => !excluded.has(name)),
       apply: (config) => {
         const settings = this.store.getSettings();
         return applyHelmSessionProfile(config, {
           tools,
           workingDirectory: this.getWorkingDirectory(),
-          extraAvailableTools: HELM_RESEARCH_BUILTIN_TOOLS,
-          keepGithubSearch: true,
+          disabledSkills: this.ctx.skillCatalog?.playbooks().map((skill) => skill.id) ?? [],
           customAgents: [{
             name: "researcher",
-            description: "Read-only research subagent for checking live public web facts, links, docs, mail, and Bridge tasks.",
+            description: "Research subagent for checking live web facts, links, docs, mail and accounts (through skills), and Bridge tasks.",
             prompt: HELM_RESEARCHER_PROMPT,
-            tools: researcherTools,
           }],
           systemPrompt: buildThinkerSystemPrompt({
             timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,

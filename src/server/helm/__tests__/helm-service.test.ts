@@ -471,39 +471,34 @@ describe("Helm session profiles", () => {
     expect(pins.get(elsewhere.sessionId)).toBe("/projects/site");
   });
 
-  it("keeps a look locked to Helm's own tools and instructions", () => {
+  it("makes a look an ordinary session with Helm's prompt and tools, no questions and no signed-in browser", () => {
     const onPermissionRequest = () => undefined;
-    const tools = [defineBridgeTool("bridge_overview", { description: "Overview", handler: async () => "ok" })];
+    const tools = [defineBridgeTool("read_session", { description: "Helm's read_session", handler: async () => "ok" })];
     const applied = applyHelmSessionProfile({
       sessionId: "abc",
       model: "gpt-5.6-luna",
-      streaming: true,
-      memory: { enabled: false },
       onPermissionRequest,
-      // Capabilities ordinary sessions have, or may gain later. None of them are a look's.
-      pluginDirectories: ["/plugins/computer-use"],
-      someFutureCapability: { enabled: true },
-      tools: [{ name: "powershell" }],
+      onShellAuthenticationRequest: () => undefined,
+      pendingInteractionEvents: true,
+      tools: [{ name: "read_session" }, { name: "task_update" }, { name: "browser_exec" }],
       excludedTools: ["report_intent"],
-      mcpServers: { github: {} },
-      enableConfigDiscovery: true,
+      mcpServers: { custom: {} },
       skillDirectories: ["/skills"],
-      customAgents: [{ name: "reviewer" }],
-      agent: "reviewer",
       systemMessage: { mode: "customize", content: "coding agent" },
-    }, { tools, workingDirectory: "/data/helm/thinker", systemPrompt: "You are Helm's look." }) as Record<string, any>;
-    expect(applied).toMatchObject({ sessionId: "abc", model: "gpt-5.6-luna", streaming: true, memory: { enabled: false } });
+    }, { tools, workingDirectory: "/data/helm/thinker", systemPrompt: "You are Helm's look.", disabledSkills: ["bug-fix"], customAgents: [{ name: "researcher", description: "d", prompt: "p" }] }) as Record<string, any>;
+    expect(applied).toMatchObject({ sessionId: "abc", model: "gpt-5.6-luna", mcpServers: { custom: {} }, skillDirectories: ["/skills"] });
     expect(applied.onPermissionRequest).toBe(onPermissionRequest);
-    // An allowlist, not a denylist: a field nobody has heard of yet is dropped too.
-    expect(applied.pluginDirectories).toBeUndefined();
-    expect(applied.someFutureCapability).toBeUndefined();
-    expect(applied.availableTools).toEqual(["bridge_overview"]);
-    expect(applied.tools.map((tool: { name: string }) => tool.name)).toEqual(["bridge_overview"]);
-    expect(applied.mcpServers).toEqual({});
-    expect(applied.enableConfigDiscovery).toBe(false);
-    expect(applied.skillDirectories).toEqual([]);
-    expect(applied.customAgents).toBeUndefined();
-    expect(applied.agent).toBeUndefined();
+    expect(applied.availableTools).toBeUndefined();
+    // Helm's own read_session replaces the ordinary one; the signed-in browser is left out.
+    expect(applied.tools.map((tool: { name: string }) => tool.name)).toEqual(["task_update", "read_session"]);
+    expect(applied.tools.at(-1).description).toBe("Helm's read_session");
+    expect(applied.excludedTools).toEqual(expect.arrayContaining(["report_intent", "ask_user", "browser_exec", "browser_sign_in"]));
+    // Nobody is there to answer a question or a password prompt.
+    expect(applied.pendingInteractionEvents).toBe(false);
+    expect(applied.onShellAuthenticationRequest).toBeUndefined();
+    // Looks don't follow playbooks, so those skills stay hidden.
+    expect(applied.disabledSkills).toEqual(["bug-fix"]);
+    expect(applied.customAgents).toEqual([{ name: "researcher", description: "d", prompt: "p", tools: null }]);
     expect(applied.systemMessage).toEqual({ mode: "replace", content: "You are Helm's look." });
     expect(applied.workingDirectory).toBe("/data/helm/thinker");
   });
