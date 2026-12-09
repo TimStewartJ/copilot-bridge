@@ -860,6 +860,7 @@ describe("trigger worker", () => {
       enableFileHooks: false,
       excludedTools: ["report_intent"],
       imageGeneration: { enabled: true },
+      skillDirectories: ["/bundled-skills", "/home-skills"],
     }));
     const createSession = vi.fn(async (config: Record<string, unknown>) =>
       createNaturalSession(
@@ -955,6 +956,8 @@ describe("trigger worker", () => {
       excludedTools: ["report_intent", "ask_user"],
       // Nor did anybody ask it for an image, even with chats allowed to make them.
       imageGeneration: { enabled: false },
+      // Skills tell it how to reach the user's accounts (mail CLIs) instead of signed-in sites.
+      skillDirectories: ["/bundled-skills", "/home-skills"],
     }));
     // A shell command's password prompt has nobody to answer it either.
     expect(createSession.mock.calls[0]![0]).not.toHaveProperty("onShellAuthenticationRequest");

@@ -3269,7 +3269,6 @@ export class SessionManager {
         clientName: options.clientName,
         systemMessage: { mode: "replace" as const, content: options.systemPrompt },
         enableConfigDiscovery: false,
-        skillDirectories: [],
         instructionDirectories: [],
         infiniteSessions: { enabled: false },
         enableSessionTelemetry: false,

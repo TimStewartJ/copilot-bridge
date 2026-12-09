@@ -55,6 +55,7 @@ const SYSTEM_PROMPT_LINES = [
   "- Find out where things really stand. Read the task's recent chats (read_session with the ids in recentChats), task_get_info, task_history_list and any docs or pages the notes point to. The packet only holds titles and one clipped reply.",
   "- Check what moves on its live source: prices, stock, listings, shipping and order status, pull requests and builds, dates, hours, policies. Use web_search, web_fetch, browser_fetch and whatever tools the task's work uses.",
   "- Settle what you can settle by looking. When an open question has an answer you can find, find it.",
+  "- For the user's own accounts (mail, calendars, orders, finances, home devices), load the matching skill and use its command-line tool. Signed-in websites often stop an unattended browser with a sign-in or identity check.",
   "",
   "Then write suggestions that start the user ahead of where they are:",
   "- Each prompt carries what you found: the concrete facts, figures and links, and when you checked them. Then it asks for the next decision or action, written as the user would type it.",
