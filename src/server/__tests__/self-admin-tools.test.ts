@@ -3,7 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createManagementJobStore } from "../management-job-store.js";
 import { createSelfAdminToolDefinitions } from "../tools/self-admin-tools.js";
-import type { ToolInvocation } from "@github/copilot-sdk";
+import type { ToolInvocation } from "@microsoft/copilot-sdk";
 import { createTestApp } from "./test-app.js";
 
 const requestRestartMock = vi.hoisted(() => vi.fn());

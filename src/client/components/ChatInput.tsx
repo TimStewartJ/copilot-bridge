@@ -271,6 +271,7 @@ export default function ChatInput({
   const [autoSend, setAutoSend] = useState(true);
   const [recordingCancelled, setRecordingCancelled] = useState<"user" | "nothing-heard" | null>(null);
   const [selectedSlashCommandIndex, setSelectedSlashCommandIndex] = useState(0);
+  const [slashHelpDismissed, setSlashHelpDismissed] = useState(false);
   const {
     bind: bindSendModeMenu,
     menu: sendModeMenu,
@@ -877,7 +878,8 @@ export default function ChatInput({
   }, [updateDraft]);
 
   const manualSendBlockedByVoiceJob = !!activeVoiceJob?.serverOwned && isDraftComposerKey(composerKey);
-  const slashDraft = useMemo(() => parseSlashDraft(input), [input]);
+  useEffect(() => setSlashHelpDismissed(false), [composerKey, input]);
+  const slashDraft = useMemo(() => recordingView || slashHelpDismissed ? null : parseSlashDraft(input), [input, recordingView, slashHelpDismissed]);
   const exactSlashCommand = useMemo(() => {
     if (!slashDraft || !slashCommandsSupported) return undefined;
     return slashCommands.find((command) => isExactSlashCommand(command, slashDraft.query));
@@ -889,6 +891,7 @@ export default function ChatInput({
       .filter((command) => matchesSlashQuery(command, slashDraft.query))
       .slice(0, 8);
   }, [exactSlashCommand, slashCommands, slashCommandsSupported, slashDraft]);
+  const slashHelpOpen = slashSuggestions.length > 0 || exactSlashCommand !== undefined;
   const agentBusy = Boolean(onAbort);
 
   useEffect(() => {
@@ -977,6 +980,13 @@ export default function ChatInput({
       hasFinePointer,
     });
     if (intent === "composing" || intent === "newline") return;
+    if (e.key === "Escape" && slashHelpOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      setSlashHelpDismissed(true);
+      textareaRef.current?.focus();
+      return;
+    }
     if (intent === "send") {
       e.preventDefault();
       handleSend();
@@ -1003,7 +1013,7 @@ export default function ChatInput({
       e.preventDefault();
       handleSend();
     }
-  }, [handleSend, insertSlashCommand, selectedSlashCommandIndex, slashSuggestions]);
+  }, [handleSend, insertSlashCommand, selectedSlashCommandIndex, slashHelpOpen, slashSuggestions]);
 
   const hasContent = input.trim().length > 0 || attachments.length > 0;
   const canSend = hasContent && uploading === 0 && !disabled && !manualSendBlockedByVoiceJob;
@@ -1209,11 +1219,12 @@ export default function ChatInput({
 
         {voiceJob?.status === "review" && voiceJob.review && !recordingView && hasContent && <VoiceReviewLine review={voiceJob.review} />}
 
-        {slashCommandsSupported && !recordingView && (slashSuggestions.length > 0 || exactSlashCommand) && (
+        {slashHelpOpen && (
           <div
             className={`mb-2 overflow-hidden p-1 ${DS.surface.floating}`}
             role="listbox"
             aria-label="Slash command suggestions"
+            onKeyDown={(event) => { if (event.key === "Escape") handleKeyDown(event); }}
           >
             {slashSuggestions.length > 0 ? (
               slashSuggestions.map((command, index) => {

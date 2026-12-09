@@ -23,7 +23,7 @@ import {
   isSdkPersistenceSessionError,
   isSdkUserAuthoredMessage,
 } from "./sdk-event-identity.js";
-import { AgentEventOwners, showsAgentTurnsAreStamped } from "./agent-event-ownership.js";
+import { AgentEventOwners, isAgentOwnedEvent, showsAgentTurnsAreStamped } from "./agent-event-ownership.js";
 import { transcriptTurnDetails } from "./transcript-turn-details.js";
 import type { ChatTurnDetails } from "../shared/chat-turn-details.js";
 import { isToolAccompanyingProgress } from "../shared/progress-update.js";
@@ -223,7 +223,7 @@ function getAssistantForkBoundaries(events: readonly unknown[]): Map<string, str
   const boundaries = new Map<string, string>();
   for (let index = 0; index < events.length; index += 1) {
     const event = events[index];
-    if (eventType(event) !== "assistant.message" || eventData(event)?.parentToolCallId) continue;
+    if (eventType(event) !== "assistant.message" || isAgentOwnedEvent(event)) continue;
     const assistantEventId = getRawEventId(event);
     if (!assistantEventId) continue;
 
@@ -238,7 +238,7 @@ function getAssistantForkBoundaries(events: readonly unknown[]): Map<string, str
       if (
         nextType === "assistant.turn_start"
         || (nextType === "user.message" && !isSdkAgentUserMessage(nextEvent))
-        || (nextType === "assistant.message" && !eventData(nextEvent)?.parentToolCallId)
+        || (nextType === "assistant.message" && !isAgentOwnedEvent(nextEvent))
         || isTurnTerminalEvent(nextEvent)
       ) {
         break;
@@ -336,7 +336,7 @@ export function isVisibleMessageEvent(event: unknown, sessionId?: string): boole
   }
 
   if (type === "assistant.message") {
-    return !data?.parentToolCallId && Boolean((stringField(data, "content") ?? "").trim());
+    return !isAgentOwnedEvent(event) && Boolean((stringField(data, "content") ?? "").trim());
   }
 
   if (type === "tool.execution_start") {
@@ -355,7 +355,7 @@ export function isVisibleMessageEvent(event: unknown, sessionId?: string): boole
 export function getVisibleReasoningText(event: unknown): string | undefined {
   if (eventType(event) !== "assistant.message") return undefined;
   const data = eventData(event);
-  if (data?.parentToolCallId || getSdkAgentId(event)) return undefined;
+  if (isAgentOwnedEvent(event)) return undefined;
   const text = data?.reasoningText;
   return typeof text === "string" && text.trim() ? text : undefined;
 }
@@ -779,8 +779,8 @@ export function transformEventsToMessages(
     const data = eventData(event);
     const type = eventType(event);
     const toolCallId = stringField(data, "toolCallId");
-    const parentToolCallId = stringField(data, "parentToolCallId");
     agentOwners.learn(event);
+    const launchedBy = agentOwners.launchOf(event);
     // A log that stamps its agents' turns anywhere is read that way from its first event.
     if (showsAgentTurnsAreStamped(event)) cursor.agentTurnsStamped = true;
     if (type === "tool.execution_start" && toolCallId) {
@@ -819,8 +819,8 @@ export function transformEventsToMessages(
       correlatingSubAgentToolCallIds.delete(toolCallId);
     } else if (type === "subagent.completed" && toolCallId) {
       correlatingSubAgentToolCallIds.delete(toolCallId);
-    } else if (type === "assistant.message" && parentToolCallId && data?.content) {
-      correlator.recordResponse(parentToolCallId, data.content);
+    } else if (type === "assistant.message" && launchedBy && data?.content) {
+      correlator.recordResponse(launchedBy, data.content);
     } else if (type === "session.error" && getSdkAgentId(event) && !isSdkPersistenceSessionError(event)) {
       correlator.recordAgentError(getSdkAgentId(event)!, data?.message);
     } else if (type === "user.message" && isSdkAgentUserMessage(event)) {
@@ -926,7 +926,7 @@ export function transformEventsToMessages(
         ...(data?.agentMode === "autopilot" ? { agentMode: "autopilot" as const } : {}),
       });
     } else if (type === "assistant.message") {
-      if (data?.parentToolCallId) continue; // sub-agent response text, not a top-level message
+      if (isAgentOwnedEvent(event)) continue;
       const reasoningText = getVisibleReasoningText(event);
       if (reasoningText) {
         const messageEventId = getSdkEventId(event);

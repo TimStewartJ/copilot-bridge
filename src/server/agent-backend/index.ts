@@ -1,6 +1,6 @@
-// Entry point for AgentBackend; import from here, not @github/copilot-sdk.
+// Entry point for AgentBackend; import from here, not @microsoft/copilot-sdk.
 
-import { CopilotClient } from "@github/copilot-sdk";
+import { CopilotClient } from "@microsoft/copilot-sdk";
 
 import { buildCopilotClientOptions } from "../copilot-client-options.js";
 import { CopilotBackend } from "./copilot-backend.js";

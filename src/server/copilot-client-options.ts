@@ -1,4 +1,4 @@
-import { RuntimeConnection, type CopilotClientOptions } from "@github/copilot-sdk";
+import { RuntimeConnection, type CopilotClientOptions } from "@microsoft/copilot-sdk";
 import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 
@@ -39,7 +39,7 @@ function runtimeWorkingDirectory(workspaceDir: string | undefined): { workingDir
 
 export function buildCopilotClientOptions(
   clientEnv?: Record<string, string | undefined>,
-): CopilotClientOptions {
+) {
   const gitHubToken = resolveBridgeCopilotGitHubToken(clientEnv);
   const inheritedEnv = clientEnv ?? process.env;
   const enabledFlags = new Set([
@@ -57,9 +57,10 @@ export function buildCopilotClientOptions(
   delete env.COPILOT_CLI_PATH;
 
   return {
-    connection: RuntimeConnection.forStdio({ path: copilotCliPath }),
-    env,
-    ...runtimeWorkingDirectory(inheritedEnv.BRIDGE_WORKSPACE_DIR),
-    ...(gitHubToken ? { gitHubToken, useLoggedInUser: false } : {}),
-  };
+    mode: "coding-agent",
+    runtime: RuntimeConnection.forSpawnedStdio({
+      path: copilotCliPath, env, ...runtimeWorkingDirectory(inheritedEnv.BRIDGE_WORKSPACE_DIR),
+    }),
+    ...(gitHubToken ? { github: { token: gitHubToken, useLoggedInUser: false } } : {}),
+  } satisfies CopilotClientOptions;
 }

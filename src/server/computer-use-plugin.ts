@@ -24,7 +24,7 @@ const require = createRequire(import.meta.url);
 function resolveSdkPlatformPackageRoot(packageName: string): string | undefined {
   try {
     // Resolve from the SDK's own location so nested and hoisted installs both work.
-    const sdkRequire = createRequire(require.resolve("@github/copilot-sdk"));
+    const sdkRequire = createRequire(require.resolve("@microsoft/copilot-sdk"));
     return dirname(sdkRequire.resolve(`${packageName}/package.json`));
   } catch {
     return undefined;
@@ -33,7 +33,7 @@ function resolveSdkPlatformPackageRoot(packageName: string): string | undefined 
 
 function sdkPlatformPackageNames(platform: NodeJS.Platform, arch: string): string[] {
   const targets = platform === "linux" ? [`linux-${arch}`, `linuxmusl-${arch}`] : [`${platform}-${arch}`];
-  return targets.map((target) => `@github/copilot-sdk-${target}`);
+  return targets.map((target) => `@microsoft/copilot-sdk-${target}`);
 }
 
 export function resolveComputerUsePlugin(options: ResolveComputerUsePluginOptions = {}): ComputerUsePluginStatus {

@@ -1,5 +1,6 @@
 import { ChildProcess } from "node:child_process";
-import { CopilotClient, CopilotSession } from "@github/copilot-sdk";
+import { CopilotClient, CopilotSession } from "@microsoft/copilot-sdk";
+import { buildCopilotClientOptions } from "../../copilot-client-options.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getProcessIdentityStatuses, sampleProcessTree, terminateProcessTree } from "../../platform.js";
 import { createDeadline } from "../../deadline.js";
@@ -24,7 +25,7 @@ function deferred<T>() {
 async function sessionFixture(sendRequest = vi.fn(async (..._args: unknown[]): Promise<unknown> => ({ success: true }))) {
   // SDK hides this constructor in its declarations; exercise the installed implementation.
   const raw: CopilotSession = Reflect.construct(CopilotSession, ["retirement", { sendRequest }]);
-  const client = new CopilotClient();
+  const client = new CopilotClient(buildCopilotClientOptions());
   vi.spyOn(client, "createSession").mockResolvedValue(raw);
   const backend = new CopilotBackend(client, { logger: { warn: vi.fn(), error: vi.fn() } });
   return { session: await backend.createSession({}), raw, sendRequest };
@@ -138,7 +139,7 @@ const runtime = { pid: 4243, startMarker: "native-runtime" };
 
 function backendFixture(startup?: Promise<void>) {
   const child = Object.assign(new ChildProcess(), { pid: root.pid });
-  const client = new CopilotClient();
+  const client = new CopilotClient(buildCopilotClientOptions());
   const start = vi.spyOn(client, "start").mockImplementation(async () => {
     Reflect.set(client, "cliProcess", child);
     if (startup) await startup;
@@ -347,7 +348,7 @@ describe("Copilot owned-runtime fence", () => {
   });
 
   it("fails closed on unknown ownership, external servers and FFI", async () => {
-    await expect(new CopilotBackend(new CopilotClient()).fence()).rejects.toThrow("unknown");
+    await expect(new CopilotBackend(new CopilotClient(buildCopilotClientOptions())).fence()).rejects.toThrow("unknown");
     for (const field of ["isExternalServer", "ffiHost"]) {
       const { backend, client } = backendFixture();
       Reflect.set(client, field, true);
@@ -443,7 +444,7 @@ describe("Copilot owned-runtime fence", () => {
   it("captures the native runtime before SDK failure cleanup clears the child", async () => {
     const child = Object.assign(new ChildProcess(), { pid: root.pid });
     killLoaderOnSigkill(child);
-    const client = new CopilotClient();
+    const client = new CopilotClient(buildCopilotClientOptions());
     vi.spyOn(client, "start").mockImplementation(async () => {
       Reflect.set(client, "cliProcess", child);
       await client.forceStop();

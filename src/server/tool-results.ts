@@ -1,4 +1,4 @@
-import type { JsonValue, ToolResultObject } from "@github/copilot-sdk";
+import type { JsonValue, ToolResultObject } from "@microsoft/copilot-sdk";
 
 export type ToolFailureResultType = Exclude<ToolResultObject["resultType"], "success">;
 export type BridgeToolNextAction = "proceed" | "respond" | "respond_or_defer" | "wait" | "retry" | "manual_recovery";

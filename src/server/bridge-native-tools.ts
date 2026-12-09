@@ -3,7 +3,7 @@ import {
   type Tool,
   type ToolInvocation,
   type ToolResultObject,
-} from "@github/copilot-sdk";
+} from "@microsoft/copilot-sdk";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 
 import type { BridgeToolDefinition, BridgeToolHandlerResult } from "./agent-tools-mcp/server.js";

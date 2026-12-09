@@ -1231,6 +1231,41 @@ describe("ChatInput voice retry", () => {
     expect(findTextarea(getHarness().dom.container).value).toBe("/goal fix tests");
   });
 
+  it.each(["/go", "/goal "])("dismisses slash help for %j without changing the draft or trapping Tab", async (text) => {
+    const onSend = vi.fn();
+    await renderChatInput({
+      onSend,
+      draft: { text, attachments: [] },
+      slashCommandsSupported: true,
+      slashCommands: [{ name: "goal", description: "Set an objective", kind: "builtin", allowDuringAgentExecution: true }],
+    });
+    const { dom } = getHarness();
+    const textarea = findTextarea(dom.container);
+    const menuOpen = () => findAllByTag(dom.container, "DIV").some((node) => getReactProps(node)?.role === "listbox");
+    const press = async (key: string, isComposing = false) => {
+      const preventDefault = vi.fn();
+      await getHarness().act(async () => {
+        getReactProps(textarea)?.onKeyDown?.({ key, nativeEvent: { isComposing }, preventDefault, stopPropagation: vi.fn() });
+      });
+      return preventDefault;
+    };
+    textarea.focus();
+    expect(menuOpen()).toBe(true);
+    await press("Escape", true);
+    expect(menuOpen()).toBe(true);
+    await press("Escape");
+    expect(menuOpen()).toBe(false);
+    expect(document.activeElement).toBe(textarea);
+    expect(await press("Tab")).not.toHaveBeenCalled();
+    expect(textarea.value).toBe(text);
+    expect(onSend).not.toHaveBeenCalled();
+
+    await getHarness().act(async () => {
+      getReactProps(textarea)?.onChange?.({ target: { value: "/g", style: {}, scrollHeight: 48 } });
+    });
+    expect(menuOpen()).toBe(true);
+  });
+
   it("does not show slash suggestions for escaped literal slash prompts", async () => {
     await renderChatInput({
       slashCommandsSupported: true,

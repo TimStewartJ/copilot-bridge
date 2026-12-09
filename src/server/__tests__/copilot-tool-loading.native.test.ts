@@ -1,4 +1,4 @@
-import { CopilotClient, CopilotSession, defineTool, type SessionConfig } from "@github/copilot-sdk";
+import { CopilotClient, CopilotSession, defineTool } from "@microsoft/copilot-sdk";
 import { mkdir } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { isRecord } from "../../shared/is-record.js";
 import { CopilotBackend } from "../agent-backend/copilot-backend.js";
 import type { AgentSession } from "../agent-backend/types.js";
-import { buildCopilotClientOptions } from "../copilot-client-options.js";
+import { fixtureClientOptions, fixtureProvider } from "./copilot-fixture-options.js";
 import { makeTestDir, registerTestAppCleanup } from "./helpers.js";
 import { stopCopilotRuntime } from "./copilot-native-runtime.js";
 
@@ -77,10 +77,7 @@ async function fixture(signal: AbortSignal) {
       }
     });
   });
-  const client = new CopilotClient({
-    ...buildCopilotClientOptions({ ...process.env, COPILOT_HOME: home }),
-    useLoggedInUser: false, mode: "empty", baseDirectory: join(home, "session-state"), logLevel: "error",
-  });
+  const client = new CopilotClient(fixtureClientOptions({ ...process.env, COPILOT_HOME: home }, join(home, "session-state"), "empty"));
   let closing = false;
   const start = client.start.bind(client);
   client.start = async () => {
@@ -129,8 +126,8 @@ async function fixture(signal: AbortSignal) {
       }),
     ],
     customAgents: [{ name: "fixture-agent", description: "Local test agent.", prompt: FIXTURE_AGENT_PROMPT }],
-    provider: { type: "openai", baseUrl: `http://127.0.0.1:${address.port}/v1`, wireApi: "completions" },
-  } satisfies SessionConfig;
+    ...fixtureProvider({ type: "openai", baseUrl: `http://127.0.0.1:${address.port}/v1`, wireApi: "completions" }),
+  };
   return { client, backend, config, requests, fixtureErrors, scripted, cleanup };
 }
 

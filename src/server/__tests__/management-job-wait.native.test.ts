@@ -1,4 +1,4 @@
-import { CopilotClient } from "@github/copilot-sdk";
+import { CopilotClient } from "@microsoft/copilot-sdk";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
@@ -8,7 +8,7 @@ import type { AppContext } from "../app-context.js";
 import { CopilotBackend } from "../agent-backend/copilot-backend.js";
 import { BridgeToolsMcpServer } from "../agent-tools-mcp/server.js";
 import { createNativeBridgeTools } from "../bridge-native-tools.js";
-import { buildCopilotClientOptions } from "../copilot-client-options.js";
+import { fixtureClientOptions, fixtureProvider } from "./copilot-fixture-options.js";
 import { openMemoryDatabase } from "../db.js";
 import { createDeferredPromptStore } from "../deferred-prompt-store.js";
 import { managementJobDeliveryId } from "../management-job-delivery.js";
@@ -98,10 +98,7 @@ async function fixture(signal: AbortSignal) {
       }
     });
   });
-  const client = new CopilotClient({
-    ...buildCopilotClientOptions({ ...process.env, COPILOT_HOME: home }),
-    useLoggedInUser: false, mode: "empty", baseDirectory: join(home, "session-state"), logLevel: "error",
-  });
+  const client = new CopilotClient(fixtureClientOptions({ ...process.env, COPILOT_HOME: home }, join(home, "session-state"), "empty"));
   let closing = false;
   const start = client.start.bind(client);
   client.start = async () => {
@@ -140,7 +137,7 @@ async function fixture(signal: AbortSignal) {
     model: "gpt-5-mini", workingDirectory: cwd,
     memory: { enabled: false }, enableConfigDiscovery: false, skillDirectories: [], instructionDirectories: [],
     mcpServers: {}, tools, availableTools: ["custom:*", "task_complete"],
-    provider: { type: "openai", baseUrl: `http://127.0.0.1:${address.port}/v1`, wireApi: "completions" },
+    ...fixtureProvider({ type: "openai", baseUrl: `http://127.0.0.1:${address.port}/v1`, wireApi: "completions" }),
   });
   const job = store.enqueue("staging_preview", { stagingDir: cwd }, { originSessionId: session.sessionId });
   jobId = job.id;

@@ -1,6 +1,7 @@
 import { open, stat } from "node:fs/promises";
-import type { SessionEvent } from "@github/copilot-sdk";
+import type { SessionEvent } from "@microsoft/copilot-sdk";
 import { isRecord } from "../shared/is-record.js";
+import { getParentToolCallId } from "./agent-event-ownership.js";
 import { getSdkAgentId, getSdkEventId, isSdkPersistenceSessionError } from "./sdk-event-identity.js";
 
 const MAX_TAIL_BYTES = 8 * 1024 * 1024;
@@ -76,7 +77,7 @@ export async function readPersistedRunEnding(
 
     if (event.type === "assistant.message") {
       // Runtimes that predate `agentId` mark a sub-agent's reply with its parent tool call.
-      if (event.data?.parentToolCallId || typeof event.data?.content !== "string") continue;
+      if (getParentToolCallId(event) || typeof event.data?.content !== "string") continue;
       ending.assistantContent = event.data.content;
       ending.assistantSourceEventId = getSdkEventId(event);
     } else if (ending.conclusive) {

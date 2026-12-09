@@ -130,15 +130,15 @@ function Resolve-NodePath {
     $nodePath = Resolve-CommandPath "node"
   }
   if (-not $nodePath) {
-    throw "Node.js 22+ was not found."
+    throw "Node.js 22.12+ was not found."
   }
 
   $versionText = (& $nodePath --version).Trim()
-  if ($LASTEXITCODE -ne 0 -or $versionText -notmatch '^v?(\d+)\.') {
+  if ($LASTEXITCODE -ne 0 -or $versionText -notmatch '^v?(\d+\.\d+\.\d+)') {
     throw "Could not determine Node.js version from $nodePath."
   }
-  if ([int]$Matches[1] -lt 22) {
-    throw "Node.js 22+ is required. Found $versionText at $nodePath."
+  if ([version]$Matches[1] -lt [version]"22.12.0") {
+    throw "Node.js 22.12+ is required. Found $versionText at $nodePath."
   }
   return $nodePath
 }

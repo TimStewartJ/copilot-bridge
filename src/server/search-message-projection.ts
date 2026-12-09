@@ -2,6 +2,7 @@ import {
   getSdkEventId,
   isSdkUserAuthoredMessage,
 } from "./sdk-event-identity.js";
+import { isAgentOwnedEvent } from "./agent-event-ownership.js";
 
 export interface SearchableMessage {
   sourceEventId: string;
@@ -36,7 +37,7 @@ export function projectSearchableMessage(event: unknown): SearchableMessage | nu
 
   if (
     record.type === "assistant.message"
-    && !data.parentToolCallId
+    && !isAgentOwnedEvent(event)
     && typeof data.content === "string"
     && data.content.trim()
   ) {

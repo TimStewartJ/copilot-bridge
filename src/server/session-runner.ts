@@ -1,6 +1,6 @@
 // Run loop, live SDK events, stale-cache retry and run watchdog; SessionManager delegates here.
 
-import type { SessionEvent } from "@github/copilot-sdk";
+import type { SessionEvent } from "@microsoft/copilot-sdk";
 import type {
   AgentBackend,
   AgentBackgroundTask,
@@ -1901,6 +1901,10 @@ export class SessionRunner {
         this.persistLastVisibleActivityAt(sessionId, getVisibleEventTimestamp(event, sessionId));
       }
       if (agentLifecycle.observe(event)) bus.announceAgentChange();
+      const agentId = getSdkAgentId(event);
+      const parentCall = getParentToolCallId(event) ?? (agentId
+        ? correlator.resolveAgentToolCallId(agentId) ?? agentLifecycle.getToolCallIdForAgent(agentId)
+        : undefined);
       if (!this.runtimeStampsAgentTurns && showsAgentTurnsAreStamped(event)) this.runtimeStampsAgentTurns = true;
       recordTranscriptCompletion(event);
       switch (eventType) {
@@ -2111,7 +2115,7 @@ export class SessionRunner {
           });
           break;
         case "assistant.message_delta":
-          if (data?.parentToolCallId) break;
+          if (parentCall || agentId) break;
           if (data?.deltaContent) {
             turnHadSideEffects = true;
             bus.emit({
@@ -2158,28 +2162,27 @@ export class SessionRunner {
           if (data?.content || data?.toolRequests?.length) {
             turnHadSideEffects = true;
           }
-          if (data?.parentToolCallId && data?.content) {
-            correlator.recordResponse(data.parentToolCallId, data.content);
-            const resolution = correlator.resolve(data.parentToolCallId);
+          if (parentCall && data?.content) {
+            correlator.recordResponse(parentCall, data.content);
+            const resolution = correlator.resolve(parentCall);
             bus.emit({
               type: "tool_update",
-              toolCallId: data.parentToolCallId,
-              name: resolution.displayName ?? getTrackedToolDisplayName(data.parentToolCallId),
-              args: toolArgsMap.get(data.parentToolCallId),
+              toolCallId: parentCall,
+              name: resolution.displayName ?? getTrackedToolDisplayName(parentCall),
+              args: toolArgsMap.get(parentCall),
               isSubAgent: true,
               result: data.content,
               completedAt: getEventTimestampIso(event),
               agentInstructions: buildSubagentInstructions(
-                toolArgsMap.get(data.parentToolCallId),
+                toolArgsMap.get(parentCall),
                 resolution.instructions,
               ),
               ...(getSdkEventId(event) ? { sourceEventId: getSdkEventId(event) } : {}),
             });
             break;
           }
-          if (!getSdkAgentId(event) && !data?.parentToolCallId) {
-            lastIncompleteStreamReason = undefined;
-          }
+          if (agentId || parentCall) break;
+          lastIncompleteStreamReason = undefined;
           if (data?.content) {
             console.log(`[sdk] [${sid}] ✅ Response (${data.content.length} chars)`);
             lastAssistantContent = data.content;
@@ -2187,9 +2190,7 @@ export class SessionRunner {
           }
           // Only `reasoningText` reaches events.jsonl, so the live block takes its disk id now.
           if (
-            !getSdkAgentId(event)
-            && !data?.parentToolCallId
-            && typeof data?.reasoningText === "string"
+            typeof data?.reasoningText === "string"
             && data.reasoningText.trim()
           ) {
             bus.emit({
@@ -2239,7 +2240,7 @@ export class SessionRunner {
               loopCount: loopCandidate.count,
             });
           }
-          if (toolName === "skill" && !data?.parentToolCallId) {
+          if (toolName === "skill" && !agentId && !parentCall) {
             const skillArgs = data?.arguments;
             const skillName = isRecord(skillArgs) && typeof skillArgs.skill === "string" ? skillArgs.skill : undefined;
             if (skillName) {
@@ -2261,13 +2262,13 @@ export class SessionRunner {
           }
           const pendingAgent = data?.toolCallId ? correlator.resolve(data.toolCallId) : undefined;
           const displayName = pendingAgent?.displayName ?? toolName;
-          console.log(`[sdk] [${sid}] 🔧 Tool: ${displayName}${data?.parentToolCallId ? ` (sub-agent)` : ""}`);
+          console.log(`[sdk] [${sid}] 🔧 Tool: ${displayName}${parentCall || agentId ? ` (sub-agent)` : ""}`);
           bus.emit({
             type: "tool_start",
             toolCallId: data?.toolCallId,
             name: displayName,
             args: data?.arguments,
-            parentToolCallId: data?.parentToolCallId,
+            parentToolCallId: parentCall,
             isSubAgent: pendingAgent?.isSubAgent ? true : undefined,
             timestamp: event.timestamp,
             ...(getSdkEventId(event) ? { sourceEventId: getSdkEventId(event) } : {}),
@@ -2286,7 +2287,7 @@ export class SessionRunner {
             ...(getSdkEventId(event) ? { sourceEventId: getSdkEventId(event) } : {}),
           });
           break;
-        case "tool.execution_partial_result":
+        case "tool.shell_output":
           bus.emit({
             type: "tool_output",
             toolCallId: data?.toolCallId,
@@ -2294,7 +2295,7 @@ export class SessionRunner {
               data?.toolCallId,
               rememberToolName(data?.toolCallId, fields?.toolName ?? fields?.name),
             ),
-            content: data?.partialOutput ?? "",
+            content: data.text,
             ...(getSdkEventId(event) ? { sourceEventId: getSdkEventId(event) } : {}),
           });
           break;

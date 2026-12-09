@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SessionEvent } from "@github/copilot-sdk";
+import type { SessionEvent } from "@microsoft/copilot-sdk";
 import {
   CUSTOM_CONTINUATION_PROMPTS,
   CustomAutopilotApplyError,

@@ -6,6 +6,8 @@ export interface CopilotTokenPrices {
   readonly inputPrice?: number;
   readonly outputPrice?: number;
   readonly cachePrice?: number;
+  readonly cacheReadPrice?: number;
+  readonly cacheWritePrice?: number;
   readonly batchSize?: number;
   readonly maxPromptTokens?: number;
   readonly contextMax?: number;

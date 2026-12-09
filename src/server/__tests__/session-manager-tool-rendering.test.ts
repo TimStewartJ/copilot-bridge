@@ -218,9 +218,9 @@ describe("SessionManager tool result rendering", () => {
         data: { toolCallId: "tool-progress", progressMessage: "Running tests..." },
       },
       {
-        type: "tool.execution_partial_result",
+        type: "tool.shell_output",
         timestamp: "2026-04-10T12:00:02.000Z",
-        data: { toolCallId: "tool-progress", partialOutput: "12 tests passed" },
+        data: { toolCallId: "tool-progress", sequence: 0, text: "12 tests passed" },
       },
       {
         type: "tool.execution_start",

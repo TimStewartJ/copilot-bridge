@@ -1,4 +1,4 @@
-import { CopilotClient } from "@github/copilot-sdk";
+import { CopilotClient } from "@microsoft/copilot-sdk";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { isRecord } from "../../shared/is-record.js";
 import { CopilotBackend } from "../agent-backend/copilot-backend.js";
 import type { AgentSession, AgentSessionConfig } from "../agent-backend/types.js";
-import { buildCopilotClientOptions } from "../copilot-client-options.js";
+import { fixtureClientOptions, fixtureProvider } from "./copilot-fixture-options.js";
 import { buildSessionConfig } from "../session-config-builder.js";
 import { ImageBudgetController } from "../image-budget.js";
 import type { ImageBudgetSettings } from "../../shared/image-budget.js";
@@ -228,9 +228,9 @@ async function fixture(signal: AbortSignal, options: { capBytes: number; views: 
     mcpServers: {},
     skillDirectories: [],
     model,
-    provider: wire === "anthropic"
+    ...fixtureProvider(wire === "anthropic"
       ? { type: "anthropic", baseUrl: `http://127.0.0.1:${address.port}`, apiKey: "fixture" }
-      : { type: "openai", baseUrl: `http://127.0.0.1:${address.port}/v1`, wireApi: "completions" },
+      : { type: "openai", baseUrl: `http://127.0.0.1:${address.port}/v1`, wireApi: "completions" }, model),
     modelCapabilities: { supports: { vision: true }, limits: { max_prompt_tokens: 900_000, max_context_window_tokens: 1_000_000 } },
   };
 
@@ -282,10 +282,7 @@ let runtime: { home: string; backend: CopilotBackend } | undefined;
 
 beforeAll(async () => {
   const home = await mkdtemp(join(tmpdir(), "bridge-image-budget-native-"));
-  const client = new CopilotClient({
-    ...buildCopilotClientOptions({ ...process.env, COPILOT_HOME: home, BRIDGE_WORKSPACE_DIR: join(home, "bridge-workspace") }),
-    useLoggedInUser: false, baseDirectory: join(home, "session-state"), logLevel: "error",
-  });
+  const client = new CopilotClient(fixtureClientOptions({ ...process.env, COPILOT_HOME: home, BRIDGE_WORKSPACE_DIR: join(home, "bridge-workspace") }, join(home, "session-state")));
   runtime = { home, backend: new CopilotBackend(client, { localStdioOwnership: true }) };
   await runtime.backend.start();
 });
@@ -312,7 +309,7 @@ describe("native image budget", () => {
   it("pauses before the cap, compacts, continues, and finishes", async ({ signal }) => {
     const capBytes = 9 * IMAGE_BYTES;
     const { run, requests, cleanup } = await fixture(signal, {
-      capBytes, views: 10, perTurn: 1, budget: { ceilingsMb: { [MODEL]: capBytes / 1_000_000 } },
+      capBytes, views: 10, perTurn: 1, budget: { ceilingsMb: { [`fixture/${MODEL}`]: capBytes / 1_000_000 } },
     });
     try {
       const { reply, errors, aborts } = await run();
@@ -329,7 +326,7 @@ describe("native image budget", () => {
   it("keeps up with three images per turn", async ({ signal }) => {
     const capBytes = 12 * IMAGE_BYTES;
     const { run, requests, cleanup } = await fixture(signal, {
-      capBytes, views: 15, perTurn: 3, budget: { ceilingsMb: { [MODEL]: capBytes / 1_000_000 } },
+      capBytes, views: 15, perTurn: 3, budget: { ceilingsMb: { [`fixture/${MODEL}`]: capBytes / 1_000_000 } },
     });
     try {
       const { reply, errors } = await run();
@@ -357,7 +354,7 @@ describe("native image budget", () => {
   it("pauses before the cap and finishes on the Claude messages wire", async ({ signal }) => {
     const capBytes = 9 * IMAGE_BYTES;
     const { run, requests, cleanup } = await fixture(signal, {
-      wire: "anthropic", capBytes, views: 10, perTurn: 1, budget: { ceilingsMb: { [MODELS.anthropic]: capBytes / 1_000_000 } },
+      wire: "anthropic", capBytes, views: 10, perTurn: 1, budget: { ceilingsMb: { [`fixture/${MODELS.anthropic}`]: capBytes / 1_000_000 } },
     });
     try {
       const { reply, errors } = await run();

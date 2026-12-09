@@ -985,7 +985,10 @@ describe("event-transform turn grouping", () => {
     expect(entries[6]).toMatchObject({ type: "tool", turnId: "turn-2", toolCall: { toolCallId: "tool-3" } });
   });
 
-  it("keeps sub-agent messages hidden without breaking the active turn id", () => {
+  it.each([
+    { label: "parent tool call (older runtime)", subagentId: {}, stamp: { data: { parentToolCallId: "agent-tool", content: "Agent summary" } } },
+    { label: "agent id only (newer runtime)", subagentId: { agentId: "agent-1" }, stamp: { agentId: "agent-1", data: { content: "Agent summary" } } },
+  ])("keeps a sub-agent reply stamped with its $label out of the main transcript", ({ subagentId, stamp }) => {
     const entries = transformEventsToMessages([
       { type: "assistant.turn_start", timestamp: "2026-04-10T10:00:00.000Z", data: {} },
       {
@@ -996,13 +999,10 @@ describe("event-transform turn grouping", () => {
       {
         type: "subagent.started",
         timestamp: "2026-04-10T10:00:02.000Z",
+        ...subagentId,
         data: { toolCallId: "agent-tool", agentName: "explore", agentDisplayName: "Explore agent" },
       },
-      {
-        type: "assistant.message",
-        timestamp: "2026-04-10T10:00:03.000Z",
-        data: { parentToolCallId: "agent-tool", content: "Agent summary" },
-      },
+      { type: "assistant.message", timestamp: "2026-04-10T10:00:03.000Z", ...stamp },
       {
         type: "tool.execution_complete",
         timestamp: "2026-04-10T10:00:04.000Z",

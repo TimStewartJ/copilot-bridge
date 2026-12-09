@@ -1,4 +1,4 @@
-import { CopilotClient } from "@github/copilot-sdk";
+import { CopilotClient } from "@microsoft/copilot-sdk";
 import { mkdir, readdir, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { isRecord } from "../../shared/is-record.js";
 import { CopilotBackend } from "../agent-backend/copilot-backend.js";
 import type { AgentSessionConfig } from "../agent-backend/types.js";
-import { buildCopilotClientOptions } from "../copilot-client-options.js";
+import { fixtureClientOptions, fixtureProvider } from "./copilot-fixture-options.js";
 import { buildSessionConfig } from "../session-config-builder.js";
 import { createSettingsStore } from "../settings-store.js";
 import { DEFAULT_IDENTITY } from "../session-instructions.js";
@@ -73,10 +73,7 @@ async function fixture(signal: AbortSignal, completeAutopilot = false) {
   });
   // Production client options, not "empty" mode: the asserts depend on their defaults.
   const workspace = join(home, "bridge-workspace");
-  const client = new CopilotClient({
-    ...buildCopilotClientOptions({ ...process.env, COPILOT_HOME: home, BRIDGE_WORKSPACE_DIR: workspace }),
-    useLoggedInUser: false, baseDirectory: join(home, "session-state"), logLevel: "error",
-  });
+  const client = new CopilotClient(fixtureClientOptions({ ...process.env, COPILOT_HOME: home, BRIDGE_WORKSPACE_DIR: workspace }, join(home, "session-state")));
   const backend = new CopilotBackend(client, { localStdioOwnership: true });
   const setup = (async () => {
     await mkdir(cwd);
@@ -127,7 +124,7 @@ async function fixture(signal: AbortSignal, completeAutopilot = false) {
       mcpServers: {},
       skillDirectories: [],
       model,
-      provider: { type: "openai", baseUrl: `http://127.0.0.1:${address.port}/v1`, wireApi: "completions" },
+      ...fixtureProvider({ type: "openai", baseUrl: `http://127.0.0.1:${address.port}/v1`, wireApi: "completions" }, model),
     };
   };
   return { backend, configFor, requests, cleanup, home };
@@ -191,7 +188,7 @@ function assertBridgePrompt(prompt: string, model: string, projectFolder = true)
   expect(prompt).not.toContain("You are an interactive tool that helps users with software engineering tasks.");
   // Other identity-group children the Bridge keeps.
   expect(prompt).toContain("# Search and delegation");
-  expect(prompt).toContain(`Powered by <model name="${model}"`);
+  expect(prompt).toContain(`Powered by <model name="fixture/${model}"`);
 
   // The identity group's children survive; the Bridge owns tone.
   expect(prompt).toContain("# Tool usage efficiency");

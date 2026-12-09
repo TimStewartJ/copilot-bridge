@@ -1,4 +1,4 @@
-import { CopilotClient, CopilotSession } from "@github/copilot-sdk";
+import { CopilotClient, CopilotSession } from "@microsoft/copilot-sdk";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { dirname, join } from "node:path";
@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { isRecord } from "../../shared/is-record.js";
 import { CopilotBackend } from "../agent-backend/copilot-backend.js";
 import type { AgentSession } from "../agent-backend/types.js";
-import { buildCopilotClientOptions } from "../copilot-client-options.js";
+import { fixtureClientOptions, fixtureProvider } from "./copilot-fixture-options.js";
 import { getProcessHost } from "../process-host.js";
 import { buildSessionConfig } from "../session-config-builder.js";
 import { makeTestDir, registerTestAppCleanup } from "./helpers.js";
@@ -77,10 +77,7 @@ async function fixture(signal: AbortSignal) {
     ...process.env, COPILOT_HOME: home, BRIDGE_WORKSPACE_DIR: join(home, "runtime-workspace"),
     BRIDGE_COPILOT_GITHUB_TOKEN: "",
   };
-  const client = new CopilotClient({
-    ...buildCopilotClientOptions(env),
-    useLoggedInUser: false, baseDirectory: join(home, "session-state"), logLevel: "error",
-  });
+  const client = new CopilotClient(fixtureClientOptions(env, join(home, "session-state")));
   const backend = new CopilotBackend(client, { localStdioOwnership: true });
   const setup = (async () => {
     await mkdir(cwd, { recursive: true });
@@ -149,7 +146,7 @@ async function fixture(signal: AbortSignal) {
     return {
       ...config,
       ...(!forResume ? { model: "gpt-5-mini" } : {}),
-      provider: { type: "openai", baseUrl: `${origin}/v1`, wireApi: "completions" },
+      ...fixtureProvider({ type: "openai", baseUrl: `${origin}/v1`, wireApi: "completions" }),
     };
   };
   return { backend, configFor, project, otherProject, hookMarker, mcpRequests, modelRequests, cleanup };
@@ -164,7 +161,8 @@ async function assertProjectCatalog(session: AgentSession, modelRequests: readon
   }
   const agents = (await raw.rpc.agent.list()).agents;
   expect(agents).toContainEqual(expect.objectContaining({ name: "repo-reviewer", description: "Repository reviewer." }));
-  expect((await raw.rpc.mcp.listConfigured()).servers.map((server) => server.name)).toEqual(["fixture"]);
+  const { servers } = await raw.rpc.mcp.listConfigured();
+  expect(servers.filter((server) => server.enabled).map((server) => server.name)).toEqual(["fixture"]);
   const tools = (await session.getCurrentToolMetadata())?.tools?.map((tool) => tool.name);
   expect(tools).toContain("fixture-allowed");
   expect(tools).not.toContain("fixture-not_allowed");
@@ -218,7 +216,9 @@ describe("native workspace configuration discovery", () => {
       const config = configFor(project);
       config.mcpServers = {};
       const disabled = await backend.createSession(config);
-      expect((await sdkSession(disabled).rpc.mcp.listConfigured()).servers).toEqual([]);
+      const { servers } = await sdkSession(disabled).rpc.mcp.listConfigured();
+      expect(servers.filter((server) => server.enabled)).toEqual([]);
+      expect(servers.every((server) => server.live?.status === "not_configured")).toBe(true);
       expect((await sdkSession(disabled).rpc.agent.list()).agents).toContainEqual(expect.objectContaining({
         name: "repo-reviewer", description: "Repository reviewer.",
       }));

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { SessionEvent } from "@github/copilot-sdk";
+import type { SessionEvent } from "@microsoft/copilot-sdk";
 import { isRecord } from "../shared/is-record.js";
 import { MAX_IDLE_PASSES, type CustomAutopilot, type CustomAutopilotProgress } from "../shared/send-mode.js";
 

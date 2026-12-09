@@ -3416,8 +3416,8 @@ describe("SessionManager run state", () => {
       data: { turnId: "1" },
     });
     getHandler()?.({
-      type: "tool.execution_partial_result",
-      data: { toolCallId: "shell-1", partialOutput: "done" },
+      type: "tool.shell_output",
+      data: { toolCallId: "shell-1", sequence: 0, text: "done" },
     });
     getHandler()?.({
       type: "tool.execution_complete",

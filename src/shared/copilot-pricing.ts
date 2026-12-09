@@ -50,7 +50,7 @@ export const COPILOT_AI_CREDIT_USD = 0.01 as const;
 export const COPILOT_PRICING_RATE_UNIT = "usd_per_1m_tokens" as const;
 export const COPILOT_TOKEN_PRICING_UNIT = 1_000_000 as const;
 
-/** The SDK card has no cache-write rate; GitHub bills it at 1.25x input; others emit none. */
+/** Fallback for saved price cards that predate a published cache-write rate. */
 export const COPILOT_CACHE_WRITE_INPUT_RATE_MULTIPLIER = 1.25 as const;
 
 export function getCopilotPricingRatesFromModelMetadata(
@@ -65,9 +65,10 @@ export function getCopilotPricingRatesFromModelMetadata(
   const batchSize = firstPositiveBatchSize(tierPrices.batchSize, tokenPrices.batchSize);
   const input = tokenPriceCentsPerBatchToUsdPerMillion(tierPrices.inputPrice, batchSize);
   const output = tokenPriceCentsPerBatchToUsdPerMillion(tierPrices.outputPrice, batchSize);
-  const cachedInput = tokenPriceCentsPerBatchToUsdPerMillion(tierPrices.cachePrice, batchSize);
+  const cachedInput = tokenPriceCentsPerBatchToUsdPerMillion(tierPrices.cacheReadPrice ?? tierPrices.cachePrice, batchSize);
+  const cacheWrite = tokenPriceCentsPerBatchToUsdPerMillion(tierPrices.cacheWritePrice, batchSize);
   if (input === undefined || output === undefined || cachedInput === undefined) return undefined;
-  return { input, output, cachedInput, cacheWrite: input * COPILOT_CACHE_WRITE_INPUT_RATE_MULTIPLIER };
+  return { input, output, cachedInput, cacheWrite: cacheWrite ?? input * COPILOT_CACHE_WRITE_INPUT_RATE_MULTIPLIER };
 }
 
 export function isCopilotModelPriceable(

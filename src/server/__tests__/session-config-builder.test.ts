@@ -4,7 +4,7 @@ import { buildSessionConfig, type SessionConfigBuilderCallbacks, type SessionCon
 import type { Task } from "../task-store.js";
 import { createSettingsStore, type SettingsStore } from "../settings-store.js";
 import { DEFAULT_RESPONSE_STYLE_GUIDANCE } from "../../shared/response-style.js";
-import { SYSTEM_MESSAGE_SECTIONS } from "@github/copilot-sdk";
+import { SYSTEM_MESSAGE_SECTIONS } from "@microsoft/copilot-sdk";
 import {
   applyAdaptiveReplyDirective,
   applyConciseReplyDirective,

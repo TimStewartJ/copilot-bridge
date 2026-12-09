@@ -400,7 +400,7 @@ describe("SessionManager model refresh", () => {
         id: "small-model",
         name: "Small",
         supportedReasoningEfforts: ["low"],
-        billing: { tokenPrices: { contextMax: 128_000 } },
+        billing: { tokenPrices: { maxPromptTokens: 128_000 } },
       },
       {
         id: "auto",

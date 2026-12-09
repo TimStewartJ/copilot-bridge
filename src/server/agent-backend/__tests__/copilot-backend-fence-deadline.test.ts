@@ -1,5 +1,6 @@
 import { ChildProcess, type ExecFileOptions } from "node:child_process";
-import { CopilotClient } from "@github/copilot-sdk";
+import { CopilotClient } from "@microsoft/copilot-sdk";
+import { buildCopilotClientOptions } from "../../copilot-client-options.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeadline } from "../../deadline.js";
 import { CopilotBackend } from "../copilot-backend.js";
@@ -35,7 +36,7 @@ afterEach(() => {
 
 async function fixture(snapshotLatency = 6_000) {
   const child = Object.assign(new ChildProcess(), { pid: 100 });
-  const client = new CopilotClient();
+  const client = new CopilotClient(buildCopilotClientOptions());
   vi.spyOn(client, "start").mockImplementation(async () => { Reflect.set(client, "cliProcess", child); });
   const backend = new CopilotBackend(client, { localStdioOwnership: true });
   Object.defineProperty(process, "platform", { configurable: true, value: "win32" });

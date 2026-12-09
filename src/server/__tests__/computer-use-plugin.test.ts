@@ -28,7 +28,7 @@ describe("resolveComputerUsePlugin", () => {
       },
     });
 
-    expect(requested).toEqual(["@github/copilot-sdk-win32-x64"]);
+    expect(requested).toEqual(["@microsoft/copilot-sdk-win32-x64"]);
     expect(status).toEqual({
       available: true,
       pluginDirectory: join(packageRoot, "plugins", "computer-use"),
@@ -43,7 +43,7 @@ describe("resolveComputerUsePlugin", () => {
       platform: "linux",
       arch: "arm64",
       resolvePackageRoot: (packageName) =>
-        packageName === "@github/copilot-sdk-linuxmusl-arm64" ? packageRoot : undefined,
+        packageName === "@microsoft/copilot-sdk-linuxmusl-arm64" ? packageRoot : undefined,
     });
 
     expect(status).toEqual({
@@ -61,7 +61,7 @@ describe("resolveComputerUsePlugin", () => {
 
     expect(status).toEqual({
       available: false,
-      reason: "The Copilot SDK platform package (@github/copilot-sdk-darwin-arm64) is not installed.",
+      reason: "The Copilot SDK platform package (@microsoft/copilot-sdk-darwin-arm64) is not installed.",
     });
   });
 
@@ -74,7 +74,7 @@ describe("resolveComputerUsePlugin", () => {
 
     expect(status).toEqual({
       available: false,
-      reason: "@github/copilot-sdk-win32-x64 does not include the Computer Use plugin.",
+      reason: "@microsoft/copilot-sdk-win32-x64 does not include the Computer Use plugin.",
     });
   });
 

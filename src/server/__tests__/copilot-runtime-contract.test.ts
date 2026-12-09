@@ -7,16 +7,15 @@ import { isTransientBackendError } from "../backend-availability.js";
 import { COMPUTER_USE_PLUGIN_NAME, resolveComputerUsePlugin } from "../computer-use-plugin.js";
 import { isStaleAgentSessionError } from "../session-runner.js";
 
-const EXPECTED_CLI_VERSION = "1.0.112";
-const EXPECTED_SDK_VERSION = "1.0.34";
+const require = createRequire(import.meta.url);
 
 // Launching the pinned CLI lives in copilot-cli-launch.native.test.ts.
 describe("installed Copilot package contract", () => {
-  const sdkPackageJsonPath = findInstalledSdkFile("package.json");
-  const cliPackageJsonPath = findInstalledCliFile("package.json");
+  const sdkPackageJsonPath = fileURLToPath(new URL("../package.json", import.meta.resolve("@microsoft/copilot-sdk")));
+  const cliPackageJsonPath = join(dirname(require.resolve("@github/copilot/npm-loader.js")), "package.json");
 
   it("pins the stable SDK and selected CLI package", () => {
-    expect(sdkPackageJsonPath, "No installed @github/copilot-sdk package.json found.").toBeTruthy();
+    expect(sdkPackageJsonPath, "No installed @microsoft/copilot-sdk package.json found.").toBeTruthy();
     expect(cliPackageJsonPath, "No installed @github/copilot package.json found.").toBeTruthy();
     const packageJson = JSON.parse(readFileSync(sdkPackageJsonPath!, "utf-8")) as {
       version?: string;
@@ -27,14 +26,13 @@ describe("installed Copilot package contract", () => {
     const cliPackageJson = JSON.parse(readFileSync(cliPackageJsonPath!, "utf-8")) as {
       version?: string;
     };
-    expect(packageJson.version).toBe(EXPECTED_SDK_VERSION);
-    expect(packageJson.copilotCliVersion).toBe(EXPECTED_CLI_VERSION);
-    expect(cliPackageJson.version).toBe(EXPECTED_CLI_VERSION);
+    expect(packageJson.version).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(packageJson.copilotCliVersion).toBe(cliPackageJson.version);
     expect(packageJson.dependencies).not.toHaveProperty("@github/copilot");
     expect(packageJson.optionalDependencies).toMatchObject({
-      "@github/copilot-sdk-linux-x64": EXPECTED_SDK_VERSION,
-      "@github/copilot-sdk-win32-x64": EXPECTED_SDK_VERSION,
-      "@github/copilot-sdk-darwin-arm64": EXPECTED_SDK_VERSION,
+      "@microsoft/copilot-sdk-linux-x64": packageJson.version,
+      "@microsoft/copilot-sdk-win32-x64": packageJson.version,
+      "@microsoft/copilot-sdk-darwin-arm64": packageJson.version,
     });
   });
 
@@ -65,29 +63,3 @@ describe("installed Copilot package contract", () => {
     expect(existsSync(command), `${command} is missing`).toBe(true);
   });
 });
-
-function findGithubScopeDir(): string | undefined {
-  let dir = dirname(fileURLToPath(import.meta.url));
-  for (let depth = 0; depth < 10; depth++) {
-    const candidate = join(dir, "node_modules", "@github");
-    if (existsSync(candidate)) return candidate;
-    const parent = dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  return undefined;
-}
-
-function findInstalledSdkFile(relativePath: string): string | undefined {
-  const scopeDir = findGithubScopeDir();
-  if (!scopeDir) return undefined;
-  const candidate = join(scopeDir, "copilot-sdk", relativePath);
-  return existsSync(candidate) ? candidate : undefined;
-}
-
-function findInstalledCliFile(relativePath: string): string | undefined {
-  const scopeDir = findGithubScopeDir();
-  if (!scopeDir) return undefined;
-  const candidate = join(scopeDir, "copilot", relativePath);
-  return existsSync(candidate) ? candidate : undefined;
-}

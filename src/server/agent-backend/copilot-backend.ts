@@ -1,6 +1,6 @@
-// AgentBackend on @github/copilot-sdk; callers use typed methods, never raw SDK rpc.
+// AgentBackend on @microsoft/copilot-sdk; callers use typed methods, never raw SDK rpc.
 
-import { CopilotClient, type CopilotSession, type FusionTier, type MessageOptions, type SessionEventHandler } from "@github/copilot-sdk";
+import { CopilotClient, type CopilotSession, type FusionTier, type MessageOptions, type SessionEventHandler } from "@microsoft/copilot-sdk";
 import { ChildProcess } from "node:child_process";
 import { isRecord } from "../../shared/is-record.js";
 import { subagentSettingsForModel, type SubagentPlan } from "../../shared/subagent-settings.js";
@@ -453,13 +453,10 @@ class CopilotAgentSession implements AgentSession {
 
   async switchAccount(accountId: string): Promise<void> {
     const accounts = this.session?.rpc?.accounts;
-    if (typeof accounts?.set !== "function") {
+    if (typeof accounts?.switchActive !== "function") {
       throw new Error("Account switching is not available in this Copilot SDK build");
     }
-    const result: unknown = await this.rpc("session.switchAccount", () => accounts.set.call(accounts, {
-      command: { kind: "switchActive", selectionId: accountId },
-    }));
-    if (property(result, "ok") !== true) throw new Error("Copilot did not switch the account");
+    await this.rpc("session.switchAccount", () => accounts.switchActive({ accountId }));
   }
 
   async setReasoningEffort(reasoningEffort: string): Promise<void> {
@@ -561,7 +558,7 @@ class CopilotAgentSession implements AgentSession {
       const excludedTools = mode === "autopilot"
         ? [...this.excludedTools]
         : [...new Set([...this.excludedTools, "task_complete"])];
-      const updated: unknown = await update.call(this.session.rpc.options, { excludedTools });
+      const updated: unknown = await update.call(this.session.rpc.options, { tools: { excludedTools } });
       if (!isRecord(updated) || updated.success !== true) {
         throw new Error("Copilot runtime did not apply session mode tool filtering");
       }
@@ -830,6 +827,10 @@ function prepareCopilotSessionConfig(config: AgentSessionConfig, fusionTiers?: F
   // Every create/resume: only Bridge tools with defer "auto" load on demand; MCP tools stay loaded.
   sdkConfig.toolSearch = { enabled: true };
   if (sdkConfig.mcpServers !== undefined) sdkConfig.mcpServers = keepMcpToolsLoaded(sdkConfig.mcpServers);
+  if (isRecord(sdkConfig.mcpServers) && !("github-mcp-server" in sdkConfig.mcpServers) && !sdkConfig.githubMcpToolConfig) {
+    // Coding-agent mode adds its built-in GitHub server even to an explicit empty MCP selection.
+    sdkConfig.disabledMcpServers = [...new Set([...(normalizeStringArray(sdkConfig.disabledMcpServers) ?? []), "github-mcp-server"])];
+  }
   if (pendingInteractionEvents) {
     sdkConfig.onElicitationRequest = PENDING_INTERACTION_PLACEHOLDER;
     sdkConfig.askUserVariant = PENDING_INTERACTION_ASK_USER_VARIANT;
@@ -1013,7 +1014,7 @@ export class CopilotBackend implements AgentBackend {
     this.detachTransportWatchers?.();
     const connection = Reflect.get(this.client, "connectionConfig");
     if (!this.localStdioOwnership || Reflect.get(this.client, "isExternalServer") !== false
-      || Reflect.get(this.client, "ffiHost") || connection?.kind !== "stdio") {
+      || Reflect.get(this.client, "ffiHost") || connection?.kind !== "spawned-stdio") {
       throw new RuntimeFenceError("Cannot fence an external, FFI, or unknown runtime owner", false);
     }
     const starting = this.startPromise;
@@ -1469,7 +1470,7 @@ export class CopilotBackend implements AgentBackend {
     if (typeof update !== "function") return;
     try {
       await this.rpc("session.updateOptions", () => update.call(session.rpc.options, {
-        modelCapabilitiesOverrides: fusionContextCapabilities(tokens),
+        inference: { capabilities: fusionContextCapabilities(tokens) },
       }));
     } catch (error) {
       this.logger.warn(`[copilot-backend] [${sessionId.slice(0, 8)}] Could not apply the Fusion context limit: ${error instanceof Error ? error.message : String(error)}`);
@@ -1512,7 +1513,7 @@ export class CopilotBackend implements AgentBackend {
         throw error;
       });
       const initScripts = await this.agentShellInitScripts;
-      const updated: unknown = await this.rpc("session.updateOptions", () => update.call(session.rpc.options, { shell: { initScripts } }));
+      const updated: unknown = await this.rpc("session.updateOptions", () => update.call(session.rpc.options, { tools: { shell: { initScripts } } }));
       if (!isRecord(updated) || updated.success !== true) throw new Error("the runtime did not apply the shell options");
     } catch (error) {
       this.logger.warn(`[copilot-backend] [${sessionId}] Agent shells keep the Bridge's COPILOT_HOME: ${error instanceof Error ? error.message : String(error)}`);

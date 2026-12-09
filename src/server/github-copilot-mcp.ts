@@ -1,4 +1,4 @@
-import type { GitHubMcpToolConfig } from "@github/copilot-sdk";
+import type { GitHubMcpToolConfig } from "@microsoft/copilot-sdk";
 import type { McpServerConfig } from "./mcp-config.js";
 import { resolveBridgeCopilotGitHubToken } from "./copilot-client-options.js";
 

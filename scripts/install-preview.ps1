@@ -96,15 +96,15 @@ function Resolve-NodePath {
   }
 
   if (-not $nodePath) {
-    throw "Node.js 22+ was not found. Install Node 22+ or set BRIDGE_NODE_PATH before installing Copilot Bridge."
+    throw "Node.js 22.12+ was not found. Install Node 22.12+ or set BRIDGE_NODE_PATH before installing Copilot Bridge."
   }
 
   $versionText = (& $nodePath --version).Trim()
-  if ($LASTEXITCODE -ne 0 -or $versionText -notmatch '^v?(\d+)\.') {
+  if ($LASTEXITCODE -ne 0 -or $versionText -notmatch '^v?(\d+\.\d+\.\d+)') {
     throw "Could not determine Node.js version from $nodePath."
   }
-  if ([int]$Matches[1] -lt 22) {
-    throw "Node.js 22+ is required. Found $versionText at $nodePath."
+  if ([version]$Matches[1] -lt [version]"22.12.0") {
+    throw "Node.js 22.12+ is required. Found $versionText at $nodePath."
   }
   return $nodePath
 }

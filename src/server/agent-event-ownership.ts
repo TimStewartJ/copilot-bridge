@@ -17,6 +17,11 @@ export function getParentToolCallId(event: unknown): string | undefined {
   return nonEmptyString(eventData(event)?.parentToolCallId);
 }
 
+/** True for any sub-agent event; newer runtimes stamp only `agentId`, not `parentToolCallId`. */
+export function isAgentOwnedEvent(event: unknown): boolean {
+  return getSdkAgentId(event) !== undefined || getParentToolCallId(event) !== undefined;
+}
+
 /** True for a turn boundary the runtime says belongs to a sub-agent rather than the main agent. */
 export function isStampedAgentTurnEvent(event: unknown): boolean {
   if (!event || typeof event !== "object") return false;

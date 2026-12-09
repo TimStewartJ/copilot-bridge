@@ -162,10 +162,10 @@ try {
     $copilotCliPlatformRoot = Join-Path $nodeModulesRoot "@github\copilot-win32-x64"
     Assert-PathExists "Copilot CLI Windows x64 package" $copilotCliPlatformRoot
     Assert-PathExists "Copilot CLI Windows x64 executable" (Join-Path $copilotCliPlatformRoot "copilot.exe")
-    Assert-PathExists "Copilot SDK runtime" (Join-Path $nodeModulesRoot "@github\copilot-sdk\dist\index.js")
-    $copilotPlatformRoot = Join-Path $nodeModulesRoot "@github\copilot-sdk\node_modules\@github\copilot-sdk-win32-x64"
+    Assert-PathExists "Copilot SDK runtime" (Join-Path $nodeModulesRoot "@microsoft\copilot-sdk\dist\index.js")
+    $copilotPlatformRoot = Join-Path $nodeModulesRoot "@microsoft\copilot-sdk\node_modules\@microsoft\copilot-sdk-win32-x64"
     if (-not (Test-Path (Join-Path $copilotPlatformRoot "package.json"))) {
-      $copilotPlatformRoot = Join-Path $nodeModulesRoot "@github\copilot-sdk-win32-x64"
+      $copilotPlatformRoot = Join-Path $nodeModulesRoot "@microsoft\copilot-sdk-win32-x64"
     }
     Assert-PathExists "Copilot SDK Windows x64 package" $copilotPlatformRoot
     Assert-PathExists "Copilot SDK Windows x64 host" (Join-Path $copilotPlatformRoot "copilot-sdk\index.js")
@@ -192,7 +192,7 @@ try {
     Push-Location $appRoot
     try {
       $runtimeSmokeHome = Join-Path $tempDir "copilot-runtime-smoke"
-      & $nodeExe --input-type=module -e "import { CopilotClient } from '@github/copilot-sdk'; import { buildCopilotClientOptions } from './dist/server/copilot-client-options.js'; const client = new CopilotClient({ ...buildCopilotClientOptions({ ...process.env, COPILOT_HOME: process.argv[1], BRIDGE_COPILOT_GITHUB_TOKEN: '' }), useLoggedInUser: false }); try { await client.start(); await client.ping(); console.log('Copilot SDK bundled runtime startup passed'); } finally { await client.stop(); }" $runtimeSmokeHome
+      & $nodeExe --input-type=module -e "import { CopilotClient } from '@microsoft/copilot-sdk'; import { buildCopilotClientOptions } from './dist/server/copilot-client-options.js'; const client = new CopilotClient({ ...buildCopilotClientOptions({ ...process.env, COPILOT_HOME: process.argv[1], BRIDGE_COPILOT_GITHUB_TOKEN: '' }), github: { useLoggedInUser: false } }); try { await client.start(); await client.ping(); console.log('Copilot SDK bundled runtime startup passed'); } finally { await client.stop(); }" $runtimeSmokeHome
       if ($LASTEXITCODE -ne 0) {
         throw "Copilot SDK bundled runtime startup failed with exit code $LASTEXITCODE."
       }

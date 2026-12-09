@@ -11,8 +11,6 @@ export interface HelperModelSelection {
   reasoningEffort?: string;
 }
 
-const TOKEN_PRICE_FIELDS = ["inputPrice", "outputPrice", "cachePrice"] as const;
-
 function finiteNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
@@ -35,8 +33,8 @@ export function helperModelCost(model: AgentModelInfo): number | undefined {
   if (!tokenPrices || batchSize === undefined || batchSize <= 0) return undefined;
   let total = 0;
   let priced = false;
-  for (const field of TOKEN_PRICE_FIELDS) {
-    const price = finiteNumber(tokenPrices[field]);
+  for (const value of [tokenPrices.inputPrice, tokenPrices.outputPrice, tokenPrices.cacheReadPrice ?? tokenPrices.cachePrice]) {
+    const price = finiteNumber(value);
     if (price === undefined || price < 0) continue;
     total += price / batchSize;
     priced = true;

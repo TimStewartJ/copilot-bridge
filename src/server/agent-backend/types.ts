@@ -3,12 +3,12 @@
 import type {
   CopilotClient,
   CopilotSession,
-  ModelInfo,
+  Model,
   PermissionHandler,
   PermissionRequest,
   PermissionRequestResult,
   SectionOverride,
-} from "@github/copilot-sdk";
+} from "@microsoft/copilot-sdk";
 import type { CopilotAccount } from "../../shared/copilot-accounts.js";
 import type { CopilotModelContextMetadata } from "../../shared/copilot-context.js";
 import type { SubagentPlan } from "../../shared/subagent-settings.js";
@@ -40,9 +40,9 @@ export interface AgentCapabilities {
   toolMetadataWarmup?: boolean;
 }
 
-/** Re-exported SDK shapes, so callers import from here and not @github/copilot-sdk. */
-export type AgentModelInfo = Omit<ModelInfo, "supportedReasoningEfforts" | "defaultReasoningEffort">
-  & Pick<CopilotModelContextMetadata, "selectionMode" | "reasoningEffortLabels">
+/** Re-exported SDK shapes, so callers import from here and not @microsoft/copilot-sdk. */
+export type AgentModelInfo = Omit<Model, "supportedReasoningEfforts" | "defaultReasoningEffort" | "capabilities">
+  & Pick<CopilotModelContextMetadata, "selectionMode" | "reasoningEffortLabels" | "capabilities">
   & {
     /** Reasoning levels, or a router's tiers (Copilot Fusion's Standard, High and Max). */
     supportedReasoningEfforts?: string[];

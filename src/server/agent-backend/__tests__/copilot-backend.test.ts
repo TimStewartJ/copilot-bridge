@@ -246,6 +246,7 @@ describe("CopilotBackend wrap fidelity", () => {
     const expected = {
       ...config,
       toolSearch: { enabled: true },
+      disabledMcpServers: ["github-mcp-server"],
       mcpServers: {
         demo: { ...config.mcpServers.demo, deferTools: "never" },
         chosen: config.mcpServers.chosen,
@@ -369,7 +370,7 @@ describe("CopilotBackend wrap fidelity", () => {
     // The runtime forgets it on resume, so it goes back on after the resume, and only onto Fusion.
     await backend.resumeSession("fusion-chat", { fusionContextTokens: 600_000 });
     expect(client.resumeSession).toHaveBeenLastCalledWith("fusion-chat", { toolSearch: { enabled: true } });
-    expect(update).toHaveBeenCalledWith({ modelCapabilitiesOverrides: capabilities });
+    expect(update).toHaveBeenCalledWith({ inference: { capabilities } });
     update.mockClear();
     getCurrent.mockResolvedValueOnce({ modelId: "claude-opus-5.5" });
     await backend.resumeSession("opus-chat", { fusionContextTokens: 600_000 });
@@ -391,7 +392,7 @@ describe("CopilotBackend wrap fidelity", () => {
     await backend.createSession({});
     await backend.resumeSession("chat", {});
 
-    const expected = { shell: { initScripts: [{ path: join(dir, "env.sh"), shell: "bash" }, { path: join(dir, "env.ps1"), shell: "powershell" }] } };
+    const expected = { tools: { shell: { initScripts: [{ path: join(dir, "env.sh"), shell: "bash" }, { path: join(dir, "env.ps1"), shell: "powershell" }] } } };
     expect(update.mock.calls).toEqual([[expected], [expected]]);
     expect(readFileSync(join(dir, "env.sh"), "utf8")).toContain(join(dir, "copilot-home"));
     expect(readFileSync(join(dir, "env.ps1"), "utf8")).toContain(join(dir, "copilot-home"));
@@ -740,7 +741,7 @@ describe("CopilotAgentSession wrap fidelity", () => {
 
     await expect(wrapped.setSendMode({ mode: "interactive" })).resolves.toBe(result);
     expect(setMode).toHaveBeenCalledWith({ mode: "interactive" });
-    expect(update).toHaveBeenCalledWith({ excludedTools: ["task_complete"] });
+    expect(update).toHaveBeenCalledWith({ tools: { excludedTools: ["task_complete"] } });
 
     const wrapped2 = await new CopilotBackend(createFakeClient(createFakeSession({})) as any).createSession({} as any);
     await expect(wrapped2.setSendMode({ mode: "interactive" })).rejects.toThrow(/mode switching is not available/);
@@ -761,11 +762,11 @@ describe("CopilotAgentSession wrap fidelity", () => {
       await wrapped.setSendMode({ mode });
     }
     expect(update.mock.calls).toEqual([
-      [{ excludedTools: ["report_intent", "ask_user", "task_complete"] }],
-      [{ excludedTools: ["report_intent", "ask_user"] }],
-      [{ excludedTools: ["report_intent", "ask_user", "task_complete"] }],
-      [{ excludedTools: ["report_intent", "ask_user", "task_complete"] }],
-      [{ excludedTools: ["report_intent", "ask_user"] }],
+      [{ tools: { excludedTools: ["report_intent", "ask_user", "task_complete"] } }],
+      [{ tools: { excludedTools: ["report_intent", "ask_user"] } }],
+      [{ tools: { excludedTools: ["report_intent", "ask_user", "task_complete"] } }],
+      [{ tools: { excludedTools: ["report_intent", "ask_user", "task_complete"] } }],
+      [{ tools: { excludedTools: ["report_intent", "ask_user"] } }],
     ]);
     expect(excludedTools).toEqual(["report_intent", "ask_user"]);
     expect(config.availableTools).toEqual(["view", "task_complete"]);
@@ -780,8 +781,8 @@ describe("CopilotAgentSession wrap fidelity", () => {
     await wrapped.setSendMode({ mode: "interactive" });
     await wrapped.setSendMode({ mode: "autopilot" });
     expect(update.mock.calls).toEqual([
-      [{ excludedTools: ["task_complete", "ask_user"] }],
-      [{ excludedTools: ["task_complete", "ask_user"] }],
+      [{ tools: { excludedTools: ["task_complete", "ask_user"] } }],
+      [{ tools: { excludedTools: ["task_complete", "ask_user"] } }],
     ]);
   });
 
@@ -855,8 +856,8 @@ describe("CopilotAgentSession wrap fidelity", () => {
       await second;
       await released;
       expect(update.mock.calls).toEqual([
-        [{ excludedTools: [] }],
-        [{ excludedTools: ["task_complete"] }],
+        [{ tools: { excludedTools: [] } }],
+        [{ tools: { excludedTools: ["task_complete"] } }],
       ]);
       expect(session.disconnect).toHaveBeenCalledOnce();
       await expect(wrapped.setSendMode({ mode: "autopilot" })).rejects.toThrow("intake is closed for release");

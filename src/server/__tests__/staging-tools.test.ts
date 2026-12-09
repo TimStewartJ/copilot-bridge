@@ -41,7 +41,7 @@ import {
 
 // Each staging-tools test file registers the shared mocks itself: vi.mock is per file.
 const mocks = await vi.hoisted(() => import("./staging-tools-mocks.js"));
-vi.mock("@github/copilot-sdk", () => mocks.copilotSdkModule);
+vi.mock("@microsoft/copilot-sdk", () => mocks.copilotSdkModule);
 vi.mock("node:child_process", async (importOriginal) => mocks.mockChildProcess(await importOriginal()));
 vi.mock("node:fs", async (importOriginal) => mocks.mockNodeFs(await importOriginal()));
 vi.mock("../restart-signal.js", async (importOriginal) => mocks.mockRestartSignal(await importOriginal()));

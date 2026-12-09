@@ -1,5 +1,5 @@
 // Bridge shows Fusion tiers as `auto` effort levels; only this file maps them to runtime terms.
-import type { CopilotClient } from "@github/copilot-sdk";
+import type { CopilotClient } from "@microsoft/copilot-sdk";
 import { isRecord } from "../../shared/is-record.js";
 import type { AgentCurrentModel, AgentModelInfo, AgentSetModelOptions } from "./types.js";
 
@@ -15,22 +15,22 @@ const RETIRED_HYDRAFUSION_TIER = "hydrafusion";
 /** The model catalog with the runtime's Auto tiers offered as the `auto` model's effort levels. */
 export function modelCatalogFromList(list: CopilotModelList): AgentModelInfo[] {
   return list.models.map((raw) => {
-    const model = withCapabilities(raw as unknown as AgentModelInfo);
+    const model = withCapabilities(raw);
     return model.id === AUTO_MODEL_ID ? describeAuto(model, list.auto) : model;
   });
 }
 
 // The SDK's listModels fills these in, and Bridge reads the catalog that way.
-function withCapabilities(model: AgentModelInfo): AgentModelInfo {
-  const capabilities: Record<string, unknown> = isRecord(model.capabilities) ? model.capabilities : {};
-  const limits: Record<string, unknown> = isRecord(capabilities.limits) ? capabilities.limits : {};
+function withCapabilities(model: CopilotModelList["models"][number]): AgentModelInfo {
+  const { capabilities } = model;
+  const limits = capabilities?.limits;
   return {
     ...model,
     capabilities: {
       ...capabilities,
-      supports: isRecord(capabilities.supports) ? capabilities.supports : {},
-      limits: { ...limits, max_context_window_tokens: typeof limits.max_context_window_tokens === "number" ? limits.max_context_window_tokens : 0 },
-    } as AgentModelInfo["capabilities"],
+      supports: { ...capabilities?.supports },
+      limits: { ...limits, max_context_window_tokens: limits?.max_context_window_tokens ?? 0 },
+    },
   };
 }
 

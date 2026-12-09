@@ -1,4 +1,4 @@
-import { CopilotClient } from "@github/copilot-sdk";
+import { CopilotClient } from "@microsoft/copilot-sdk";
 import { mkdtemp, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { CopilotBackend } from "../agent-backend/copilot-backend.js";
 import type { AgentSession, AgentSessionConfig } from "../agent-backend/types.js";
-import { buildCopilotClientOptions } from "../copilot-client-options.js";
+import { fixtureClientOptions, fixtureProvider } from "./copilot-fixture-options.js";
 import { buildSessionConfig } from "../session-config-builder.js";
 import { createEventBusRegistry } from "../event-bus.js";
 import { SessionAgentRegistry } from "../session-agent-registry.js";
@@ -30,10 +30,7 @@ let runtime: { home: string; backend: CopilotBackend } | undefined;
 
 beforeAll(async () => {
   const home = await mkdtemp(join(tmpdir(), "bridge-provider-retry-native-"));
-  const client = new CopilotClient({
-    ...buildCopilotClientOptions({ ...process.env, COPILOT_HOME: home, BRIDGE_WORKSPACE_DIR: join(home, "workspace") }),
-    useLoggedInUser: false, baseDirectory: home, logLevel: "error",
-  });
+  const client = new CopilotClient(fixtureClientOptions({ ...process.env, COPILOT_HOME: home, BRIDGE_WORKSPACE_DIR: join(home, "workspace") }, home));
   runtime = { home, backend: new CopilotBackend(client, { localStdioOwnership: true }) };
   await runtime.backend.start();
 });
@@ -118,7 +115,7 @@ async function fixture(
   delete bridgeConfig.githubMcpToolConfig;
   const config: AgentSessionConfig = {
     ...bridgeConfig, mcpServers: {}, skillDirectories: [], model: "fake-retry",
-    provider: { type: "openai", baseUrl: `http://127.0.0.1:${address.port}/v1`, wireApi: "completions" },
+    ...fixtureProvider({ type: "openai", baseUrl: `http://127.0.0.1:${address.port}/v1`, wireApi: "completions" }),
     modelCapabilities: { limits: { max_prompt_tokens: 900_000, max_context_window_tokens: 1_000_000 } },
   };
   const session = await backend.createSession(config);

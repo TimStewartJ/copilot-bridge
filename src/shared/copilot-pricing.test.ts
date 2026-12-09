@@ -39,7 +39,7 @@ describe("getCopilotPricingRatesFromModelMetadata", () => {
           cachePrice: 30,
           batchSize: 1_000_000,
           // Both the prices and batch size differ from the standard tier.
-          longContext: { inputPrice: 600, outputPrice: 3000, cachePrice: 60, batchSize: 500_000 },
+          longContext: { inputPrice: 600, outputPrice: 3000, cacheReadPrice: 60, cacheWritePrice: 800, batchSize: 500_000 },
         },
       },
     };
@@ -47,7 +47,7 @@ describe("getCopilotPricingRatesFromModelMetadata", () => {
       input: 12,
       output: 60,
       cachedInput: 1.2,
-      cacheWrite: 15,
+      cacheWrite: 16,
     });
   });
 

@@ -2,7 +2,7 @@ import { BRIDGE_RESTARTING_MESSAGE } from "../../backend-availability.js";
 import { describe, expect, it, vi } from "vitest";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ToolInvocation, ToolResultObject } from "@github/copilot-sdk";
+import type { ToolInvocation, ToolResultObject } from "@microsoft/copilot-sdk";
 import type { AgentSessionEvent, AgentSessionEventHandler } from "../../agent-backend/index.js";
 import {
   buildTriggerWorkerSystemPrompt,

@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { CopilotClient } from "@github/copilot-sdk";
+import { CopilotClient } from "@microsoft/copilot-sdk";
 import { describe, expect, it, vi } from "vitest";
 import { CopilotBackend } from "../server/agent-backend/copilot-backend.js";
 import { SessionManager } from "../server/session-manager.js";
@@ -37,7 +37,7 @@ describe("owned Copilot stdio recovery on the actual host platform", () => {
     const globalBus = createTestBus();
     const telemetryStore = createTelemetryStore(db);
     const clients = [0, 1].map(() => new CopilotClient({
-      ...buildCopilotClientOptions({ ...process.env, COPILOT_HOME: copilotHome }), useLoggedInUser: false,
+      ...buildCopilotClientOptions({ ...process.env, COPILOT_HOME: copilotHome }), github: { useLoggedInUser: false },
     }));
     const backends = clients.map((client) => new CopilotBackend(client, { localStdioOwnership: true }));
     let created = 0;

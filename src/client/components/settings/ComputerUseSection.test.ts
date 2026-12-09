@@ -71,7 +71,7 @@ describe("ComputerUseSection", () => {
   it("explains why it cannot be turned on when the SDK ships no plugin", async () => {
     apiMocks.fetchComputerUseStatus.mockResolvedValue(pluginOnly({
       available: false,
-      reason: "The Copilot SDK platform package (@github/copilot-sdk-linux-x64) is not installed.",
+      reason: "The Copilot SDK platform package (@microsoft/copilot-sdk-linux-x64) is not installed.",
     }));
     const { container, harness: rendered } = await renderSection({ mcpServers: {} });
 

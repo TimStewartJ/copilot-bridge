@@ -1,6 +1,6 @@
 [
   "@github/copilot",
-  "@github/copilot-sdk",
+  "@microsoft/copilot-sdk",
   "@modelcontextprotocol/sdk",
   "compression",
   "express",
