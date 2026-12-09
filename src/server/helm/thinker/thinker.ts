@@ -1,5 +1,6 @@
 // Helm's looks: runs only read and publish; changes come from user clicks (FYI reads excepted).
 import { createListedSessionId } from "../../unlisted-sessions.js";
+import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { AppContext } from "../../app-context.js";
@@ -33,6 +34,10 @@ import {
   type HelmRunTrigger,
   type HelmRunView,
   type HelmThinkerSettings,
+  type HelmWatcher,
+  type HelmWatcherEvent,
+  type HelmWatcherStatus,
+  type HelmWatcherTestResult,
 } from "../../../shared/helm-thinker.js";
 import { HelmError } from "../helm-service.js";
 import { chooseHelmModel, usableModels } from "../helm-model.js";
@@ -40,13 +45,18 @@ import { applyHelmSessionProfile } from "../helm-session-profile.js";
 import { createHelmToolDefinitions, type HelmBridgeFacade, type HelmToolRuntime } from "../helm-tools.js";
 import { bridgeStatuses, buildThinkerPacket, countChanges, readBridgeForChat, renderThinkerPacket, tasksNeedingUser, type ChatBridgeView, type ThinkerPacket } from "./context.js";
 import { localAttentionInputs } from "../attention-live.js";
-import { buildThinkerPrompt, buildThinkerSystemPrompt, THINKER_NUDGE } from "./prompt.js";
+import { buildThinkerPrompt, buildThinkerSystemPrompt, HELM_RESEARCHER_PROMPT, THINKER_NUDGE } from "./prompt.js";
 import { MAX_ACTIONS, MAX_CHARS, MAX_EVIDENCE, MAX_HANDLED, MAX_ITEMS, MAX_PROPOSALS, MAX_STARTER_TASKS, MAX_WATCHING, normalizeChoice, validatePublication, type HandledPlan, type MemoryOp } from "./publish.js";
 import { createLocalSource, createPeerSource, sourceLink, type HelmSource } from "./sources.js";
-import { mergeSourceIds, toRunView, type HelmRunRecord, type HelmThinkerStore } from "./store.js";
+import { mergeSourceIds, toRunView, type HelmRunRecord, type HelmThinkerStore, type StoredWatcherState } from "./store.js";
 import { connectSource, RunSources, SourceError, sourceUnsupportedReason, type SourceConnector, type SourceToolInfo } from "./outside-sources.js";
 import type { McpServer } from "../../mcp-server-store.js";
 import { startTaskTidyChat, taskTidyHints } from "../../task-tidy.js";
+import { startTaskChat } from "../../task-chat-start.js";
+import { resolveSessionCreationOptions } from "../../session-creation-options.js";
+import { createBrowserFetchTools } from "../../browser-fetch-tools.js";
+import { createWebSearchTools } from "../../web-search-tools.js";
+import { evaluateTriggerCheck, runTriggerCheck, TRIGGER_CHECK_DEFAULT_TIMEOUT_SECONDS, type TriggerCheckResult } from "../../triggers/check.js";
 import { TASK_STARTER_LABEL_MAX, TASK_STARTER_PROMPT_MAX, TASK_STARTERS_MAX } from "../../../shared/task-starters.js";
 
 /** How long one run may take before it is given up. */
@@ -58,6 +68,14 @@ const KEEP_RUNS_MS = 60 * 86_400_000;
 const KEEP_RECENT_SESSIONS = 5;
 /** Effort for a look when the Helm role doesn't set one. */
 const DEFAULT_LOOK_EFFORT = "high";
+/** How often the watcher timer checks which configured watchers are due. */
+const WATCHER_POLL_INTERVAL_MS = 30_000;
+/** Minimum gap between automatic event-triggered looks; manual fires bypass this. */
+const EVENT_COALESCE_MS = 5 * 60_000;
+const EVENT_MAX_STDOUT_CHARS = 4096;
+const EVENT_MAX_STDERR_CHARS = 1024;
+const HELM_RESEARCH_BUILTIN_TOOLS = ["task", "read_agent", "web_fetch", "web_search"] as const;
+const HELM_RESEARCHER_BUILTIN_TOOLS = ["web_fetch", "web_search"] as const;
 
 /** Read-only Bridge tools the thinker may use besides its own. */
 const THINKER_TOOL_NAMES = new Set([
@@ -67,6 +85,8 @@ const THINKER_TOOL_NAMES = new Set([
 ]);
 /** How long shutdown waits for a run's sources to close. */
 const SOURCE_CLOSE_TIMEOUT_MS = 10_000;
+
+export type WatcherCheckRunner = (watcher: HelmWatcher) => Promise<TriggerCheckResult>;
 
 export interface HelmThinkerOptions {
   ctx: AppContext;
@@ -80,6 +100,8 @@ export interface HelmThinkerOptions {
   fetchImpl?: typeof fetch;
   /** Test seam: how a run connects to an outside source. */
   connectSource?: SourceConnector;
+  /** Test seam: how watcher commands run. */
+  runWatcherCheck?: WatcherCheckRunner;
 }
 
 type ReadConversationArgs = { bridge: string; sessionId: string; messages?: number };
@@ -96,6 +118,60 @@ interface ActiveRun {
   sources?: RunSources;
   /** Sources whose content reached this run through memory or the last brief. */
   carriedSources: string[];
+  /** Pending watcher event ids included in this run's packet, consumed on publish. */
+  eventIds: string[];
+  events: HelmWatcherEvent[];
+}
+
+function isRunPublished(run: HelmRunRecord | undefined): boolean {
+  return !!run && (run.publishedKind !== null || run.briefJson !== null);
+}
+
+function defaultWatcherCheck(watcher: HelmWatcher): Promise<TriggerCheckResult> {
+  return runTriggerCheck(
+    {
+      command: watcher.command,
+      ...(watcher.cwd ? { cwd: watcher.cwd } : {}),
+      timeoutSeconds: TRIGGER_CHECK_DEFAULT_TIMEOUT_SECONDS,
+      fireOn: watcher.fireOn,
+    },
+    watcher.cwd ?? process.cwd(),
+  );
+}
+
+/** Public-only browser_fetch wrapper so Helm and its subagents never touch signed-in sessions. */
+function createPublicBrowserFetchTool(ctx: AppContext): BridgeToolDefinition | undefined {
+  const base = createBrowserFetchTools(ctx).find((tool) => tool.name === "browser_fetch");
+  if (!base) return undefined;
+  return defineBridgeTool("browser_fetch", {
+    description: "Fetch a public web page in an isolated signed-out browser and return its accessibility snapshot. Public context only.",
+    parameters: {
+      type: "object",
+      properties: {
+        url: { type: "string", description: "Public http(s) URL to fetch." },
+        selector: { type: "string", description: "Optional CSS selector to scope the snapshot." },
+      },
+      required: ["url"],
+    },
+    handler: async (args: { url?: string; selector?: string; context?: string }, invocation: BridgeToolInvocation) => {
+      if (args.context !== undefined && args.context !== "public") {
+        return toolFailure("Helm looks may only use the public browser.");
+      }
+      if (typeof args.url !== "string" || !args.url.trim()) {
+        return toolFailure("url must be a public http(s) URL.");
+      }
+      let parsed: URL;
+      try {
+        parsed = new URL(args.url.trim());
+      } catch {
+        return toolFailure("url must be a valid public http(s) URL.");
+      }
+      if ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || parsed.username || parsed.password) {
+        return toolFailure("Helm looks may only fetch public http(s) URLs without credentials.");
+      }
+      return base.handler({ url: parsed.href, ...(args.selector ? { selector: args.selector } : {}), context: "public" }, invocation);
+    },
+  });
 }
 
 export class HelmThinker {
@@ -109,9 +185,15 @@ export class HelmThinker {
   private readonly now: () => Date;
   private readonly fetchImpl?: typeof fetch;
   private readonly connectSourceImpl: SourceConnector;
+  private readonly runWatcherCheckImpl: WatcherCheckRunner;
   private active?: ActiveRun;
   private activeExecution?: Promise<void>;
   private scheduledLook?: DeadlineJob;
+  private watcherInterval?: NodeJS.Timeout;
+  private eventFlushTimer?: NodeJS.Timeout;
+  private readonly runningWatchers = new Set<string>();
+  private lastEventRunAt = 0;
+  private consecutiveEventFailures = 0;
   private tools?: BridgeToolDefinition[];
   private workingDirectory?: string;
   private disposed = false;
@@ -127,6 +209,7 @@ export class HelmThinker {
     this.now = options.now ?? (() => new Date());
     this.fetchImpl = options.fetchImpl;
     this.connectSourceImpl = options.connectSource ?? connectSource;
+    this.runWatcherCheckImpl = options.runWatcherCheck ?? defaultWatcherCheck;
   }
 
   /** A staged preview never runs on its own and never changes a peer Bridge. */
@@ -138,6 +221,10 @@ export class HelmThinker {
     const interrupted = this.store.failInterruptedRuns("The server restarted while this run was in progress.");
     if (interrupted) console.log(`[helm-thinker] Marked ${interrupted} interrupted run(s) failed`);
     this.schedule({ catchUp: true });
+    this.scheduleWatchers();
+    if (!this.isPreview && this.store.getSettings().enabled && this.store.listPendingEvents().length > 0) {
+      this.schedulePendingEventsFlush();
+    }
     void this.retention().catch(() => undefined);
   }
 
@@ -145,6 +232,8 @@ export class HelmThinker {
   async dispose(): Promise<void> {
     this.disposed = true;
     this.scheduledLook?.cancel();
+    if (this.watcherInterval) { clearInterval(this.watcherInterval); this.watcherInterval = undefined; }
+    if (this.eventFlushTimer) { clearTimeout(this.eventFlushTimer); this.eventFlushTimer = undefined; }
     const active = this.active;
     if (!active) return;
     active.fenced = true;
@@ -180,8 +269,11 @@ export class HelmThinker {
         if (unsupported) throw new HelmError(`${server.name}: ${unsupported}`, 400);
       }
     }
+    const previous = this.store.getSettings();
     const settings = this.store.updateSettings(patch);
+    if (patch.watchers) this.store.syncWatchersState(previous.watchers, settings.watchers);
     this.schedule({ catchUp: false });
+    this.scheduleWatchers();
     return settings;
   }
 
@@ -279,19 +371,41 @@ export class HelmThinker {
         // Reading is never "the user has seen it".
         ? { ...tool, handler: (args, extra) => tool.handler({ ...(args as object), markRead: false }, extra) }
         : tool);
-    this.tools = [...base, this.readConversationTool(), this.readSourceTool(), this.publishTool()];
+    const webSearch = createWebSearchTools(this.ctx);
+    const publicFetch = createPublicBrowserFetchTool(this.ctx);
+    this.tools = [
+      ...base,
+      this.readConversationTool(),
+      this.readSourceTool(),
+      ...webSearch,
+      ...(publicFetch ? [publicFetch] : []),
+      this.publishTool(),
+    ];
     return this.tools;
   }
 
   getSessionProfile(): SessionConfigProfile {
     const tools = this.getTools();
+    const researcherTools = [
+      ...tools.filter((tool) => tool.name !== "helm_publish").map((tool) => tool.name),
+      ...HELM_RESEARCHER_BUILTIN_TOOLS,
+    ];
+    const expected = tools.map((tool) => tool.name);
     return {
-      expectedToolNames: () => tools.map((tool) => tool.name),
+      expectedToolNames: () => expected,
       apply: (config) => {
         const settings = this.store.getSettings();
         return applyHelmSessionProfile(config, {
           tools,
           workingDirectory: this.getWorkingDirectory(),
+          extraAvailableTools: HELM_RESEARCH_BUILTIN_TOOLS,
+          keepGithubSearch: true,
+          customAgents: [{
+            name: "researcher",
+            description: "Read-only research subagent for checking live public web facts, links, docs, mail, and Bridge tasks.",
+            prompt: HELM_RESEARCHER_PROMPT,
+            tools: researcherTools,
+          }],
           systemPrompt: buildThinkerSystemPrompt({
             timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
             bridges: this.sources(settings).map((source) => ({ id: source.id, label: source.label })),
@@ -396,7 +510,8 @@ export class HelmThinker {
       parameters: {
         type: "object",
         properties: {
-          summary: chars(MAX_CHARS.summary, "Two or three plain sentences: how things stand and what matters most. "),
+          mode: { type: "string", enum: ["replace", "merge", "quiet"], description: "Default replace. Event runs may use merge (prepend items onto the current brief without wiping it) or quiet (update memory only and leave Home unchanged)." },
+          summary: chars(MAX_CHARS.summary, "Two or three plain sentences: how things stand and what matters most. Optional on quiet event runs. "),
           items: {
             type: "array",
             description: `At most ${MAX_ITEMS} things that need the user, most important first.`,
@@ -411,8 +526,8 @@ export class HelmThinker {
                 source: { type: "string", description: "When the item rests on an outside source, that source's name from outsideSources." },
                 evidence: {
                   type: "array",
-                  description: `At most ${MAX_EVIDENCE} links to conversations or tasks listed for this item's bridge in the packet.`,
-                  items: { type: "object", properties: { label: chars(MAX_CHARS.evidenceLabel), sessionId: { type: "string" }, taskId: { type: "string" } } },
+                  description: `At most ${MAX_EVIDENCE} links to conversations/tasks listed for this item's bridge, or verified public http(s) URLs.`,
+                  items: { type: "object", properties: { label: chars(MAX_CHARS.evidenceLabel), sessionId: { type: "string" }, taskId: { type: "string" }, url: chars(MAX_CHARS.evidenceUrl, "Public http(s) URL citation. ") } },
                 },
                 replyTo: { type: "object", properties: { sessionId: { type: "string" } } },
                 actions: {
@@ -423,11 +538,12 @@ export class HelmThinker {
                     properties: {
                       label: chars(MAX_CHARS.actionLabel),
                       primary: { type: "boolean" },
-                      type: { type: "string", enum: ["answer", "send", "tick", "close_tasks", "tidy_task", "open"] },
+                      type: { type: "string", enum: ["answer", "send", "start_chat", "tick", "close_tasks", "tidy_task", "open"] },
                       sessionId: { type: "string" },
                       requestId: { type: "string" },
                       answer: chars(MAX_CHARS.answer),
                       message: chars(MAX_CHARS.message),
+                      prompt: chars(MAX_CHARS.prompt, "For start_chat: complete first message for the new local chat. "),
                       actionId: { type: "string" },
                       taskId: { type: "string" },
                       taskIds: { type: "array", items: { type: "string" } },
@@ -507,7 +623,7 @@ export class HelmThinker {
             },
           },
         },
-        required: ["summary", "items"],
+        required: [],
       },
       // validatePublication checks every field itself and names each problem.
       handler: (args: Record<string, unknown>, invocation: BridgeToolInvocation) => this.publish(args, invocation),
@@ -521,32 +637,53 @@ export class HelmThinker {
     }
     const run = this.store.getRun(active.runId);
     if (!run || run.status !== "running") return toolFailure("This run is no longer in progress.");
-    if (run.briefJson) return toolFailure("This run already published its brief.");
+    if (isRunPublished(run)) return toolFailure("This run already published its brief.");
     const memory = this.store.listMemory();
     const result = validatePublication(args, active.packet, memory);
     if (!result.ok) return toolFailure("The brief was not published. Fix these and call helm_publish again.", { detail: result.errors.join("\n") });
     const settings = this.store.getSettings();
     // The brief and every entry are marked with all sources read or carried in through memory.
     const fromSources = mergeSourceIds(active.carriedSources, active.sources?.usedServerIds ?? []);
-    const brief: HelmBrief = { ...result.brief, ...onYouList(active.packet, result.brief) };
     let changes: HelmMemoryChange[] = [];
+    let targetBriefId = run.id;
     const published = this.store.transaction(() => {
       changes = this.applyMemory(result.memory, fromSources, { sourceIds: this.sourceIdsByName(active), rewrite: run.rebuild });
-      const ok = this.store.publishRun(run.id, brief, changes);
+      let ok = false;
+      if (result.mode === "quiet") {
+        ok = this.store.publishQuietRun(run.id, changes);
+      } else if (result.mode === "merge") {
+        const target = this.store.latestBriefRun();
+        if (target?.briefJson) {
+          targetBriefId = target.id;
+          const existing = JSON.parse(target.briefJson) as HelmBrief;
+          const mergedBrief: HelmBrief = {
+            ...result.brief,
+            ...onYouList(active.packet!, { items: [...result.brief.items, ...existing.items] }),
+          };
+          ok = this.store.publishMergedRun(run.id, target.id, mergedBrief, changes);
+        } else {
+          const brief: HelmBrief = { ...result.brief, ...onYouList(active.packet!, result.brief) };
+          ok = this.store.publishRun(run.id, brief, changes);
+        }
+      } else {
+        const brief: HelmBrief = { ...result.brief, ...onYouList(active.packet!, result.brief) };
+        ok = this.store.publishRun(run.id, brief, changes);
+      }
       if (ok) {
         for (const plan of result.starters) {
           if (this.ctx.taskStore.getTask(plan.taskId)) this.ctx.taskStartersStore?.replaceWithin(plan.taskId, plan.chats, "helm");
         }
         this.store.setRunSources(run.id, this.runSourceStatuses(active.sources), fromSources);
-        // Only successful reads count, so the next look rereads a stretch that failed.
-        this.store.setSourceCoverage(active.sources?.readServerIds ?? [], run.startedAt);
+        // Event looks inspect targeted threads, so only full runs advance mailbox coverage.
+        if (run.trigger !== "event") this.store.setSourceCoverage(active.sources?.readServerIds ?? [], run.startedAt);
+        this.store.consumePendingEvents(active.eventIds ?? []);
       }
       return ok;
     });
     if (!published) return toolFailure("This run already published its brief.");
     for (const plan of result.starters) this.ctx.globalBus.emit({ type: "task:changed", taskId: plan.taskId, reason: "starters" });
-    const handled = settings.autonomy === "routine" ? this.applyHandled(run.id, result.handled) : 0;
-    return { success: true, items: result.brief.items.length, handled, memoryChanges: changes.length, starters: result.starters.length };
+    const handled = result.mode !== "quiet" && settings.autonomy === "routine" ? this.applyHandled(targetBriefId, result.handled) : 0;
+    return { success: true, mode: result.mode, items: result.brief.items.length, handled, memoryChanges: changes.length, starters: result.starters.length };
   }
 
   /** Server ids by name of the sources a run may cite: today's and those memory already cites. */
@@ -631,11 +768,12 @@ export class HelmThinker {
   }
 
   /** Starts a run. Returns at once; the run carries on in the background. */
-  async think(options: { trigger: HelmRunTrigger; rebuild?: boolean }, stillDue?: () => boolean): Promise<HelmRunView> {
+  async think(options: { trigger: HelmRunTrigger; rebuild?: boolean; events?: HelmWatcherEvent[] }, stillDue?: () => boolean): Promise<HelmRunView> {
     if (this.active) throw new HelmError("Helm is already looking", 409);
     const selection = await this.chooseModel();
     if (this.active) throw new HelmError("Helm is already looking", 409);
     if (stillDue && !stillDue()) throw new HelmError("The scheduled look is no longer due", 409);
+    const events = options.events ?? (options.trigger === "event" ? this.store.listPendingEvents() : []);
     const run = this.store.createRun({
       sessionId: createListedSessionId(),
       trigger: options.trigger,
@@ -643,11 +781,22 @@ export class HelmThinker {
       model: selection.model ?? null,
       effort: selection.effort ?? null,
     });
-    this.active = { runId: run.id, sessionId: run.sessionId, controller: new AbortController(), carriedSources: [] };
+    this.active = {
+      runId: run.id,
+      sessionId: run.sessionId,
+      controller: new AbortController(),
+      carriedSources: [],
+      eventIds: events.map((event) => event.id),
+      events,
+    };
     this.announce();
     console.log(`[helm-thinker] Run ${run.id.slice(0, 8)} started (${run.trigger}${run.rebuild ? ", rebuild" : ""}) on ${selection.model ?? "default model"} at ${selection.effort ?? "default"} effort`);
     this.activeExecution = this.execute(run, selection).finally(() => {
       if (this.active?.runId === run.id) this.active = undefined;
+      if (run.trigger === "event") this.lastEventRunAt = this.now().getTime();
+      if (!this.disposed && !this.isPreview && this.store.getSettings().enabled && this.store.listPendingEvents().length > 0) {
+        this.schedulePendingEventsFlush();
+      }
       void this.retention().catch(() => undefined);
     });
     return toRunView(run);
@@ -658,18 +807,18 @@ export class HelmThinker {
     let feedbackIds: string[] = [];
     const active = this.active?.runId === run.id ? this.active : undefined;
     try {
-      const lastDone = this.store.latestRun("done");
+      const lastBrief = this.store.latestBriefRun();
       const memory = this.store.listMemory();
       const sources = active ? await this.openSources(this.store.getSettings(), active) : undefined;
       if (active) {
         // What earlier sources put in memory or the last brief reaches this run too.
-        active.carriedSources = mergeSourceIds(lastDone?.fromSources ?? [], ...memory.map((entry) => entry.fromSources));
+        active.carriedSources = mergeSourceIds(lastBrief?.fromSources ?? [], ...memory.map((entry) => entry.fromSources));
         if (active.fenced || active.controller.signal.aborted) throw new Error("The run was stopped.");
       }
       const coverage = this.store.getSourceCoverage();
       this.store.setRunSources(run.id, this.runSourceStatuses(sources), active?.carriedSources ?? []);
-      const previousBrief = lastDone?.briefJson ? JSON.parse(lastDone.briefJson) as HelmBrief : undefined;
-      const states = lastDone ? this.store.getItemStates(lastDone.id) : {};
+      const previousBrief = lastBrief?.briefJson ? JSON.parse(lastBrief.briefJson) as HelmBrief : undefined;
+      const states = lastBrief ? this.store.getItemStates(lastBrief.id) : {};
       const feedback = this.store.pendingFeedback();
       feedbackIds = feedback.map((entry) => entry.id);
       const packet = await buildThinkerPacket({
@@ -677,10 +826,11 @@ export class HelmThinker {
         now: this.now(),
         trigger: run.trigger,
         rebuild: run.rebuild,
-        lastRunAt: lastDone?.startedAt ?? null,
+        lastRunAt: lastBrief?.startedAt ?? null,
         memory,
         feedback,
         previousItems: (previousBrief?.items ?? []).map((item) => ({ title: item.title, status: states[item.id]?.status ?? "open", outcome: states[item.id]?.outcome ?? null })),
+        ...(active?.events.length ? { events: active.events } : {}),
         attention: localAttentionInputs(this.ctx, this.now()),
         sourceNames: this.sourceNames(memory.flatMap((entry) => entry.fromSources)),
         tidyHints: (taskId) => {
@@ -706,28 +856,38 @@ export class HelmThinker {
         ...(selection.contextTier ? { contextTier: selection.contextTier } : {}),
       });
       await this.turn(run.sessionId, buildThinkerPrompt(rendered), started);
-      if (!this.store.getRun(run.id)?.briefJson) await this.turn(run.sessionId, THINKER_NUDGE, started);
+      if (!isRunPublished(this.store.getRun(run.id))) await this.turn(run.sessionId, THINKER_NUDGE, started);
       this.fence(run.id);
       const credits = await this.readCredits(run.sessionId);
-      const published = !!this.store.getRun(run.id)?.briefJson;
+      const published = isRunPublished(this.store.getRun(run.id));
       this.store.finishRun(run.id, published
         ? { status: "done", credits }
         : { status: "failed", error: "The run ended without publishing a brief.", credits });
-      if (published) this.store.consumeFeedback(feedbackIds, run.id);
+      if (published) {
+        this.store.consumeFeedback(feedbackIds, run.id);
+        if (run.trigger === "event") this.consecutiveEventFailures = 0;
+      } else if (run.trigger === "event") {
+        this.consecutiveEventFailures++;
+      }
       console.log(`[helm-thinker] Run ${run.id.slice(0, 8)} ${published ? "done" : "failed"} in ${Math.round((Date.now() - started) / 1000)} s${credits !== null ? `, ${credits.toFixed(1)} credits` : ""}`);
     } catch (error) {
       this.fence(run.id);
       const message = error instanceof Error ? error.message : String(error);
       // A brief published before the run stalled has already been shown, so it stands.
-      const published = !!this.store.getRun(run.id)?.briefJson;
+      const published = isRunPublished(this.store.getRun(run.id));
       const credits = await this.readCredits(run.sessionId).catch(() => null);
       this.store.finishRun(run.id, published ? { status: "done", error: `Published, then: ${message}`, credits } : { status: "failed", error: message, credits });
-      if (published) this.store.consumeFeedback(feedbackIds, run.id);
+      if (published) {
+        this.store.consumeFeedback(feedbackIds, run.id);
+        if (run.trigger === "event") this.consecutiveEventFailures = 0;
+      } else if (run.trigger === "event") {
+        this.consecutiveEventFailures++;
+      }
       console.warn(`[helm-thinker] Run ${run.id.slice(0, 8)} ${published ? "published but then" : ""} failed: ${message}`);
     } finally {
       this.announce();
       if (active?.sources) {
-        if (!this.store.getRun(run.id)?.briefJson) this.store.setRunSources(run.id, this.runSourceStatuses(active.sources), active.carriedSources);
+        if (!isRunPublished(this.store.getRun(run.id))) this.store.setRunSources(run.id, this.runSourceStatuses(active.sources), active.carriedSources);
         active.controller.abort();
         await active.sources.close().catch(() => undefined);
       }
@@ -818,11 +978,194 @@ export class HelmThinker {
             const current = this.store.getSettings();
             return current.enabled ? previousScheduledRun(current.times, now) : null;
           },
-          lastStartedAt: () => this.store.latestRun()?.startedAt,
+          lastStartedAt: () => this.store.latestNonEventRun()?.startedAt,
           graceMs: CATCH_UP_MS, delayMs: 60_000,
         } : undefined,
       },
     );
+  }
+
+  // ── Watchers ──────────────────────────────────────────────
+
+  private scheduleWatchers(): void {
+    if (this.watcherInterval) { clearInterval(this.watcherInterval); this.watcherInterval = undefined; }
+    const settings = this.store.getSettings();
+    if (!settings.enabled && this.eventFlushTimer) {
+      clearTimeout(this.eventFlushTimer);
+      this.eventFlushTimer = undefined;
+    }
+    if (this.disposed || this.isPreview || !settings.enabled || !settings.watchers.some((watcher) => watcher.enabled)) return;
+    this.watcherInterval = setInterval(() => { void this.runDueWatchers(); }, WATCHER_POLL_INTERVAL_MS);
+    this.watcherInterval.unref();
+  }
+
+  /** Checks all enabled watchers whose interval has elapsed. */
+  async runDueWatchers(): Promise<void> {
+    if (this.disposed || this.isPreview) return;
+    const settings = this.store.getSettings();
+    if (!settings.enabled) return;
+    const states = this.store.getWatcherStates();
+    const nowMs = this.now().getTime();
+    for (const watcher of settings.watchers) {
+      if (!watcher.enabled || this.runningWatchers.has(watcher.id)) continue;
+      const lastChecked = states[watcher.id]?.lastCheckedAt ? Date.parse(states[watcher.id]!.lastCheckedAt!) : 0;
+      if (lastChecked && nowMs - lastChecked < watcher.intervalMinutes * 60_000) continue;
+      void this.checkWatcher(watcher);
+    }
+  }
+
+  private async checkWatcher(watcher: HelmWatcher): Promise<void> {
+    if (this.runningWatchers.has(watcher.id) || this.disposed) return;
+    this.runningWatchers.add(watcher.id);
+    try {
+      const previous = this.store.getWatcherStates()[watcher.id];
+      const result = await this.runWatcherCheckImpl(watcher);
+      if (this.disposed) return;
+      // Re-verify the watcher was not deleted, disabled, or edited while the command ran.
+      const live = this.store.getSettings().watchers.find((entry) => entry.id === watcher.id);
+      if (
+        !live
+        || !live.enabled
+        || JSON.stringify(live.command) !== JSON.stringify(watcher.command)
+        || live.cwd !== watcher.cwd
+        || live.fireOn !== watcher.fireOn
+      ) return;
+      const decision = evaluateTriggerCheck({ fireOn: watcher.fireOn }, result, previous?.fingerprint);
+      const at = this.now().toISOString();
+      const firedEvent: HelmWatcherEvent | undefined = decision.fire
+        ? {
+          id: randomUUID(),
+          watcherId: watcher.id,
+          watcherName: watcher.name,
+          ...(watcher.prompt ? { prompt: watcher.prompt } : {}),
+          at,
+          outcome: decision.outcome,
+          exitCode: result.exitCode,
+          stdout: result.stdout.slice(0, EVENT_MAX_STDOUT_CHARS),
+          ...(result.stderr ? { stderr: result.stderr.slice(0, EVENT_MAX_STDERR_CHARS) } : {}),
+        }
+        : undefined;
+      const nextState: StoredWatcherState = {
+        lastCheckedAt: at,
+        lastOutcome: decision.fire && decision.stop ? "stopped" : decision.outcome,
+        ...(decision.fire ? { lastFiredAt: at } : previous?.lastFiredAt ? { lastFiredAt: previous.lastFiredAt } : {}),
+        fingerprint: result.fingerprint,
+      };
+      this.store.recordWatcherCheck(watcher.id, nextState, firedEvent);
+      if (decision.fire && decision.stop) {
+        const current = this.store.getSettings();
+        this.store.updateSettings({
+          watchers: current.watchers.map((entry) => entry.id === watcher.id ? { ...entry, enabled: false } : entry),
+        });
+        this.scheduleWatchers();
+      }
+      if (firedEvent) this.schedulePendingEventsFlush();
+    } catch (error) {
+      const previous = this.store.getWatcherStates()[watcher.id];
+      const message = error instanceof Error ? error.message : String(error);
+      this.store.recordWatcherCheck(watcher.id, {
+        ...(previous?.fingerprint ? { fingerprint: previous.fingerprint } : {}),
+        ...(previous?.lastFiredAt ? { lastFiredAt: previous.lastFiredAt } : {}),
+        lastCheckedAt: this.now().toISOString(),
+        lastOutcome: "error",
+        lastError: message.slice(0, 400),
+      });
+    } finally {
+      this.runningWatchers.delete(watcher.id);
+    }
+  }
+
+  private schedulePendingEventsFlush(): void {
+    if (this.disposed || this.isPreview || this.active || this.eventFlushTimer) return;
+    if (!this.store.getSettings().enabled) return;
+    if (this.store.listPendingEvents().length === 0) return;
+    const elapsed = this.now().getTime() - this.lastEventRunAt;
+    const backoff = this.consecutiveEventFailures > 0
+      ? Math.min(30 * 60_000, EVENT_COALESCE_MS * (2 ** (this.consecutiveEventFailures - 1)))
+      : EVENT_COALESCE_MS;
+    const delay = this.lastEventRunAt > 0 ? Math.max(0, backoff - elapsed) : 0;
+    if (delay === 0) {
+      void this.think({ trigger: "event" }).catch((error) => {
+        console.warn(`[helm-thinker] Event run skipped: ${error instanceof Error ? error.message : String(error)}`);
+      });
+      return;
+    }
+    this.eventFlushTimer = setTimeout(() => {
+      this.eventFlushTimer = undefined;
+      if (this.disposed || this.active || !this.store.getSettings().enabled || this.store.listPendingEvents().length === 0) return;
+      void this.think({ trigger: "event" }).catch((error) => {
+        console.warn(`[helm-thinker] Event run skipped: ${error instanceof Error ? error.message : String(error)}`);
+      });
+    }, delay);
+    this.eventFlushTimer.unref();
+  }
+
+  private watcherById(id: string): HelmWatcher {
+    const watcher = this.store.getSettings().watchers.find((entry) => entry.id === id);
+    if (!watcher) throw new HelmError(`Unknown watcher "${id}"`, 404);
+    return watcher;
+  }
+
+  /** Dry-runs one watcher command without updating its stored fingerprint or waking Helm. */
+  async testWatcher(id: string): Promise<HelmWatcherTestResult> {
+    const watcher = this.watcherById(id);
+    const previous = this.store.getWatcherStates()[watcher.id];
+    const started = Date.now();
+    try {
+      const result = await this.runWatcherCheckImpl(watcher);
+      const decision = evaluateTriggerCheck({ fireOn: watcher.fireOn }, result, previous?.fingerprint);
+      return {
+        exitCode: result.exitCode,
+        stdout: result.stdout.slice(0, EVENT_MAX_STDOUT_CHARS),
+        stderr: result.stderr.slice(0, EVENT_MAX_STDERR_CHARS),
+        outcome: decision.outcome,
+        wouldFire: decision.fire,
+        ...(decision.fire && decision.stop ? { stop: true } : {}),
+        durationMs: Date.now() - started,
+      };
+    } catch (error) {
+      throw new HelmError(error instanceof Error ? error.message : String(error), 400);
+    }
+  }
+
+  /** Fires one watcher manually (also works in staged previews), bypassing event cooldown. */
+  async fireWatcher(id: string, options: { skipCheck?: boolean; sampleOutput?: string } = {}): Promise<HelmRunView> {
+    if (this.active) throw new HelmError("Helm is already looking", 409);
+    const watcher = this.watcherById(id);
+    const at = this.now().toISOString();
+    const previous = this.store.getWatcherStates()[watcher.id];
+    let exitCode = 0;
+    let stdout = typeof options.sampleOutput === "string" ? options.sampleOutput : "";
+    let stderr = "";
+    let fingerprint = previous?.fingerprint;
+    if (!options.skipCheck) {
+      try {
+        const result = await this.runWatcherCheckImpl(watcher);
+        exitCode = result.exitCode;
+        stdout = result.stdout;
+        stderr = result.stderr;
+        fingerprint = result.fingerprint;
+      } catch (error) {
+        throw new HelmError(error instanceof Error ? error.message : String(error), 400);
+      }
+    }
+    const event: HelmWatcherEvent = {
+      id: randomUUID(),
+      watcherId: watcher.id,
+      watcherName: watcher.name,
+      ...(watcher.prompt ? { prompt: watcher.prompt } : {}),
+      at,
+      outcome: "manual",
+      exitCode,
+      stdout: stdout.slice(0, EVENT_MAX_STDOUT_CHARS),
+      ...(stderr ? { stderr: stderr.slice(0, EVENT_MAX_STDERR_CHARS) } : {}),
+    };
+    this.store.recordWatcherCheck(
+      watcher.id,
+      { ...(fingerprint ? { fingerprint } : {}), lastCheckedAt: at, lastOutcome: "fired", lastFiredAt: at },
+      event,
+    );
+    return this.think({ trigger: "event" });
   }
 
   // ── Brief ─────────────────────────────────────────────────
@@ -839,10 +1182,13 @@ export class HelmThinker {
     return {
       ...brief,
       items: brief.items.map((item) => {
-        const first = item.evidence[0]?.target ?? item.actions.find((action) => action.do.type === "open")?.do as { sessionId?: string; taskId?: string } | undefined;
+        const first = item.evidence.find((evidence) => evidence.target)?.target
+          ?? item.actions.find((action) => action.do.type === "open")?.do as { sessionId?: string; taskId?: string } | undefined;
         return {
           ...item,
-          evidence: item.evidence.map((evidence) => ({ ...evidence, url: this.link(evidence.target.bridge, evidence.target) })),
+          evidence: item.evidence.map((evidence) => evidence.target
+            ? { ...evidence, url: this.link(evidence.target.bridge, evidence.target) }
+            : evidence),
           actions: item.actions.map(resolveAction),
           ...(first ? { url: this.link(item.bridge, first) } : {}),
         };
@@ -853,10 +1199,20 @@ export class HelmThinker {
     };
   }
 
+  private publicWatcherStates(): Record<string, HelmWatcherStatus> {
+    const stored = this.store.getWatcherStates();
+    const states: Record<string, HelmWatcherStatus> = {};
+    for (const [id, entry] of Object.entries(stored)) {
+      const { fingerprint: _fp, ...status } = entry;
+      states[id] = status;
+    }
+    return states;
+  }
+
   async getBrief(): Promise<HelmBriefResponse> {
     const settings = this.store.getSettings();
     const latest = this.store.latestRun();
-    const done = this.store.latestRun("done");
+    const done = this.store.latestBriefRun();
     const brief = done?.briefJson ? this.withLinks(JSON.parse(done.briefJson) as HelmBrief) : null;
     const handled: HelmHandledView[] = done
       ? this.store.listHandled(done.id).map(({ previousReadAt: _p, readThrough: _r, runId: _id, ...entry }) => ({ ...entry, url: this.link(entry.bridge, { sessionId: entry.sessionId }) }))
@@ -890,6 +1246,7 @@ export class HelmThinker {
       sourceNames: this.sourceNames([
         ...(done?.fromSources ?? []), ...(done?.sources ?? []).map((source) => source.serverId), ...settings.sources.map((source) => source.serverId),
       ]),
+      watcherStates: this.publicWatcherStates(),
     };
   }
 
@@ -900,7 +1257,7 @@ export class HelmThinker {
 
   /** Only the latest brief can be marked seen; an older one is already behind it. */
   markBriefSeen(runId: string) {
-    if (this.store.latestRun("done")?.id === runId && this.store.markRunSeen(runId)) this.announce();
+    if (this.store.latestBriefRun()?.id === runId && this.store.markRunSeen(runId)) this.announce();
     return this.getBriefStatus();
   }
 
@@ -921,7 +1278,7 @@ export class HelmThinker {
   /** Carries out an action the user clicked, or sends their own words to an item's conversation. */
   async act(runId: string, itemId: string, input: { actionId?: unknown; text?: unknown }): Promise<{ ok: true; outcome: string; sessionId?: string }> {
     const { run, brief } = this.briefFor(runId);
-    if (this.store.latestRun("done")?.id !== run.id) throw new HelmError("Helm has written a newer brief. Refresh to act on it.", 409);
+    if (this.store.latestBriefRun()?.id !== run.id) throw new HelmError("Helm has written a newer brief. Refresh to act on it.", 409);
     const item = brief.items.find((candidate) => candidate.id === itemId);
     const proposal = item ? undefined : brief.proposals.find((candidate) => candidate.id === itemId);
     if (!item && !proposal) throw new HelmError("That item is no longer in the brief", 404);
@@ -970,6 +1327,24 @@ export class HelmThinker {
         return launch.ok
           ? { outcome: "Started a tidy-up chat", sessionId: launch.sessionId }
           : { outcome: "Started a tidy-up chat; open it to check its first message arrived", sessionId: launch.sessionId };
+      }
+      if (what.type === "start_chat") {
+        if (what.bridge !== "local") throw new HelmError("New chats only start on this Bridge", 400);
+        if (what.taskId) {
+          const launch = await startTaskChat(this.ctx, what.taskId, () => what.prompt);
+          return launch.ok
+            ? { outcome: `Started: ${action.label}`, sessionId: launch.sessionId }
+            : { outcome: "Started a new chat; open it to check its first message arrived", sessionId: launch.sessionId };
+        }
+        const creation = await resolveSessionCreationOptions(this.ctx, {});
+        if (creation.error) throw new HelmError(creation.error, 400);
+        const { sessionId } = await this.ctx.sessionManager.createSession(creation.options);
+        try {
+          await this.ctx.sessionManager.startWorkAndWaitForDelivery(sessionId, what.prompt);
+          return { outcome: `Started: ${action.label}`, sessionId };
+        } catch {
+          return { outcome: "Started a new chat; open it to check its first message arrived", sessionId };
+        }
       }
       const source = this.source(what.bridge);
       if (what.type === "answer") {
@@ -1057,8 +1432,9 @@ export class HelmThinker {
 /** "On you": tasks whose live fields need the user now and no item covers, soonest first. */
 export function onYouList(packet: ThinkerPacket, brief: Pick<HelmBrief, "items">): Pick<HelmBrief, "onYou" | "onYouMore"> {
   const covered = new Set(brief.items.flatMap((item) => [
-    ...item.evidence.flatMap((evidence) => evidence.target.taskId ? [`${evidence.target.bridge}:${evidence.target.taskId}`] : []),
+    ...item.evidence.flatMap((evidence) => evidence.target?.taskId ? [`${evidence.target.bridge}:${evidence.target.taskId}`] : []),
     ...item.actions.flatMap((action) => action.do.type === "open" && action.do.taskId ? [`${action.do.bridge}:${action.do.taskId}`]
+      : action.do.type === "start_chat" && action.do.taskId ? [`${action.do.bridge}:${action.do.taskId}`]
       : action.do.type === "close_tasks" ? action.do.taskIds.map((taskId) => `${action.do.bridge}:${taskId}`) : []),
   ]));
   const open = tasksNeedingUser(packet).filter(({ bridge, task }) => !covered.has(`${bridge}:${task.taskId}`));

@@ -16,6 +16,37 @@ function body(req: express.Request): Record<string, unknown> {
   return req.body && typeof req.body === "object" && !Array.isArray(req.body) ? req.body as Record<string, unknown> : {};
 }
 
+/** Rejects cross-origin or cross-site browser requests (CSRF guard for watcher routes). */
+function rejectCrossSite(req: express.Request, res: express.Response): boolean {
+  const site = req.get("sec-fetch-site")?.toLowerCase();
+  if (site && site !== "same-origin" && site !== "none") {
+    res.status(403).json({ error: "Helm settings requests must come from the Bridge UI." });
+    return true;
+  }
+  const origin = req.get("origin");
+  if (origin) {
+    const allowedHosts = new Set<string>();
+    const host = req.get("host")?.toLowerCase();
+    if (host) allowedHosts.add(host);
+    if (process.env.BRIDGE_STAGING_PREVIEW === "true") {
+      for (const forwarded of (req.get("x-forwarded-host") ?? "").split(",").map((v) => v.trim().toLowerCase()).filter(Boolean)) {
+        allowedHosts.add(forwarded);
+      }
+    }
+    try {
+      const originHost = new URL(origin).host.toLowerCase();
+      if (allowedHosts.size === 0 || !allowedHosts.has(originHost)) {
+        res.status(403).json({ error: "Helm settings requests must come from the Bridge UI." });
+        return true;
+      }
+    } catch {
+      res.status(403).json({ error: "Helm settings requests must come from the Bridge UI." });
+      return true;
+    }
+  }
+  return false;
+}
+
 export function createHelmThinkerRouter(thinker: HelmThinker): express.Router {
   const router = express.Router();
   const noStore: express.RequestHandler = (_req, res, next) => { res.set("Cache-Control", "no-store"); next(); };
@@ -81,12 +112,27 @@ export function createHelmThinkerRouter(thinker: HelmThinker): express.Router {
   });
 
   router.patch("/thinker/settings", async (req, res) => {
+    if (rejectCrossSite(req, res)) return;
     try { res.json(await thinker.patchSettings(req.body)); } catch (error) { sendError(res, error); }
   });
 
   // Starts the MCP server to read its tools, so it is a POST although it changes nothing.
   router.post("/sources/tools", async (req, res) => {
     try { res.json(await thinker.listSourceTools(body(req).serverId)); } catch (error) { sendError(res, error); }
+  });
+
+  router.post("/watchers/:id/test", async (req, res) => {
+    if (rejectCrossSite(req, res)) return;
+    try { res.json(await thinker.testWatcher(req.params.id)); } catch (error) { sendError(res, error); }
+  });
+
+  router.post("/watchers/:id/fire", async (req, res) => {
+    if (rejectCrossSite(req, res)) return;
+    const payload = body(req);
+    const skipCheck = payload.skipCheck === true;
+    const sampleOutput = typeof payload.sampleOutput === "string" ? payload.sampleOutput : undefined;
+    try { res.status(202).json(await thinker.fireWatcher(req.params.id, { skipCheck, ...(sampleOutput !== undefined ? { sampleOutput } : {}) })); }
+    catch (error) { sendError(res, error); }
   });
 
   return router;

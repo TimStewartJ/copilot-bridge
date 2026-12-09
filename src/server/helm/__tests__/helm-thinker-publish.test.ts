@@ -191,4 +191,45 @@ describe("thinker publication", () => {
     expect(result.errors).toContain("items must be a list of at most 6");
     expect(result.errors.join("\n")).toMatch(/4001 words/);
   });
+
+  it("validates start_chat actions, public URL evidence, and event publish modes", () => {
+    const ok = validatePublication({
+      mode: "merge",
+      summary: "New item.",
+      items: [{
+        kind: "fyi", bridge: "local", title: "Policy checked", recommendation: "Submit online.",
+        evidence: [{ label: "Official form", url: "https://example.org/form" }],
+        actions: [
+          { label: "Draft follow-up", primary: true, type: "start_chat", taskId: "t1", prompt: "Draft a short reply." },
+          { label: "Start fresh", type: "start_chat", prompt: "Compare options." },
+        ],
+      }],
+    }, { ...packet(), trigger: "event" }, []);
+    expect(ok.ok).toBe(true);
+    if (!ok.ok) return;
+    expect(ok.mode).toBe("merge");
+    expect(ok.brief.items[0]!.evidence).toEqual([{ label: "Official form", url: "https://example.org/form" }]);
+    expect(ok.brief.items[0]!.actions.map((a) => a.do)).toEqual([
+      { type: "start_chat", bridge: "local", taskId: "t1", prompt: "Draft a short reply." },
+      { type: "start_chat", bridge: "local", prompt: "Compare options." },
+    ]);
+
+    const quiet = validatePublication({ mode: "quiet", memory: { dates: [{ key: "d1", text: "Check Friday" }] } }, { ...packet(), trigger: "event" }, []);
+    expect(quiet.ok && quiet.mode).toBe("quiet");
+
+    const bad = validatePublication({
+      mode: "quiet",
+      summary: "x",
+      items: [{
+        kind: "fyi", bridge: "local", title: "t", recommendation: "r",
+        evidence: [{ label: "Bad", url: "javascript:alert(1)" }],
+        actions: [{ label: "Start", type: "start_chat", taskId: "missing", prompt: "Hi" }],
+      }],
+    }, packet(), []);
+    expect(bad.ok).toBe(false);
+    if (bad.ok) return;
+    expect(bad.errors.join("\n")).toMatch(/only allowed on event runs/);
+    expect(bad.errors.join("\n")).toMatch(/public http\(s\) URL/);
+    expect(bad.errors.join("\n")).toMatch(/taskId must be listed for local/);
+  });
 });

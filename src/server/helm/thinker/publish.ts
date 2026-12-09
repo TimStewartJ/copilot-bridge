@@ -37,14 +37,18 @@ export const MAX_CHARS = {
   recommendation: 600,
   why: 400,
   evidenceLabel: 120,
+  evidenceUrl: 500,
   actionLabel: 60,
   answer: 1500,
   message: 2000,
+  prompt: 4000,
   proposal: 400,
   watching: 300,
   handledWhy: 200,
 } as const;
 const ITEM_KINDS: HelmItemKind[] = ["question", "decision", "due", "connects", "fyi"];
+export type PublishMode = "replace" | "merge" | "quiet";
+const PUBLISH_MODES: readonly PublishMode[] = ["replace", "merge", "quiet"];
 
 export type MemoryOp =
   /** from: names of the outside sources the entry cites (threads, people and dates). */
@@ -71,7 +75,7 @@ export interface StarterPlan {
 }
 
 export type PublicationResult =
-  | { ok: true; brief: HelmBrief; handled: HandledPlan[]; memory: MemoryOp[]; starters: StarterPlan[] }
+  | { ok: true; mode: PublishMode; brief: HelmBrief; handled: HandledPlan[]; memory: MemoryOp[]; starters: StarterPlan[] }
   | { ok: false; errors: string[] };
 
 function text(value: unknown, max: number): string | undefined {
@@ -79,6 +83,19 @@ function text(value: unknown, max: number): string | undefined {
   const trimmed = value.trim();
   if (!trimmed) return undefined;
   return trimmed.length > max ? undefined : trimmed;
+}
+
+function publicUrl(value: unknown): string | undefined {
+  const raw = text(value, MAX_CHARS.evidenceUrl);
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return undefined;
+    if (parsed.username || parsed.password) return undefined;
+    return parsed.href;
+  } catch {
+    return undefined;
+  }
 }
 
 export function normalizeChoice(value: string): string {
@@ -104,8 +121,13 @@ export function validatePublication(raw: unknown, packet: ThinkerPacket, memory:
     return bridge;
   };
 
+  const rawMode = input.mode ?? "replace";
+  const mode = PUBLISH_MODES.find((candidate) => candidate === rawMode);
+  if (!mode) errors.push(`mode must be one of ${PUBLISH_MODES.join(", ")}`);
+  else if (mode !== "replace" && packet.trigger !== "event") errors.push(`mode "${mode}" is only allowed on event runs`);
+
   const summary = text(input.summary, MAX_CHARS.summary);
-  if (!summary) errors.push(`summary is required (at most ${MAX_CHARS.summary} characters)`);
+  if (!summary && mode !== "quiet") errors.push(`summary is required (at most ${MAX_CHARS.summary} characters)`);
 
   const parseAction = (value: unknown, bridge: PacketBridge, where: string, index: number): HelmAction | undefined => {
     const rawAction = fieldsOf(value);
@@ -143,13 +165,23 @@ export function validatePublication(raw: unknown, packet: ThinkerPacket, memory:
       if (bridge.id !== "local") errors.push(`${where}: tidy_task only works for tasks on bridge "local"`);
       else if (!task?.tidy?.length) errors.push(`${where}: tidy_task needs the taskId of a local task listed with tidy signs`);
       else action = { type: "tidy_task", bridge: bridge.id, taskId: task.taskId };
+    } else if (type === "start_chat") {
+      const prompt = text(rawAction.prompt, MAX_CHARS.prompt);
+      const hasTaskId = rawAction.taskId !== undefined && rawAction.taskId !== "";
+      const task = hasTaskId && typeof rawAction.taskId === "string"
+        ? bridge.tasks.find((candidate) => candidate.taskId === rawAction.taskId)
+        : undefined;
+      if (bridge.id !== "local") errors.push(`${where}: start_chat only works for bridge "local"`);
+      else if (!prompt) errors.push(`${where}: start_chat needs prompt (at most ${MAX_CHARS.prompt} characters)`);
+      else if (hasTaskId && !task) errors.push(`${where}: start_chat taskId must be listed for local`);
+      else action = { type: "start_chat", bridge: "local", ...(task ? { taskId: task.taskId } : {}), prompt };
     } else if (type === "open") {
       const sessionId = typeof rawAction.sessionId === "string" && bridge.sessionIds.has(rawAction.sessionId) ? rawAction.sessionId : undefined;
       const taskId = typeof rawAction.taskId === "string" && bridge.tasks.some((task) => task.taskId === rawAction.taskId) ? rawAction.taskId : undefined;
       if (sessionId === undefined && taskId === undefined) errors.push(`${where}: open needs a sessionId or taskId listed for ${bridge.id}`);
       else action = { type: "open", bridge: bridge.id, ...(sessionId !== undefined ? { sessionId } : { taskId }) };
     } else {
-      errors.push(`${where}: type must be answer, send, tick, close_tasks, tidy_task or open`);
+      errors.push(`${where}: type must be answer, send, tick, close_tasks, tidy_task, start_chat or open`);
     }
     return action ? { id: `a${index + 1}`, label, ...(rawAction.primary === true ? { primary: true } : {}), do: action } : undefined;
   };
@@ -165,21 +197,33 @@ export function validatePublication(raw: unknown, packet: ThinkerPacket, memory:
   const parseEvidence = (rawEvidence: unknown, bridge: PacketBridge, where: string): HelmEvidence[] => {
     if (rawEvidence === undefined) return [];
     if (!Array.isArray(rawEvidence) || rawEvidence.length > MAX_EVIDENCE) { errors.push(`${where}: evidence must be a list of at most ${MAX_EVIDENCE}`); return []; }
-    return rawEvidence.flatMap((value: unknown, index) => {
+    return rawEvidence.flatMap((value: unknown, index): HelmEvidence[] => {
       const entry = fieldsOf(value);
       const label = text(entry.label, MAX_CHARS.evidenceLabel);
       const sessionId = typeof entry.sessionId === "string" && bridge.sessionIds.has(entry.sessionId) ? entry.sessionId : undefined;
       const taskId = typeof entry.taskId === "string" && bridge.tasks.some((task) => task.taskId === entry.taskId) ? entry.taskId : undefined;
-      if (!label || (sessionId === undefined && taskId === undefined)) {
-        errors.push(`${where} evidence ${index + 1}: needs a label and a sessionId or taskId listed for ${bridge.id}`);
+      const url = entry.url !== undefined ? publicUrl(entry.url) : undefined;
+      if (!label) {
+        errors.push(`${where} evidence ${index + 1}: label is required (at most ${MAX_CHARS.evidenceLabel} characters)`);
         return [];
       }
-      return [{ label, target: { bridge: bridge.id, ...(sessionId !== undefined ? { sessionId } : { taskId }) } }];
+      if (entry.url !== undefined && !url) {
+        errors.push(`${where} evidence ${index + 1}: url must be a public http(s) URL without credentials`);
+        return [];
+      }
+      if (sessionId !== undefined || taskId !== undefined) {
+        return [{ label, target: { bridge: bridge.id, ...(sessionId !== undefined ? { sessionId } : { taskId }) } }];
+      }
+      if (url) return [{ label, url }];
+      errors.push(`${where} evidence ${index + 1}: needs a sessionId/taskId listed for ${bridge.id}, or a public url`);
+      return [];
     });
   };
 
   const items: HelmBriefItem[] = [];
-  if (!Array.isArray(input.items) || input.items.length > MAX_ITEMS) errors.push(`items must be a list of at most ${MAX_ITEMS}`);
+  if (mode === "quiet" && input.items === undefined) {
+    // Quiet event runs may omit items entirely.
+  } else if (!Array.isArray(input.items) || input.items.length > MAX_ITEMS) errors.push(`items must be a list of at most ${MAX_ITEMS}`);
   else input.items.forEach((value: unknown, index: number) => {
     const rawItem = fieldsOf(value);
     const where = `item ${index + 1}`;
@@ -276,7 +320,7 @@ export function validatePublication(raw: unknown, packet: ThinkerPacket, memory:
 
   const memoryOps = validateMemory(input.memory, packet, memory, errors);
   if (errors.length > 0) return { ok: false, errors: errors.slice(0, 25) };
-  return { ok: true, brief: { summary: summary!, items, proposals, watching }, handled, memory: memoryOps, starters };
+  return { ok: true, mode: mode!, brief: { summary: summary ?? "", items, proposals, watching }, handled, memory: memoryOps, starters };
 }
 
 /** Outside sources an entry cites: its from list, or a source note such as "mail: Nov 3". */

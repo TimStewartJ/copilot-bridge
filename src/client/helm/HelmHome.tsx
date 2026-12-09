@@ -179,6 +179,7 @@ export default function HelmHome({ onSelectTask, onSelectSession, scrollRestorat
 function describeOutbound(action: HelmAction): string | undefined {
   if (action.do.type === "answer") return action.do.answer;
   if (action.do.type === "send") return action.do.message;
+  if (action.do.type === "start_chat") return action.do.prompt;
   return undefined;
 }
 
@@ -223,9 +224,9 @@ function ActionButtons({ runId, itemId, actions, preview, bridge, onOpen, onChan
       })}
     </div>
     {confirming && <div className={cx(DS.surface.inset, "space-y-2 px-3 py-2")}>
-      <p className={DS.text.rowLabel}>{confirming.do.type === "answer" ? "Helm will answer the question with:" : "Helm will send this to the conversation:"}</p>
+      <p className={DS.text.rowLabel}>{confirming.do.type === "answer" ? "Helm will answer the question with:" : confirming.do.type === "start_chat" ? "Helm will start a new chat with:" : "Helm will send this to the conversation:"}</p>
       <blockquote className="whitespace-pre-wrap border-l-2 border-border pl-3 text-[13px] leading-relaxed text-text-primary">{describeOutbound(confirming)}</blockquote>
-      <div className="flex gap-2"><Button size="sm" variant="primary" disabled={pending} onClick={() => void run(confirming)}><Send size={13} />Send</Button>
+      <div className="flex gap-2"><Button size="sm" variant="primary" disabled={pending} onClick={() => void run(confirming)}><Send size={13} />{confirming.do.type === "start_chat" ? "Start chat" : "Send"}</Button>
         <Button size="sm" variant="ghost" disabled={pending} onClick={() => setConfirming(undefined)}>Cancel</Button></div>
     </div>}
   </div>;
@@ -262,8 +263,12 @@ function ItemCard({ runId, item, bridgeLabel, preview, onOpen, onChanged, onErro
     <p className={cx(DS.text.content, "mt-1")}><span className="font-semibold">Helm:</span> {item.recommendation}</p>
     {item.why && <p className={cx(DS.text.prose, "mt-1")}>{item.why}</p>}
     {item.evidence.length > 0 && <p className={cx(DS.text.meta, "mt-1.5 flex flex-wrap gap-x-3 gap-y-1")}>
-      {item.evidence.map((evidence, index) => <button key={index} type="button" className={cx(DS.focus, "rounded text-accent hover:underline")}
-        onClick={() => onOpen({ ...evidence.target, url: evidence.url })}>{evidence.label}{evidence.target.bridge !== "local" && " ↗"}</button>)}
+      {item.evidence.map((evidence, index) => evidence.target
+        ? <button key={index} type="button" className={cx(DS.focus, "rounded text-accent hover:underline")}
+          onClick={() => onOpen({ ...evidence.target!, url: evidence.url })}>{evidence.label}{evidence.target.bridge !== "local" && " ↗"}</button>
+        : evidence.url
+          ? <a key={index} href={evidence.url} target="_blank" rel="noopener noreferrer" className={cx(DS.focus, "inline-flex items-center gap-1 rounded text-accent hover:underline")}>{evidence.label}<ExternalLink size={11} /></a>
+          : null)}
     </p>}
     <ActionButtons runId={runId} itemId={item.id} actions={item.actions} preview={preview} bridge={item.bridge} onOpen={onOpen} onChanged={onChanged} onError={onError} onCloseTasks={onCloseTasks} />
     <div className="mt-2 flex flex-wrap gap-1">

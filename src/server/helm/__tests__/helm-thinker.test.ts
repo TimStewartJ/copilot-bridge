@@ -484,4 +484,131 @@ describe("Helm thinker", () => {
     await expect(thinker.readBridge("pc")).rejects.toThrow(/Unknown bridge/);
     expect(thinker.listBridges()).toEqual([{ id: "local", label: "otherbox" }]);
   });
+
+  it("handles start_chat actions and keeps a started chat when delivery is unconfirmed", async () => {
+    const { ctx, store, thinker } = setup();
+    ctx.taskStore.getTask = (id: string) => id === "t1" ? { id: "t1", title: "AWC", workItems: [], notes: "" } : undefined;
+    ctx.taskStore.linkSession = vi.fn();
+    ctx.sessionManager.createTaskSession = vi.fn(async () => ({ sessionId: "chat-task-1" }));
+    ctx.sessionManager.createSession = vi.fn(async () => ({ sessionId: "chat-free-1" }));
+    ctx.sessionManager.startWorkAndWaitForDelivery = vi.fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("Timed out"));
+
+    const { run, publish } = activate(thinker, store);
+    await publish({
+      summary: "Research done.",
+      items: [
+        { kind: "fyi", bridge: "local", title: "Task follow-up", recommendation: "Go.", actions: [{ label: "Start task chat", primary: true, type: "start_chat", taskId: "t1", prompt: "Do it." }] },
+        { kind: "fyi", bridge: "local", title: "General follow-up", recommendation: "Go.", actions: [{ label: "Start fresh", type: "start_chat", prompt: "Explore." }] },
+      ],
+    });
+    store.finishRun(run.id, { status: "done" });
+
+    const first = await thinker.act(run.id, "i1", { actionId: "a1" });
+    expect(first).toEqual({ ok: true, outcome: "Started: Start task chat", sessionId: "chat-task-1" });
+    const second = await thinker.act(run.id, "i2", { actionId: "a1" });
+    expect(second).toEqual({ ok: true, outcome: "Started a new chat; open it to check its first message arrived", sessionId: "chat-free-1" });
+    expect((await thinker.getBrief()).itemStates.i2?.status).toBe("done");
+  });
+
+  it("merges and quiets event publications without wiping existing brief items or claims", async () => {
+    const { store, thinker } = setup();
+    const first = activate(thinker, store, "run-1");
+    await first.publish(BRIEF);
+    store.finishRun(first.run.id, { status: "done" });
+    thinker.markBriefSeen(first.run.id);
+    expect(thinker.getBriefStatus().seen).toBe(true);
+
+    // Quiet event run updates memory only and keeps the brief seen and untouched.
+    const quietRun = store.createRun({ sessionId: "run-quiet", trigger: "event", rebuild: false, model: null, effort: null });
+    (thinker as any).active = { runId: quietRun.id, sessionId: quietRun.sessionId, packet: { ...packet(), trigger: "event" }, controller: new AbortController(), carriedSources: [], eventIds: [], events: [] };
+    const pubTool = (thinker as any).getTools().find((tool: any) => tool.name === "helm_publish");
+    const quietRes = await pubTool.handler({ mode: "quiet", memory: { dates: [{ key: "d1", text: "Check next week" }] } }, { sessionId: quietRun.sessionId, toolCallId: "q", toolName: "helm_publish" });
+    expect(text(quietRes)).toContain('"mode":"quiet"');
+    store.finishRun(quietRun.id, { status: "done" });
+    expect(thinker.getBriefStatus()).toMatchObject({ runId: first.run.id, seen: true });
+
+    // Merge event run prepends the new item onto the active brief and lights Home unread.
+    const mergeRun = store.createRun({ sessionId: "run-merge", trigger: "event", rebuild: false, model: null, effort: null });
+    (thinker as any).active = { runId: mergeRun.id, sessionId: mergeRun.sessionId, packet: { ...packet(), trigger: "event" }, controller: new AbortController(), carriedSources: [], eventIds: [], events: [] };
+    const mergeRes = await pubTool.handler({
+      mode: "merge",
+      summary: "New alert arrived.",
+      items: [{ kind: "due", bridge: "local", title: "Watcher alert", recommendation: "Check now.", evidence: [{ label: "Docs", url: "https://example.org" }] }],
+    }, { sessionId: mergeRun.sessionId, toolCallId: "m", toolName: "helm_publish" });
+    expect(text(mergeRes)).toContain('"mode":"merge"');
+    store.finishRun(mergeRun.id, { status: "done" });
+
+    const brief = await thinker.getBrief();
+    expect(brief.run?.id).toBe(first.run.id);
+    expect(brief.brief?.items.map((item) => item.title)).toEqual(["Watcher alert", "Install?"]);
+    expect(brief.handled).toHaveLength(1);
+    expect(thinker.getBriefStatus()).toMatchObject({ runId: first.run.id, seen: false });
+  });
+
+  it("tests, persists events atomically, resets fingerprints on edit, and disables on exit 11", async () => {
+    const db = setupTestDb();
+    const store = createHelmThinkerStore(db);
+    const readStateStore = createReadStateStore(db);
+    const runWatcherCheck = vi.fn()
+      .mockResolvedValueOnce({ exitCode: 0, stdout: "v1", stderr: "", fingerprint: "fp1" })
+      .mockResolvedValueOnce({ exitCode: 10, stdout: "v2", stderr: "", fingerprint: "fp2" })
+      .mockResolvedValueOnce({ exitCode: 11, stdout: "done", stderr: "", fingerprint: "fp3" });
+    const ctx: any = {
+      isStaging: false,
+      readStateStore,
+      settingsStore: { getSettings: () => ({}) },
+      globalBus: { subscribe: () => () => undefined, emit: () => undefined },
+      sessionManager: { listModels: async () => [] },
+      taskStore: { listTasks: () => [], getTask: () => undefined },
+    };
+    const thinker = new HelmThinker({
+      ctx, store, runWatcherCheck,
+      facade: { listSessions: async () => [], markRead: () => undefined, setArchived: () => undefined, sendMessage: async () => "started", createSession: async () => ({ sessionId: "x" }) },
+      runtime: { watchSession: () => undefined },
+      readSessions: async () => [],
+      deleteSession: async () => undefined,
+      emitReadStateChanged: () => undefined,
+    });
+    // Prevent automatic background think() so we can inspect persisted pending events cleanly.
+    const thinkSpy = vi.spyOn(thinker, "think").mockResolvedValue({} as any);
+    onTestFinished(() => thinker.dispose());
+
+    await thinker.patchSettings({
+      watchers: [{ id: "mail", name: "Mail watch", enabled: true, command: ["check-mail"], intervalMinutes: 5, fireOn: "exit_code", prompt: "Check new mail" }],
+    });
+    // Test is a dry run and does not mutate stored state or fire Helm.
+    const dry = await thinker.testWatcher("mail");
+    expect(dry).toMatchObject({ exitCode: 0, outcome: "quiet", wouldFire: false });
+    expect(store.getWatcherStates().mail).toBeUndefined();
+    expect(store.listPendingEvents()).toEqual([]);
+
+    // Exit 10 persists event atomically and schedules event look.
+    await (thinker as any).checkWatcher(thinker.getSettings().watchers[0]);
+    expect(store.listPendingEvents()).toHaveLength(1);
+    expect(store.listPendingEvents()[0]!.stdout).toBe("v2");
+    expect(thinkSpy).toHaveBeenCalledWith({ trigger: "event" });
+
+    // Exit 11 records event and disables watcher.
+    await (thinker as any).checkWatcher(thinker.getSettings().watchers[0]);
+    expect(thinker.getSettings().watchers[0]!.enabled).toBe(false);
+    expect(store.getWatcherStates().mail?.lastOutcome).toBe("stopped");
+
+    // Changing command resets stored fingerprint.
+    await thinker.patchSettings({
+      watchers: [{ id: "mail", name: "Mail watch", enabled: true, command: ["check-other", "hi"], intervalMinutes: 5, fireOn: "change" }],
+    });
+    expect(store.getWatcherStates().mail?.fingerprint).toBeUndefined();
+  });
+
+  it("blocks authenticated and non-http browser_fetch calls in Helm looks", async () => {
+    const { thinker } = setup();
+    const fetchTool = (thinker as any).getTools().find((tool: any) => tool.name === "browser_fetch");
+    expect(fetchTool).toBeDefined();
+    const deniedAuth = await fetchTool.handler({ url: "https://example.org", context: "authenticated" }, { sessionId: "s", toolCallId: "c", toolName: "browser_fetch" });
+    expect(text(deniedAuth)).toContain("public browser");
+    const deniedFile = await fetchTool.handler({ url: "file:///etc/passwd" }, { sessionId: "s", toolCallId: "c", toolName: "browser_fetch" });
+    expect(text(deniedFile)).toContain("public http(s) URLs");
+  });
 });

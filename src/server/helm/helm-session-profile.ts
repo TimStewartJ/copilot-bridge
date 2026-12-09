@@ -1,12 +1,26 @@
 // Helm chat = ordinary chat + Helm tools; brief looks get only Helm's prompt and read-only tools.
+import { isRecord } from "../../shared/is-record.js";
 import type { BridgeToolDefinition } from "../agent-tools-mcp/server.js";
 import { createNativeBridgeTools } from "../bridge-native-tools.js";
 import { BUILT_IN_GITHUB_MCP_SERVER } from "../built-in-mcp-servers.js";
+
+export interface HelmCustomAgentConfig {
+  name: string;
+  description: string;
+  prompt: string;
+  tools: readonly string[];
+}
 
 export interface HelmSessionProfileOptions {
   tools: readonly BridgeToolDefinition[];
   workingDirectory: string;
   systemPrompt: string;
+  /** Built-in CLI/MCP tools allowed in addition to `tools` (for example task, web_fetch). */
+  extraAvailableTools?: readonly string[];
+  /** Keep only the built-in read-only github-mcp-server (`web_search`) from base config. */
+  keepGithubSearch?: boolean;
+  /** Read-only custom subagents the look may delegate to via `task`. */
+  customAgents?: readonly HelmCustomAgentConfig[];
 }
 
 export const HELM_CLIENT_NAME = "Copilot Bridge Helm";
@@ -35,15 +49,23 @@ export function applyHelmSessionProfile<T extends Record<string, unknown>>(base:
   const kept = Object.fromEntries(
     KEPT_FROM_BASE_CONFIG.filter((key) => base[key] !== undefined).map((key) => [key, base[key]]),
   );
+  const availableTools = [...new Set([...tools.map((tool) => tool.name), ...(options.extraAvailableTools ?? [])])];
+  const baseMcp = isRecord(base.mcpServers) ? base.mcpServers : undefined;
+  const githubSearchServer = options.keepGithubSearch && baseMcp && BUILT_IN_GITHUB_MCP_SERVER in baseMcp
+    ? { [BUILT_IN_GITHUB_MCP_SERVER]: baseMcp[BUILT_IN_GITHUB_MCP_SERVER] }
+    : {};
+  const keepGithubMcp = options.keepGithubSearch === true && (BUILT_IN_GITHUB_MCP_SERVER in githubSearchServer || base.githubMcpToolConfig !== undefined);
   return {
     ...kept,
     clientName: HELM_CLIENT_NAME,
     tools,
-    availableTools: tools.map((tool) => tool.name),
+    availableTools,
     excludedTools: [],
-    mcpServers: {},
-    // A look uses none of GitHub's tools; the runtime would still connect them on the first prompt.
-    disabledMcpServers: [BUILT_IN_GITHUB_MCP_SERVER],
+    mcpServers: githubSearchServer,
+    ...(keepGithubMcp && base.githubMcpToolConfig !== undefined ? { githubMcpToolConfig: base.githubMcpToolConfig } : {}),
+    // Disable GitHub's built-in MCP unless the look explicitly opts in to read-only web_search.
+    disabledMcpServers: keepGithubMcp ? [] : [BUILT_IN_GITHUB_MCP_SERVER],
+    ...(options.customAgents?.length ? { customAgents: options.customAgents.map((agent) => ({ ...agent, tools: [...agent.tools] })) } : {}),
     skillDirectories: [],
     instructionDirectories: [],
     enableConfigDiscovery: false,

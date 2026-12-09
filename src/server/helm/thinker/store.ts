@@ -5,6 +5,7 @@ import {
   HELM_THINKER_DEFAULTS,
   type HelmBridgeStatus,
   type HelmBrief,
+  type HelmBriefItem,
   type HelmBriefStatus,
   type HelmHandledView,
   type HelmItemState,
@@ -15,12 +16,22 @@ import {
   type HelmMemoryEntry,
   type HelmMemoryKind,
   type HelmMemoryStatus,
+  type HelmPublishedKind,
   type HelmRunSourceStatus,
   type HelmRunStatus,
   type HelmRunTrigger,
   type HelmRunView,
   type HelmThinkerSettings,
+  type HelmWatcherEvent,
+  type HelmWatcherStatus,
 } from "../../../shared/helm-thinker.js";
+
+/** Persisted per-watcher status plus the last output fingerprint for change mode. */
+export interface StoredWatcherState extends HelmWatcherStatus {
+  fingerprint?: string;
+}
+
+const MAX_PENDING_WATCHER_EVENTS = 20;
 
 export interface HelmRunRecord extends Omit<HelmRunView, "transcriptAvailable"> {
   contextJson: string | null;
@@ -82,7 +93,7 @@ type HelmRunRow = {
   finishedAt: string | null; error: string | null; model: string | null; effort: string | null; credits: number | null;
   changeCount: number | null; bridgesJson: string | null; contextJson: string | null; briefJson: string | null;
   changesJson: string | null; sessionDeleted: number; sourcesJson: string | null; fromSourcesJson: string | null;
-  seenAt: string | null;
+  seenAt: string | null; publishedKind: HelmPublishedKind | null;
 };
 
 type HelmHandledRow = {
@@ -102,7 +113,8 @@ function hydrateMemory(row: HelmMemoryRow): HelmMemoryEntry {
 function hydrateRun(row: HelmRunRow): HelmRunRecord {
   return {
     id: row.id, sessionId: row.sessionId, trigger: row.trigger,
-    rebuild: Number(row.rebuild) === 1, status: row.status, startedAt: row.startedAt, finishedAt: row.finishedAt ?? null,
+    rebuild: Number(row.rebuild) === 1, status: row.status, publishedKind: row.publishedKind ?? null,
+    startedAt: row.startedAt, finishedAt: row.finishedAt ?? null,
     error: row.error ?? null, model: row.model ?? null, effort: row.effort ?? null,
     credits: typeof row.credits === "number" ? row.credits : null,
     changeCount: typeof row.changeCount === "number" ? row.changeCount : null,
@@ -232,10 +244,26 @@ export function createHelmThinkerStore(db: DatabaseSync, now: () => Date = () =>
   }
 
   function getBriefStatus(activeId?: string): HelmBriefStatus {
-    const done = db.prepare("SELECT id, seenAt FROM helm_runs WHERE status = 'done' ORDER BY startedAt DESC, rowid DESC LIMIT 1")
-      .get() as { id: string; seenAt: string | null } | undefined;
+    const done = db.prepare(
+      "SELECT id, seenAt FROM helm_runs WHERE status = 'done' AND briefJson IS NOT NULL AND (publishedKind IS NULL OR publishedKind = 'brief') ORDER BY startedAt DESC, rowid DESC LIMIT 1",
+    ).get() as { id: string; seenAt: string | null } | undefined;
     const running = !!activeId && !!db.prepare("SELECT 1 FROM helm_runs WHERE id = ? AND status = 'running'").get(activeId);
     return { runId: done?.id ?? null, seen: !done || done.seenAt !== null, running };
+  }
+
+  function latestBriefRun(): HelmRunRecord | undefined {
+    const row = db.prepare(
+      "SELECT * FROM helm_runs WHERE status = 'done' AND briefJson IS NOT NULL AND (publishedKind IS NULL OR publishedKind = 'brief') ORDER BY startedAt DESC, rowid DESC LIMIT 1",
+    ).get() as HelmRunRow | undefined;
+    return row ? hydrateRun(row) : undefined;
+  }
+
+  /** Latest scheduled or manual run (any status), so event runs never suppress catch-up. */
+  function latestNonEventRun(): HelmRunRecord | undefined {
+    const row = db.prepare(
+      "SELECT * FROM helm_runs WHERE trigger != 'event' ORDER BY startedAt DESC, rowid DESC LIMIT 1",
+    ).get() as HelmRunRow | undefined;
+    return row ? hydrateRun(row) : undefined;
   }
 
   function getRunBySession(sessionId: string): HelmRunRecord | undefined {
@@ -290,9 +318,116 @@ export function createHelmThinkerStore(db: DatabaseSync, now: () => Date = () =>
   /** Records a publication. Only a running, not yet published run accepts one. */
   function publishRun(id: string, brief: HelmBrief, changes: HelmMemoryChange[]): boolean {
     const result = db.prepare(
-      "UPDATE helm_runs SET briefJson = ?, changesJson = ? WHERE id = ? AND status = 'running' AND briefJson IS NULL",
+      "UPDATE helm_runs SET briefJson = ?, changesJson = ?, publishedKind = 'brief' WHERE id = ? AND status = 'running' AND publishedKind IS NULL AND briefJson IS NULL",
     ).run(JSON.stringify(brief), JSON.stringify(changes), id);
     return Number(result.changes) === 1;
+  }
+
+  /** Marks an event look published quietly without replacing or lighting up the visible brief. */
+  function publishQuietRun(id: string, changes: HelmMemoryChange[]): boolean {
+    const result = db.prepare(
+      "UPDATE helm_runs SET changesJson = ?, publishedKind = 'quiet' WHERE id = ? AND status = 'running' AND publishedKind IS NULL AND briefJson IS NULL",
+    ).run(JSON.stringify(changes), id);
+    return Number(result.changes) === 1;
+  }
+
+  /** Prepends event items onto the active brief in place, keeping existing items and claims. */
+  function publishMergedRun(
+    id: string,
+    targetBriefRunId: string,
+    eventBrief: HelmBrief,
+    changes: HelmMemoryChange[],
+  ): boolean {
+    const target = getRun(targetBriefRunId);
+    if (!target?.briefJson) return false;
+    const result = db.prepare(
+      "UPDATE helm_runs SET briefJson = ?, changesJson = ?, publishedKind = 'merged' WHERE id = ? AND status = 'running' AND publishedKind IS NULL AND briefJson IS NULL",
+    ).run(JSON.stringify(eventBrief), JSON.stringify(changes), id);
+    if (Number(result.changes) !== 1) return false;
+    const current = JSON.parse(target.briefJson) as HelmBrief;
+    const tag = id.slice(0, 6);
+    const stampedItems: HelmBriefItem[] = eventBrief.items.map((item, index) => ({ ...item, id: `e_${tag}_${index + 1}` }));
+    const stampedProposals = eventBrief.proposals.map((proposal, index) => ({ ...proposal, id: `ep_${tag}_${index + 1}` }));
+    const merged: HelmBrief = {
+      ...current,
+      summary: eventBrief.summary || current.summary,
+      items: [...stampedItems, ...current.items],
+      proposals: [...stampedProposals, ...current.proposals],
+      watching: eventBrief.watching.length > 0 ? [...eventBrief.watching, ...current.watching] : current.watching,
+      ...(eventBrief.onYou ? { onYou: eventBrief.onYou, onYouMore: eventBrief.onYouMore } : {}),
+    };
+    db.prepare("UPDATE helm_runs SET briefJson = ?, seenAt = NULL WHERE id = ?").run(JSON.stringify(merged), targetBriefRunId);
+    return true;
+  }
+
+  // ── Watchers & pending events ─────────────────────────────
+
+  function getWatcherStates(): Record<string, StoredWatcherState> {
+    const row = db.prepare("SELECT value FROM helm_kv WHERE key = 'watcherState'").get() as { value: string } | undefined;
+    const parsed = parseJson<Record<string, StoredWatcherState>>(row?.value, {});
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  }
+
+  function saveWatcherStates(states: Record<string, StoredWatcherState>): void {
+    db.prepare("INSERT INTO helm_kv (key, value) VALUES ('watcherState', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .run(JSON.stringify(states));
+  }
+
+  function listPendingEvents(): HelmWatcherEvent[] {
+    const row = db.prepare("SELECT value FROM helm_kv WHERE key = 'pendingWatcherEvents'").get() as { value: string } | undefined;
+    const parsed = parseJson<unknown>(row?.value, []);
+    return Array.isArray(parsed) ? parsed as HelmWatcherEvent[] : [];
+  }
+
+  function savePendingEvents(events: readonly HelmWatcherEvent[]): void {
+    const bounded = events.slice(-MAX_PENDING_WATCHER_EVENTS);
+    db.prepare("INSERT INTO helm_kv (key, value) VALUES ('pendingWatcherEvents', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .run(JSON.stringify(bounded));
+  }
+
+  /** Atomically updates watcher state and appends any fired event so restarts lose nothing. */
+  function recordWatcherCheck(watcherId: string, state: StoredWatcherState, firedEvent?: HelmWatcherEvent): void {
+    transaction(() => {
+      const states = getWatcherStates();
+      states[watcherId] = state;
+      saveWatcherStates(states);
+      if (firedEvent) {
+        savePendingEvents([...listPendingEvents(), firedEvent]);
+      }
+    });
+  }
+
+  function consumePendingEvents(eventIds: readonly string[]): void {
+    if (eventIds.length === 0) return;
+    const consumed = new Set(eventIds);
+    const remaining = listPendingEvents().filter((event) => !consumed.has(event.id));
+    savePendingEvents(remaining);
+  }
+
+  function dropPendingEventsForWatcher(watcherId: string): void {
+    const remaining = listPendingEvents().filter((event) => event.watcherId !== watcherId);
+    savePendingEvents(remaining);
+  }
+
+  function syncWatchersState(previous: ReadonlyArray<{ id: string; command: string[]; cwd?: string; fireOn: string }>, next: ReadonlyArray<{ id: string; enabled: boolean; command: string[]; cwd?: string; fireOn: string }>): void {
+    transaction(() => {
+      const states = getWatcherStates();
+      const prevById = new Map(previous.map((watcher) => [watcher.id, watcher]));
+      const nextById = new Map(next.map((watcher) => [watcher.id, watcher]));
+      for (const id of Object.keys(states)) {
+        if (!nextById.has(id)) delete states[id];
+      }
+      for (const watcher of next) {
+        const old = prevById.get(watcher.id);
+        if (!old || JSON.stringify(old.command) !== JSON.stringify(watcher.command) || old.cwd !== watcher.cwd || old.fireOn !== watcher.fireOn) {
+          if (states[watcher.id]) delete states[watcher.id]!.fingerprint;
+        }
+      }
+      saveWatcherStates(states);
+      const activeIds = new Set(next.filter((watcher) => watcher.enabled).map((watcher) => watcher.id));
+      const remaining = listPendingEvents().filter((event) => activeIds.has(event.watcherId));
+      savePendingEvents(remaining);
+    });
   }
 
   function finishRun(id: string, outcome: { status: Exclude<HelmRunStatus, "running">; error?: string | null; credits?: number | null }): void {
@@ -410,8 +545,9 @@ export function createHelmThinkerStore(db: DatabaseSync, now: () => Date = () =>
   return {
     getSettings, updateSettings,
     listMemory, getMemory, findByKey, countActive, addMemory, updateMemory, noteUse,
-    createRun, getRun, getBriefStatus, getRunBySession, isRunSession, listRuns, latestRun, setRunContext, setRunSources, publishRun, finishRun, markRunSeen,
+    createRun, getRun, getBriefStatus, getRunBySession, isRunSession, listRuns, latestRun, latestBriefRun, latestNonEventRun, setRunContext, setRunSources, publishRun, publishQuietRun, publishMergedRun, finishRun, markRunSeen,
     getSourceCoverage, setSourceCoverage,
+    getWatcherStates, listPendingEvents, recordWatcherCheck, consumePendingEvents, dropPendingEventsForWatcher, syncWatchersState,
     setRunCredits, failInterruptedRuns, markSessionDeleted, pruneRuns,
     setItemState, claimItem, getItemStates, addFeedback, pendingFeedback, consumeFeedback,
     addHandled, getHandled, listHandled, markHandledUndone,

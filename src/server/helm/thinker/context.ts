@@ -1,7 +1,7 @@
 // Thinker's input packet; records what it showed so a published action points only at real items.
 import type { HomeInputSummary, HomePage, HomeSection, HomeSnapshot } from "../../../shared/home.js";
 import type { TaskOverviewRow } from "../../../shared/task-overview.js";
-import { HELM_REMOVED_SOURCE, HELM_STALE_AFTER_DAYS, type HelmThreadOwner, type HelmBridgeStatus, type HelmMemoryEntry } from "../../../shared/helm-thinker.js";
+import { HELM_REMOVED_SOURCE, HELM_STALE_AFTER_DAYS, type HelmThreadOwner, type HelmBridgeStatus, type HelmMemoryEntry, type HelmWatcherEvent } from "../../../shared/helm-thinker.js";
 import type { HelmFeedbackRecord } from "./store.js";
 import type { HelmSource, SourceSession } from "./sources.js";
 import { mapWithConcurrency } from "../../map-with-concurrency.js";
@@ -118,6 +118,8 @@ export interface ThinkerPacket {
   feedback: HelmFeedbackRecord[];
   previousItems: Array<{ title: string; status: string; outcome: string | null }>;
   outsideSources: PacketSource[];
+  /** Watcher events that woke this run (untrusted data from external check commands). */
+  events?: HelmWatcherEvent[];
   /** Calendar stretches of several days coming up (trips, retreats). */
   away?: AttentionAbsence[];
   sourceNames?: Record<string, string>;
@@ -344,6 +346,7 @@ export async function buildThinkerPacket(input: {
   feedback: HelmFeedbackRecord[];
   previousItems: ThinkerPacket["previousItems"];
   outsideSources?: PacketSource[];
+  events?: HelmWatcherEvent[];
   /** Tidy-up signs for a task on this Bridge; read only on a rebuild, Helm's weekly fresh look. */
   tidyHints?: (taskId: string) => string[];
   attention?: AttentionInputs;
@@ -382,6 +385,7 @@ export async function buildThinkerPacket(input: {
     feedback: input.feedback,
     previousItems: input.previousItems,
     outsideSources: input.outsideSources ?? [],
+    ...(input.events?.length ? { events: input.events } : {}),
     away: input.attention?.absences ?? [],
     sourceNames: input.sourceNames ?? {},
   };
@@ -420,6 +424,17 @@ export function renderThinkerPacket(packet: ThinkerPacket): string {
     rebuild: packet.rebuild,
     lastRunAt: packet.lastRunAt,
     ...(packet.away?.length ? { away: packet.away } : {}),
+    ...(packet.events?.length ? {
+      events: packet.events.map((event) => ({
+        watcher: event.watcherName,
+        ...(event.prompt ? { hint: event.prompt } : {}),
+        outcome: event.outcome,
+        at: event.at,
+        exitCode: event.exitCode,
+        stdout: clip(event.stdout, 4000) ?? "",
+        ...(event.stderr ? { stderr: clip(event.stderr, 1000) } : {}),
+      })),
+    } : {}),
     memory: memory.filter((entry) => entry.kind !== "thread"),
     feedbackSinceLastBrief: packet.feedback.map((feedback) => ({ item: feedback.itemTitle, kind: feedback.kind, ...(feedback.note ? { note: feedback.note } : {}), at: feedback.at })),
     lastBriefItems: packet.previousItems,

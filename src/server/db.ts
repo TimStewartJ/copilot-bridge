@@ -600,7 +600,8 @@ function initSchema(db: DatabaseSync): void {
       changesJson TEXT,
       sessionDeleted INTEGER NOT NULL DEFAULT 0,
       sourcesJson TEXT,
-      fromSourcesJson TEXT
+      fromSourcesJson TEXT,
+      publishedKind TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_helm_runs_startedAt ON helm_runs(startedAt);
     CREATE TABLE IF NOT EXISTS helm_item_state (
@@ -1244,7 +1245,7 @@ function initSchema(db: DatabaseSync): void {
   // Helm's sources per run and memory entry, its last reply per thread, and when briefs were seen.
   for (const [table, column] of [
     ["helm_memory", "fromSources"], ["helm_runs", "sourcesJson"], ["helm_runs", "fromSourcesJson"],
-    ["helm_conversations", "lastReplyAt"], ["helm_runs", "seenAt"],
+    ["helm_conversations", "lastReplyAt"], ["helm_runs", "seenAt"], ["helm_runs", "publishedKind"],
     // Thread lines: whose move a task is, how long it holds off, and the task fields it read.
     ["helm_memory", "owner"], ["helm_memory", "holdUntil"], ["helm_memory", "basis"],
   ] as const) {
