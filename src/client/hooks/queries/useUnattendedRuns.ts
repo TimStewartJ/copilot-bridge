@@ -1,9 +1,29 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { dismissUnattendedRun, fetchUnattendedRuns, type UnattendedRun } from "../../api";
+import { acknowledgeReviewFinding, dismissUnattendedRun, fetchReviewFindings, fetchUnattendedRuns, type UnattendedRun } from "../../api";
 import { queryKeys } from "../../queryClient";
 
 /** Under ["dashboard"], so the session events that refresh Home refresh this list too. */
 export const UNATTENDED_RUNS_KEY = [...queryKeys.dashboard, "unattended-runs"] as const;
+
+const REVIEW_FINDINGS_KEY = [...queryKeys.dashboard, "review-findings"] as const;
+
+export function useReviewFindingsQuery(enabled = true) {
+  return useQuery({
+    queryKey: REVIEW_FINDINGS_KEY,
+    queryFn: async ({ signal }) => (await fetchReviewFindings(signal)).findings,
+    enabled,
+    refetchOnWindowFocus: true,
+    refetchInterval: 30_000,
+  });
+}
+
+export function useAcknowledgeReviewFinding() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: acknowledgeReviewFinding,
+    onSuccess: () => client.invalidateQueries({ queryKey: REVIEW_FINDINGS_KEY }),
+  });
+}
 
 type UnattendedRunsData = { runs: UnattendedRun[] };
 

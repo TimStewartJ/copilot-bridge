@@ -15,18 +15,28 @@ export const COMPLETION_LIMITS = {
   evidenceItems: 30,
   claim: 500,
   ref: 1000,
+  reviewDecision: 300,
   unverifiedItems: 20,
   unverifiedItem: 300,
   notesItems: 10,
   noteItem: 300,
 } as const;
 
-export interface CompletionEvidence {
+export interface ReviewFinding {
+  kind: "reviewed";
+  claim: string;
+  ref: string;
+  result: Exclude<EvidenceResult, "not_run">;
+  reviewDecision: string;
+}
+
+export type CompletionEvidence = ReviewFinding | {
   kind: EvidenceKind;
   claim: string;
   ref?: string;
   result: EvidenceResult;
-}
+  reviewDecision?: never;
+};
 
 export interface CompletionInput {
   summary: string;
@@ -137,7 +147,16 @@ export function readCompletionInput(args: unknown): CompletionInputResult {
     if (!claim.ok) return claim;
     const ref = boundedText(entry.ref, `${at}.ref`, COMPLETION_LIMITS.ref, false);
     if (!ref.ok) return ref;
-    evidence.push({ kind: entry.kind, claim: claim.value!, ...(ref.value ? { ref: ref.value } : {}), result: entry.result });
+    if (entry.reviewDecision === undefined) {
+      evidence.push({ kind: entry.kind, claim: claim.value!, ...(ref.value ? { ref: ref.value } : {}), result: entry.result });
+      continue;
+    }
+    if (entry.kind !== "reviewed" || entry.result === "not_run" || !ref.value) {
+      return { ok: false, error: `${at}.reviewDecision requires a completed review and an evidence reference` };
+    }
+    const decision = boundedText(entry.reviewDecision, `${at}.reviewDecision`, COMPLETION_LIMITS.reviewDecision, true);
+    if (!decision.ok) return decision;
+    evidence.push({ kind: entry.kind, claim: claim.value!, ref: ref.value, result: entry.result, reviewDecision: decision.value! });
   }
 
   const unverified = readTextList(record.unverified, "unverified", COMPLETION_LIMITS.unverifiedItems, COMPLETION_LIMITS.unverifiedItem);

@@ -150,7 +150,7 @@ describe("session event projection", () => {
       [{ queryKey: ["sessions"] }],
       [{ queryKey: queryKeys.taskArchivedSessionsRoot }],
       [{ queryKey: queryKeys.tasks }],
-      [{ queryKey: TASK_OVERVIEW_KEY }],
+      [{ queryKey: queryKeys.dashboard }],
     ]);
   });
 

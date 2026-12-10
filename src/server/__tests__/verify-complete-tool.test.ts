@@ -79,6 +79,20 @@ describe("verify_complete", () => {
     expect(report).toMatchObject({ notes: stored, unverified: stored });
   });
 
+  it("requires a completed independent review with a reference to ask for a decision", async () => {
+    const { ctx, call } = setup("research");
+    const finding = { ...pass("reviewed", "history 42"), reviewDecision: "Run the missing check?" };
+    const record = (item: object) => call({ summary: "Run audit", playbook: "none", evidence: [item] });
+    for (const invalid of [{ kind: "tested" }, { result: "not_run" }, { ref: " " }, { reviewDecision: " " }]) {
+      expect(await record({ ...finding, ...invalid })).toMatchObject({ resultType: "failure" });
+    }
+    expect(ctx.completionReportStore!.listForSession(sessionId)).toEqual([]);
+    await record({ ...pass("reviewed", "history 38"), result: "fail" });
+    expect(ctx.completionReportStore!.listOpenReviewFindings()).toEqual([]);
+    const result = await record(finding);
+    expect(ctx.completionReportStore!.listOpenReviewFindings()).toMatchObject([{ ...finding, reportId: result.reportId, evidenceIndex: 0 }]);
+  });
+
   it("checks an explicit playbook and adds one history entry to the chat's task", async () => {
     const { ctx, call, tool } = setup();
     const task = ctx.taskStore.createTask("Crash on save");

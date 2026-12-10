@@ -18,6 +18,14 @@ function parseList<T>(json: unknown): T[] {
   }
 }
 
+type OpenReviewRow = {
+  id: string;
+  sessionId: string;
+  createdAt: string;
+  evidenceJson: string;
+  openReviewIndexesJson: string;
+};
+
 type CompletionReportRow = {
   id: string;
   sessionId: string;
@@ -53,13 +61,15 @@ export function createCompletionReportStore(db: DatabaseSync) {
   function add(report: Omit<CompletionReport, "id" | "createdAt" | "notes"> & { createdAt?: string; notes?: string[] }): CompletionReport {
     const id = randomUUID();
     const createdAt = report.createdAt ?? new Date().toISOString();
+    const open = report.evidence.flatMap((item, index) => item.reviewDecision === undefined ? [] : [index]);
     db.prepare(`
       INSERT INTO completion_reports
-        (id, sessionId, taskId, playbook, playbookLabel, status, summary, evidenceJson, unverifiedJson, notesJson, createdAt)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, sessionId, taskId, playbook, playbookLabel, status, summary, evidenceJson, unverifiedJson, notesJson, createdAt, openReviewIndexesJson)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id, report.sessionId, report.taskId ?? null, report.playbook ?? null, report.playbookLabel ?? null,
       report.status, report.summary, JSON.stringify(report.evidence), JSON.stringify(report.unverified), JSON.stringify(report.notes ?? []), createdAt,
+      open.length ? JSON.stringify(open) : null,
     );
     return hydrate(db.prepare("SELECT * FROM completion_reports WHERE id = ?").get(id) as CompletionReportRow);
   }
@@ -82,7 +92,33 @@ export function createCompletionReportStore(db: DatabaseSync) {
     `).all(taskId, clampLimit(limit)) as CompletionReportRow[]).map(hydrate);
   }
 
-  return { add, listForSession, listForTask };
+  function listOpenReviewFindings() {
+    const rows = db.prepare(`
+      SELECT id, sessionId, createdAt, evidenceJson, openReviewIndexesJson FROM completion_reports
+      WHERE openReviewIndexesJson IS NOT NULL ORDER BY createdAt DESC, rowid DESC
+    `).all() as OpenReviewRow[];
+    return rows.flatMap((row) => {
+      const evidence: CompletionEvidence[] = JSON.parse(row.evidenceJson);
+      const indexes: number[] = JSON.parse(row.openReviewIndexesJson);
+      return indexes.map((evidenceIndex) => {
+        const item = evidence[evidenceIndex];
+        if (item?.reviewDecision === undefined) throw new Error(`Invalid review index on report ${row.id}`);
+        return { ...item, sessionId: row.sessionId, createdAt: row.createdAt, reportId: row.id, evidenceIndex };
+      });
+    });
+  }
+
+  // Remove only this index, even if another client handled a sibling since the page loaded.
+  function acknowledgeReviewFinding(reportId: string, evidenceIndex: number): boolean {
+    const result = db.prepare(`
+      UPDATE completion_reports SET openReviewIndexesJson = NULLIF((
+        SELECT json_group_array(value) FROM json_each(openReviewIndexesJson) WHERE value != ?
+      ), '[]') WHERE id = ? AND json_type(evidenceJson, ?) = 'text'
+    `).run(evidenceIndex, reportId, `$[${evidenceIndex}].reviewDecision`);
+    return result.changes > 0;
+  }
+
+  return { add, listForSession, listForTask, listOpenReviewFindings, acknowledgeReviewFinding };
 }
 
 export type CompletionReportStore = ReturnType<typeof createCompletionReportStore>;

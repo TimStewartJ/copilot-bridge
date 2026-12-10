@@ -5,7 +5,8 @@ import type { HomeSnapshot } from "../../shared/home";
 import type { TaskOverviewRow } from "../../shared/task-overview";
 import { createDialogTestHarness, type DialogTestHarness } from "../test-dialog-harness";
 import { advanceTimersByTimeAct, findAllByTag, getReactProps, waitTick } from "../test-react-harness";
-const api = vi.hoisted(() => ({ fetchHome: vi.fn(), fetchHomeInput: vi.fn(), fetchTaskOverview: vi.fn(), fetchUnattendedRuns: vi.fn(), patchChecklistItem: vi.fn(), patchTask: vi.fn(),
+const api = vi.hoisted(() => ({ fetchHome: vi.fn(), fetchHomeInput: vi.fn(), fetchTaskOverview: vi.fn(),
+  fetchReviewFindings: vi.fn(), acknowledgeReviewFinding: vi.fn(), patchChecklistItem: vi.fn(), patchTask: vi.fn(),
   submitElicitationResponse: vi.fn(), submitUserInputResponse: vi.fn() }));
 vi.mock("../api", () => api);
 vi.mock("./PullToRefresh", () => ({ default: ({ children }: { children: unknown }) => children }));
@@ -21,7 +22,7 @@ const row = (overrides: Partial<TaskOverviewRow> = {}): TaskOverviewRow => ({ id
 describe("Home within native Bridge", () => {
   let harness: DialogTestHarness;
   const selectTask = vi.fn(), selectSession = vi.fn();
-  beforeEach(async () => { vi.resetAllMocks(); vi.useFakeTimers(); harness = await createDialogTestHarness(); api.fetchHome.mockResolvedValue(empty()); api.fetchUnattendedRuns.mockResolvedValue({ runs: [] }); });
+  beforeEach(async () => { vi.resetAllMocks(); vi.useFakeTimers(); harness = await createDialogTestHarness(); api.fetchHome.mockResolvedValue(empty()); api.fetchReviewFindings.mockResolvedValue({ findings: [] }); });
   afterEach(async () => { await harness.cleanup(); vi.useRealTimers(); });
   async function render() { await harness.render(createElement(MemoryRouter, null, createElement(NativeHome, { onSelectTask: selectTask, onSelectSession: selectSession }))); }
   async function click(label: string) {
@@ -42,6 +43,27 @@ describe("Home within native Bridge", () => {
     await click("Open task"); expect(selectTask).toHaveBeenCalledExactlyOnceWith("existing");
     await click("Continue conversation"); expect(selectSession).toHaveBeenCalledExactlyOnceWith("existing-chat", "existing");
     expect(text).not.toContain("Accept commitment");
+  });
+  it("opens the reviewed chat without clearing its finding and keeps it when acknowledgment fails", async () => {
+    const finding = { sessionId: "chat-a", taskId: "task-a", taskTitle: "Release", title: "Audit", reportId: "r", evidenceIndex: 1,
+      createdAt: "2026-09-22T09:00:00Z", kind: "reviewed", result: "fail", ref: "history 17", claim: "Check omitted", reviewDecision: "Retry?" };
+    api.fetchReviewFindings.mockResolvedValue({ findings: [finding] });
+    await render();
+    const text = () => harness.dom.container.textContent ?? "";
+    expect(text()).toContain("1 needs you");
+    expect(text()).toContain("history 17");
+    await click("Inspect run");
+    expect(selectSession).toHaveBeenCalledWith("chat-a", "task-a");
+    expect(api.acknowledgeReviewFinding).not.toHaveBeenCalled();
+    api.acknowledgeReviewFinding.mockRejectedValueOnce(new Error("Offline"));
+    await click("Mark handled");
+    expect(text()).toContain("Offline");
+    expect(text()).toContain("Retry?");
+    api.fetchReviewFindings.mockResolvedValue({ findings: [] });
+    api.acknowledgeReviewFinding.mockResolvedValue(undefined);
+    await click("Mark handled");
+    expect(api.acknowledgeReviewFinding.mock.calls.at(-1)?.[0]).toEqual(finding);
+    expect(text()).toContain("Nothing needs you right now.");
   });
   it("answers a due revisit in place: later, clear, or resume a set-aside task and drop the date", async () => {
     const snapshot = empty();

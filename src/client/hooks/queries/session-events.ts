@@ -110,7 +110,7 @@ export function projectSessionEvent(
         effects.onArchived(ids, event.archived);
         patchSessionQueryData(queryClient, ids, { archived: event.archived });
       }
-      refetch(["sessions"], queryKeys.taskArchivedSessionsRoot, queryKeys.tasks, TASK_OVERVIEW_KEY);
+      refetch(["sessions"], queryKeys.taskArchivedSessionsRoot, queryKeys.tasks, queryKeys.dashboard);
       break;
     }
     case "session:agents":

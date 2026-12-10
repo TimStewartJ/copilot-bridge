@@ -24,6 +24,8 @@ You own an independent check of unattended work, done by a model from a differen
 5. Require every flag to point at a specific history entry (time or ID) or chat turn, and to say what would resolve it.
 6. Check each flag against the material yourself and drop any that misread it; keep the rest unchanged.
 7. Dismiss the reviewer agent.
+8. Record confirmed findings that still need the user's decision in the parent chat's `verify_complete` report. For each, include one `reviewed` evidence item with the finding in `claim`, its specific history entry, turn or link in `ref`, and the choice in `reviewDecision`. Use the check's actual result. Skip `reviewDecision` for routine results, resolved flags, caveats and choices already waiting on the user. Never use it to ask for permission to act.
+   - As part of a playbook, include those items in its final report, not a separate report. For a standalone review with a decision, use `playbook: "none"` so the chat keeps its current playbook. A delegated reviewer returns evidence to the parent without recording a report.
 
 ## Gates
 

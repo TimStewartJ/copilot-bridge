@@ -6,11 +6,9 @@ import { TaskGroupValidationError } from "./task-group-store.js";
 import { InvalidTagColorError } from "./tag-store.js";
 import { customizeSkill, deleteHomeSkill, isValidSkillId, readSkill, scanSkills, writeHomeSkill } from "./skills-registry.js";
 import { runGit } from "./git-command.js";
-import { isCanonicalSessionId } from "./outbound-attachments.js";
 import { isValidSkillPackId } from "../shared/skill-packs.js";
 import { describePlaybook, type PlaybookInfo } from "../shared/workflow-vocabulary.js";
 import { join } from "node:path";
-import { isUnlistedSessionId } from "./unlisted-sessions.js";
 
 export function registerCatalogRoutes(router: Router, ctx: AppContext, getCopilotHome: () => string): void {
   router.get("/task-groups", (_req, res) => {
@@ -265,45 +263,6 @@ export function registerCatalogRoutes(router: Router, ctx: AppContext, getCopilo
       // agent-text-audit: error (the Bridge's own error messages)
       res.status(/not configured/i.test(message) ? 404 : 500).json({ error: message });
     }
-  });
-
-  router.get("/unattended-runs", (_req, res) => {
-    const store = ctx.unattendedRunStore;
-    if (!store) return res.json({ runs: [] });
-    const runs = store.list().flatMap((run) => {
-      if (isUnlistedSessionId(run.sessionId)) return [];
-      const state = ctx.bridgeSessionStateStore?.getState(run.sessionId);
-      if (state?.archived) return [];
-      const task = ctx.taskStore.findTaskBySessionId(run.sessionId);
-      return [{
-        ...run,
-        ...(task ? { taskId: task.id, taskTitle: task.title } : {}),
-        ...(state?.titleOverride ? { title: state.titleOverride } : {}),
-      }];
-    });
-    res.json({ runs });
-  });
-
-  // Asks the chat to review its unattended turns with a reviewer on a different model family.
-  router.post("/unattended-runs/:sessionId/review", (req, res) => {
-    const sessionId = req.params.sessionId;
-    if (!isCanonicalSessionId(sessionId)) return res.status(400).json({ error: "Valid sessionId is required" });
-    if (!ctx.unattendedRunStore?.list().some((run) => run.sessionId === sessionId)) {
-      return res.status(404).json({ error: "Nothing ran unattended in this chat." });
-    }
-    try {
-      ctx.sessionManager.startWork(sessionId, "/review-unattended");
-      res.json({ success: true });
-    } catch (err) {
-      res.status(409).json({ error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  router.delete("/unattended-runs/:sessionId", (req, res) => {
-    const sessionId = req.params.sessionId;
-    if (!isCanonicalSessionId(sessionId)) return res.status(400).json({ error: "Valid sessionId is required" });
-    ctx.unattendedRunStore?.clear(sessionId);
-    res.json({ success: true });
   });
 
   router.get("/tags", (_req, res) => res.json({ tags: ctx.tagStore?.listTags() ?? [] }));

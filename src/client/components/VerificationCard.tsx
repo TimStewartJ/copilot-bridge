@@ -35,7 +35,7 @@ function isWebUrl(value: string): boolean {
 }
 
 /** A reference that is a link opens as one; anything else is literal text that unfolds on tap. */
-function EvidenceRef({ value }: { value: string }) {
+export function EvidenceRef({ value }: { value: string }) {
   const [open, setOpen] = useState(false);
   if (isWebUrl(value)) {
     return (
@@ -93,6 +93,7 @@ export function VerificationCardView({ record, id }: { record: VerificationRecor
                 </span>
                 <span className="text-text-muted"> {item.claim}</span>
               </div>
+              {item.reviewDecision && <p className={cx(DS.text.content, "break-words")}>{item.reviewDecision}</p>}
               {item.ref && <EvidenceRef value={item.ref} />}
             </div>
           </li>

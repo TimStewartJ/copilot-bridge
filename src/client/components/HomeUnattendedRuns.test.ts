@@ -4,15 +4,14 @@ import type { UnattendedRun } from "../api";
 import { createDialogTestHarness, type DialogTestHarness } from "../test-dialog-harness";
 import { findAllByTag, getReactProps, waitTick, waitUntilAct } from "../test-react-harness";
 
-const api = vi.hoisted(() => ({ fetchUnattendedRuns: vi.fn(), fetchSessions: vi.fn(), reviewUnattendedRun: vi.fn(),
-  dismissUnattendedRun: vi.fn(), getSessionRunState: vi.fn() }));
+const api = vi.hoisted(() => ({ fetchUnattendedRuns: vi.fn(), reviewUnattendedRun: vi.fn(), dismissUnattendedRun: vi.fn() }));
 vi.mock("../api", () => api);
 import HomeUnattendedRuns from "./HomeUnattendedRuns";
 
 const run = (sessionId: string, overrides: Partial<UnattendedRun> = {}): UnattendedRun => ({ sessionId, turnCount: 1,
   firstAt: "2026-09-22T08:00:00Z", lastAt: "2026-09-22T09:00:00Z", origins: ["schedule"], ...overrides });
 
-describe("Ran while you were away", () => {
+describe("Review automated work", () => {
   let harness: DialogTestHarness;
   const selectSession = vi.fn();
   beforeEach(async () => { vi.resetAllMocks(); harness = await createDialogTestHarness(); });
@@ -24,14 +23,17 @@ describe("Ran while you were away", () => {
   }
   async function render(runs: UnattendedRun[]) {
     api.fetchUnattendedRuns.mockResolvedValue({ runs });
-    api.fetchSessions.mockResolvedValue([{ sessionId: "named", summary: "Nightly build check" }]);
     await harness.render(createElement(HomeUnattendedRuns, { onSelectSession: selectSession }));
-    await waitUntilAct(harness.act, () => text().includes("Ran while you were away"));
+    const toggle = buttons("Review automated work")[0];
+    expect(getReactProps(toggle)?.["aria-expanded"]).toBe(false);
+    expect(api.fetchUnattendedRuns).not.toHaveBeenCalled();
+    await click(toggle);
+    await waitUntilAct(harness.act, () => buttons("Review").length > 0);
   }
 
-  it("names each chat from the session list, then its task, and folds rows past five", async () => {
+  it("loads chats only on demand, falls back to task titles and folds rows past five", async () => {
     await render([
-      run("named", { taskId: "task-1", taskTitle: "Release prep", turnCount: 3, origins: ["defer", "schedule"] }),
+      run("named", { title: "Nightly build check", taskId: "task-1", taskTitle: "Release prep", turnCount: 3, origins: ["defer", "schedule"] }),
       run("tasked", { taskTitle: "Inbox triage" }),
       run("titled", { title: "Renamed chat" }),
       run("bare"), run("five"), run("six"),
@@ -42,7 +44,7 @@ describe("Ran while you were away", () => {
     expect(text()).toContain("Inbox triage");
     expect(text()).toContain("Renamed chat");
     expect(buttons("Review")).toHaveLength(5);
-    await click(buttons("1 more")[0]);
+    await click(buttons("Show all")[0]);
     expect(buttons("Review")).toHaveLength(6);
   });
 

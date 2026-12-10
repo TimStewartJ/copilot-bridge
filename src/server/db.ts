@@ -1082,6 +1082,9 @@ function initSchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_completion_reports_task ON completion_reports(taskId, createdAt);
   `);
   addColumn("completion_reports", "notesJson", "TEXT NOT NULL DEFAULT '[]'");
+  addColumn("completion_reports", "openReviewIndexesJson", "TEXT");
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_open_reviews ON completion_reports(createdAt)
+    WHERE openReviewIndexesJson IS NOT NULL`);
   // Suggested chats on a task (shared/task-starters.ts). A new set replaces the task's open ones.
   db.exec(`
     CREATE TABLE IF NOT EXISTS task_starters (

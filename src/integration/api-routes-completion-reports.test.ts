@@ -1,9 +1,44 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createTestApp, request } from "../test-support/api-routes.js";
 
 const sessionId = "22222222-2222-4222-8222-222222222222";
 
 describe("completion report routes", () => {
+  it("keeps review decisions across reads, retries and later reports without altering the evidence", async () => {
+    const { app, ctx } = createTestApp();
+    vi.spyOn(ctx.sessionManager, "listSessionsFromDisk").mockResolvedValue([{ sessionId, summary: "Weekend run" }]);
+    const task = ctx.taskStore.createTask("Release check");
+    ctx.taskStore.linkSession(task.id, sessionId);
+    const store = ctx.completionReportStore!;
+    const report = store.add({
+      sessionId, taskId: task.id, status: "failed", summary: "Independent review", unverified: [],
+      evidence: [
+        { kind: "reviewed", claim: "Check omitted", ref: "history 12", result: "fail", reviewDecision: "Recheck?" },
+        { kind: "reviewed", claim: "Output stale", ref: "history 17", result: "fail", reviewDecision: "Retry?" },
+        { kind: "tested", claim: "Build passed", result: "pass" },
+      ],
+    });
+    const url = "/api/home/review-findings";
+    const findings = async () => (await request(app).get(url).expect(200)).body.findings;
+    ctx.readStateStore.markRead(sessionId);
+    store.add({ sessionId, status: "verified", summary: "Later work", unverified: [],
+      evidence: [{ kind: "reviewed", claim: "Checked", result: "pass" }] });
+    ctx.taskStore.updateTask(task.id, { muted: true });
+    expect(await findings()).toEqual([]);
+    ctx.taskStore.updateTask(task.id, { muted: false });
+    expect(await findings()).toMatchObject([{ ...report.evidence[0], reportId: report.id, evidenceIndex: 0, taskId: task.id },
+      { ...report.evidence[1], reportId: report.id, evidenceIndex: 1, sessionId }]);
+    const acknowledge = (index: string) => request(app).post(`${url}/${report.id}/${index}/acknowledge`);
+    await acknowledge("bad").expect(400);
+    await acknowledge("2").expect(404);
+    await acknowledge("0").expect(200);
+    await acknowledge("0").expect(200);
+    expect(await findings()).toMatchObject([{ evidenceIndex: 1 }]);
+    await acknowledge("1").expect(200);
+    expect(await findings()).toEqual([]);
+    expect(store.listForTask(task.id)[0]).toEqual(report);
+  });
+
   it("lists a chat's and a task's reports newest first", async () => {
     const { app, ctx } = createTestApp();
     const task = ctx.taskStore.createTask("Report host");

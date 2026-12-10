@@ -198,10 +198,16 @@ describe("unattended run routes", () => {
     const { app, ctx } = createTestApp();
     const { default: request } = await import("supertest");
     const task = ctx.taskStore.createTask("Rental watch");
+    vi.spyOn(ctx.sessionManager, "listSessionsFromDisk").mockResolvedValue([{ sessionId: SESSION, summary: "Nightly watch" }]);
     ctx.taskStore.linkSession(task.id, SESSION);
     ctx.unattendedRunStore!.noteTurn(SESSION, "schedule");
+    ctx.taskStore.updateTask(task.id, { muted: true });
+    expect((await request(app).get("/api/unattended-runs")).body.runs).toEqual([]);
+    await request(app).post(`/api/unattended-runs/${SESSION}/review`).expect(404);
+    ctx.taskStore.updateTask(task.id, { muted: false });
+    ctx.sessionTitles.setTitle(SESSION, "Listings near the park");
     const listed = await request(app).get("/api/unattended-runs");
-    expect(listed.body.runs).toEqual([expect.objectContaining({ sessionId: SESSION, turnCount: 1, taskTitle: "Rental watch" })]);
+    expect(listed.body.runs).toMatchObject([{ sessionId: SESSION, turnCount: 1, taskTitle: "Rental watch", title: "Listings near the park" }]);
 
     const startWork = vi.spyOn(ctx.sessionManager, "startWork");
     await request(app).post(`/api/unattended-runs/${SESSION}/review`).expect(200);

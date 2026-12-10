@@ -3,6 +3,7 @@ import type { PendingElicitationRequestView } from "../server/elicitation-types.
 import type { PendingShellAuthRequestView } from "../server/shell-auth-types.js";
 import type { TaskOverviewRow } from "./task-overview.js";
 import type { TaskState } from "./task-state.js";
+import type { ReviewFinding } from "./completion-report.js";
 
 export type HomeSection = "overview" | "inputs" | "actions" | "replies" | "quiet";
 export interface HomePage<T> { items: T[]; total: number | null; offset: number; hasMore: boolean }
@@ -10,6 +11,11 @@ export interface HomeSessionRef {
   sessionId: string; title: string; taskId?: string; taskTitle?: string;
   /** All its tasks are archived; listed because something new arrived after they closed. */
   taskArchived?: boolean;
+}
+export interface HomeReviewFinding extends HomeSessionRef, ReviewFinding {
+  reportId: string;
+  evidenceIndex: number;
+  createdAt: string;
 }
 export type HomeInput = HomeSessionRef & (
   | { kind: "user_input"; request: PendingUserInputRequestView }

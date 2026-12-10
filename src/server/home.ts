@@ -1,7 +1,9 @@
 import type { Request, Router } from "express";
 import type { AppContext } from "./app-context.js";
 import type { Task } from "./task-store.js";
-import type { HomeAction, HomeInput, HomeInputSummary, HomePage, HomeReply, HomeSection, HomeSessionRef, HomeSnapshot } from "../shared/home.js";
+import type { HomeAction, HomeInput, HomeInputSummary, HomePage, HomeReply, HomeReviewFinding, HomeSection, HomeSessionRef, HomeSnapshot } from "../shared/home.js";
+import { COMPLETION_LIMITS } from "../shared/completion-report.js";
+import { isCanonicalSessionId } from "./outbound-attachments.js";
 import type { TransformedEntry } from "./event-transform.js";
 import { isRecord } from "../shared/is-record.js";
 import { mapWithConcurrency } from "./map-with-concurrency.js";
@@ -42,6 +44,26 @@ export function latestHomeReply(messages: readonly TransformedEntry[]): Pick<Hom
     && !!item.sourceEventId && !!item.content?.trim());
   return reply ? { sourceEventId: reply.sourceEventId, excerpt: clip(reply.content?.trim(), 350), timestamp: reply.timestamp } : undefined;
 }
+
+function visibleChatRefs(sessions: readonly Session[], tasks: readonly Task[]) {
+  const linkedTasks = new Map<string, Task[]>();
+  for (const task of tasks) for (const id of task.sessionIds) linkedTasks.set(id, [...linkedTasks.get(id) ?? [], task]);
+  const refs = new Map<string, HomeSessionRef>();
+  for (const session of sessions) {
+    if (session.archived) continue;
+    const linked = linkedTasks.get(session.sessionId) ?? [];
+    // An active muted owner must not leak through an older archived link.
+    const task = linked.find(owner => owner.status === "active" && !owner.muted)
+      ?? (linked.some(owner => owner.status === "active") ? undefined : linked.find(owner => !owner.muted));
+    if (linked.length && !task) continue;
+    refs.set(session.sessionId, {
+      sessionId: session.sessionId, title: clip(session.summary, 160) || "Conversation",
+      ...(task ? { taskId: task.id, taskTitle: task.title, taskArchived: task.status === "archived" } : {}),
+    });
+  }
+  return refs;
+}
+
 export function createHomeReader(ctx: HomeContext, getSessions: () => Promise<unknown[]>) {
   const replyCache = new Map<string, { fingerprint: string; expires: number; value: Promise<HomeReply> }>();
   async function snapshot(section: HomeSection = "overview", offset = 0): Promise<HomeSnapshot> {
@@ -70,21 +92,8 @@ export function createHomeReader(ctx: HomeContext, getSessions: () => Promise<un
       console.error("[home] Session index contained invalid records:", invalidSessions);
       sourceErrors.push(`${invalidSessions} session record(s) could not be read. Question and reply totals may be incomplete.`);
     }
-    const linkedTasks = new Map<string, Task[]>();
-    for (const task of allTasks) for (const id of task.sessionIds) linkedTasks.set(id, [...linkedTasks.get(id) ?? [], task]);
-    // Shown under an active unmuted task, else an archived unmuted one; only muting silences.
-    const owner = (sessionId: string): Task | undefined => {
-      const linked = (linkedTasks.get(sessionId) ?? []).slice().sort((a, b) => taskRank.get(a.id)! - taskRank.get(b.id)!);
-      return linked.find(task => task.status === "active" && !task.muted)
-        ?? (linked.some(task => task.status === "active") ? undefined : linked.find(task => !task.muted));
-    };
-    const visible = sessions.filter(session => !linkedTasks.has(session.sessionId) || !!owner(session.sessionId));
-    const refs = new Map(visible.map(session => {
-      const task = owner(session.sessionId);
-      const ref: HomeSessionRef = { sessionId: session.sessionId, title: clip(session.summary, 160) || "Conversation",
-        ...(task ? { taskId: task.id, taskTitle: task.title, taskArchived: task.status === "archived" } : {}) };
-      return [session.sessionId, ref];
-    }));
+    const refs = visibleChatRefs(sessions, allTasks);
+    const visible = sessions.filter(session => refs.has(session.sessionId));
     function page<T>(items: T[], target: HomeSection, overviewSize = OVERVIEW_SIZE): HomePage<T> {
       const start = target === section ? offset : 0;
       const limit = target === section ? PAGE_SIZE : overviewSize;
@@ -177,8 +186,66 @@ export function createHomeReader(ctx: HomeContext, getSessions: () => Promise<un
   return { snapshot };
 }
 
-export function registerHomeRoutes(router: Router, ctx: HomeContext, getSessions: () => Promise<unknown[]>): void {
+export function registerHomeRoutes(router: Router, ctx: AppContext, getSessions: () => Promise<Session[]>): void {
   const reader = createHomeReader(ctx, getSessions);
+  const currentChats = async () => visibleChatRefs(await getSessions(), ctx.taskStore.listTasks());
+
+  async function reviewRows<T extends { sessionId: string }>(items: T[]) {
+    if (!items.length) return [];
+    const chats = await currentChats();
+    const visible = items.flatMap(item => {
+      const chat = chats.get(item.sessionId);
+      return chat ? [{ ...item, ...chat }] : [];
+    });
+    // Explicit names take precedence even when the session list still has the old summary.
+    const states = ctx.bridgeSessionStateStore.listStatesFor(visible.map(item => item.sessionId));
+    return visible.map(item => ({ ...item, title: states[item.sessionId]?.titleOverride ?? item.title }));
+  }
+
+  router.get("/home/review-findings", async (_req, res) => {
+    try {
+      const findings: HomeReviewFinding[] = await reviewRows(ctx.completionReportStore?.listOpenReviewFindings() ?? []);
+      res.json({ findings });
+    } catch (error) {
+      console.error("[home] Review findings unavailable:", error);
+      res.status(503).json({ error: "Review findings could not load. Refresh Home." });
+    }
+  });
+  router.post("/home/review-findings/:reportId/:index/acknowledge", (req, res) => {
+    const { reportId, index } = req.params;
+    if (!/^\d+$/.test(index) || Number(index) >= COMPLETION_LIMITS.evidenceItems) {
+      return res.status(400).json({ error: "Invalid evidence index." });
+    }
+    if (!ctx.completionReportStore?.acknowledgeReviewFinding(reportId, Number(index))) {
+      return res.status(404).json({ error: "Review finding not found. Refresh Home." });
+    }
+    res.json({ success: true });
+  });
+
+  router.get("/unattended-runs", async (_req, res) => {
+    const runs = await reviewRows(ctx.unattendedRunStore?.list() ?? []);
+    res.json({ runs });
+  });
+  router.post("/unattended-runs/:sessionId/review", async (req, res) => {
+    const sessionId = req.params.sessionId;
+    if (!isCanonicalSessionId(sessionId)) return res.status(400).json({ error: "Valid sessionId is required" });
+    if (!(await currentChats()).has(sessionId) || !ctx.unattendedRunStore?.list().some(run => run.sessionId === sessionId)) {
+      return res.status(404).json({ error: "Nothing is available to review in this chat." });
+    }
+    try {
+      ctx.sessionManager.startWork(sessionId, "/review-unattended");
+      res.json({ success: true });
+    } catch (err) {
+      res.status(409).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+  router.delete("/unattended-runs/:sessionId", (req, res) => {
+    const sessionId = req.params.sessionId;
+    if (!isCanonicalSessionId(sessionId)) return res.status(400).json({ error: "Valid sessionId is required" });
+    ctx.unattendedRunStore?.clear(sessionId);
+    res.json({ success: true });
+  });
+
   router.get("/home", async (req, res) => {
     let query: ReturnType<typeof parseHomeQuery>;
     try { query = parseHomeQuery(req.query); }

@@ -17,6 +17,8 @@ import ElicitationCard from "./ElicitationCard";
 import ShellAuthCard from "./ShellAuthCard";
 import HomeChecklist from "./HomeChecklist";
 import HomeUnattendedRuns from "./HomeUnattendedRuns";
+import HomeReviewFindings from "./HomeReviewFindings";
+import { useReviewFindingsQuery } from "../hooks/queries/useUnattendedRuns";
 import UserInputQuestionCard from "./UserInputQuestionCard";
 import PullToRefresh, { type PullToRefreshScrollRestoration } from "./PullToRefresh";
 import TaskDeferralDialog, { type DeferralTask } from "./TaskDeferralDialog";
@@ -49,6 +51,8 @@ export default function NativeHome({ onSelectTask, onSelectSession, scrollRestor
   const query = useQuery({ queryKey: ["dashboard", "home", section, offset], queryFn: ({ signal }) => fetchHome(section, offset, signal),
     refetchInterval: 10000, refetchIntervalInBackground: false, refetchOnWindowFocus: true });
   const data = query.data;
+  const reviews = useReviewFindingsQuery(section === "overview");
+  const refresh = async () => { await client.invalidateQueries({ queryKey: ["dashboard"] }); };
   const outcomes = useTaskOutcomes();
   const [reviewing, setReviewing] = useState(false);
   const overview = useTaskOverviewQuery(reviewing);
@@ -92,10 +96,11 @@ export default function NativeHome({ onSelectTask, onSelectSession, scrollRestor
     {data.inputErrors.map(item => <Notice key={item.sessionId} tone="warning" title="Question status unavailable">{item.title}: {item.error}<Button variant="ghost" onClick={() => onSelectSession(item.sessionId, item.taskId)}>Open conversation</Button></Notice>)}
   </>;
   const attention = data?.attention ?? [], resume = data?.resume ?? [], quiet = data?.quiet ?? { items: [], total: 0, offset: 0, hasMore: false };
-  const needsCount = data ? (data.inputs.total ?? data.inputs.items.length) + attention.length : 0;
+  const needsCount = data ? (data.inputs.total ?? data.inputs.items.length) + attention.length + (reviews.data?.length ?? 0) : 0;
   const needsYou = data && <Section label="Needs you" count={needsCount || undefined} level="page" surface
     action={data.inputs.hasMore ? <Button variant="ghost" size="sm" onClick={() => visit("inputs")}>All questions <ArrowRight size={14} /></Button> : undefined}>
     {questionRows}
+    <HomeReviewFindings query={reviews} onSelectSession={onSelectSession} />
     {attention.map(row => {
       const badge = stateBadge(row), context = contextLine(row), stalled = row.reasons.includes("stalled");
       return <div key={row.id} className={ROW}>
@@ -116,7 +121,7 @@ export default function NativeHome({ onSelectTask, onSelectSession, scrollRestor
         </div>
       </div>;
     })}
-    {!needsCount && !data.inputErrors.length && <EmptyHint>{data.inputs.total === null ? "Question status unavailable." : "Nothing needs you right now."}</EmptyHint>}
+    {!needsCount && !data.inputErrors.length && reviews.isSuccess && <EmptyHint>{data.inputs.total === null ? "Question status unavailable." : "Nothing needs you right now."}</EmptyHint>}
   </Section>;
   const pickUp = data && <Section label="Pick up where you left off" level="page" surface>
     {resume.map(row => {
@@ -176,17 +181,17 @@ export default function NativeHome({ onSelectTask, onSelectSession, scrollRestor
     {!data.replies.items.length && <EmptyHint>{data.replies.total === null ? "Conversation status unavailable." : section === "replies" ? "No unread replies on this page." : "You're caught up on replies."}</EmptyHint>}
   </Section>;
   const summary = data && [
-    needsCount ? `${needsCount} need${needsCount === 1 ? "s" : ""} you` : "Nothing needs you",
+    needsCount ? `${needsCount} need${needsCount === 1 ? "s" : ""} you` : reviews.isSuccess ? "Nothing needs you" : "",
     data.actionCounts?.overdue ? `${data.actionCounts.overdue} overdue to-do${data.actionCounts.overdue === 1 ? "" : "s"}` : "",
     quietTotal ? `${quietTotal} worth a look` : "",
   ].filter(Boolean);
-  return <div className="flex-1 min-h-0 relative"><PullToRefresh className="absolute inset-0" scrollRestoration={scrollRestoration} onRefresh={async () => { await query.refetch(); }}>
+  return <div className="flex-1 min-h-0 relative"><PullToRefresh className="absolute inset-0" scrollRestoration={scrollRestoration} onRefresh={refresh}>
     <div className={cx(DS.layout.pageColumn, "max-w-6xl space-y-7")}>
       <header className="flex items-start justify-between gap-4"><div>
         {section !== "overview" && <Button variant="ghost" size="sm" onClick={() => visit("overview")}><ChevronLeft size={14} />Home</Button>}
         <h1 className="text-2xl font-semibold tracking-tight text-text-primary">{section === "overview" ? greeting() : LABELS[section]}</h1>
         {section === "overview" && summary && <p className={cx(DS.text.prose, "mt-2")}><span className="font-semibold text-text-primary">{summary[0]}</span>{summary.slice(1).map(part => ` · ${part}`)}</p>}
-      </div><Button variant="ghost" aria-label="Refresh Home" onClick={() => void query.refetch()}><RefreshCw size={16} /></Button></header>
+      </div><Button variant="ghost" aria-label="Refresh Home" onClick={() => void refresh()}><RefreshCw size={16} /></Button></header>
       {query.error && <Notice tone="warning" title="Couldn't refresh">{query.error.message} {data && "Showing saved results."}</Notice>}
       {mutationError && <Notice tone="danger" title="The change was not saved">{mutationError}</Notice>}
       <OutcomeNotice receipt={outcomes.receipt} error={outcomes.error} pending={outcomes.pending} onUndo={() => void outcomes.undoLast()} onDismiss={outcomes.dismiss} />

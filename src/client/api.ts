@@ -1046,6 +1046,12 @@ export function fetchTaskOverview(signal?: AbortSignal): Promise<import("../shar
 export function fetchHomeInput(input: import("../shared/home").HomeInputSummary, signal?: AbortSignal): Promise<import("../shared/home").HomeInput> {
   return apiFetch(`/api/home/inputs/${encodeURIComponent(input.sessionId)}/${input.kind}/${encodeURIComponent(input.requestId)}`, undefined, { signal });
 }
+export function fetchReviewFindings(signal?: AbortSignal): Promise<{ findings: import("../shared/home").HomeReviewFinding[] }> {
+  return apiFetch("/api/home/review-findings", undefined, { signal });
+}
+export async function acknowledgeReviewFinding({ reportId, evidenceIndex }: import("../shared/home").HomeReviewFinding): Promise<void> {
+  await apiFetch(`/api/home/review-findings/${encodeURIComponent(reportId)}/${evidenceIndex}/acknowledge`, {});
+}
 /** A chat where a trigger ran turns since the user last wrote in it. */
 export interface UnattendedRun {
   sessionId: string;

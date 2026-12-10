@@ -12,7 +12,8 @@ import { useTaskOutcomes } from "../hooks/useTaskOutcomes";
 import { useTaskOverviewQuery } from "../hooks/queries/useTaskOverview";
 import { useIsMobile } from "../useIsMobile";
 import HomeWeekStrip from "../calendar/HomeWeekStrip";
-import HomeUnattendedRuns from "../components/HomeUnattendedRuns";
+import HomeReviewFindings from "../components/HomeReviewFindings";
+import { useReviewFindingsQuery } from "../hooks/queries/useUnattendedRuns";
 import {
   actOnItem, formatAgo, formatCredits, formatClock, formatDuration, itemFeedback, thinkNow, undoHandled, updateHelmMemory, useHelmBrief, useInvalidateHelm,
 } from "./thinker-api";
@@ -42,6 +43,7 @@ export default function HelmHome({ onSelectTask, onSelectSession, scrollRestorat
   // On a phone, What Helm knows opens from the Helm tab's menu, so the day's title keeps the line.
   const phone = useIsMobile();
   const query = useHelmBrief();
+  const reviews = useReviewFindingsQuery();
   const invalidate = useInvalidateHelm();
   const data = query.data;
   const [error, setError] = useState("");
@@ -78,7 +80,9 @@ export default function HelmHome({ onSelectTask, onSelectSession, scrollRestorat
   const closedItems = brief?.items.filter((item) => data?.itemStates[item.id] && data.itemStates[item.id]!.status !== "open") ?? [];
   const bridgeNames = run?.bridges.filter((bridge) => bridge.ok).map((bridge) => bridge.label).join(" and ");
 
-  return <div className="flex-1 min-h-0 relative"><PullToRefresh className="absolute inset-0" scrollRestoration={scrollRestoration} onRefresh={async () => { await query.refetch(); }}>
+  const needsCount = openItems.length + (reviews.data?.length ?? 0);
+  const reviewRows = <HomeReviewFindings query={reviews} onSelectSession={onSelectSession} />;
+  return <div className="flex-1 min-h-0 relative"><PullToRefresh className="absolute inset-0" scrollRestoration={scrollRestoration} onRefresh={async () => { await invalidate(); }}>
     <div className={column ? "space-y-6 px-4 py-5" : cx(DS.layout.pageColumn, "max-w-6xl space-y-6")}>
       <header className="space-y-2">
         <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
@@ -124,7 +128,9 @@ export default function HelmHome({ onSelectTask, onSelectSession, scrollRestorat
         {!data.running && <Button variant="ghost" size="sm" onClick={() => void think()}>Think again</Button>}
       </div>}
 
-      <HomeUnattendedRuns onSelectSession={onSelectSession} />
+      {!brief && (needsCount > 0 || reviews.isError) && <Section label="Needs you" count={needsCount || undefined} level="page" surface>
+        {reviewRows}
+      </Section>}
 
       {!data ? <EmptyHint>{query.error ? "Helm's brief is unavailable." : "Loading Helm's brief…"}</EmptyHint>
         : !brief ? <Section label="Helm hasn't written a brief yet" level="page" surface>
@@ -134,8 +140,9 @@ export default function HelmHome({ onSelectTask, onSelectSession, scrollRestorat
         </Section>
         : <div className={column ? "space-y-6" : "grid items-start gap-6 xl:grid-cols-[minmax(0,1.55fr)_minmax(300px,1fr)]"}>
           <div className="min-w-0 space-y-6">
-            <Section label="Needs you" count={openItems.length || undefined} level="page" surface>
-              {openItems.length === 0 && <EmptyHint>{closedItems.length ? "All done. Nothing else needs you right now." : "Nothing needs you right now."}</EmptyHint>}
+            <Section label="Needs you" count={needsCount || undefined} level="page" surface>
+              {reviewRows}
+              {needsCount === 0 && reviews.isSuccess && <EmptyHint>{closedItems.length ? "All done. Nothing else needs you right now." : "Nothing needs you right now."}</EmptyHint>}
               {openItems.map((item) => <ItemCard key={item.id} runId={run!.id} item={item} bridgeLabel={labels.get(item.bridge) ?? item.bridge} preview={data.preview}
                 onOpen={open} onChanged={invalidate} onError={setError}
                 onCloseTasks={closeTasks} />)}

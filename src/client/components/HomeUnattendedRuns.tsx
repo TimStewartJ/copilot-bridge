@@ -1,19 +1,13 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { reviewUnattendedRun, type Session, type UnattendedRun } from "../api";
-import { Button, Section } from "../design/primitives";
+import { reviewUnattendedRun, type UnattendedRun } from "../api";
+import { Button, DisclosureRow, EmptyHint, Notice } from "../design/primitives";
 import { DS, cx } from "../design/tokens";
 import { haptic } from "../lib/haptics";
-import { useSessionsQuery } from "../hooks/queries/useSessions";
 import { UNATTENDED_RUNS_KEY, useDismissUnattendedRun, useUnattendedRunsQuery } from "../hooks/queries/useUnattendedRuns";
 import { timeAgo } from "../time";
 
 const VISIBLE_ROWS = 5;
-
-/** The chat's name from the server or session list, else its task's, else a plain word. */
-export function unattendedRunTitle(run: UnattendedRun, sessions?: readonly Session[]): string {
-  return run.title || sessions?.find(session => session.sessionId === run.sessionId)?.summary || run.taskTitle || "Chat";
-}
 
 function metaLine(run: UnattendedRun): string {
   // Both origins are triggers now: "defer" for chat triggers, "schedule" for task triggers.
@@ -25,16 +19,25 @@ interface Props {
   onSelectSession: (id: string, taskId?: string) => void;
 }
 
-/** Chats where triggers ran turns while the user was away, until the user writes there again. */
-export default function HomeUnattendedRuns({ onSelectSession }: Props) {
+export default function HomeUnattendedRuns(props: Props) {
+  return <DisclosureRow label="Review automated work" className={cx(DS.surface.group, "px-3 py-1")}>
+    <AutomatedChats {...props} />
+  </DisclosureRow>;
+}
+
+function AutomatedChats({ onSelectSession }: Props) {
   const client = useQueryClient();
-  const runs = useUnattendedRunsQuery().data ?? [];
-  const sessions = useSessionsQuery(false, { enabled: runs.some(run => !run.title) }).data;
+  const query = useUnattendedRunsQuery();
+  const runs = query.data ?? [];
   const dismiss = useDismissUnattendedRun();
   const [expanded, setExpanded] = useState(false);
   const [reviewing, setReviewing] = useState<string>();
   const [errors, setErrors] = useState<Readonly<Record<string, string>>>({});
-  if (!runs.length) return null;
+  if (query.isError) return <Notice tone="warning" title="Automated work unavailable">
+    <Button variant="ghost" size="sm" onClick={() => void query.refetch()}>Retry</Button>
+  </Notice>;
+  if (query.isPending) return <EmptyHint>Loading…</EmptyHint>;
+  if (!runs.length) return <EmptyHint>No chats to review.</EmptyHint>;
 
   const setError = (sessionId: string, message?: string) => setErrors(current => {
     const { [sessionId]: _removed, ...rest } = current;
@@ -63,11 +66,9 @@ export default function HomeUnattendedRuns({ onSelectSession }: Props) {
 
   const hidden = runs.length - VISIBLE_ROWS;
   const shown = expanded || hidden <= 0 ? runs : runs.slice(0, VISIBLE_ROWS);
-  return <Section label="Ran while you were away" count={runs.length} level="page" surface
-    action={hidden > 0 ? <Button variant="ghost" size="sm" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
-      {expanded ? "Show fewer" : `${hidden} more`}</Button> : undefined}>
+  return <>
     {shown.map(run => {
-      const title = unattendedRunTitle(run, sessions), error = errors[run.sessionId];
+      const title = run.title || run.taskTitle || "Chat", error = errors[run.sessionId];
       return <div key={run.sessionId} className="min-w-0 border-t border-border py-3 first:border-t-0">
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
           <button type="button" className={cx(DS.focus, "min-w-0 flex-1 basis-48 rounded-sm text-left")} onClick={() => onSelectSession(run.sessionId, run.taskId)}>
@@ -83,5 +84,7 @@ export default function HomeUnattendedRuns({ onSelectSession }: Props) {
         {error && <p role="alert" className={cx("mt-2 text-xs", DS.tone.danger)}>{error}</p>}
       </div>;
     })}
-  </Section>;
+    {hidden > 0 && <Button variant="ghost" size="sm" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+      {expanded ? "Show fewer" : "Show all"}</Button>}
+  </>;
 }
