@@ -20,8 +20,6 @@ export const BACKEND_RECOVERY_BLOCKED_MESSAGE =
 export const SESSION_RESUME_SETTLING_MESSAGE = "Session resume timed out and is still settling; try again shortly.";
 /** The backend has not finished starting yet. */
 export const BACKEND_NOT_READY_MESSAGE = "Agent backend is not ready yet; try again shortly.";
-/** Model refresh rotation (pre-existing wording, kept for compatibility). */
-export const BACKEND_REFRESH_IN_PROGRESS_MESSAGE = "Copilot SDK client refresh is in progress; try again shortly";
 export const BACKEND_NOT_INITIALIZED_MESSAGE = "SessionManager not initialized";
 /** The server is stopping for a restart or shutdown; the next server is up in seconds. */
 export const BRIDGE_RESTARTING_MESSAGE = "Bridge is restarting; try again shortly.";
@@ -42,7 +40,8 @@ const BACKEND_UNAVAILABLE_MESSAGES = [
   BACKEND_RECOVERY_BLOCKED_MESSAGE,
   SESSION_RESUME_SETTLING_MESSAGE,
   BACKEND_NOT_READY_MESSAGE,
-  BACKEND_REFRESH_IN_PROGRESS_MESSAGE,
+  // A persisted delivery failure from before live refresh must stay retryable.
+  "Copilot SDK client refresh is in progress; try again shortly",
   BACKEND_NOT_INITIALIZED_MESSAGE,
   BRIDGE_RESTARTING_MESSAGE,
 ];

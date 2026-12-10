@@ -1,15 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createEventBusRegistry } from "../event-bus.js";
 import {
+  BACKEND_HANDOFF_TIMEOUT_MS,
   CopilotAccountSwitchError,
   MODEL_METADATA_VALIDATION_TIMEOUT_MS,
-  MODEL_REFRESH_CLIENT_ROTATION_TIMEOUT_MS,
-  ModelRefreshBlockedError,
-  ModelRefreshClientRotationTimeoutError,
   SessionManager,
   type SessionManagerDeps,
 } from "../session-manager.js";
 import type { AgentBackendDisconnect, AgentModelInfo, AgentSessionConfig, AgentSessionEventHandler } from "../agent-backend/types.js";
+import { SESSION_RESUME_TIMEOUT_MS } from "../session-resume-timeout.js";
 import { createSessionTitlesStore } from "../session-titles.js";
 import { createTaskStore } from "../task-store.js";
 import { createTestBus, freezeLifecycleDeadlines, makeAgentSessionStub, makeTestDir, setupTestDb } from "./helpers.js";
@@ -35,6 +34,7 @@ function createBackend(models: TestModel[]) {
     stop: vi.fn(async () => {}),
     forceStop: vi.fn(async () => {}),
     fence: vi.fn(async () => {}),
+    getAccountAuth: vi.fn(async (): Promise<unknown> => ({ authInfo: { login: "example" } })),
     listModels: vi.fn(async () => models),
     listSessions: vi.fn(async () => []),
     createSession: vi.fn(async () => { throw new Error("not implemented in test"); }),
@@ -44,29 +44,10 @@ function createBackend(models: TestModel[]) {
   };
 }
 
-function neverResolves(): Promise<void> {
-  return new Promise(() => {});
-}
-
-async function advancePastRotationTimeout(): Promise<void> {
-  await vi.advanceTimersByTimeAsync(0);
-  await vi.advanceTimersByTimeAsync(MODEL_REFRESH_CLIENT_ROTATION_TIMEOUT_MS);
-  await vi.advanceTimersByTimeAsync(0);
-}
-
-async function expectRotationTimeout(promise: Promise<unknown>, operation: string): Promise<void> {
-  await promise.then(
-    () => {
-      throw new Error("Expected model-refresh rotation to time out");
-    },
-    (error) => {
-      expect(error).toBeInstanceOf(ModelRefreshClientRotationTimeoutError);
-      expect(error).toMatchObject({
-        operation,
-        timeoutMs: MODEL_REFRESH_CLIENT_ROTATION_TIMEOUT_MS,
-      });
-    },
-  );
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
 }
 
 function createManager(backends: unknown[], clientEnv?: Record<string, string | undefined>) {
@@ -91,17 +72,16 @@ function createManager(backends: unknown[], clientEnv?: Record<string, string | 
   return { manager: new SessionManager(deps), createBackendSpy };
 }
 
-describe("SessionManager model refresh", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-  });
+afterEach(() => { vi.useRealTimers(); });
 
-  it("tracks the backend creation timestamp and updates it after a successful rotation", async () => {
-    vi.useFakeTimers();
+describe("SessionManager model refresh", () => {
+  it("refreshes a pinned token's catalog and creation time without switching accounts", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
     const oldBackend = createBackend([{ id: "old-model", name: "Old Model" }]);
     const freshBackend = createBackend([{ id: "fresh-model", name: "Fresh Model" }]);
-    const { manager } = createManager([oldBackend, freshBackend]);
+    freshBackend.getAccountAuth.mockResolvedValue({ authInfo: { type: "token", copilotUser: { login: "EXAMPLE" } } });
+    const { manager } = createManager([oldBackend, freshBackend], { BRIDGE_COPILOT_GITHUB_TOKEN: "test-token" });
 
     expect(manager.getBackendCreatedAt()).toBeNull();
 
@@ -114,219 +94,85 @@ describe("SessionManager model refresh", () => {
     expect(manager.getBackendCreatedAt()).toBe("2026-01-01T00:05:00.000Z");
     expect(result.clientCreatedAt).toBe("2026-01-01T00:05:00.000Z");
     expect(result.models).toEqual([{ id: "fresh-model", name: "Fresh Model" }]);
+    await manager.shutdown();
   });
 
-  it("blocks refresh while sessions are active", async () => {
-    const oldBackend = createBackend([]);
-    const freshBackend = createBackend([]);
-    const { manager } = createManager([oldBackend, freshBackend]);
-
-    await manager.initialize();
-    (manager as any).sessionHolds.start("active-session", "model-switching");
-
-    await expect(manager.refreshModels()).rejects.toBeInstanceOf(ModelRefreshBlockedError);
-    expect(oldBackend.stop).not.toHaveBeenCalled();
-    expect(freshBackend.start).not.toHaveBeenCalled();
-  });
-
-  it("blocks refresh while a timed-out resume is still settling", async () => {
-    const oldBackend = createBackend([]);
-    const freshBackend = createBackend([]);
-    const { manager } = createManager([oldBackend, freshBackend]);
-    const timer = setTimeout(() => {}, 60_000);
-
-    try {
-      await manager.initialize();
-      (manager as any).settlingTimedOutSessionResumes.set("settling-session", {
-        token: Symbol("settling-session"),
-        timer,
-      });
-
-      await expect(manager.refreshModels()).rejects.toBeInstanceOf(ModelRefreshBlockedError);
-      expect(oldBackend.stop).not.toHaveBeenCalled();
-      expect(freshBackend.start).not.toHaveBeenCalled();
-    } finally {
-      clearTimeout(timer);
+  it.each([
+    ["start", "start failed"], ["catalog", "catalog failed"], ["empty", "no available models"],
+    ["wrong host", "same account"], ["unknown login", "same account"],
+  ])("keeps the previous runtime and cached catalog after a failed refresh: %s", async (failure, reason) => {
+    const original = createBackend([{ id: "old", name: "Original" }]);
+    const candidate = createBackend([{ id: "new", name: "Candidate" }]);
+    if (failure === "start") candidate.start.mockRejectedValueOnce(new Error("start failed"));
+    if (failure === "catalog") candidate.listModels.mockRejectedValueOnce(new Error("catalog failed"));
+    if (failure === "empty") candidate.listModels.mockResolvedValueOnce([]);
+    if (failure === "wrong host") {
+      candidate.getAccountAuth.mockResolvedValueOnce({ authInfo: { login: "example", host: "https://git.example.com" } });
     }
+    if (failure === "unknown login") candidate.getAccountAuth.mockResolvedValueOnce({});
+    const { manager } = createManager([original, candidate]);
+    await manager.initialize();
+    const before = manager.getBackendCreatedAt();
+    await manager.listModels();
+
+    await expect(manager.refreshModels()).rejects.toThrow(reason);
+    expect(candidate.fence).toHaveBeenCalledOnce();
+    expect(original.stop).not.toHaveBeenCalled();
+    expect(original.fence).not.toHaveBeenCalled();
+    expect(manager.getBackendStatus()).toMatchObject({ state: "ready", createdAt: before });
+    await expect(manager.validateModelSelection({ model: "old" })).resolves.toEqual({ ok: true });
+    expect(original.listModels).toHaveBeenCalledOnce();
+    await manager.shutdown();
   });
 
-  it("does not restore a previous client whose stop reported cleanup errors", async () => {
-    const oldBackend = createBackend([{ id: "old-model", name: "Old Model" }]);
-    oldBackend.stop.mockRejectedValueOnce(
-      new AggregateError([new Error("runtime cleanup failed")], "Copilot SDK stop reported 1 cleanup error"),
-    );
-    const freshBackend = createBackend([{ id: "fresh-model", name: "Fresh Model" }]);
-    const { manager } = createManager([oldBackend, freshBackend]);
-
+  it.each(["start", "catalog"])("fences a timed-out %s and ignores its late result", async (step) => {
+    const original = createBackend([{ id: "old", name: "Original" }]);
+    const candidate = createBackend([{ id: "late", name: "Late" }]);
+    const gate = deferred<void>();
+    const { manager } = createManager([original, candidate]);
     await manager.initialize();
-
-    await expect(manager.refreshModels()).rejects.toThrow("Copilot SDK stop reported 1 cleanup error");
-    expect(oldBackend.stop).toHaveBeenCalledOnce();
-    expect(oldBackend.start).toHaveBeenCalledOnce();
-    expect(freshBackend.start).not.toHaveBeenCalled();
-    expect((manager as any).backendRotation).toBeNull();
-    expect(manager.getBackendCreatedAt()).toBeNull();
-    expect(manager.getBackendStatus()).toMatchObject({
-      state: "disconnected",
-      connection: null,
-      createdAt: null,
-    });
-    await expect(manager.listModels()).rejects.toThrow("recovery is blocked");
-  });
-
-  it("times out a stalled previous client stop and clears the rotation", async () => {
-    const oldBackend = createBackend([{ id: "old-model", name: "Old Model" }]);
-    oldBackend.stop.mockImplementationOnce(neverResolves);
-    const freshBackend = createBackend([{ id: "fresh-model", name: "Fresh Model" }]);
-    const { manager } = createManager([oldBackend, freshBackend]);
-
-    await manager.initialize();
-    vi.useFakeTimers();
-
-    const refreshPromise = manager.refreshModels();
-    const listDuringRotationPromise = manager.listModels();
-    const refreshExpectation = expectRotationTimeout(refreshPromise, "stopping the previous client");
-    const listDuringRotationExpectation = expectRotationTimeout(listDuringRotationPromise, "stopping the previous client");
-
-    await advancePastRotationTimeout();
-
-    await refreshExpectation;
-    await listDuringRotationExpectation;
-    expect((manager as any).backendRotation).toBeNull();
-    expect(oldBackend.fence).toHaveBeenCalledOnce();
-    expect(freshBackend.start).not.toHaveBeenCalled();
-    expect(manager.getBackendCreatedAt()).toBeNull();
-    await expect(manager.listModels()).rejects.toThrow("recovery is blocked");
-  });
-
-  it("fences a stalled fresh client without resurrecting the retired previous client", async () => {
-    const oldBackend = createBackend([{ id: "old-model", name: "Old Model" }]);
-    const freshBackend = createBackend([{ id: "fresh-model", name: "Fresh Model" }]);
-    freshBackend.start.mockImplementationOnce(neverResolves);
-    const { manager } = createManager([oldBackend, freshBackend]);
-
-    await manager.initialize();
-    vi.useFakeTimers();
-
-    const refreshPromise = manager.refreshModels();
-    const listDuringRotationPromise = manager.listModels();
-    const refreshExpectation = expectRotationTimeout(refreshPromise, "starting the refreshed client");
-    const listDuringRotationExpectation = expectRotationTimeout(listDuringRotationPromise, "starting the refreshed client");
-
-    await advancePastRotationTimeout();
-
-    await refreshExpectation;
-    await listDuringRotationExpectation;
-    expect((manager as any).backendRotation).toBeNull();
-    expect(freshBackend.fence).toHaveBeenCalledOnce();
-    expect(oldBackend.start).toHaveBeenCalledTimes(1);
-    expect(manager.getBackendCreatedAt()).toBeNull();
-    await expect(manager.listModels()).rejects.toThrow("recovery is blocked");
-  });
-
-  it("does not restore a fenced previous client after replacement startup fails", async () => {
-    const oldBackend = createBackend([{ id: "old-model", name: "Old Model" }]);
-    oldBackend.start
-      .mockImplementationOnce(async () => {})
-      .mockImplementationOnce(neverResolves);
-    const freshBackend = createBackend([{ id: "fresh-model", name: "Fresh Model" }]);
-    freshBackend.start.mockRejectedValueOnce(new Error("start failed"));
-    const { manager } = createManager([oldBackend, freshBackend]);
-
-    await manager.initialize();
-    vi.useFakeTimers();
-
-    const refreshPromise = manager.refreshModels();
-    const listDuringRotationPromise = manager.listModels();
-    const refreshExpectation = expect(refreshPromise).rejects.toThrow("start failed");
-    const listDuringRotationExpectation = expect(listDuringRotationPromise).rejects.toThrow("start failed");
-
-    await advancePastRotationTimeout();
-
-    await refreshExpectation;
-    await listDuringRotationExpectation;
-    expect((manager as any).backendRotation).toBeNull();
-    expect(oldBackend.fence).toHaveBeenCalledOnce();
-    expect(freshBackend.fence).toHaveBeenCalledOnce();
-    expect(oldBackend.start).toHaveBeenCalledOnce();
-    expect(manager.getBackendCreatedAt()).toBeNull();
-    await expect(manager.listModels()).rejects.toThrow("recovery is blocked");
-  });
-
-  it("fences a replacement that finishes starting after shutdown instead of installing it", async () => {
-    const oldBackend = createBackend([]);
-    const freshBackend = createBackend([]);
-    let finishStart!: () => void;
-    freshBackend.start.mockImplementation(() => new Promise<void>((resolve) => { finishStart = resolve; }));
-    const { manager } = createManager([oldBackend, freshBackend]);
-    await manager.initialize();
-    const refresh = manager.refreshModels();
-    const rejected = expect(refresh).rejects.toThrow("shutting down");
-    await vi.waitFor(() => expect(freshBackend.start).toHaveBeenCalledOnce());
-    await manager.gracefulShutdown();
-    expect(freshBackend.fence).toHaveBeenCalledOnce();
-    finishStart();
+    freezeLifecycleDeadlines();
+    if (step === "start") candidate.start.mockReturnValueOnce(gate.promise);
+    else candidate.listModels.mockReturnValueOnce(gate.promise.then(() => [{ id: "late", name: "Late" }]));
+    const rejected = expect(manager.refreshModels()).rejects.toThrow("too long");
+    await vi.advanceTimersByTimeAsync(BACKEND_HANDOFF_TIMEOUT_MS);
     await rejected;
-    expect(manager.getBackendStatus().state).toBe("stopped");
-    expect((manager as any).backend).toBeNull();
-  });
-
-  it("keeps the previous runtime reachable while its graceful stop overlaps shutdown", async () => {
-    const oldBackend = createBackend([]);
-    const freshBackend = createBackend([]);
-    let failStop!: (error: Error) => void;
-    oldBackend.stop.mockImplementation(() => new Promise<void>((_resolve, reject) => { failStop = reject; }));
-    const { manager } = createManager([oldBackend, freshBackend]);
-    await manager.initialize();
-    const refresh = manager.refreshModels();
-    const rejected = expect(refresh).rejects.toThrow("late stop failed");
-    await vi.waitFor(() => expect(oldBackend.stop).toHaveBeenCalledOnce());
-    await manager.gracefulShutdown();
-    expect(oldBackend.fence).toHaveBeenCalledOnce();
-    expect(oldBackend.stop).toHaveBeenCalledOnce();
-    failStop(new Error("late stop failed"));
-    await rejected;
-    expect(manager.getBackendStatus().state).toBe("stopped");
-    expect(freshBackend.start).not.toHaveBeenCalled();
-  });
-
-  it("coalesces transport loss during model-refresh retirement into that rotation", async () => {
-    const oldBackend = createBackend([]);
-    const freshBackend = createBackend([]);
-    const { manager, createBackendSpy } = createManager([oldBackend, freshBackend]);
-    await manager.initialize();
-    let finishRelease!: () => void;
-    const session = makeAgentSessionStub({
-      disconnect: vi.fn(() => new Promise<void>((resolve) => { finishRelease = resolve; })),
-    });
-    (manager as any).sessionObjects.set("idle", session);
-    const refresh = manager.refreshModels();
-    await vi.waitFor(() => expect(session.disconnect).toHaveBeenCalledOnce());
-    (manager as any).handleBackendDisconnect(oldBackend, {
-      at: new Date().toISOString(), reason: "connection-closed",
-    });
-    finishRelease();
-    await refresh;
-    expect(manager.isSessionWarm("idle")).toBe(false);
-    expect(oldBackend.fence).toHaveBeenCalledOnce();
-    expect(freshBackend.start).toHaveBeenCalledOnce();
-    expect(createBackendSpy).toHaveBeenCalledTimes(2);
+    expect(candidate.fence).toHaveBeenCalledOnce();
+    gate.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(manager.listModels()).resolves.toEqual([{ id: "old", name: "Original" }]);
     expect(manager.getBackendUnavailableReason()).toBeUndefined();
+    await manager.shutdown();
+  });
+
+  it("publishes the new list without waiting for the old process to stop", async () => {
+    const original = createBackend([]);
+    const selected = createBackend([{ id: "new", name: "New" }]);
+    const gate = deferred<void>();
+    original.stop.mockReturnValueOnce(gate.promise);
+    const { manager } = createManager([original, selected]);
+    await manager.initialize();
+    freezeLifecycleDeadlines();
+    await expect(manager.refreshModels()).resolves.toMatchObject({ models: [{ id: "new" }] });
+    expect(original.stop).toHaveBeenCalledOnce();
+    await manager.shutdown();
+    gate.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(original.fence).toHaveBeenCalledOnce();
+    expect(manager.getBackendStatus().state).toBe("stopped");
   });
 
   it("coalesces cold metadata loads and reuses known-good cached selections", async () => {
     const backend = createBackend([]);
-    let resolveModels: ((models: TestModel[]) => void) | undefined;
-    backend.listModels.mockImplementation(() => new Promise((resolve) => {
-      resolveModels = resolve;
-    }));
+    const catalog = deferred<TestModel[]>();
+    backend.listModels.mockReturnValue(catalog.promise);
     const { manager } = createManager([backend]);
     await manager.initialize();
 
     const first = manager.validateModelSelection({ model: "gpt-5.6", reasoningEffort: "high" });
     const second = manager.validateModelSelection({ model: "gpt-5.6" });
     await vi.waitFor(() => expect(backend.listModels).toHaveBeenCalledOnce());
-    resolveModels?.([{
+    catalog.resolve([{
       id: "gpt-5.6",
       name: "GPT-5.6",
       supportedReasoningEfforts: ["low", "high"],
@@ -338,35 +184,24 @@ describe("SessionManager model refresh", () => {
     expect(backend.listModels).toHaveBeenCalledOnce();
   });
 
-  it("does not let an older metadata request overwrite a newer catalog result", async () => {
-    const backend = createBackend([]);
-    let resolveOlder: ((models: TestModel[]) => void) | undefined;
-    let resolveNewer: ((models: TestModel[]) => void) | undefined;
-    backend.listModels
-      .mockImplementationOnce(() => new Promise((resolve) => {
-        resolveOlder = resolve;
-      }))
-      .mockImplementationOnce(() => new Promise((resolve) => {
-        resolveNewer = resolve;
-      }));
-    const { manager } = createManager([backend]);
+  it("does not join an old metadata read or let it overwrite the refreshed catalog", async () => {
+    const original = createBackend([]);
+    const selected = createBackend([{ id: "new-model", name: "New Model" }]);
+    const gate = deferred<TestModel[]>();
+    original.listModels.mockReturnValueOnce(gate.promise);
+    const { manager } = createManager([original, selected]);
     await manager.initialize();
-
-    const olderValidation = manager.validateModelSelection({ model: "new-model" });
-    await vi.waitFor(() => expect(backend.listModels).toHaveBeenCalledTimes(1));
+    freezeLifecycleDeadlines();
     const olderList = manager.listModels();
-    await Promise.resolve();
-    (manager as any).invalidateModelMetadata();
-    const newerList = manager.listModels();
-    await vi.waitFor(() => expect(backend.listModels).toHaveBeenCalledTimes(2));
-
-    resolveNewer?.([{ id: "new-model", name: "New Model" }]);
-    await expect(newerList).resolves.toEqual([{ id: "new-model", name: "New Model" }]);
-    resolveOlder?.([{ id: "old-model", name: "Old Model" }]);
+    await vi.waitFor(() => expect(original.listModels).toHaveBeenCalledOnce());
+    const olderValidation = manager.validateModelSelection({ model: "new-model" });
+    await expect(manager.refreshModels()).resolves.toMatchObject({ models: [{ id: "new-model" }] });
+    gate.resolve([{ id: "old-model", name: "Old Model" }]);
     await expect(olderList).resolves.toEqual([{ id: "old-model", name: "Old Model" }]);
     await expect(olderValidation).resolves.toEqual({ ok: true });
     await expect(manager.validateModelSelection({ model: "new-model" })).resolves.toEqual({ ok: true });
-    expect(backend.listModels).toHaveBeenCalledTimes(2);
+    expect(selected.listModels).toHaveBeenCalledOnce();
+    await manager.shutdown();
   });
 
   it("coalesces concurrent refreshes for cached would-be rejections", async () => {
@@ -375,14 +210,12 @@ describe("SessionManager model refresh", () => {
     await manager.initialize();
     await expect(manager.validateModelSelection({ model: "old-model" })).resolves.toEqual({ ok: true });
 
-    let resolveRefresh: ((models: TestModel[]) => void) | undefined;
-    backend.listModels.mockImplementationOnce(() => new Promise((resolve) => {
-      resolveRefresh = resolve;
-    }));
+    const catalog = deferred<TestModel[]>();
+    backend.listModels.mockReturnValueOnce(catalog.promise);
     const first = manager.validateModelSelection({ model: "new-model" });
     const second = manager.validateModelSelection({ model: "new-model" });
     await vi.waitFor(() => expect(backend.listModels).toHaveBeenCalledTimes(2));
-    resolveRefresh?.([{ id: "new-model", name: "New Model" }]);
+    catalog.resolve([{ id: "new-model", name: "New Model" }]);
 
     await expect(first).resolves.toEqual({ ok: true });
     await expect(second).resolves.toEqual({ ok: true });
@@ -497,10 +330,8 @@ describe("SessionManager model refresh", () => {
   it("lets runtime configuration join a metadata request after validation times out", async () => {
     vi.useFakeTimers();
     const backend = createBackend([]);
-    let resolveModels: ((models: TestModel[]) => void) | undefined;
-    backend.listModels.mockImplementation(() => new Promise((resolve) => {
-      resolveModels = resolve;
-    }));
+    const catalog = deferred<TestModel[]>();
+    backend.listModels.mockReturnValue(catalog.promise);
     const { manager } = createManager([backend]);
     await manager.initialize();
 
@@ -509,14 +340,14 @@ describe("SessionManager model refresh", () => {
     await expect(validation).resolves.toEqual({ ok: true });
 
     const runtimeMetadata = (manager as any).loadModelMetadataForRuntime(backend);
-    resolveModels?.([{ id: "future-model", name: "Future Model" }]);
+    catalog.resolve([{ id: "future-model", name: "Future Model" }]);
 
     await expect(runtimeMetadata).resolves.toEqual([{ id: "future-model", name: "Future Model" }]);
     expect(backend.listModels).toHaveBeenCalledOnce();
   });
 });
 
-describe("SessionManager account switch", () => {
+describe("SessionManager runtime handoffs", () => {
   const account = (id: string, active: boolean) => ({
     id, host: "https://github.com", login: `user-${id}`, plan: "business", organizations: [], active, usedPercent: null,
   });
@@ -550,14 +381,16 @@ describe("SessionManager account switch", () => {
       disconnect: () => lost?.({ at: new Date().toISOString(), reason: "connection-closed" }),
       finish: (id: string) => listeners.get(id)?.({ type: "session.idle", data: {} }),
       listAccounts: async () => [account("a", activeId === "a"), account("b", activeId === "b")],
-      listModels: async () => [{ id: activeId, name: activeId }],
+      getAccountAuth: async () => ({ authInfo: account(activeId, true) }),
+      listModels: vi.fn(async () => [{ id: activeId, name: activeId }]),
+      probeHealth: async () => true,
       getAccountQuota: async () => ({ account: activeId }),
       createSession: vi.fn(async (config: AgentSessionConfig) => open(String(config.sessionId ?? "new"))),
       resumeSession: vi.fn(async (id: string) => open(id)),
     };
   }
 
-  it("keeps active turns and steering on their owner while new and idle chats switch", async () => {
+  it.each(["refresh", "switch"])("keeps active turns and steering on their owner during %s", async (change) => {
     const original = createAccountBackend();
     const selected = createAccountBackend();
     const { manager } = createManager([original, selected]);
@@ -567,21 +400,35 @@ describe("SessionManager account switch", () => {
     await manager.startWorkAndWaitForDelivery("busy", "one");
     await manager.startWorkAndWaitForDelivery("other", "two");
 
-    const result = await manager.switchCopilotAccount("b");
-    expect(result.accounts.find((entry) => entry.active)?.id).toBe("b");
+    const login = change === "refresh" ? "a" : "b";
+    if (change === "refresh") {
+      freezeLifecycleDeadlines();
+      const catalog = deferred<{ id: string; name: string }[]>();
+      selected.listModels.mockReturnValueOnce(catalog.promise);
+      const refresh = manager.refreshModels();
+      await vi.waitFor(() => expect(selected.listModels).toHaveBeenCalledOnce());
+      await expect(manager.listModels()).resolves.toMatchObject([{ id: "a" }]);
+      await manager.steerSession("busy", "while loading");
+      catalog.resolve([{ id: "new-model", name: "New Model" }]);
+      await expect(refresh).resolves.toMatchObject({ models: [{ id: "new-model" }], activeSessions: 2 });
+      expect(selected.switchAccount).not.toHaveBeenCalled();
+      vi.useRealTimers();
+    } else {
+      const result = await manager.switchCopilotAccount("b");
+      expect(result.accounts.find((entry) => entry.active)?.id).toBe("b");
+      await expect(manager.validateModelSelection({ model: "b" })).resolves.toEqual({ ok: true });
+    }
     expect(manager.getActiveSessions().sort()).toEqual(["busy", "other"]);
-    await expect(manager.getAccountQuota()).resolves.toEqual({ account: "b" });
-    await expect(manager.validateModelSelection({ model: "b" })).resolves.toEqual({ ok: true });
-    await expect(manager.refreshModels()).rejects.toBeInstanceOf(ModelRefreshBlockedError);
+    await expect(manager.getAccountQuota()).resolves.toEqual({ account: login });
     await manager.steerSession("busy", "adjust");
-    expect(original.messages).toEqual(["busy:a", "other:a", "busy:a"]);
+    expect(original.messages.at(-1)).toBe("busy:a");
     await manager.startWorkAndWaitForDelivery("idle", "three");
     const created = await manager.createSession();
     await manager.startWorkAndWaitForDelivery(created.sessionId, "four");
     original.finish("busy");
     await vi.waitFor(() => expect(manager.isSessionBusy("busy")).toBe(false));
     await manager.startWorkAndWaitForDelivery("busy", "five");
-    expect(selected.messages).toEqual(["idle:b", "new:b", "busy:b"]);
+    expect(selected.messages).toEqual([`idle:${login}`, `new:${login}`, `busy:${login}`]);
     expect(original.stop).not.toHaveBeenCalled();
     expect(original.fence).not.toHaveBeenCalled();
 
@@ -631,14 +478,13 @@ describe("SessionManager account switch", () => {
     const selected = createAccountBackend();
     const { manager } = createManager([original, selected]);
     await manager.initialize();
-    let finish!: () => void;
-    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    const pending = deferred<void>();
     const create = original.createSession.getMockImplementation()!;
-    original.createSession.mockImplementationOnce(async (config) => { await pending; return create(config); });
+    original.createSession.mockImplementationOnce(async (config) => { await pending.promise; return create(config); });
     const { sessionId } = await manager.createSession({ background: true, expectedSessionId: crypto.randomUUID() });
     await manager.switchCopilotAccount("b");
     const accepted = manager.startWorkAndWaitForDelivery(sessionId, "first message");
-    finish();
+    pending.resolve();
     await accepted;
     expect(selected.messages).toEqual([`${sessionId}:b`]);
     expect(original.messages).toEqual([]);
@@ -675,35 +521,84 @@ describe("SessionManager account switch", () => {
     await manager.shutdown();
   });
 
-  it("fences a switch candidate when shutdown races its startup", async () => {
+  it.each(["refresh", "switch"])("fences the %s candidate when shutdown races startup", async (change) => {
     const candidate = createAccountBackend();
-    let finish!: () => void;
-    candidate.start.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const gate = deferred<void>();
+    candidate.start.mockReturnValueOnce(gate.promise);
     const { manager } = createManager([createAccountBackend(), candidate]);
     await manager.initialize();
-    const rejected = expect(manager.switchCopilotAccount("b")).rejects.toThrow();
+    freezeLifecycleDeadlines();
+    const rejected = expect(change === "refresh" ? manager.refreshModels() : manager.switchCopilotAccount("b"))
+      .rejects.toThrow("restarting");
     await vi.waitFor(() => expect(candidate.start).toHaveBeenCalledOnce());
     await manager.shutdown();
-    finish();
+    gate.resolve();
     await rejected;
     expect(candidate.fence).toHaveBeenCalledOnce();
     expect(candidate.switchAccount).not.toHaveBeenCalled();
     expect(manager.getBackendStatus().state).toBe("stopped");
   });
 
-  it("serializes switches behind refresh and rechecks the active account on each request", async () => {
+  it("coalesces adjacent refreshes but not across a queued account change", async () => {
     const selected = createAccountBackend();
-    const final = createAccountBackend("b");
-    const { manager } = createManager([createAccountBackend(), createAccountBackend(), selected, final]);
-    await manager.initialize();
-    const [, first, repeated, last] = await Promise.all([
-      manager.refreshModels(), manager.switchCopilotAccount("b"),
-      manager.switchCopilotAccount("b"), manager.switchCopilotAccount("a"),
+    const { manager, createBackendSpy } = createManager([
+      createAccountBackend(), createAccountBackend(), selected, createAccountBackend("b"),
     ]);
+    await manager.initialize();
+    const [a, againA, first, repeated, b, againB] = await Promise.all([
+      manager.refreshModels(), manager.refreshModels(),
+      manager.switchCopilotAccount("b"), manager.switchCopilotAccount("b"),
+      manager.refreshModels(), manager.refreshModels(),
+    ]);
+    expect(a.models[0]?.id).toBe("a");
+    expect(againA).toEqual(a);
     expect(first.accounts.find((entry) => entry.active)?.id).toBe("b");
     expect(repeated).toEqual(first);
-    expect(last.accounts.find((entry) => entry.active)?.id).toBe("a");
-    expect(selected.switchAccount).toHaveBeenCalledOnce();
+    expect(b.models[0]?.id).toBe("b");
+    expect(againB).toEqual(b);
+    expect(createBackendSpy).toHaveBeenCalledTimes(4);
+    await manager.shutdown();
+  });
+
+  it("keeps a timed-out resume on its old runtime until the late handle is released", async () => {
+    const original = createAccountBackend();
+    const selected = createAccountBackend();
+    const { manager } = createManager([original, selected]);
+    await manager.initialize();
+    freezeLifecycleDeadlines();
+    const handle = await original.resumeSession("slow");
+    const pending = deferred<typeof handle>();
+    original.resumeSession.mockReturnValueOnce(pending.promise);
+    const failed = expect(manager.warmSession("slow")).rejects.toThrow("timed out");
+    await vi.advanceTimersByTimeAsync(SESSION_RESUME_TIMEOUT_MS);
+    await failed;
+    await manager.refreshModels();
+    await expect(manager.warmSession("slow")).rejects.toThrow("reconnecting");
+    expect(original.fence).not.toHaveBeenCalled();
+    pending.resolve(handle);
+    await vi.waitFor(() => expect(original.fence).toHaveBeenCalledOnce());
+    await manager.warmSession("slow");
+    expect(manager.isSessionWarm("slow")).toBe(true);
+    await manager.shutdown();
+  });
+
+  it("discards the candidate and recovers if the current runtime dies during refresh", async () => {
+    const original = createAccountBackend();
+    const candidate = createAccountBackend();
+    const recovery = createAccountBackend();
+    const gate = deferred<void>();
+    candidate.start.mockReturnValueOnce(gate.promise);
+    const { manager } = createManager([original, candidate, recovery]);
+    await manager.initialize();
+    freezeLifecycleDeadlines();
+    const rejected = expect(manager.refreshModels()).rejects.toThrow("reconnecting");
+    await vi.waitFor(() => expect(candidate.start).toHaveBeenCalledOnce());
+    original.disconnect();
+    gate.resolve();
+    await rejected;
+    await vi.waitFor(() => expect(manager.getBackendStatus().recoveryCount).toBe(1));
+    expect(candidate.fence).toHaveBeenCalledOnce();
+    expect(recovery.start).toHaveBeenCalledOnce();
     await manager.shutdown();
   });
 

@@ -93,8 +93,7 @@ describe("SessionManager retirement fencing", () => {
   function runtime(manager: any, fence = vi.fn(async () => {})) {
     const backend = { fence, deleteSession: vi.fn(), resumeSession: vi.fn(), createSession: vi.fn(), stop: vi.fn(async () => {}) };
     const next = { start: vi.fn(async () => {}), fence: vi.fn(async () => {}), stop: vi.fn(async () => {}) };
-    manager.backend = backend;
-    manager.attachBackendLifecycle(backend);
+    manager.installBackend(backend);
     manager.deps.createBackend = vi.fn(() => next);
     return { backend, next };
   }
@@ -519,8 +518,7 @@ describe("SessionManager retirement fencing", () => {
         }),
       };
       const next = { start: vi.fn(async () => {}), fence: vi.fn(async () => {}), stop: vi.fn(async () => {}) };
-      manager.backend = backend;
-      manager.attachBackendLifecycle(backend);
+      manager.installBackend(backend);
       manager.deps.createBackend = vi.fn(() => next);
       const error = vi.spyOn(console, "error").mockImplementation(() => {});
       await stalledRelease(manager);

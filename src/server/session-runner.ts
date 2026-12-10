@@ -417,7 +417,7 @@ export interface SessionRunnerDeps {
   getBackendUnavailableReason?(): string | undefined;
   /** Pings the backend RPC channel; false means disconnect recovery has been triggered. */
   probeBackendHealth?(reason: string, session: AgentSession): Promise<boolean>;
-  /** The login can change while a new chat's first message waits for creation. */
+  /** The runtime can change while a new chat's first message waits for creation. */
   shouldReopenForTurn?(sessionId: string, session: AgentSession): boolean;
   /** Shared cache of CopilotSession objects (owned by SessionManager). */
   sessionObjects: ReadonlyMap<string, AgentSession>;

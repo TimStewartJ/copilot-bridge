@@ -629,7 +629,7 @@ function ModelListFooter() {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setRefreshing(false);
-      // The client may have rotated even if listing models afterward failed.
+      // A lost response can hide a completed swap.
       void queryClient.invalidateQueries({ queryKey: queryKeys.modelClientInfo });
     }
   };

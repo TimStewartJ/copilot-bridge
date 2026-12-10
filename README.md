@@ -147,6 +147,8 @@ Sign in once per account with `copilot login`. In Settings > Connections > Copil
 
 A non-empty `BRIDGE_COPILOT_GITHUB_TOKEN` fixes the account and turns switching off. Accounts borrowed from `gh` or token environment variables are not listed. Bridge uses that same SDK auth to host GitHub MCP `web_search`, so no PAT or separate OAuth app is needed for the built-in web-search path.
 
+Use **Refresh models** in Settings > Models > Advanced while chats are running. Bridge checks that the new Copilot runtime uses the same account and has models available before it replaces the current list. If either check fails, you can keep working with the previous list. Refreshing the list does not change the model you picked for a chat.
+
 GitHub work item and pull request enrichment reuses the same ambient auth: `BRIDGE_COPILOT_GITHUB_TOKEN`, then `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token`. With no token available it still enriches public repositories anonymously. Fully qualified references (`owner/repo#123`, an issue/PR URL, or an `owner/repo` PR repository) work without any GitHub provider settings; the optional owner/default-repo settings only resolve short references like `123` or `repo#123`.
 
 ### Copilot Runtime
@@ -602,8 +604,8 @@ Late release can clear quarantine before recycling, but timeout never clears own
 
 At that deadline the Bridge first checks that it is not itself behind on the runtime's
 replies (see the rule above [Backend loss records](#backend-loss-records)), which can
-add one more minute. Then `cleanup-stalled` uses the same replacement mechanism as transport
-recovery and model refresh: retain owner, confirm its `fence()`, discard old handles
+add one more minute. Then `cleanup-stalled` follows the transport recovery path:
+retain the owner, confirm its `fence()`, discard old handles
 and reservations, then own/start the replacement. Recovery retries fencing that could
 not observe or finish in time (a timed-out snapshot or observation, an exhausted
 deadline, unknown survivor status, or a taskkill that ran out of time) with backoff for
@@ -757,9 +759,9 @@ commands against the installed CLI. The other two rows were measured by hand on 
 - **Kept loaded.** A session with a background command that started within the last 45
   minutes counts as working: idle eviction, cache trimming, manual idle eviction and
   restart-when-idle all wait for it, and for 10 seconds after it ends, while the runtime
-  starts the turn that reports the result. A model refresh that needs a new backend is
-  refused meanwhile, as it is for a running session. Its run is still over, so the chat
-  shows idle. The window is `BACKGROUND_COMMAND_PROTECT_MS` in
+  starts the turn that reports the result. Model refreshes and account switches can proceed:
+  the previous runtime keeps the protected session until its work finishes. The chat can
+  still show idle between turns. The window is `BACKGROUND_COMMAND_PROTECT_MS` in
   `src/server/background-commands.ts`. Of the background commands that finished in a
   month of sessions, 99% took less; a command that never finishes (a dev server, a
   watcher) must not pin a session or hold restarts for longer. Two kinds of command are

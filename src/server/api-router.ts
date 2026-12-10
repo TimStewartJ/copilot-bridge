@@ -42,7 +42,6 @@ import {
 } from "./settings-store.js";
 import { validateSupportedCronExpression } from "./cron-next-run.js";
 import {
-  ModelRefreshBlockedError,
   CopilotAccountSwitchError,
   SessionCapacityError,
   SessionHistoryUndoError,
@@ -4753,20 +4752,11 @@ export function createApiRouter(
     }
   });
 
-  // POST /models/refresh — rotate the SDK client to refresh its cached model list
   router.post("/models/refresh", async (_req, res) => {
     try {
-      const result = await ctx.sessionManager.refreshModels();
-      res.json(result);
+      res.json(await ctx.sessionManager.refreshModels());
     } catch (err) {
-      if (err instanceof ModelRefreshBlockedError) {
-        res.status(409).json({
-          error: err.message,
-          activeSessions: err.activeSessions,
-        });
-        return;
-      }
-      res.status(500).json({ error: String(err) });
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 

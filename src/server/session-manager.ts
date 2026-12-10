@@ -224,7 +224,6 @@ import {
   BACKEND_RECONNECTING_MESSAGE,
   BACKEND_RECOVERY_BLOCKED_MESSAGE,
   BACKEND_RECOVERY_CONTINUE_PROMPT,
-  BACKEND_REFRESH_IN_PROGRESS_MESSAGE,
   BRIDGE_RESTARTING_MESSAGE,
   isTransientBackendError,
 } from "./backend-availability.js";
@@ -297,6 +296,7 @@ import { createDisposableTitleSessionId, DISPOSABLE_TITLE_SESSION_ID_PREFIX } fr
 import { createListedSessionId } from "./unlisted-sessions.js";
 import { buildCopilotClientOptions, resolveBridgeCopilotGitHubToken } from "./copilot-client-options.js";
 import type { CopilotAccount, CopilotAccountsStatus } from "../shared/copilot-accounts.js";
+import { authAccountKey } from "./copilot-accounts.js";
 import { BUILT_IN_GITHUB_MCP_SERVER } from "./built-in-mcp-servers.js";
 export type { DerivedModelState } from "./session-events-model.js";
 export {
@@ -318,7 +318,7 @@ export {
 } from "./copilot-client-options.js";
 
 type CopilotModelList = AgentModelInfo[];
-export const MODEL_REFRESH_CLIENT_ROTATION_TIMEOUT_MS = 30_000;
+const BACKEND_START_TIMEOUT_MS = 30_000;
 export const MODEL_METADATA_VALIDATION_TIMEOUT_MS = 3_000;
 const PENDING_INTERACTION_SNAPSHOT_TIMEOUT_MS = 5_000;
 /** Successive terminal cleanups a reconnect will wait out before reading pending state. */
@@ -485,24 +485,6 @@ type OpenBackendLoss = {
   finish(recovery: BackendLossRecovery | null): void;
 };
 
-const MODEL_REFRESH_CLIENT_ROTATION_OPERATIONS = {
-  stopPrevious: "stopping the previous client",
-  startNext: "starting the refreshed client",
-} as const;
-
-type ModelRefreshClientRotationOperation =
-  (typeof MODEL_REFRESH_CLIENT_ROTATION_OPERATIONS)[keyof typeof MODEL_REFRESH_CLIENT_ROTATION_OPERATIONS];
-
-export class ModelRefreshClientRotationTimeoutError extends Error {
-  constructor(
-    readonly operation: ModelRefreshClientRotationOperation,
-    readonly timeoutMs: number,
-  ) {
-    super(`Agent backend model-refresh rotation timed out after ${timeoutMs}ms while ${operation}.`);
-    this.name = "ModelRefreshClientRotationTimeoutError";
-  }
-}
-
 /** Backend refused the delete after local state was gone; finish cleanup, then show the cause. */
 export class SessionBackendDeleteError extends Error {
   constructor(readonly sessionId: string, override readonly cause: unknown) {
@@ -511,15 +493,12 @@ export class SessionBackendDeleteError extends Error {
   }
 }
 
-export class ModelRefreshBlockedError extends Error {
-  constructor(readonly activeSessions: number) {
-    super(`Cannot refresh model list while ${activeSessions} active session(s) are running. Try again after active turns finish.`);
-    this.name = "ModelRefreshBlockedError";
-  }
-}
-
 const ACCOUNT_SWITCH_HELPER_DISPOSE_MS = 10_000;
-const ACCOUNT_SWITCH_TIMEOUT_MS = 60_000;
+export const BACKEND_HANDOFF_TIMEOUT_MS = 60_000;
+
+type PlannedHandoff =
+  | { kind: "refresh"; promise: Promise<ModelRefreshResult> }
+  | { kind: "account"; promise: Promise<CopilotAccountsStatus> };
 
 /** A switch the Bridge refused; `status` is the HTTP status the API answers with. */
 export class CopilotAccountSwitchError extends Error {
@@ -552,11 +531,6 @@ type ModelMetadataFetchResult = {
   superseded: boolean;
 };
 
-type ModelMetadataRequest = {
-  generation: number;
-  promise: Promise<ModelMetadataFetchResult>;
-};
-
 /** confirmation_required: too big for the target model; retry with a compaction decision. */
 export type SessionModelSwitchResult =
   | {
@@ -575,34 +549,15 @@ function isMissingSessionError(error: unknown): boolean {
   return /not found|does not exist|no such (file|session)|ENOENT/i.test(message);
 }
 
-function withModelRefreshClientRotationTimeout<T>(
-  operation: ModelRefreshClientRotationOperation,
-  promise: Promise<T>,
-  timeoutMs = MODEL_REFRESH_CLIENT_ROTATION_TIMEOUT_MS,
-): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      reject(new ModelRefreshClientRotationTimeoutError(operation, timeoutMs));
-    }, timeoutMs);
+async function startReplacement(backend: AgentBackend): Promise<void> {
+  const startup = await settleByDeadline(() => backend.start(), createDeadline(BACKEND_START_TIMEOUT_MS));
+  if (startup.status === "rejected") throw startup.error;
+  if (startup.status === "timed-out") throw new Error("Copilot took too long to start. Try again.");
+}
 
-    Promise.resolve(promise).then(
-      (value) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (error) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        reject(error);
-      },
-    );
-  });
+async function currentAccountKey(backend: AgentBackend): Promise<string | null> {
+  const auth = await backend.getAccountAuth?.();
+  return isRecord(auth) ? authAccountKey(auth.authInfo) : null;
 }
 
 export interface SessionManagerDeps {
@@ -855,8 +810,8 @@ export class SessionManager {
   private backend: AgentBackend | null = null;
   private backendCreatedAtMs: number | null = null;
   private backendRotation: Promise<AgentBackend> | null = null;
-  private accountSwitch: Promise<CopilotAccountsStatus> | null = null;
-  private accountCandidate: AgentBackend | null = null;
+  private plannedHandoff?: PlannedHandoff;
+  private handoffCandidate: AgentBackend | null = null;
   private readonly drainingBackends = new Map<AgentBackend, DrainingBackend>();
   /** Work outside the cache: disposable session ids and short-lived operation tokens. */
   private readonly backendWork = new Map<string | symbol, AgentBackend>();
@@ -909,8 +864,7 @@ export class SessionManager {
   private sessionToolInitializationWaitTimeoutMs = SESSION_TOOL_INITIALIZATION_TIMEOUT_MS;
   private mcpStatus = new Map<string, McpStatusSnapshot>();
   private modelMetadata: AgentModelInfo[] | undefined;
-  private modelMetadataLoad: ModelMetadataRequest | null = null;
-  private modelMetadataGeneration = 0;
+  private modelMetadataLoad: Promise<ModelMetadataFetchResult> | null = null;
   private pendingSessionEvictions = new Set<string>();
   private readonly pendingInteractionCounts = new Map<string, PendingInteractionCounts>();
   /** Passwords and answers shell commands of user-facing chats are waiting for. */
@@ -1556,10 +1510,10 @@ export class SessionManager {
     this.cumulativeCleanupFailures++;
     const backend = record.owner.backend;
     if (backend && this.drainingBackends.has(backend)) {
-      // Retain this id until the fence, but don't kill the other turns on the old account.
+      // Retain this id until the fence, but don't kill other turns on the old runtime.
       if (record.timer) clearTimeout(record.timer);
       record.phase = "drain-pending";
-      console.warn(`[sdk] [${sessionId.slice(0, 8)}] Release ${result.status}; waiting for the account runtime to drain`);
+      console.warn(`[sdk] [${sessionId.slice(0, 8)}] Release ${result.status}; waiting for the previous runtime to drain`);
       this.retireIfDrained(backend);
       return false;
     }
@@ -1715,7 +1669,7 @@ export class SessionManager {
     for (const [sessionId, session] of this.sessionObjects) {
       if (protectedIds.has(sessionId)) continue;
       if (this.isDrainingSession(session)) {
-        this.evictCachedSessionUnsafe(sessionId, session, "Copilot account changed");
+        this.evictCachedSessionUnsafe(sessionId, session, "Copilot runtime changed");
       } else if (this.isSessionTreeIdleExpired(sessionId, now)) {
         this.evictCachedSessionUnsafe(sessionId, session, "session tree idle TTL");
       }
@@ -2142,7 +2096,7 @@ export class SessionManager {
   private flushPendingSessionEviction(sessionId: string): void {
     const session = this.sessionObjects.get(sessionId);
     if (session && this.isDrainingSession(session)) {
-      this.scheduleCacheOperation(this.trimSessionCache("account change"), "retiring idle sessions");
+      this.scheduleCacheOperation(this.trimSessionCache("runtime change"), "retiring idle sessions");
     }
     if (!this.pendingSessionEvictions.has(sessionId) || this.isSessionBusy(sessionId)) return;
     this.pendingSessionEvictions.delete(sessionId);
@@ -2967,42 +2921,27 @@ export class SessionManager {
     return createNativeBridgeTools(definitions, { deferRarelyUsed: true });
   }
 
-  private invalidateModelMetadata(): void {
-    this.modelMetadata = undefined;
-    this.modelMetadataLoad = null;
-    this.modelMetadataGeneration += 1;
-  }
-
   private loadModelMetadata(
     client: AgentBackend,
     options: { useCache: boolean },
   ): Promise<ModelMetadataFetchResult> {
-    if (options.useCache && this.modelMetadata) {
-      return Promise.resolve({ models: this.modelMetadata, superseded: false });
+    if (client !== this.backend || (options.useCache && this.modelMetadata)) {
+      return Promise.resolve({ models: this.modelMetadata ?? [], superseded: client !== this.backend });
     }
+    if (this.modelMetadataLoad) return this.modelMetadataLoad;
 
-    const generation = this.modelMetadataGeneration;
-    if (this.modelMetadataLoad?.generation === generation) {
-      return this.modelMetadataLoad.promise;
-    }
-
-    const promise = client.listModels().then((models) => {
-      const superseded = generation !== this.modelMetadataGeneration;
+    const promise = this.holdBackendFor(client, client.listModels()).then((models) => {
+      const superseded = client !== this.backend;
       if (!superseded && models.length > 0) {
         this.modelMetadata = models;
       }
       return { models, superseded };
     });
-    const request = { generation, promise };
-    this.modelMetadataLoad = request;
-    void promise.then(
-      () => {
-        if (this.modelMetadataLoad === request) this.modelMetadataLoad = null;
-      },
-      () => {
-        if (this.modelMetadataLoad === request) this.modelMetadataLoad = null;
-      },
-    );
+    this.modelMetadataLoad = promise;
+    const clear = () => {
+      if (this.modelMetadataLoad === promise) this.modelMetadataLoad = null;
+    };
+    void promise.then(clear, clear);
     return promise;
   }
 
@@ -3277,17 +3216,17 @@ export class SessionManager {
     drain.closing = Promise.resolve().then(async () => {
       if (mode === "stop") {
         const stopped = await settleByDeadline(() => backend.stop(), createDeadline(BACKEND_STOP_TIMEOUT_MS));
-        if (stopped.status !== "fulfilled") console.warn(`[sdk] Previous account stop ${stopped.status}; fencing`);
+        if (stopped.status !== "fulfilled") console.warn(`[sdk] Previous runtime stop ${stopped.status}; fencing`);
       }
       const fenced = await this.observeBackendFence(backend);
       if (fenced.status !== "fulfilled") {
-        console.error(`[sdk] Previous account runtime fence ${fenced.status}; retaining ownership`);
+        console.error(`[sdk] Previous runtime fence ${fenced.status}; retaining ownership`);
         return;
       }
       if (mode === "fence") await this.dropCachedSessionsForLostBackend(backend);
       this.drainingBackends.delete(backend);
     });
-    this.scheduleCacheOperation(drain.closing, "closing the previous account runtime");
+    this.scheduleCacheOperation(drain.closing, "closing the previous runtime");
   }
 
   /** Throwaway, tool-less, hidden session for Bridge's quick prompts; startup sweeps leaks. */
@@ -3418,7 +3357,7 @@ export class SessionManager {
 
   private ownsRuntime({ backend, generation }: SessionRuntimeOwner): boolean {
     if (this.isRetiring(backend)) return false;
-    if (backend && backend === this.accountCandidate) return !this.shuttingDown && !this.backendFences.get(backend)?.operation;
+    if (backend && backend === this.handoffCandidate) return !this.shuttingDown && !this.backendFences.get(backend)?.operation;
     if (backend === this.backend) return generation === this.backendGeneration;
     return !!backend && this.drainingBackends.get(backend)?.generation === generation;
   }
@@ -3514,20 +3453,13 @@ export class SessionManager {
     if (this.shuttingDown) return BRIDGE_RESTARTING_MESSAGE;
     if (this.backendTransition?.phase === "blocked") return BACKEND_RECOVERY_BLOCKED_MESSAGE;
     if (
-      this.backendTransition
+      this.backendTransition || this.backendRotation
       || [...this.cleanupOwnership.values()].some((record) => record.phase !== "release-pending" && record.phase !== "drain-pending")
     ) {
       return BACKEND_RECONNECTING_MESSAGE;
     }
-    if (this.backendRotation) {
-      return this.backendLifecycleState === "reconnecting"
-        ? BACKEND_RECONNECTING_MESSAGE
-        : BACKEND_REFRESH_IN_PROGRESS_MESSAGE;
-    }
     if (!this.backend) {
-      if (this.backendLifecycleState === "disconnected") return BACKEND_DISCONNECTED_MESSAGE;
-      if (this.backendLifecycleState === "starting") return BACKEND_NOT_INITIALIZED_MESSAGE;
-      return BACKEND_NOT_INITIALIZED_MESSAGE;
+      return this.backendLifecycleState === "disconnected" ? BACKEND_DISCONNECTED_MESSAGE : BACKEND_NOT_INITIALIZED_MESSAGE;
     }
     return undefined;
   }
@@ -3545,9 +3477,13 @@ export class SessionManager {
     return this.getBackend();
   }
 
-  // On a dropped link the SDK hangs every RPC and keeps the child; onDisconnect drives recovery.
-
-  private attachBackendLifecycle(backend: AgentBackend): void {
+  private installBackend(backend: AgentBackend, models?: CopilotModelList): void {
+    this.backend = backend;
+    this.backendCreatedAtMs = Date.now();
+    this.backendTransition = null;
+    this.lastBackendRecoveryError = null;
+    this.modelMetadata = models;
+    this.modelMetadataLoad = null;
     this.backendDisconnectUnsubscribe?.();
     this.backendDisconnectUnsubscribe = null;
     if (typeof backend.onDisconnect === "function") {
@@ -3665,7 +3601,7 @@ export class SessionManager {
     const drain = this.drainingBackends.get(backend);
     if (drain) {
       if (drain.closing) return;
-      console.error(`[sdk] Previous account runtime disconnected (${info.reason}); dropping only its sessions`);
+      console.error(`[sdk] Previous runtime disconnected (${info.reason}); dropping only its sessions`);
       this.closeDrainingBackend(backend, drain, "fence");
       for (const [id, session] of this.sessionObjects) {
         if (this.sessionRuntimeOwners.get(session)?.backend !== backend) continue;
@@ -3917,8 +3853,8 @@ export class SessionManager {
     progress: BackendRecoveryProgress = { startedAtMs: Date.now(), startRetries: 0 },
   ): Promise<void> {
     if (this.shuttingDown) return;
-    if (this.accountSwitch) {
-      await this.accountSwitch.catch(() => undefined);
+    if (this.plannedHandoff) {
+      await this.plannedHandoff.promise.catch(() => undefined);
       if (this.shuttingDown) return;
     }
     if (this.backendRotation) {
@@ -3937,7 +3873,7 @@ export class SessionManager {
     let recovered: AgentBackend | undefined;
     let recoveryError: string | undefined;
     try {
-      recovered = await this.replaceBackend(deadBackend, "recovery");
+      recovered = await this.replaceLostBackend(deadBackend);
       this.backendRecoveryCount++;
       this.lastBackendRecoveryAtMs = this.backendCreatedAtMs;
       this.recordSpan("backend.recover", Date.now() - startedAt, undefined, {
@@ -4045,32 +3981,10 @@ export class SessionManager {
     return resumed;
   }
 
-  private async rotateBackendForModelRefresh(): Promise<AgentBackend> {
-    while (this.accountSwitch) await this.accountSwitch.catch(() => undefined);
-    if (this.backendRotation) {
-      return this.backendRotation;
-    }
-
-    if (this.shuttingDown) throw new Error(BRIDGE_RESTARTING_MESSAGE);
-    const activeSessions = this.getLifecycleBlockingSessionCount()
-      + this.settlingTimedOutSessionResumes.size;
-    if (activeSessions > 0) {
-      throw new ModelRefreshBlockedError(activeSessions);
-    }
-
-    const previousBackend = this.backend;
-    if (!previousBackend) throw new Error("SessionManager not initialized");
-    return this.replaceBackend(previousBackend, "model-refresh");
-  }
-
-  private async replaceBackend(
-    previousBackend: AgentBackend,
-    reason: "recovery" | "model-refresh",
-  ): Promise<AgentBackend> {
+  /** An unreachable runtime must be fenced before any of its sessions can resume. */
+  private async replaceLostBackend(previousBackend: AgentBackend): Promise<AgentBackend> {
     if (this.backendRotation) return this.backendRotation;
-    // Publish the join promise before eviction; handles release normally until the fence.
     const rotation = Promise.resolve().then(async () => {
-      if (reason === "model-refresh") await this.evictAllCachedSessions();
       this.backendDisconnectUnsubscribe?.();
       this.backendDisconnectUnsubscribe = null;
       const transition: BackendTransition = { owner: previousBackend, phase: "retiring" };
@@ -4080,28 +3994,17 @@ export class SessionManager {
       let retry: BackendTransition["retry"];
       let fencingError: string | undefined;
       try {
-        let stopFailure: { error: unknown } | undefined;
-        if (reason === "model-refresh" && this.cleanupOwnership.size === 0) {
-          try {
-            await withModelRefreshClientRotationTimeout(
-              MODEL_REFRESH_CLIENT_ROTATION_OPERATIONS.stopPrevious, previousBackend.stop(),
-            );
-          } catch (error) {
-            stopFailure = { error };
-          }
-        }
         const fenced = await this.observeBackendFence(previousBackend);
         if (fenced.status !== "fulfilled") {
           fencingError = `Runtime fencing ${fenced.status}`
             + (fenced.status === "rejected" ? `: ${String(fenced.error)}` : "");
           const transient = fenced.status === "timed-out" || isRetryableRuntimeFenceError(fenced.error);
-          if (transient && reason === "recovery" && !this.shuttingDown) {
+          if (transient && !this.shuttingDown) {
             retry = "fence";
             this.resetBackendFenceAttempt(previousBackend);
           }
+          throw new Error(fencingError);
         }
-        if (stopFailure) throw stopFailure.error;
-        if (fencingError) throw new Error(fencingError);
         await this.dropCachedSessionsForLostBackend(previousBackend);
         if (this.shuttingDown) throw new Error("shutting down");
         if (this.backendTransition !== transition) throw new Error(BACKEND_DISCONNECTED_MESSAGE);
@@ -4110,18 +4013,11 @@ export class SessionManager {
         transition.phase = "starting";
         let started = false;
         try {
-          await withModelRefreshClientRotationTimeout(
-            MODEL_REFRESH_CLIENT_ROTATION_OPERATIONS.startNext, nextBackend.start(),
-          );
+          await startReplacement(nextBackend);
           started = true;
           if (this.shuttingDown) throw new Error("shutting down");
           if (this.backendTransition !== transition) throw new Error(BACKEND_DISCONNECTED_MESSAGE);
-          this.invalidateModelMetadata();
-          this.backend = nextBackend;
-          this.backendCreatedAtMs = Date.now();
-          this.lastBackendRecoveryError = null;
-          this.backendTransition = null;
-          this.attachBackendLifecycle(nextBackend);
+          this.installBackend(nextBackend);
         } catch (error) {
           if (!this.backendTransition) this.backendTransition = transition;
           const cleanup = await this.observeBackendFence(nextBackend);
@@ -4129,13 +4025,12 @@ export class SessionManager {
             fencingError = `Candidate fencing ${cleanup.status}`
               + (cleanup.status === "rejected" ? `: ${String(cleanup.error)}` : "");
           }
-          retry = !started && !this.shuttingDown && reason === "recovery" && cleanup.status === "fulfilled"
+          retry = !started && !this.shuttingDown && cleanup.status === "fulfilled"
             ? "start"
             : undefined;
           throw error;
         }
-        if (this.backendTransition === transition) this.backendTransition = null;
-        console.log(`[sdk] Agent backend replaced (${reason})`);
+        console.log("[sdk] Agent backend recovered");
         return nextBackend;
       } catch (error) {
         if (this.backendTransition === transition) {
@@ -4177,8 +4072,7 @@ export class SessionManager {
       this.backend = null;
       throw error;
     }
-    this.backendCreatedAtMs = Date.now();
-    this.attachBackendLifecycle(backend);
+    this.installBackend(backend);
     console.log("[sdk] Agent backend ready");
     await this.sweepLeakedDisposableTitleSessions();
     await this.sweepLeakedDisposableDeferWorkerSessions();
@@ -4314,86 +4208,96 @@ export class SessionManager {
     return { accounts, fixedToken: this.usesFixedCopilotToken() };
   }
 
-  async switchCopilotAccount(accountId: string): Promise<CopilotAccountsStatus> {
-    if (this.usesFixedCopilotToken()) {
-      throw new CopilotAccountSwitchError("BRIDGE_COPILOT_GITHUB_TOKEN fixes the account; remove it and restart to switch.", 409);
-    }
-    // Only one writer to the CLI's saved login. Chats can still use the current runtime.
-    while (this.accountSwitch || this.backendRotation) {
-      try {
-        await (this.accountSwitch ?? this.backendRotation);
-      } catch { /* The prior request reports its own error. */ }
-    }
-    const t0 = Date.now();
-    this.accountSwitch = this.selectAccount(this.getBackend(), accountId);
-    let ok = false;
-    try {
-      const result = await this.accountSwitch;
-      ok = true;
-      return result;
-    } finally {
-      this.accountSwitch = null;
-      this.recordSpan("session.switchCopilotAccount", Date.now() - t0, undefined, { ok });
-    }
+  /** Order changes, not chat admissions. A failed request does not cancel its successor. */
+  private queueHandoff<T>(work: (current: AgentBackend) => Promise<T>): Promise<T> {
+    const prior = this.plannedHandoff?.promise ?? this.backendRotation;
+    const run = () => work(this.getBackend());
+    const promise = Promise.resolve(prior).then(run, run).finally(() => {
+      if (this.plannedHandoff?.promise === promise) this.plannedHandoff = undefined;
+    });
+    return promise;
   }
 
-  private async selectAccount(previous: AgentBackend, accountId: string): Promise<CopilotAccountsStatus> {
-    const before = await this.accountsOn(previous);
-    const target = before.accounts.find((account) => account.id === accountId);
-    if (!target) throw new CopilotAccountSwitchError("That account is not signed in.", 404);
-    if (target.active) return before;
+  private async swapBackend<T extends CopilotAccountsStatus | { models: CopilotModelList }>(
+    previous: AgentBackend,
+    prepare: (candidate: AgentBackend) => Promise<T>,
+  ): Promise<T> {
     // A timed-out SDK call can still write the login until its process has exited.
-    if (this.accountCandidate) {
-      await this.discardAccountCandidate(this.accountCandidate);
-      if (this.accountCandidate) throw new Error("Copilot could not finish the previous switch. Restart Bridge to retry.");
+    if (this.handoffCandidate) {
+      await this.discardCandidate(this.handoffCandidate);
+      if (this.handoffCandidate) throw new Error("Copilot could not finish the previous change. Restart Bridge to retry.");
     }
-    // Switching on a shared CLI invalidates the auth owner of its other sessions.
     if (this.getBackend() !== previous) throw new Error(BACKEND_DISCONNECTED_MESSAGE);
     const candidate = this.createBackend();
-    this.accountCandidate = candidate;
+    this.handoffCandidate = candidate;
     try {
       const settled = await settleByDeadline(async () => {
-        await candidate.start();
-        await this.switchAccountOn(candidate, target);
-        return this.accountsOn(candidate);
-      }, createDeadline(ACCOUNT_SWITCH_TIMEOUT_MS));
+        await startReplacement(candidate);
+        if (this.getBackend() !== previous) throw new Error(BACKEND_DISCONNECTED_MESSAGE);
+        return prepare(candidate);
+      }, createDeadline(BACKEND_HANDOFF_TIMEOUT_MS));
       if (settled.status === "rejected") throw settled.error;
-      if (settled.status === "timed-out") throw new Error("Copilot did not finish the account switch in time.");
-      const after = settled.value;
-      if (!after.accounts.some((row) => row.active && row.id === accountId)) {
-        throw new Error("Copilot did not activate that account. Sign in again.");
-      }
-      await this.enqueueCache("switch-account", undefined, () => {
+      if (settled.status === "timed-out") throw new Error("Copilot took too long to respond. Try again.");
+      const ready = settled.value;
+      await this.enqueueCache("swap-backend", undefined, () => {
+        if (this.getBackend() !== previous) throw new Error(BACKEND_DISCONNECTED_MESSAGE);
         const connection = candidate.getConnectionStatus?.();
-        if (this.getBackend() !== previous || connection?.lastDisconnect
-          || connection?.state === "disconnected" || connection?.state === "error") {
-          throw new Error(BACKEND_DISCONNECTED_MESSAGE);
+        if (connection?.lastDisconnect || connection?.state === "disconnected" || connection?.state === "error") {
+          throw new Error("The new Copilot runtime disconnected. Try again.");
         }
         this.drainingBackends.set(previous, {
           generation: this.backendGeneration, unsubscribe: this.backendDisconnectUnsubscribe,
         });
         this.backendDisconnectUnsubscribe = null;
-        this.accountCandidate = null;
-        this.invalidateModelMetadata();
-        this.backend = candidate;
-        this.backendCreatedAtMs = Date.now();
-        this.attachBackendLifecycle(candidate);
-        this.trimSessionCacheUnsafe("Copilot account changed");
+        this.handoffCandidate = null;
+        this.installBackend(candidate, "models" in ready ? ready.models : undefined);
+        this.trimSessionCacheUnsafe("Copilot runtime changed");
         this.retireIfDrained(previous);
       });
-      return after;
+      return ready;
     } finally {
-      if (this.accountCandidate === candidate) await this.discardAccountCandidate(candidate);
+      if (this.handoffCandidate === candidate) await this.discardCandidate(candidate);
     }
   }
 
-  private async discardAccountCandidate(candidate: AgentBackend): Promise<void> {
+  private async discardCandidate(candidate: AgentBackend): Promise<void> {
     const fence = await this.observeBackendFence(candidate);
     if (fence.status === "fulfilled") {
-      this.accountCandidate = null;
+      this.handoffCandidate = null;
     } else {
       this.resetBackendFenceAttempt(candidate);
-      console.error(`[sdk] Account candidate fence ${fence.status}; retaining ownership`);
+      console.error(`[sdk] Candidate fence ${fence.status}; retaining ownership`);
+    }
+  }
+
+  async switchCopilotAccount(accountId: string): Promise<CopilotAccountsStatus> {
+    if (this.usesFixedCopilotToken()) {
+      throw new CopilotAccountSwitchError("BRIDGE_COPILOT_GITHUB_TOKEN fixes the account; remove it and restart to switch.", 409);
+    }
+    const t0 = Date.now();
+    const promise = this.queueHandoff(async (previous) => {
+      const before = await this.accountsOn(previous);
+      const target = before.accounts.find((account) => account.id === accountId);
+      if (!target) throw new CopilotAccountSwitchError("That account is not signed in.", 404);
+      if (target.active) return before;
+      // Switching on a shared CLI invalidates the auth owner of its other sessions.
+      return this.swapBackend(previous, async (candidate) => {
+        await this.switchAccountOn(candidate, target);
+        const after = await this.accountsOn(candidate);
+        if (!after.accounts.some((row) => row.active && row.id === accountId)) {
+          throw new Error("Copilot did not activate that account. Sign in again.");
+        }
+        return after;
+      });
+    });
+    this.plannedHandoff = { kind: "account", promise };
+    let ok = false;
+    try {
+      const result = await promise;
+      ok = true;
+      return result;
+    } finally {
+      this.recordSpan("session.switchCopilotAccount", Date.now() - t0, undefined, { ok });
     }
   }
 
@@ -4415,20 +4319,32 @@ export class SessionManager {
       : new Date(this.backendCreatedAtMs).toISOString();
   }
 
-  async refreshModels(): Promise<ModelRefreshResult> {
-    const t0 = Date.now();
-    const client = await this.rotateBackendForModelRefresh();
-    const { models } = await this.loadModelMetadata(client, { useCache: false });
-    this.recordSpan("session.refreshModels", Date.now() - t0, undefined, {
-      count: Array.isArray(models) ? models.length : undefined,
+  refreshModels(): Promise<ModelRefreshResult> {
+    // A refresh queued after an account change must load that account's catalog.
+    if (this.plannedHandoff?.kind === "refresh") return this.plannedHandoff.promise;
+    const promise = this.queueHandoff<ModelRefreshResult>(async (previous) => {
+      const t0 = Date.now();
+      const { models } = await this.swapBackend(previous, async (candidate) => {
+        const [current, next] = await Promise.all([currentAccountKey(previous), currentAccountKey(candidate)]);
+        if (!current || current !== next) throw new Error("Copilot couldn't confirm the same account. Check your login.");
+        // The shared metadata cache still belongs to the runtime serving chats.
+        const models = await candidate.listModels();
+        if (!models.some((model) => model.id.trim() && model.policy?.state !== "disabled")) {
+          throw new Error("Copilot returned no available models. Try refreshing again.");
+        }
+        return { models };
+      });
+      this.recordSpan("session.refreshModels", Date.now() - t0, undefined, { count: models.length });
+      return {
+        models,
+        refreshed: true,
+        activeSessions: this.getLifecycleBlockingSessionCount(),
+        refreshedAt: new Date().toISOString(),
+        clientCreatedAt: this.getBackendCreatedAt(),
+      };
     });
-    return {
-      models,
-      refreshed: true,
-      activeSessions: 0,
-      refreshedAt: new Date().toISOString(),
-      clientCreatedAt: this.getBackendCreatedAt(),
-    };
+    this.plannedHandoff = { kind: "refresh", promise };
+    return promise;
   }
 
   /** Reader deps for reads of several sessions: effective cwds come from one shared resolver. */
@@ -6278,7 +6194,7 @@ export class SessionManager {
 
   async getExternalSessionUse(sessionIds: readonly string[]): Promise<ExternalSessionUseSnapshot> {
     const checkedAt = new Date().toISOString();
-    // The CLI sees our other account runtimes as external processes.
+    // The CLI sees our draining runtimes as external processes.
     const uniqueSessionIds = [...new Set(sessionIds)].filter((id) => {
       const session = this.sessionObjects.get(id);
       return !session || !this.isDrainingSession(session);
@@ -6776,11 +6692,11 @@ export class SessionManager {
     }
 
     const others = [...this.drainingBackends.keys()];
-    if (this.accountCandidate) others.push(this.accountCandidate);
+    if (this.handoffCandidate) others.push(this.handoffCandidate);
     const closing = Promise.all(others.map(async (backend) => {
       this.drainingBackends.get(backend)?.unsubscribe?.();
       const result = await settleByDeadline(() => this.fenceBackend(backend, deadline), deadline);
-      if (result.status !== "fulfilled") console.error(`[sdk] Account runtime shutdown ${result.status}`);
+      if (result.status !== "fulfilled") console.error(`[sdk] Secondary runtime shutdown ${result.status}`);
     }));
     // Reserve time for forceStop. Both calls consume the same overall deadline.
     this.releaseTimedOutSessionResumeBarriers();

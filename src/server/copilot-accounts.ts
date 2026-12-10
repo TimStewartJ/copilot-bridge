@@ -12,6 +12,13 @@ export function accountKey(host: string, login: string): string {
   return `${host.replace(/\/+$/, "").toLowerCase()} ${login.toLowerCase()}`;
 }
 
+/** Token and borrowed logins can be absent from the account picker. */
+export function authAccountKey(authInfo: unknown): string | null {
+  if (!isRecord(authInfo)) return null;
+  const login = text(authInfo.login) ?? (isRecord(authInfo.copilotUser) ? text(authInfo.copilotUser.login) : null);
+  return login ? accountKey(text(authInfo.host) ?? "https://github.com", login) : null;
+}
+
 /** Usable entries of `account.getAllUsers`, keyed for quota lookups. */
 export function signedInAccountIds(users: unknown): string[] {
   return toCopilotAccounts(users, undefined, new Map()).map((account) => account.id);
@@ -31,9 +38,7 @@ export function toCopilotAccounts(
   currentAuthInfo: unknown,
   quotaById: ReadonlyMap<string, unknown>,
 ): CopilotAccount[] {
-  const current = isRecord(currentAuthInfo) ? currentAuthInfo : undefined;
-  const currentLogin = text(current?.login) ?? (isRecord(current?.copilotUser) ? text(current.copilotUser.login) : null);
-  const currentKey = currentLogin ? accountKey(text(current?.host) ?? "https://github.com", currentLogin) : null;
+  const currentKey = authAccountKey(currentAuthInfo);
   const seen = new Set<string>();
   const accounts: CopilotAccount[] = [];
   for (const user of Array.isArray(users) ? users : []) {
