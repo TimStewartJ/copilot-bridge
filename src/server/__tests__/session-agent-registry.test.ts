@@ -792,9 +792,10 @@ describe("SessionAgentRegistry", () => {
     it("reports the commands that were running when the session object went away", async () => {
       const { bus } = makeBus();
       const live = new Map<string, AgentSession>();
-      live.set("s1", fakeSession(async () => ({
+      const session = fakeSession(async () => ({
         tasks: [shellTask({ id: "1", startedAt: new Date(0).toISOString(), description: "Refresh", pid: 4242 })],
-      })));
+      }));
+      live.set("s1", session);
       const onCommandsStopped = vi.fn();
       const registry = new SessionAgentRegistry({
         globalBus: bus,
@@ -810,7 +811,7 @@ describe("SessionAgentRegistry", () => {
       expect(onCommandsStopped).toHaveBeenCalledTimes(1);
       expect(onCommandsStopped).toHaveBeenCalledWith("s1", [
         { shellId: "1", startedAt: new Date(0).toISOString(), description: "Refresh", pid: 4242 },
-      ]);
+      ], session);
       expect(registry.hasProtectedCommand("s1")).toBe(false);
       expect(registry.getRunningCommands("s1")).toEqual([]);
       registry.dispose();

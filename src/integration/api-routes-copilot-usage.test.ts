@@ -760,7 +760,7 @@ describe("Copilot account routes", () => {
 
   it.each([
     ["a missing id", {}, undefined, 400],
-    ["a refused switch", { id: "sel-2" }, new CopilotAccountSwitchError("Switch after the running chat finishes.", 409, 1), 409],
+    ["a fixed account", { id: "sel-2" }, new CopilotAccountSwitchError("Account fixed by token.", 409), 409],
   ])("POST /api/copilot-accounts/switch answers %s", async (_case, body, error, expected) => {
     const switchCopilotAccount = vi.fn(async () => { if (error) throw error; return status; });
     const { app } = createTestApp({
@@ -771,6 +771,6 @@ describe("Copilot account routes", () => {
 
     expect(res.status).toBe(expected);
     expect(typeof res.body.error).toBe("string");
-    if (error) expect(res.body.activeSessions).toBe(1);
+    if (error) expect(res.body.error).toBe(error.message);
   });
 });

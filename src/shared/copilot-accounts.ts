@@ -1,6 +1,6 @@
 /** A Copilot account the runtime has signed in. Never carries a token. */
 export interface CopilotAccount {
-  /** The runtime's opaque selection id; stable across runtime restarts. */
+  /** The picker and quota selection id from account.getAllUsers, not a session accountId. */
   id: string;
   host: string;
   login: string;

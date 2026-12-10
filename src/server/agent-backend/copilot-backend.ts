@@ -20,7 +20,7 @@ import {
 import { BACKEND_DISCONNECTED_MESSAGE } from "../backend-availability.js";
 import { isSdkPersistenceSessionError } from "../sdk-event-identity.js";
 import { writeAgentShellInitScripts, type AgentShellInitScript } from "../agent-shell-env.js";
-import { signedInAccountIds, toCopilotAccounts } from "../copilot-accounts.js";
+import { accountKey, signedInAccountIds, toCopilotAccounts } from "../copilot-accounts.js";
 import type { CopilotAccount } from "../../shared/copilot-accounts.js";
 import { capDeadline, createDeadline, settleByDeadline, sleepUntilDeadline, type Deadline } from "../deadline.js";
 import {
@@ -452,12 +452,18 @@ class CopilotAgentSession implements AgentSession {
     return this.rpc("session.setModel", () => switchTo.call(this.session.rpc.model, { ...target.options, modelId: target.modelId }));
   }
 
-  async switchAccount(accountId: string): Promise<void> {
+  async switchAccount(target: Pick<CopilotAccount, "host" | "login">): Promise<void> {
     const accounts = this.session?.rpc?.accounts;
-    if (typeof accounts?.switchActive !== "function") {
+    if (typeof accounts?.list !== "function" || typeof accounts.switchActive !== "function") {
       throw new Error("Account switching is not available in this Copilot SDK build");
     }
-    await this.rpc("session.switchAccount", () => accounts.switchActive({ accountId }));
+    // The quota selectionId and the session's accountId are different opaque identifiers.
+    const key = accountKey(target.host, target.login);
+    const inventory = await this.rpc("session.listAccounts", () => accounts.list());
+    const account = inventory.find((entry) => entry.kind === "gitHub" && accountKey(entry.host, entry.login) === key);
+    if (account?.active) return;
+    if (!account?.switchable) throw new Error("Copilot cannot switch to that account. Sign in again.");
+    await this.rpc("session.switchAccount", () => accounts.switchActive({ accountId: account.accountId }));
   }
 
   async setReasoningEffort(reasoningEffort: string): Promise<void> {

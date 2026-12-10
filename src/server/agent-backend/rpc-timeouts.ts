@@ -27,6 +27,7 @@ export const AGENT_RPC_TIMEOUTS_MS = {
   "session.getCurrentToolMetadata": 60_000,
   "session.updateSubagentSettings": 30_000,
   "session.updateOptions": 30_000,
+  "session.listAccounts": 30_000,
   "session.switchAccount": 30_000,
   // The OAuth flow legitimately waits for the user to finish in a browser.
   "session.startMcpOauthLogin": 15 * 60_000,

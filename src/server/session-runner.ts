@@ -416,7 +416,9 @@ export interface SessionRunnerDeps {
   /** Why the backend can't take work now (rotating, disconnected, not started). */
   getBackendUnavailableReason?(): string | undefined;
   /** Pings the backend RPC channel; false means disconnect recovery has been triggered. */
-  probeBackendHealth?(reason: string): Promise<boolean>;
+  probeBackendHealth?(reason: string, session: AgentSession): Promise<boolean>;
+  /** The login can change while a new chat's first message waits for creation. */
+  shouldReopenForTurn?(sessionId: string, session: AgentSession): boolean;
   /** Shared cache of CopilotSession objects (owned by SessionManager). */
   sessionObjects: ReadonlyMap<string, AgentSession>;
   /** Shared per-session MCP status cache (owned by SessionManager). */
@@ -1317,6 +1319,10 @@ export class SessionRunner {
           console.log(`[sdk] [${sid}] Session creation completed`);
         }
       }
+      if (s && !opts.followsRuntimeTurn && this.deps.shouldReopenForTurn?.(sessionId, s)) {
+        await this.deps.abandonCachedSession(sessionId, s);
+        s = undefined;
+      }
       if (s) {
         usedCache = true;
         console.log(`[sdk] [${sid}] Reusing cached session object`);
@@ -1324,6 +1330,7 @@ export class SessionRunner {
       if (!s) {
         usedCache = false;
         console.log(`[sdk] [${sid}] Resuming session...`);
+        const backend = this.client!;
         const resumeLease = await this.deps.beginSessionResume(
           sessionId,
           resumeConfig,
@@ -1332,9 +1339,9 @@ export class SessionRunner {
         if (!resumeLease) return null;
         try {
           s = await this.deps.resumeSessionWithTimeout(
-            this.client!,
+            backend,
             sessionId,
-            this.deps.resumeRuntimeSession(this.client!, sessionId, resumeConfig),
+            this.deps.resumeRuntimeSession(backend, sessionId, resumeConfig),
             "resumeSession timed out after 60s",
           );
           s = await this.deps.cacheResumedSession(sessionId, s, resumeConfig);
@@ -3008,7 +3015,7 @@ export class SessionRunner {
           backendProbeInFlight = true;
           const probeStartedAt = Date.now();
           try {
-            const healthy = await this.deps.probeBackendHealth("watchdog no-progress");
+            const healthy = await this.deps.probeBackendHealth("watchdog no-progress", session!);
             recordRunSpan("session.run.backend_probe", Date.now() - probeStartedAt, {
               outcome: healthy ? "healthy" : "unhealthy",
               noProgressMs,

@@ -296,7 +296,7 @@ import { deleteCliSessionStoreRows, sweepLeakedCliSessionStoreRows } from "./cli
 import { createDisposableTitleSessionId, DISPOSABLE_TITLE_SESSION_ID_PREFIX } from "./session-name-generator.js";
 import { createListedSessionId } from "./unlisted-sessions.js";
 import { buildCopilotClientOptions, resolveBridgeCopilotGitHubToken } from "./copilot-client-options.js";
-import type { CopilotAccountsStatus } from "../shared/copilot-accounts.js";
+import type { CopilotAccount, CopilotAccountsStatus } from "../shared/copilot-accounts.js";
 import { BUILT_IN_GITHUB_MCP_SERVER } from "./built-in-mcp-servers.js";
 export type { DerivedModelState } from "./session-events-model.js";
 export {
@@ -415,7 +415,11 @@ const DEFAULT_SESSION_CAPACITY_UNITS = 64;
 const DEFAULT_LOCAL_MCP_CAPACITY_WEIGHT = 0.25;
 const DEFAULT_SESSION_CAPACITY_WAIT_SECONDS = 30;
 
+type ResumeSettings = Partial<Pick<BuiltSessionConfig, "mcpServers" | "enableExperimentalMode" | "contextTier">>;
+type ResumeAdmission = { isCancelled?: () => boolean; reserveCachedSession?: boolean };
+
 type TimedOutSessionResume = {
+  backend: AgentBackend;
   token: symbol;
   /** Recovers the backend if the timed-out resume never settles. */
   watchdog: ReturnType<typeof setTimeout>;
@@ -443,6 +447,12 @@ type BackendFence = {
   operation?: Promise<void>;
   deadline?: Deadline;
   observation?: ReturnType<typeof settleByDeadline<void>>;
+};
+
+type DrainingBackend = {
+  generation: number;
+  unsubscribe: (() => void) | null;
+  closing?: Promise<void>;
 };
 
 type BackendTransition = {
@@ -509,12 +519,11 @@ export class ModelRefreshBlockedError extends Error {
 }
 
 const ACCOUNT_SWITCH_HELPER_DISPOSE_MS = 10_000;
-/** The whole switch on the old runtime, helper creation included, while new work waits. */
 const ACCOUNT_SWITCH_TIMEOUT_MS = 60_000;
 
 /** A switch the Bridge refused; `status` is the HTTP status the API answers with. */
 export class CopilotAccountSwitchError extends Error {
-  constructor(message: string, readonly status: 404 | 409, readonly activeSessions?: number) {
+  constructor(message: string, readonly status: 404 | 409) {
     super(message);
     this.name = "CopilotAccountSwitchError";
   }
@@ -846,6 +855,11 @@ export class SessionManager {
   private backend: AgentBackend | null = null;
   private backendCreatedAtMs: number | null = null;
   private backendRotation: Promise<AgentBackend> | null = null;
+  private accountSwitch: Promise<CopilotAccountsStatus> | null = null;
+  private accountCandidate: AgentBackend | null = null;
+  private readonly drainingBackends = new Map<AgentBackend, DrainingBackend>();
+  /** Work outside the cache: disposable session ids and short-lived operation tokens. */
+  private readonly backendWork = new Map<string | symbol, AgentBackend>();
   private backendGeneration = 0;
   private backendLifecycleState: AgentBackendStatus["state"] = "starting";
   private backendDisconnectUnsubscribe: (() => void) | null = null;
@@ -1085,7 +1099,7 @@ export class SessionManager {
         );
       },
       onCommandsChanged: (sessionId, commands) => this.handleBackgroundCommandsChanged(sessionId, commands),
-      onCommandsStopped: (sessionId, commands) => this.handleBackgroundCommandsStopped(sessionId, commands),
+      onCommandsStopped: (sessionId, commands, owner) => this.handleBackgroundCommandsStopped(sessionId, commands, owner),
     });
     this.sessionNameRpc = createSessionNameRpc({
       withSessionNameRpc: (sessionId, operation) => this.withSessionNameRpc(sessionId, operation),
@@ -1102,10 +1116,7 @@ export class SessionManager {
         const client = await this.getBackendAfterRotation();
         return this.createOwnedSession(client, sessionConfig);
       },
-      deleteSession: async (sessionId) => {
-        const client = await this.getBackendAfterRotation();
-        await client.deleteSession(sessionId);
-      },
+      deleteSession: (sessionId) => this.deleteOwnedSession(sessionId),
       getCopilotHome: () => this.getCopilotHome(),
       getSessionName: (sessionId) => this.getSessionName(sessionId),
       getSessionNameMetadata: (sessionId) => this.sessionNameRpc.readSessionNameMetadataFromWorkspace(sessionId),
@@ -1132,10 +1143,7 @@ export class SessionManager {
         const client = await this.getBackendAfterRotation();
         return this.createOwnedSession(client, sessionConfig);
       },
-      deleteSession: async (sessionId) => {
-        const client = await this.getBackendAfterRotation();
-        return client.deleteSession(sessionId);
-      },
+      deleteSession: (sessionId) => this.deleteOwnedSession(sessionId),
       getCopilotHome: () => this.getCopilotHome(),
       recordSpan: (name, duration, sessionId, metadata) =>
         this.recordSpan(name, duration, sessionId, metadata),
@@ -1147,7 +1155,8 @@ export class SessionManager {
     this.sessionRunner = new SessionRunner({
       getBackend: () => this.backend,
       getBackendUnavailableReason: () => this.getBackendUnavailableReason(),
-      probeBackendHealth: (reason) => this.probeBackendHealth(reason),
+      probeBackendHealth: (reason, session) => this.probeBackendHealth(reason, this.sessionRuntimeOwners.get(session)?.backend),
+      shouldReopenForTurn: (id, session) => this.isDrainingSession(session) && !this.hasProtectedBackgroundWork(id),
       sessionObjects: this.sessionObjects,
       mcpStatus: this.mcpStatus,
       activeRunControllers: this.activeRunControllers,
@@ -1305,6 +1314,8 @@ export class SessionManager {
   }
 
   private beginSessionCreationLifetime(): () => void {
+    const token = Symbol("creation");
+    if (this.backend) this.backendWork.set(token, this.backend);
     let completed = false;
     let resolveLifetime!: () => void;
     const lifetime = new Promise<void>((resolve) => {
@@ -1315,6 +1326,7 @@ export class SessionManager {
       if (completed) return;
       completed = true;
       this.inFlightSessionCreations.delete(lifetime);
+      this.endBackendWork(token);
       resolveLifetime();
     };
   }
@@ -1452,6 +1464,7 @@ export class SessionManager {
       const duration = Date.now() - startedAt;
       this.recordSpan(spanName, duration, session.sessionId, spanMetadata);
       console.log(logMessage(session.sessionId, duration));
+      if (this.isDrainingSession(session)) this.flushPendingSessionEviction(session.sessionId);
       return session;
     } finally {
       releaseReservation();
@@ -1520,13 +1533,13 @@ export class SessionManager {
     const record = this.cleanupOwnership.get(session);
     if (!record) return true;
 
-    if (this.backendTransition?.owner === record.owner.backend) return false;
+    if (this.isRetiring(record.owner.backend)) return false;
     const release = Promise.resolve().then(() => session.release());
     const completion = release.then((result) => {
       if (result.status !== "released") throw new Error(`Session release ${result.status}`);
       if (this.cleanupOwnership.get(session) !== record) return true;
       // Once fencing starts only its acknowledgement may release ownership.
-      if (this.backendTransition?.owner === record.owner.backend) return false;
+      if (this.isRetiring(record.owner.backend)) return false;
       this.completeSessionCleanup(sessionId, session, reason);
       return true;
     });
@@ -1541,6 +1554,15 @@ export class SessionManager {
     if (result.status === "fulfilled" && result.value) return true;
     if (this.cleanupOwnership.get(session) !== record) return true;
     this.cumulativeCleanupFailures++;
+    const backend = record.owner.backend;
+    if (backend && this.drainingBackends.has(backend)) {
+      // Retain this id until the fence, but don't kill the other turns on the old account.
+      if (record.timer) clearTimeout(record.timer);
+      record.phase = "drain-pending";
+      console.warn(`[sdk] [${sessionId.slice(0, 8)}] Release ${result.status}; waiting for the account runtime to drain`);
+      this.retireIfDrained(backend);
+      return false;
+    }
     if (record.phase === "release-pending") record.phase = "quarantined";
     this.notifySessionCapacityChanged();
     this.recordSpan("session.retirement.quarantined", Date.now() - record.startedAt, sessionId, {
@@ -1569,6 +1591,7 @@ export class SessionManager {
     this.cleanupOwnership.delete(session);
     this.agentRegistry.forgetIfOwnedBy(sessionId, session);
     this.notifySessionCapacityChanged();
+    if (record?.owner.backend) this.retireIfDrained(record.owner.backend);
   }
 
   private queueSessionCleanupUnsafe(
@@ -1604,8 +1627,8 @@ export class SessionManager {
         ? await this.stillNeedsFencing(backend, `cleanup-stalled: ${detail}`, SESSION_RETIREMENT_BUDGET_MS, owned)
         : owned();
       // A recovery that began meanwhile fences this runtime and drops the lease with it.
-      if (!stalled || (backend && this.backendTransition?.owner === backend)) return;
-      if (!backend || backend !== this.backend || record.owner.generation !== this.backendGeneration) {
+      if (!stalled || this.isRetiring(backend)) return;
+      if (!backend || !this.ownsRuntime(record.owner)) {
         record.phase = "operator-blocked";
         console.error(`[sdk] Cannot fence unowned runtime lease ${record.owner.lease} for ${sessionId}`);
         return;
@@ -1689,9 +1712,13 @@ export class SessionManager {
   }
 
   private evictExpiredSessionTreesUnsafe(protectedIds: Set<string>, now = Date.now()): void {
-    for (const sessionId of [...this.sessionObjects.keys()]) {
-      if (protectedIds.has(sessionId) || !this.isSessionTreeIdleExpired(sessionId, now)) continue;
-      this.evictCachedSessionUnsafe(sessionId, undefined, "session tree idle TTL");
+    for (const [sessionId, session] of this.sessionObjects) {
+      if (protectedIds.has(sessionId)) continue;
+      if (this.isDrainingSession(session)) {
+        this.evictCachedSessionUnsafe(sessionId, session, "Copilot account changed");
+      } else if (this.isSessionTreeIdleExpired(sessionId, now)) {
+        this.evictCachedSessionUnsafe(sessionId, session, "session tree idle TTL");
+      }
     }
   }
 
@@ -1954,14 +1981,16 @@ export class SessionManager {
     this.sessionObjects.set(sessionId, session);
   }
 
+  private hasProtectedBackgroundWork(sessionId: string): boolean {
+    return this.agentRegistry.hasRunningAgents(sessionId) || this.agentRegistry.hasProtectedCommand(sessionId);
+  }
+
   private getProtectedSessionTreeIds(extraProtectedId?: string): Set<string> {
     const protectedIds = new Set(this.getActiveSessions());
     if (extraProtectedId) protectedIds.add(extraProtectedId);
     for (const sessionId of this.sessionObjects.keys()) {
       // Unloading a session releases its runtime handle, which stops its agents and its commands.
-      if (this.agentRegistry.hasRunningAgents(sessionId) || this.agentRegistry.hasProtectedCommand(sessionId)) {
-        protectedIds.add(sessionId);
-      }
+      if (this.hasProtectedBackgroundWork(sessionId)) protectedIds.add(sessionId);
     }
     return protectedIds;
   }
@@ -1995,12 +2024,13 @@ export class SessionManager {
   }
 
   /** The runtime handle is going away, and the session loses the commands still running in it. */
-  private handleBackgroundCommandsStopped(sessionId: string, commands: RunningBackgroundCommand[]): void {
+  private handleBackgroundCommandsStopped(sessionId: string, commands: RunningBackgroundCommand[], owner?: AgentSession): void {
     // Skip deleted sessions; on shutdown the markers stay for the next boot to report.
     if (this.deletingSessions.has(sessionId) || this.shuttingDown || isDisposableDeferWorkerSessionId(sessionId)) return;
     const sid = sessionId.slice(0, 8);
     // A live runtime stops commands on release; a lost one may die first, and processes outlive it.
-    const cause: BackgroundCommandStopCause = this.backendTransition ? "runtime-lost" : "unloaded";
+    const backend = owner && this.sessionRuntimeOwners.get(owner)?.backend;
+    const cause: BackgroundCommandStopCause = this.isRetiring(backend ?? null) ? "runtime-lost" : "unloaded";
     let recorded = 0;
     try {
       recorded = this.deps.backgroundCommandStore?.markSessionStopped(sessionId, cause) ?? 0;
@@ -2110,6 +2140,10 @@ export class SessionManager {
   }
 
   private flushPendingSessionEviction(sessionId: string): void {
+    const session = this.sessionObjects.get(sessionId);
+    if (session && this.isDrainingSession(session)) {
+      this.scheduleCacheOperation(this.trimSessionCache("account change"), "retiring idle sessions");
+    }
     if (!this.pendingSessionEvictions.has(sessionId) || this.isSessionBusy(sessionId)) return;
     this.pendingSessionEvictions.delete(sessionId);
     this.scheduleCacheOperation(
@@ -2162,16 +2196,28 @@ export class SessionManager {
 
   private async beginSessionResume(
     sessionId: string,
-    sessionConfig: {
-      mcpServers?: Record<string, McpServerConfig>;
-      enableExperimentalMode?: boolean;
-      contextTier?: CopilotContextTier;
-    },
-    options: {
-      isCancelled?: () => boolean;
-      reserveCachedSession?: boolean;
-    } = {},
+    sessionConfig: ResumeSettings,
+    options: ResumeAdmission = {},
   ): Promise<SessionResumeLease | null> {
+    const lease = { sessionId, token: Symbol(sessionId) };
+    if (this.backend) this.backendWork.set(lease.token, this.backend);
+    try {
+      const admitted = await this.admitSessionResume(lease, sessionConfig, options);
+      if (!admitted) this.endBackendWork(lease.token);
+      return admitted;
+    } catch (error) {
+      if (this.capacity.hasResume(lease.token)) this.endSessionResume(lease);
+      else this.endBackendWork(lease.token);
+      throw error;
+    }
+  }
+
+  private async admitSessionResume(
+    lease: SessionResumeLease,
+    sessionConfig: ResumeSettings,
+    options: ResumeAdmission,
+  ): Promise<SessionResumeLease | null> {
+    const { sessionId } = lease;
     // Creation holds the runtime handle; a resume now would take its events and tool requests.
     if (this.isSessionCreationPending(sessionId)) {
       throw new Error(`Session ${sessionId} is still being created`);
@@ -2183,7 +2229,6 @@ export class SessionManager {
     if (this.settlingTimedOutSessionResumes.has(sessionId)) {
       throw new Error(BACKEND_RECONNECTING_MESSAGE);
     }
-    const lease: SessionResumeLease = { sessionId, token: Symbol(sessionId) };
     if (this.sessionObjects.has(sessionId) && !options.reserveCachedSession) {
       this.touchSessionTree(sessionId);
       this.resumingSessions.set(sessionId, (this.resumingSessions.get(sessionId) ?? 0) + 1);
@@ -2217,9 +2262,6 @@ export class SessionManager {
         }
       }
       return admitted ? lease : null;
-    } catch (error) {
-      if (this.capacity.hasResume(lease.token)) this.endSessionResume(lease);
-      throw error;
     } finally {
       this.pendingSessionResumeAdmissions.delete(sessionId);
     }
@@ -2282,6 +2324,7 @@ export class SessionManager {
   private endSessionResume(lease: SessionResumeLease): void {
     const { sessionId } = lease;
     this.capacity.releaseResume(lease.token);
+    this.endBackendWork(lease.token);
     const count = this.resumingSessions.get(sessionId) ?? 0;
     if (count <= 1) {
       this.resumingSessions.delete(sessionId);
@@ -2342,7 +2385,7 @@ export class SessionManager {
       () => diagnostic("backend-resolved"),
       () => diagnostic("backend-rejected"),
     );
-    const isCurrentBackend = () => this.backend === owningBackend && this.backendGeneration === owner.generation;
+    const isCurrentBackend = () => this.ownsRuntime(owner);
     const holdsBarrier = () => this.settlingTimedOutSessionResumes.get(sessionId)?.token === token;
     const releaseBarrier = (): void => {
       const barrier = this.settlingTimedOutSessionResumes.get(sessionId);
@@ -2350,6 +2393,7 @@ export class SessionManager {
       clearTimeout(barrier.watchdog);
       this.settlingTimedOutSessionResumes.delete(sessionId);
       this.notifySessionCapacityChanged();
+      this.retireIfDrained(owningBackend);
     };
     const recover = (detail: string) => {
       if (!isCurrentBackend()) return;
@@ -2375,13 +2419,14 @@ export class SessionManager {
           SESSION_RESUME_TIMEOUT_MS,
         );
         watchdog.unref?.();
-        this.settlingTimedOutSessionResumes.set(sessionId, { token, watchdog });
+        this.settlingTimedOutSessionResumes.set(sessionId, { backend: owningBackend, token, watchdog });
         this.notifySessionCapacityChanged();
         const hasProbe = typeof owningBackend.probeHealth === "function";
-        const anotherResumeStuck = () => this.settlingTimedOutSessionResumes.size > 1;
+        const anotherResumeStuck = () => [...this.settlingTimedOutSessionResumes.values()]
+          .some((barrier) => barrier.token !== token && barrier.backend === owningBackend);
         // One slow resume on a runtime that still answers fails only its own request.
         if (hasProbe && !anotherResumeStuck()) {
-          void this.probeBackendHealth(`rpc-timeout: ${detail}`).then((healthy) => { if (!healthy) recover(detail); });
+          void this.probeBackendHealth(`rpc-timeout: ${detail}`, owningBackend).then((healthy) => { if (!healthy) recover(detail); });
         } else {
           void recoverIfStuck(detail, () => holdsBarrier() && (!hasProbe || anotherResumeStuck()));
         }
@@ -2398,7 +2443,7 @@ export class SessionManager {
       },
       onLateSettled: () => {
         // While this runtime is fenced, the barrier is released with everything else it owned.
-        if (this.backendTransition?.owner !== owningBackend) releaseBarrier();
+        if (!this.isRetiring(owningBackend)) releaseBarrier();
       },
     }).finally(() => {
       wrapperEnded = true;
@@ -2406,12 +2451,13 @@ export class SessionManager {
     });
   }
 
-  private releaseTimedOutSessionResumeBarriers(): number {
-    const barriers = [...this.settlingTimedOutSessionResumes.values()];
-    this.settlingTimedOutSessionResumes.clear();
-    for (const barrier of barriers) clearTimeout(barrier.watchdog);
-    if (barriers.length > 0) this.notifySessionCapacityChanged();
-    return barriers.length;
+  private releaseTimedOutSessionResumeBarriers(backend?: AgentBackend): void {
+    for (const [id, barrier] of this.settlingTimedOutSessionResumes) {
+      if (backend && barrier.backend !== backend) continue;
+      clearTimeout(barrier.watchdog);
+      this.settlingTimedOutSessionResumes.delete(id);
+      this.notifySessionCapacityChanged();
+    }
   }
 
   private withSessionResumeLifecycle(options: SessionResumeLifecycleOptions): Promise<AgentSession>;
@@ -3183,7 +3229,65 @@ export class SessionManager {
   }
 
   private captureRuntimeOwner(backend: AgentBackend | null = this.backend): SessionRuntimeOwner {
-    return { backend, generation: this.backendGeneration, lease: randomUUID() };
+    const generation = backend && this.drainingBackends.get(backend)?.generation;
+    return { backend, generation: generation ?? this.backendGeneration, lease: randomUUID() };
+  }
+
+  private isDrainingSession(session: AgentSession): boolean {
+    const backend = this.sessionRuntimeOwners.get(session)?.backend;
+    return !!backend && this.drainingBackends.has(backend);
+  }
+
+  private async holdBackendFor<T>(backend: AgentBackend, work: Promise<T>): Promise<T> {
+    const token = Symbol("backend work");
+    this.backendWork.set(token, backend);
+    try {
+      return await work;
+    } finally {
+      this.endBackendWork(token);
+    }
+  }
+
+  private endBackendWork(key: string | symbol): void {
+    const backend = this.backendWork.get(key);
+    this.backendWork.delete(key);
+    if (backend) this.retireIfDrained(backend);
+  }
+
+  private retireIfDrained(backend: AgentBackend): void {
+    const drain = this.drainingBackends.get(backend);
+    if (!drain || drain.closing || this.shuttingDown) return;
+    for (const owner of this.backendWork.values()) if (owner === backend) return;
+    for (const session of this.sessionObjects.values()) {
+      if (this.sessionRuntimeOwners.get(session)?.backend === backend) return;
+    }
+    for (const barrier of this.settlingTimedOutSessionResumes.values()) if (barrier.backend === backend) return;
+    let mode: "stop" | "fence" = "stop";
+    for (const record of this.cleanupOwnership.values()) {
+      if (record.owner.backend !== backend) continue;
+      if (record.phase !== "drain-pending") return;
+      mode = "fence";
+    }
+    this.closeDrainingBackend(backend, drain, mode);
+  }
+
+  private closeDrainingBackend(backend: AgentBackend, drain: DrainingBackend, mode: "stop" | "fence"): void {
+    if (drain.closing) return;
+    drain.unsubscribe?.();
+    drain.closing = Promise.resolve().then(async () => {
+      if (mode === "stop") {
+        const stopped = await settleByDeadline(() => backend.stop(), createDeadline(BACKEND_STOP_TIMEOUT_MS));
+        if (stopped.status !== "fulfilled") console.warn(`[sdk] Previous account stop ${stopped.status}; fencing`);
+      }
+      const fenced = await this.observeBackendFence(backend);
+      if (fenced.status !== "fulfilled") {
+        console.error(`[sdk] Previous account runtime fence ${fenced.status}; retaining ownership`);
+        return;
+      }
+      if (mode === "fence") await this.dropCachedSessionsForLostBackend(backend);
+      this.drainingBackends.delete(backend);
+    });
+    this.scheduleCacheOperation(drain.closing, "closing the previous account runtime");
   }
 
   /** Throwaway, tool-less, hidden session for Bridge's quick prompts; startup sweeps leaks. */
@@ -3210,7 +3314,7 @@ export class SessionManager {
       session,
       dispose: async () => {
         try { await session.disconnect?.(); } catch { /* best-effort */ }
-        try { await backend.deleteSession(sessionId); } catch { /* already gone */ }
+        try { await this.deleteOwnedSession(sessionId); } catch { /* already gone */ }
         await rm(join(this.getCopilotHome(), "session-state", sessionId), { recursive: true, force: true }).catch(() => undefined);
         await deleteCliSessionStoreRows(this.getCopilotHome(), sessionId).catch(() => undefined);
       },
@@ -3234,7 +3338,7 @@ export class SessionManager {
       if (session) this.disposableWorkerSessions.delete(session);
       try { await session?.disconnect?.(); } catch { /* best-effort */ }
       try {
-        await (await this.getBackendAfterRotation()).deleteSession(sessionId);
+        await this.deleteOwnedSession(sessionId);
       } catch { /* already gone */ }
       await rm(join(this.getCopilotHome(), "session-state", sessionId), { recursive: true, force: true }).catch(() => undefined);
       await deleteCliSessionStoreRows(this.getCopilotHome(), sessionId).catch(() => undefined);
@@ -3289,17 +3393,38 @@ export class SessionManager {
   private async createOwnedSession(backend: AgentBackend, config: AgentSessionConfig): Promise<AgentSession> {
     const owner = this.captureRuntimeOwner(backend);
     this.assertRuntimeOwner(owner);
-    const session = await this.awaitOwnedSession(owner, backend.createSession(config));
-    this.sessionRuntimeOwners.set(session, owner);
-    this.assertRuntimeOwner(owner);
-    return session;
+    if (typeof config.sessionId !== "string") throw new Error("Disposable sessions need a session id");
+    this.backendWork.set(config.sessionId, backend);
+    try {
+      return await this.awaitOwnedSession(owner, backend.createSession(config));
+    } catch (error) {
+      this.endBackendWork(config.sessionId);
+      throw error;
+    }
+  }
+
+  private async deleteOwnedSession(sessionId: string): Promise<void> {
+    try {
+      const backend = this.backendWork.get(sessionId) ?? await this.getBackendAfterRotation();
+      await backend.deleteSession(sessionId);
+    } finally {
+      this.endBackendWork(sessionId);
+    }
+  }
+
+  private isRetiring(backend: AgentBackend | null): boolean {
+    return !!backend && (backend === this.backendTransition?.owner || !!this.drainingBackends.get(backend)?.closing);
+  }
+
+  private ownsRuntime({ backend, generation }: SessionRuntimeOwner): boolean {
+    if (this.isRetiring(backend)) return false;
+    if (backend && backend === this.accountCandidate) return !this.shuttingDown && !this.backendFences.get(backend)?.operation;
+    if (backend === this.backend) return generation === this.backendGeneration;
+    return !!backend && this.drainingBackends.get(backend)?.generation === generation;
   }
 
   private assertRuntimeOwner(owner: SessionRuntimeOwner): void {
-    if (owner.backend !== this.backend || owner.generation !== this.backendGeneration
-      || (owner.backend !== null && owner.backend === this.backendTransition?.owner)) {
-      throw new Error(BACKEND_DISCONNECTED_MESSAGE);
-    }
+    if (!this.ownsRuntime(owner)) throw new Error(BACKEND_DISCONNECTED_MESSAGE);
   }
 
   private getBackendFence(backend: AgentBackend): BackendFence {
@@ -3390,7 +3515,7 @@ export class SessionManager {
     if (this.backendTransition?.phase === "blocked") return BACKEND_RECOVERY_BLOCKED_MESSAGE;
     if (
       this.backendTransition
-      || [...this.cleanupOwnership.values()].some((record) => record.phase !== "release-pending")
+      || [...this.cleanupOwnership.values()].some((record) => record.phase !== "release-pending" && record.phase !== "drain-pending")
     ) {
       return BACKEND_RECONNECTING_MESSAGE;
     }
@@ -3485,8 +3610,7 @@ export class SessionManager {
   }
 
   /** Pings the backend RPC channel; a failed probe triggers disconnect recovery. */
-  async probeBackendHealth(reason: string): Promise<boolean> {
-    const backend = this.backend;
+  async probeBackendHealth(reason: string, backend = this.backend): Promise<boolean> {
     if (!backend) return false;
     if (typeof backend.probeHealth !== "function") return true;
     try {
@@ -3501,13 +3625,14 @@ export class SessionManager {
     const ping = await Promise.resolve(backend.diagnosticPing?.() ?? "responsive").catch(() => "failed");
     // A ping that fails or can't be sent says nothing about lag; the caller's check decides.
     if (ping !== "timeout") return "caught-up";
-    return backend === this.backend && await this.probeBackendHealth(reason) ? "was-behind" : "lost";
+    return await this.probeBackendHealth(reason, backend) ? "was-behind" : "lost";
   }
 
   /** Decide after catching up: a busy Bridge is often the late one, so its clock can't tell. */
   private async stillNeedsFencing(backend: AgentBackend, reason: string, budgetMs: number, needed: () => boolean): Promise<boolean> {
     // A recovery that has begun fences this runtime without the caller.
-    const worthAsking = () => needed() && backend === this.backend && !this.backendTransition;
+    const worthAsking = () => needed() && (this.backend === backend || this.drainingBackends.has(backend))
+      && !this.isRetiring(backend);
     if (worthAsking() && await this.catchUpWithRuntime(backend, reason) === "was-behind") {
       // A later step may have waited on the Bridge and only gone out now: one more budget, once.
       await new Promise<void>((resolve) => { setTimeout(resolve, budgetMs).unref?.(); });
@@ -3537,6 +3662,17 @@ export class SessionManager {
     trigger?: BackendLossTrigger,
   ): void {
     if (this.shuttingDown) return;
+    const drain = this.drainingBackends.get(backend);
+    if (drain) {
+      if (drain.closing) return;
+      console.error(`[sdk] Previous account runtime disconnected (${info.reason}); dropping only its sessions`);
+      this.closeDrainingBackend(backend, drain, "fence");
+      for (const [id, session] of this.sessionObjects) {
+        if (this.sessionRuntimeOwners.get(session)?.backend !== backend) continue;
+        this.activeRunControllers.get(id)?.completeError(BACKEND_DISCONNECTED_MESSAGE);
+      }
+      return;
+    }
     if (this.backendTransition) return;
     if (this.backend !== backend) {
       console.warn(`[sdk] Ignoring disconnect from a superseded agent backend (${info.reason})`);
@@ -3553,7 +3689,12 @@ export class SessionManager {
     this.backendDisconnectCount += 1;
     this.lastBackendDisconnect = info;
     this.backendLifecycleState = "disconnected";
-    const cachedSessionIds = [...this.sessionObjects.keys()];
+    const belongsToLostBackend = (id: string) => {
+      const session = this.sessionObjects.get(id);
+      return !session || !this.isDrainingSession(session);
+    };
+    const cachedSessionIds = [...this.sessionObjects.keys()].filter(belongsToLostBackend);
+    const interrupted = this.getActiveRuns().filter((run) => belongsToLostBackend(run.sessionId));
     const code = `${info.reason}${info.detail ? `: ${info.detail}` : ""}`;
     const waited = trigger
       ? `session ${trigger.sessionId} did not ${trigger.operation === "release" ? "release" : "finish resuming"} `
@@ -3563,11 +3704,10 @@ export class SessionManager {
       (waited
         ? `[sdk] ❌ Bridge is restarting the agent backend: ${waited}. The runtime had not reported a failure (${code}). `
         : `[sdk] ❌ Agent backend lost: ${describeAgentBackendLoss(info.reason)} (${code}). Restarting it. `)
-      + `Failing ${this.activeRunControllers.size} in-flight run(s) and dropping ${cachedSessionIds.length} cached session(s).`,
+      + `Failing ${interrupted.length} in-flight run(s) and dropping ${cachedSessionIds.length} cached session(s).`,
     );
 
     // A dead backend can't answer aborts, so fail runs locally; resumes are cooldown-limited.
-    const interrupted = this.getActiveRuns();
     const resumable: InterruptedRun[] = [];
     const interruptedRuns: BackendLossRecord["interruptedRuns"] = [];
     for (const run of interrupted) {
@@ -3744,25 +3884,27 @@ export class SessionManager {
   }
 
   /** Only after the runtime is fenced; a closed RPC channel says nothing about ownership. */
-  private dropCachedSessionsForLostBackend(): Promise<void> {
+  private dropCachedSessionsForLostBackend(backend: AgentBackend): Promise<void> {
     return this.enqueueCache("backend-lost", undefined, () => {
       let dropped = 0;
       for (const [id, session] of [...this.sessionObjects]) {
+        const owner = this.sessionRuntimeOwners.get(session);
+        if (owner ? owner.backend !== backend : this.drainingBackends.has(backend)) continue;
         if (this.removeReadySessionUnsafe(id)) {
+          this.pendingSessionEvictions.delete(id);
           this.agentRegistry.forgetIfOwnedBy(id, session);
           dropped += 1;
         }
       }
       let releasedCleanups = 0;
       for (const [session, record] of [...this.cleanupOwnership]) {
+        if (record.owner.backend !== backend) continue;
         if (record.timer) clearTimeout(record.timer);
         this.cleanupOwnership.delete(session);
         this.agentRegistry.forgetIfOwnedBy(record.sessionId, session);
         releasedCleanups += 1;
       }
-      this.pendingSessionEvictions.clear();
-      this.releaseTimedOutSessionResumeBarriers();
-      this.slashCommandListCache.clear();
+      this.releaseTimedOutSessionResumeBarriers(backend);
       this.notifySessionCapacityChanged();
       console.warn(`[sdk] Dropped ${dropped} cached session handle(s) and ${releasedCleanups} pending cleanup(s) owned by the lost backend`);
     });
@@ -3775,6 +3917,10 @@ export class SessionManager {
     progress: BackendRecoveryProgress = { startedAtMs: Date.now(), startRetries: 0 },
   ): Promise<void> {
     if (this.shuttingDown) return;
+    if (this.accountSwitch) {
+      await this.accountSwitch.catch(() => undefined);
+      if (this.shuttingDown) return;
+    }
     if (this.backendRotation) {
       try {
         await this.backendRotation;
@@ -3899,12 +4045,13 @@ export class SessionManager {
     return resumed;
   }
 
-  /** `beforeRetire` runs on the old runtime once rotation holds new work, before it stops. */
-  private async rotateBackendForModelRefresh(beforeRetire?: (backend: AgentBackend) => Promise<void>): Promise<AgentBackend> {
+  private async rotateBackendForModelRefresh(): Promise<AgentBackend> {
+    while (this.accountSwitch) await this.accountSwitch.catch(() => undefined);
     if (this.backendRotation) {
       return this.backendRotation;
     }
 
+    if (this.shuttingDown) throw new Error(BRIDGE_RESTARTING_MESSAGE);
     const activeSessions = this.getLifecycleBlockingSessionCount()
       + this.settlingTimedOutSessionResumes.size;
     if (activeSessions > 0) {
@@ -3913,20 +4060,17 @@ export class SessionManager {
 
     const previousBackend = this.backend;
     if (!previousBackend) throw new Error("SessionManager not initialized");
-    return this.replaceBackend(previousBackend, "model-refresh", beforeRetire);
+    return this.replaceBackend(previousBackend, "model-refresh");
   }
 
   private async replaceBackend(
     previousBackend: AgentBackend,
     reason: "recovery" | "model-refresh",
-    beforeRetire?: (backend: AgentBackend) => Promise<void>,
   ): Promise<AgentBackend> {
     if (this.backendRotation) return this.backendRotation;
     // Publish the join promise before eviction; handles release normally until the fence.
     const rotation = Promise.resolve().then(async () => {
       if (reason === "model-refresh") await this.evictAllCachedSessions();
-      // A failure here leaves the old runtime in place, as if no rotation had started.
-      if (beforeRetire) await beforeRetire(previousBackend);
       this.backendDisconnectUnsubscribe?.();
       this.backendDisconnectUnsubscribe = null;
       const transition: BackendTransition = { owner: previousBackend, phase: "retiring" };
@@ -3958,7 +4102,7 @@ export class SessionManager {
         }
         if (stopFailure) throw stopFailure.error;
         if (fencingError) throw new Error(fencingError);
-        await this.dropCachedSessionsForLostBackend();
+        await this.dropCachedSessionsForLostBackend(previousBackend);
         if (this.shuttingDown) throw new Error("shutting down");
         if (this.backendTransition !== transition) throw new Error(BACKEND_DISCONNECTED_MESSAGE);
         const nextBackend = this.createBackend();
@@ -4124,7 +4268,7 @@ export class SessionManager {
   async askDecision(request: AgentDecisionRequest) {
     const client = this.getBackend();
     if (!client.askDecision) throw new Error("The agent backend does not offer decision models.");
-    return client.askDecision(request);
+    return this.holdBackendFor(client, client.askDecision(request));
   }
 
   /** Runs the runtime's trajectory classifiers over a recorded chat (chat-grading.ts). */
@@ -4134,7 +4278,7 @@ export class SessionManager {
       throw new Error("Trajectory classification is not supported by the active agent backend");
     }
     const t0 = Date.now();
-    const result = await client.classifyTrajectory(request);
+    const result = await this.holdBackendFor(client, client.classifyTrajectory(request));
     this.recordSpan(request.validateOnly ? "session.validateTrajectory" : "session.classifyTrajectory", Date.now() - t0);
     return result;
   }
@@ -4157,7 +4301,10 @@ export class SessionManager {
 
   /** The Copilot accounts the runtime has signed in, without tokens. */
   async listCopilotAccounts(): Promise<CopilotAccountsStatus> {
-    const client = await this.getBackendAfterRotation();
+    return this.accountsOn(await this.getBackendAfterRotation());
+  }
+
+  private async accountsOn(client: AgentBackend): Promise<CopilotAccountsStatus> {
     if (typeof client.listAccounts !== "function") {
       throw new Error("Account listing is not supported by the active agent backend");
     }
@@ -4167,50 +4314,97 @@ export class SessionManager {
     return { accounts, fixedToken: this.usesFixedCopilotToken() };
   }
 
-  /** Runtime reports the old account until restart, so the switch runs inside a rotation. */
   async switchCopilotAccount(accountId: string): Promise<CopilotAccountsStatus> {
-    const t0 = Date.now();
     if (this.usesFixedCopilotToken()) {
       throw new CopilotAccountSwitchError("BRIDGE_COPILOT_GITHUB_TOKEN fixes the account; remove it and restart to switch.", 409);
     }
-    const before = await this.listCopilotAccounts();
+    // Only one writer to the CLI's saved login. Chats can still use the current runtime.
+    while (this.accountSwitch || this.backendRotation) {
+      try {
+        await (this.accountSwitch ?? this.backendRotation);
+      } catch { /* The prior request reports its own error. */ }
+    }
+    const t0 = Date.now();
+    this.accountSwitch = this.selectAccount(this.getBackend(), accountId);
+    let ok = false;
+    try {
+      const result = await this.accountSwitch;
+      ok = true;
+      return result;
+    } finally {
+      this.accountSwitch = null;
+      this.recordSpan("session.switchCopilotAccount", Date.now() - t0, undefined, { ok });
+    }
+  }
+
+  private async selectAccount(previous: AgentBackend, accountId: string): Promise<CopilotAccountsStatus> {
+    const before = await this.accountsOn(previous);
     const target = before.accounts.find((account) => account.id === accountId);
     if (!target) throw new CopilotAccountSwitchError("That account is not signed in.", 404);
     if (target.active) return before;
-    // A rotation already under way would be joined instead of carrying the switch.
-    while (this.backendRotation) await this.backendRotation.catch(() => undefined);
-    // Restart regardless: a failed switch may have saved the account, and only a stop ends it.
-    let switchError: unknown;
-    try {
-      await this.rotateBackendForModelRefresh(async (backend) => {
-        const settled = await settleByDeadline(
-          () => this.switchAccountOn(backend, accountId),
-          createDeadline(ACCOUNT_SWITCH_TIMEOUT_MS),
-        );
-        if (settled.status === "rejected") switchError = settled.error;
-        if (settled.status === "timed-out") switchError = new Error("Copilot did not finish the account switch in time.");
-      });
-    } catch (error) {
-      if (error instanceof ModelRefreshBlockedError) {
-        const count = error.activeSessions;
-        throw new CopilotAccountSwitchError(`Switch after ${count === 1 ? "the running chat finishes" : `the ${count} running chats finish`}.`, 409, count);
-      }
-      throw error;
+    // A timed-out SDK call can still write the login until its process has exited.
+    if (this.accountCandidate) {
+      await this.discardAccountCandidate(this.accountCandidate);
+      if (this.accountCandidate) throw new Error("Copilot could not finish the previous switch. Restart Bridge to retry.");
     }
-    this.recordSpan("session.switchCopilotAccount", Date.now() - t0, undefined, { ok: !switchError });
-    if (switchError) throw switchError;
-    return this.listCopilotAccounts();
+    // Switching on a shared CLI invalidates the auth owner of its other sessions.
+    if (this.getBackend() !== previous) throw new Error(BACKEND_DISCONNECTED_MESSAGE);
+    const candidate = this.createBackend();
+    this.accountCandidate = candidate;
+    try {
+      const settled = await settleByDeadline(async () => {
+        await candidate.start();
+        await this.switchAccountOn(candidate, target);
+        return this.accountsOn(candidate);
+      }, createDeadline(ACCOUNT_SWITCH_TIMEOUT_MS));
+      if (settled.status === "rejected") throw settled.error;
+      if (settled.status === "timed-out") throw new Error("Copilot did not finish the account switch in time.");
+      const after = settled.value;
+      if (!after.accounts.some((row) => row.active && row.id === accountId)) {
+        throw new Error("Copilot did not activate that account. Sign in again.");
+      }
+      await this.enqueueCache("switch-account", undefined, () => {
+        const connection = candidate.getConnectionStatus?.();
+        if (this.getBackend() !== previous || connection?.lastDisconnect
+          || connection?.state === "disconnected" || connection?.state === "error") {
+          throw new Error(BACKEND_DISCONNECTED_MESSAGE);
+        }
+        this.drainingBackends.set(previous, {
+          generation: this.backendGeneration, unsubscribe: this.backendDisconnectUnsubscribe,
+        });
+        this.backendDisconnectUnsubscribe = null;
+        this.accountCandidate = null;
+        this.invalidateModelMetadata();
+        this.backend = candidate;
+        this.backendCreatedAtMs = Date.now();
+        this.attachBackendLifecycle(candidate);
+        this.trimSessionCacheUnsafe("Copilot account changed");
+        this.retireIfDrained(previous);
+      });
+      return after;
+    } finally {
+      if (this.accountCandidate === candidate) await this.discardAccountCandidate(candidate);
+    }
   }
 
-  private async switchAccountOn(backend: AgentBackend, accountId: string): Promise<void> {
+  private async discardAccountCandidate(candidate: AgentBackend): Promise<void> {
+    const fence = await this.observeBackendFence(candidate);
+    if (fence.status === "fulfilled") {
+      this.accountCandidate = null;
+    } else {
+      this.resetBackendFenceAttempt(candidate);
+      console.error(`[sdk] Account candidate fence ${fence.status}; retaining ownership`);
+    }
+  }
+
+  private async switchAccountOn(backend: AgentBackend, target: CopilotAccount): Promise<void> {
     const helper = await this.createHelperSessionOn(backend, { clientName: "Copilot Bridge account switch" });
     try {
       if (typeof helper.session.switchAccount !== "function") {
         throw new Error("Account switching is not supported by the active agent backend");
       }
-      await helper.session.switchAccount(accountId);
+      await helper.session.switchAccount(target);
     } finally {
-      // The runtime stop ends the helper anyway, and startup sweeps leftovers; don't let it block.
       await settleByDeadline(() => helper.dispose(), createDeadline(ACCOUNT_SWITCH_HELPER_DISPOSE_MS));
     }
   }
@@ -6084,7 +6278,11 @@ export class SessionManager {
 
   async getExternalSessionUse(sessionIds: readonly string[]): Promise<ExternalSessionUseSnapshot> {
     const checkedAt = new Date().toISOString();
-    const uniqueSessionIds = [...new Set(sessionIds)];
+    // The CLI sees our other account runtimes as external processes.
+    const uniqueSessionIds = [...new Set(sessionIds)].filter((id) => {
+      const session = this.sessionObjects.get(id);
+      return !session || !this.isDrainingSession(session);
+    });
     if (uniqueSessionIds.length === 0) {
       return { status: "available", inUse: [], checkedAt };
     }
@@ -6573,6 +6771,13 @@ export class SessionManager {
       }
     }
 
+    const others = [...this.drainingBackends.keys()];
+    if (this.accountCandidate) others.push(this.accountCandidate);
+    const closing = Promise.all(others.map(async (backend) => {
+      this.drainingBackends.get(backend)?.unsubscribe?.();
+      const result = await settleByDeadline(() => this.fenceBackend(backend, deadline), deadline);
+      if (result.status !== "fulfilled") console.error(`[sdk] Account runtime shutdown ${result.status}`);
+    }));
     // Reserve time for forceStop. Both calls consume the same overall deadline.
     this.releaseTimedOutSessionResumeBarriers();
     const shutdownBackend = this.backendTransition?.owner ?? this.backend;
@@ -6616,6 +6821,8 @@ export class SessionManager {
       this.backend = null;
       this.backendCreatedAtMs = null;
     }
+    await closing;
+    this.drainingBackends.clear();
     this.backendLifecycleState = "stopped";
     this.agentRegistry.dispose();
     console.log("[sdk] Graceful shutdown complete");

@@ -1,4 +1,3 @@
-// Copilot accounts signed in here; switching restarts the runtime, so it waits for idle chats.
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { fetchCopilotAccounts, switchCopilotAccount, type CopilotAccount } from "../../api";
@@ -42,12 +41,13 @@ export function CopilotAccountsSection() {
     setError(null);
     try {
       const result = await switchCopilotAccount(account.id);
+      await queryClient.cancelQueries({ queryKey: queryKeys.copilotAccounts });
       queryClient.setQueryData(queryKeys.copilotAccounts, result);
     } catch (cause) {
       setError(errorText(cause));
       void queryClient.invalidateQueries({ queryKey: queryKeys.copilotAccounts });
     } finally {
-      // A failed restart may still have switched, so reread the quota and models either way.
+      // The server can finish switching even if the response never reaches this tab.
       void refreshCopilotQuotaQuery(queryClient).catch(() => undefined);
       void queryClient.invalidateQueries({ queryKey: queryKeys.models });
       setSwitching(null);
@@ -55,7 +55,9 @@ export function CopilotAccountsSection() {
   };
 
   return (
-    <SettingsSection id={settingsSectionAnchor("accounts")} title="Copilot accounts">
+    <SettingsSection id={settingsSectionAnchor("accounts")} title="Copilot accounts"
+      description={!fixedToken && accounts.data?.accounts.some((account) => !account.active)
+        ? "Running chats keep their account until they finish." : undefined}>
       {accounts.error && !accounts.data && (
         <Notice tone="danger" title="Accounts could not load"
           action={<Button size="sm" onClick={() => void accounts.refetch()}>Retry</Button>}>

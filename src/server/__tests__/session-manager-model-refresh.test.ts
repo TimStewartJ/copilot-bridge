@@ -9,10 +9,10 @@ import {
   SessionManager,
   type SessionManagerDeps,
 } from "../session-manager.js";
-import type { AgentModelInfo } from "../agent-backend/index.js";
+import type { AgentBackendDisconnect, AgentModelInfo, AgentSessionConfig, AgentSessionEventHandler } from "../agent-backend/types.js";
 import { createSessionTitlesStore } from "../session-titles.js";
 import { createTaskStore } from "../task-store.js";
-import { createTestBus, makeAgentSessionStub, makeTestDir, setupTestDb } from "./helpers.js";
+import { createTestBus, freezeLifecycleDeadlines, makeAgentSessionStub, makeTestDir, setupTestDb } from "./helpers.js";
 
 type TestModel = Pick<AgentModelInfo, "id" | "name">
   & Partial<Omit<AgentModelInfo, "id" | "name">>;
@@ -521,75 +521,212 @@ describe("SessionManager account switch", () => {
     id, host: "https://github.com", login: `user-${id}`, plan: "business", organizations: [], active, usedPercent: null,
   });
 
-  /** A runtime whose active account is `activeId`; helper sessions switch via `switchAccount`. */
-  function createAccountBackend(activeId: string, switchAccount = vi.fn(async (_id: string) => {})) {
-    return Object.assign(createBackend([]), {
-      listAccounts: vi.fn(async () => [account("a", activeId === "a"), account("b", activeId === "b")]),
-      createSession: vi.fn(async () => makeAgentSessionStub({ sessionId: "helper", switchAccount })),
-      switchAccount,
+  function createAccountBackend(activeId = "a") {
+    const messages: string[] = [];
+    const listeners = new Map<string, AgentSessionEventHandler>();
+    let lost: ((info: AgentBackendDisconnect) => void) | undefined;
+    const switchAccount = vi.fn(async (target: { login: string }) => {
+      const choice = ["a", "b"].find((id) => account(id, false).login === target.login);
+      if (!choice) throw new Error("Unknown account");
+      activeId = choice;
     });
+    const open = (sessionId: string) => makeAgentSessionStub({
+      sessionId,
+      switchAccount,
+      send: async () => { messages.push(`${sessionId}:${activeId}`); },
+      on: (handler: AgentSessionEventHandler) => {
+        listeners.set(sessionId, handler);
+        return () => listeners.delete(sessionId);
+      },
+    });
+    return {
+      ...createBackend([]),
+      messages,
+      switchAccount,
+      onDisconnect(handler: (info: AgentBackendDisconnect) => void) {
+        lost = handler;
+        return () => { lost = undefined; };
+      },
+      disconnect: () => lost?.({ at: new Date().toISOString(), reason: "connection-closed" }),
+      finish: (id: string) => listeners.get(id)?.({ type: "session.idle", data: {} }),
+      listAccounts: async () => [account("a", activeId === "a"), account("b", activeId === "b")],
+      listModels: async () => [{ id: activeId, name: activeId }],
+      getAccountQuota: async () => ({ account: activeId }),
+      createSession: vi.fn(async (config: AgentSessionConfig) => open(String(config.sessionId ?? "new"))),
+      resumeSession: vi.fn(async (id: string) => open(id)),
+    };
   }
 
-  it("switches through a helper session, then restarts the runtime onto the account", async () => {
-    const oldBackend = createAccountBackend("a");
-    const freshBackend = createAccountBackend("b");
-    const { manager } = createManager([oldBackend, freshBackend]);
+  it("keeps active turns and steering on their owner while new and idle chats switch", async () => {
+    const original = createAccountBackend();
+    const selected = createAccountBackend();
+    const { manager } = createManager([original, selected]);
     await manager.initialize();
+    await manager.listModels();
+    await manager.warmSession("idle");
+    await manager.startWorkAndWaitForDelivery("busy", "one");
+    await manager.startWorkAndWaitForDelivery("other", "two");
 
     const result = await manager.switchCopilotAccount("b");
-
-    expect(oldBackend.switchAccount).toHaveBeenCalledWith("b");
-    expect(oldBackend.deleteSession).toHaveBeenCalledWith(expect.any(String));
-    expect(oldBackend.stop).toHaveBeenCalledOnce();
-    expect(freshBackend.start).toHaveBeenCalledOnce();
-    expect(result.fixedToken).toBe(false);
     expect(result.accounts.find((entry) => entry.active)?.id).toBe("b");
+    expect(manager.getActiveSessions().sort()).toEqual(["busy", "other"]);
+    await expect(manager.getAccountQuota()).resolves.toEqual({ account: "b" });
+    await expect(manager.validateModelSelection({ model: "b" })).resolves.toEqual({ ok: true });
+    await expect(manager.refreshModels()).rejects.toBeInstanceOf(ModelRefreshBlockedError);
+    await manager.steerSession("busy", "adjust");
+    expect(original.messages).toEqual(["busy:a", "other:a", "busy:a"]);
+    await manager.startWorkAndWaitForDelivery("idle", "three");
+    const created = await manager.createSession();
+    await manager.startWorkAndWaitForDelivery(created.sessionId, "four");
+    original.finish("busy");
+    await vi.waitFor(() => expect(manager.isSessionBusy("busy")).toBe(false));
+    await manager.startWorkAndWaitForDelivery("busy", "five");
+    expect(selected.messages).toEqual(["idle:b", "new:b", "busy:b"]);
+    expect(original.stop).not.toHaveBeenCalled();
+    expect(original.fence).not.toHaveBeenCalled();
+
+    original.finish("other");
+    await vi.waitFor(() => expect(original.fence).toHaveBeenCalledOnce());
+    expect(manager.isSessionBusy("busy")).toBe(true);
+    for (const id of ["idle", "new", "busy"]) selected.finish(id);
+    await vi.waitFor(() => expect(manager.getActiveSessions()).toEqual([]));
+    await manager.shutdown();
   });
 
   it.each([
-    ["a chat is running", undefined, (manager: SessionManager) => (manager as any).sessionHolds.start("active-session", "model-switching")],
-    ["a fixed token pins the account", { BRIDGE_COPILOT_GITHUB_TOKEN: "test-token" }, () => {}],
-  ])("refuses while %s", async (_case, clientEnv, prepare) => {
-    const oldBackend = createAccountBackend("a");
-    const { manager } = createManager([oldBackend, createAccountBackend("b")], clientEnv);
+    ["b", { BRIDGE_COPILOT_GITHUB_TOKEN: "test-token" }, 409],
+    ["unknown", undefined, 404],
+  ] as const)("refuses selection %s before starting a runtime", async (id, env, status) => {
+    const original = createAccountBackend();
+    const { manager, createBackendSpy } = createManager([original], env);
     await manager.initialize();
-    prepare(manager);
-
-    const error = await manager.switchCopilotAccount("b").catch((cause) => cause);
-
+    const error = await manager.switchCopilotAccount(id).catch((cause) => cause);
     expect(error).toBeInstanceOf(CopilotAccountSwitchError);
-    expect(error.status).toBe(409);
-    expect(oldBackend.switchAccount).not.toHaveBeenCalled();
-    expect(oldBackend.stop).not.toHaveBeenCalled();
+    expect(error.status).toBe(status);
+    expect(createBackendSpy).toHaveBeenCalledOnce();
+    await manager.shutdown();
   });
 
-  it("still restarts the runtime when the switch fails, since it may have saved the account", async () => {
-    const oldBackend = createAccountBackend("a", vi.fn(async () => { throw new Error("switch refused"); }));
-    const freshBackend = createAccountBackend("a");
-    const { manager } = createManager([oldBackend, freshBackend]);
+  it.each(["failed", "wrong login"])("discards a candidate with a %s switch without disturbing the chat", async (failure) => {
+    const original = createAccountBackend();
+    const candidate = createAccountBackend();
+    if (failure === "failed") candidate.switchAccount.mockRejectedValueOnce(new Error("switch refused"));
+    else candidate.switchAccount.mockResolvedValueOnce(undefined);
+    const { manager } = createManager([original, candidate]);
     await manager.initialize();
-
-    await expect(manager.switchCopilotAccount("b")).rejects.toThrow("switch refused");
-
-    expect(oldBackend.stop).toHaveBeenCalledOnce();
-    expect(freshBackend.start).toHaveBeenCalledOnce();
+    await manager.startWorkAndWaitForDelivery("busy", "one");
+    await expect(manager.switchCopilotAccount("b")).rejects.toThrow(failure === "failed" ? "switch refused" : "did not activate");
+    expect(candidate.fence).toHaveBeenCalledOnce();
+    expect(original.stop).not.toHaveBeenCalled();
+    await manager.steerSession("busy", "two");
+    expect(original.messages).toEqual(["busy:a", "busy:a"]);
     expect((await manager.listCopilotAccounts()).accounts.find((entry) => entry.active)?.id).toBe("a");
+    original.finish("busy");
+    await vi.waitFor(() => expect(manager.isSessionBusy("busy")).toBe(false));
+    await manager.shutdown();
   });
 
-  it("waits for a model refresh under way, then restarts again with the switch", async () => {
-    const first = createAccountBackend("a");
-    const refreshed = createAccountBackend("a");
-    const switched = createAccountBackend("b");
-    const { manager } = createManager([first, refreshed, switched]);
+  it("uses the new account if the first message arrives after a switch during creation", async () => {
+    const original = createAccountBackend();
+    const selected = createAccountBackend();
+    const { manager } = createManager([original, selected]);
     await manager.initialize();
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    const create = original.createSession.getMockImplementation()!;
+    original.createSession.mockImplementationOnce(async (config) => { await pending; return create(config); });
+    const { sessionId } = await manager.createSession({ background: true, expectedSessionId: crypto.randomUUID() });
+    await manager.switchCopilotAccount("b");
+    const accepted = manager.startWorkAndWaitForDelivery(sessionId, "first message");
+    finish();
+    await accepted;
+    expect(selected.messages).toEqual([`${sessionId}:b`]);
+    expect(original.messages).toEqual([]);
+    selected.finish(sessionId);
+    await vi.waitFor(() => expect(manager.isSessionBusy(sessionId)).toBe(false));
+    await manager.shutdown();
+  });
 
-    const refresh = manager.refreshModels();
-    const result = await manager.switchCopilotAccount("b");
-    await refresh;
+  it("defers fencing an unreleased idle handle until the last old turn finishes", async () => {
+    const original = createAccountBackend();
+    const selected = createAccountBackend();
+    const { manager } = createManager([original, selected]);
+    await manager.initialize();
+    const idle = await original.resumeSession("idle");
+    idle.release = async () => ({ status: "uncertain" });
+    original.resumeSession.mockResolvedValueOnce(idle);
+    await manager.warmSession("idle");
+    await manager.startWorkAndWaitForDelivery("busy", "one");
+    freezeLifecycleDeadlines();
+    try {
+      await manager.switchCopilotAccount("b");
+      await manager._drainCacheQueue();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(original.fence).not.toHaveBeenCalled();
+      await manager.startWorkAndWaitForDelivery("new", "two");
+      expect(selected.messages).toEqual(["new:b"]);
+    } finally {
+      vi.useRealTimers();
+    }
+    original.finish("busy");
+    await vi.waitFor(() => expect(original.fence).toHaveBeenCalledOnce());
+    selected.finish("new");
+    await vi.waitFor(() => expect(manager.getActiveSessions()).toEqual([]));
+    await manager.shutdown();
+  });
 
-    expect(first.switchAccount).not.toHaveBeenCalled();
-    expect(refreshed.switchAccount).toHaveBeenCalledWith("b");
-    expect(switched.start).toHaveBeenCalledOnce();
-    expect(result.accounts.find((entry) => entry.active)?.id).toBe("b");
+  it("fences a switch candidate when shutdown races its startup", async () => {
+    const candidate = createAccountBackend();
+    let finish!: () => void;
+    candidate.start.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const { manager } = createManager([createAccountBackend(), candidate]);
+    await manager.initialize();
+    const rejected = expect(manager.switchCopilotAccount("b")).rejects.toThrow();
+    await vi.waitFor(() => expect(candidate.start).toHaveBeenCalledOnce());
+    await manager.shutdown();
+    finish();
+    await rejected;
+    expect(candidate.fence).toHaveBeenCalledOnce();
+    expect(candidate.switchAccount).not.toHaveBeenCalled();
+    expect(manager.getBackendStatus().state).toBe("stopped");
+  });
+
+  it("serializes switches behind refresh and rechecks the active account on each request", async () => {
+    const selected = createAccountBackend();
+    const final = createAccountBackend("b");
+    const { manager } = createManager([createAccountBackend(), createAccountBackend(), selected, final]);
+    await manager.initialize();
+    const [, first, repeated, last] = await Promise.all([
+      manager.refreshModels(), manager.switchCopilotAccount("b"),
+      manager.switchCopilotAccount("b"), manager.switchCopilotAccount("a"),
+    ]);
+    expect(first.accounts.find((entry) => entry.active)?.id).toBe("b");
+    expect(repeated).toEqual(first);
+    expect(last.accounts.find((entry) => entry.active)?.id).toBe("a");
+    expect(selected.switchAccount).toHaveBeenCalledOnce();
+    await manager.shutdown();
+  });
+
+  it.each(["previous", "current"])("losing the %s runtime leaves the other account's turn running", async (lost) => {
+    const original = createAccountBackend();
+    const selected = createAccountBackend();
+    const recovery = createAccountBackend("b");
+    const { manager } = createManager([original, selected, recovery]);
+    await manager.initialize();
+    await manager.startWorkAndWaitForDelivery("old", "one", undefined, { attentionMode: "quiet" });
+    await manager.switchCopilotAccount("b");
+    await manager.startWorkAndWaitForDelivery("new", "two", undefined, { attentionMode: "quiet" });
+    const [failed, remaining, id] = lost === "current" ? [selected, original, "old"] as const : [original, selected, "new"] as const;
+    failed.disconnect();
+    await vi.waitFor(() => {
+      expect(failed.fence).toHaveBeenCalledOnce();
+      expect(manager.getBackendStatus().state).toBe("ready");
+      expect(manager.getActiveSessions()).toEqual([id]);
+    });
+    await manager.steerSession(id, "three");
+    expect(remaining.messages).toHaveLength(2);
+    remaining.finish(id);
+    await vi.waitFor(() => expect(manager.getActiveSessions()).toEqual([]));
+    await manager.shutdown();
   });
 });

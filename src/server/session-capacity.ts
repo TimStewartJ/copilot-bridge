@@ -35,7 +35,7 @@ export interface SessionCapacityRuntimeStatus {
 }
 
 export interface SessionCleanupCapacity extends SessionCapacityReservation {
-  phase: "release-pending" | "quarantined" | "backend-recycling" | "operator-blocked";
+  phase: "release-pending" | "drain-pending" | "quarantined" | "backend-recycling" | "operator-blocked";
   contextWeight: number;
 }
 
@@ -160,7 +160,7 @@ export class SessionCapacityController {
     let cleanupLocalMcpInstances = 0;
     let cleanupCapacityUnits = 0;
     for (const record of this.deps.getCleanupRecords()) {
-      if (record.phase === "release-pending") pendingCleanup++;
+      if (record.phase === "release-pending" || record.phase === "drain-pending") pendingCleanup++;
       else failedCleanup++;
       cleanupContextWeight += record.contextWeight;
       cleanupLocalMcpInstances += record.localMcpInstances;

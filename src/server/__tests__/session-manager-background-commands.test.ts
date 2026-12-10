@@ -151,13 +151,15 @@ describe("SessionManager and commands left running in a session's shell", () => 
   it("does not claim a command was stopped when its runtime was lost", async () => {
     const { manager, backgroundCommandStore, onBackgroundCommandsStopped } = createManager();
     const session = sessionWithCommand("s1", 0);
+    const owner = { id: "copilot" };
+    manager.backend = owner;
     await manager.cacheResumedSession("s1", session);
     await manager.agentRegistry.refresh("s1", "started");
     await vi.advanceTimersByTimeAsync(3 * MINUTE);
 
     // The runtime died or was fenced: its handles are dropped without asking it to release.
-    manager.backendTransition = { owner: {}, phase: "retiring" };
-    await manager.dropCachedSessionsForLostBackend();
+    manager.backendTransition = { owner, phase: "retiring" };
+    await manager.dropCachedSessionsForLostBackend(owner);
     await vi.advanceTimersByTimeAsync(1);
 
     expect(session.disconnect).not.toHaveBeenCalled();

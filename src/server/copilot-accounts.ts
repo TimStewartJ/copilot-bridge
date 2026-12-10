@@ -8,7 +8,7 @@ function text(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null;
 }
 
-function accountKey(host: string, login: string): string {
+export function accountKey(host: string, login: string): string {
   return `${host.replace(/\/+$/, "").toLowerCase()} ${login.toLowerCase()}`;
 }
 

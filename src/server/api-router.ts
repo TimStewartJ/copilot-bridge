@@ -1383,7 +1383,7 @@ export function createApiRouter(
     }
   });
 
-  // POST /copilot-accounts/switch — make another signed-in account the one new chats run on.
+  // A turn in progress keeps the runtime that started it.
   router.post("/copilot-accounts/switch", async (req, res) => {
     const id = typeof req.body?.id === "string" ? req.body.id.trim() : "";
     if (!id) {
@@ -1394,12 +1394,12 @@ export function createApiRouter(
       res.json(await ctx.sessionManager.switchCopilotAccount(id));
     } catch (err) {
       if (err instanceof CopilotAccountSwitchError) {
-        res.status(err.status).json({ error: err.message, activeSessions: err.activeSessions });
+        res.status(err.status).json({ error: err.message });
         return;
       }
       res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     } finally {
-      // Even a failed restart may have switched; the next read asks the runtime again.
+      // Discard any quota read that started before the account changed.
       copilotQuotaReader.invalidate?.();
     }
   });

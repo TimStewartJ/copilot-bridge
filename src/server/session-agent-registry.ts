@@ -70,7 +70,7 @@ export interface SessionAgentRegistryDeps {
   /** Called with the full current set when a command starts running or leaves the running set. */
   onCommandsChanged?(sessionId: string, commands: RunningBackgroundCommand[]): void;
   /** Called when a session's live object goes away while commands were still running in it. */
-  onCommandsStopped?(sessionId: string, commands: RunningBackgroundCommand[]): void;
+  onCommandsStopped?(sessionId: string, commands: RunningBackgroundCommand[], owner?: AgentSession): void;
   now?(): number;
   pollIntervalMs?: number;
   /** How long after a command starts it keeps its session protected. */
@@ -340,7 +340,7 @@ export class SessionAgentRegistry {
     entry.commandSettleUntil = undefined;
     if (stoppedCommands.length > 0) {
       try {
-        this.deps.onCommandsStopped?.(sessionId, stoppedCommands);
+        this.deps.onCommandsStopped?.(sessionId, stoppedCommands, entry.ownerSession);
       } catch (err) {
         this.logger.warn(
           `[agents] [${sessionId.slice(0, 8)}] stopped-command callback failed: ${

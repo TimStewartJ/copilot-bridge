@@ -82,6 +82,22 @@ describe("CopilotBackend wrap fidelity", () => {
     expect((thrown.errors[0] as Error).cause).toBe(cause);
   });
 
+  it("switches with the session inventory id for the selected host and login", async () => {
+    const account = { login: "example", kind: "gitHub", switchable: true };
+    const switchActive = vi.fn();
+    const raw = createFakeSession({ accounts: {
+      list: async () => [
+        { ...account, host: "https://github.com", accountId: "other-host" },
+        { ...account, host: "https://git.example.com/", accountId: "session-id" },
+      ],
+      switchActive,
+    } });
+    const session = await new CopilotBackend(createFakeClient(raw) as any).createSession({});
+
+    await session.switchAccount!({ login: "Example", host: "https://git.example.com" });
+    expect(switchActive).toHaveBeenCalledWith({ accountId: "session-id" });
+  });
+
   it("offers the runtime's Auto tiers as the auto model's effort levels and keeps the catalog for the client's life", async () => {
     const client = createFakeClient();
     const tier = (id: string, displayName: string, status: Record<string, boolean>, fusionTier?: string) =>

@@ -311,8 +311,8 @@ export interface AgentSession {
   /** Returns the runtime switch result when the backend exposes it. */
   setModel(model: string, opts?: AgentSetModelOptions): Promise<AgentModelSwitchResult | undefined>;
   setReasoningEffort(reasoningEffort: string): Promise<void>;
-  /** Makes an account active for new sessions; runtime-wide reads follow only after a restart. */
-  switchAccount?(accountId: string): Promise<void>;
+  /** Changes the runtime's login. Only safe on a runtime with no other sessions. */
+  switchAccount?(account: Pick<CopilotAccount, "host" | "login">): Promise<void>;
   /** Optional compatibility facade; lifecycle owners use release(). */
   disconnect?(): Promise<unknown> | void;
   /** Single-flight handle release after task RPCs settle; keeps history, proves no quiescence. */
