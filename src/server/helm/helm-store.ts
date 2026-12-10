@@ -1,8 +1,10 @@
 // Helm conversations: which are open, which is current, and activity for retention.
 import type { DatabaseSync } from "../db.js";
+import type { HelmCard } from "../../shared/helm-card.js";
 
 export interface HelmConversationRecord {
   sessionId: string;
+  card?: HelmCard;
   createdAt: string;
   lastActiveAt: string;
   /** User-visible turns sent to the conversation (typed or spoken). */
@@ -19,6 +21,7 @@ export interface HelmConversationRecord {
 
 interface HelmConversationRow {
   sessionId: string;
+  cardJson: string | null;
   createdAt: string;
   lastActiveAt: string;
   turnCount: number;
@@ -31,6 +34,7 @@ interface HelmConversationRow {
 function hydrate(row: HelmConversationRow): HelmConversationRecord {
   return {
     sessionId: row.sessionId,
+    ...(row.cardJson ? { card: JSON.parse(row.cardJson) as HelmCard } : {}),
     createdAt: row.createdAt,
     lastActiveAt: row.lastActiveAt,
     turnCount: Number(row.turnCount) || 0,
@@ -110,13 +114,13 @@ export function createHelmStore(db: DatabaseSync) {
   }
 
   /** Records a new open conversation and makes it current; undefined when maxOpen are open. */
-  function create(sessionId: string, now = new Date().toISOString(), maxOpen = Infinity): HelmConversationRecord | undefined {
+  function create(sessionId: string, now = new Date().toISOString(), maxOpen = Infinity, card?: HelmCard): HelmConversationRecord | undefined {
     const created = transaction(() => {
       if (openCount() >= maxOpen) return false;
       db.prepare(
-        `INSERT INTO helm_conversations (sessionId, createdAt, lastActiveAt, turnCount, isCurrent, isOpen, kept)
-         VALUES (?, ?, ?, 0, 0, 1, 0)`,
-      ).run(sessionId, now, now);
+        `INSERT INTO helm_conversations (sessionId, createdAt, lastActiveAt, turnCount, isCurrent, isOpen, kept, cardJson)
+         VALUES (?, ?, ?, 0, 0, 1, 0, ?)`,
+      ).run(sessionId, now, now, card ? JSON.stringify(card) : null);
       writeCurrent(sessionId);
       return true;
     });

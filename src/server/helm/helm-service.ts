@@ -19,7 +19,8 @@ import { parseWorkspaceYamlSessionName } from "../session-workspace-yaml.js";
 import { ensureNeutralWorkspaceDir } from "../neutral-workspace.js";
 import { pathsEqual } from "../path-utils.js";
 import { hasPendingChatAutomation } from "../triggers/retention.js";
-import { buildHelmChatGuidance, HELM_CHAT_ROLE } from "./helm-prompt.js";
+import type { HelmCard } from "../../shared/helm-card.js";
+import { buildHelmChatGuidance, HELM_CHAT_ROLE, renderHelmCard } from "./helm-prompt.js";
 import { buildHelmTaskIndex } from "./helm-task-index.js";
 import { liveLocalAttention, localThreads, threadOutOfDate } from "./attention-live.js";
 import type { TaskAttention } from "./attention.js";
@@ -52,6 +53,7 @@ export const HELM_FALLBACK_REASONING_EFFORT = "high";
 
 export interface HelmConversationView {
   sessionId: string;
+  card?: HelmCard;
   title: string | null;
   createdAt: string;
   lastActiveAt: string;
@@ -255,8 +257,17 @@ export class HelmService implements HelmToolRuntime {
         apply: (config) => applyHelmChatProfile(config, { tools }),
         conversationContext: (sessionId, { afterLoss }) => {
           // A conversation that replied before this process started already got its index.
-          if (!afterLoss && this.store.get(sessionId)?.lastReplyAt) return undefined;
-          return this.buildTaskIndex();
+          const record = this.store.get(sessionId);
+          if (!afterLoss && record?.lastReplyAt) return undefined;
+          if (!record?.card) return this.buildTaskIndex();
+          const card = renderHelmCard(record.card);
+          try {
+            const index = this.buildTaskIndex();
+            return index ? `${index}\n\n${card}` : card;
+          } catch (error) {
+            console.warn("[helm] Could not build the task index for this card:", error);
+            return card;
+          }
         },
       };
     }
@@ -345,7 +356,8 @@ export class HelmService implements HelmToolRuntime {
     const expiresAt = record.kept ? undefined : new Date(Date.parse(record.lastActiveAt) + HELM_POLICY.retainMs).toISOString();
     return {
       sessionId: record.sessionId,
-      title: await this.resolveTitle(record.sessionId),
+      title: await this.resolveTitle(record.sessionId) ?? record.card?.title.slice(0, 160) ?? null,
+      ...(record.isOpen && record.card ? { card: record.card } : {}),
       createdAt: record.createdAt,
       lastActiveAt: record.lastActiveAt,
       turnCount: record.turnCount,
@@ -422,7 +434,7 @@ export class HelmService implements HelmToolRuntime {
   }
 
   /** Opens a new conversation beside the others and makes it current. */
-  async createConversation(options: { model?: string } = {}): Promise<HelmConversationView> {
+  async createConversation(options: { model?: string; card?: HelmCard } = {}): Promise<HelmConversationView> {
     this.retireStale();
     const previous = this.store.getCurrent();
     const models = await this.ctx.sessionManager.listModels().catch(() => []);
@@ -432,7 +444,7 @@ export class HelmService implements HelmToolRuntime {
     });
     const sessionId = createListedSessionId();
     // Registered first so the session gets the Helm profile from its first config.
-    if (!this.store.create(sessionId, new Date(this.now()).toISOString(), HELM_POLICY.maxOpen)) throw tooManyOpen();
+    if (!this.store.create(sessionId, new Date(this.now()).toISOString(), HELM_POLICY.maxOpen, options.card)) throw tooManyOpen();
     try {
       await this.ctx.sessionManager.createSession({
         expectedSessionId: sessionId,

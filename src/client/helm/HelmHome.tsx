@@ -2,7 +2,9 @@
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowRight, Brain, Check, ExternalLink, RefreshCw, RotateCcw, Send, Sparkles } from "lucide-react";
-import type { HelmAction, HelmBriefItem, HelmBriefResponse, HelmItemKind, HelmProposal } from "../../shared/helm-thinker";
+import type { HelmAction, HelmBriefItem, HelmBriefResponse, HelmItemKind, HelmProposal, HelmRunView } from "../../shared/helm-thinker";
+import { AskHelm } from "./AskHelm";
+import { KIND_LABEL, handledCard, itemCard, learnedCard, memoryCard, onYouCard, proposalCard, watchingCard } from "./helm-cards";
 import type { TaskOverviewRow } from "../../shared/task-overview";
 import { Badge, Button, Details, EmptyHint, IconButton, MetaLine, Notice, Section, StatusIcon, TextArea, TextInput } from "../design/primitives";
 import { DS, cx } from "../design/tokens";
@@ -18,7 +20,6 @@ import {
   actOnItem, formatAgo, formatCredits, formatClock, formatDuration, itemFeedback, thinkNow, undoHandled, updateHelmMemory, useHelmBrief, useInvalidateHelm,
 } from "./thinker-api";
 
-const KIND_LABEL: Record<HelmItemKind, string> = { question: "Question", decision: "Decision", due: "Due", connects: "Connects tasks", fyi: "Worth knowing" };
 const KIND_TONE: Record<HelmItemKind, "accent" | "info" | "warning" | "agent" | "neutral"> = { question: "accent", decision: "info", due: "warning", connects: "agent", fyi: "neutral" };
 
 function partOfDay(now = new Date()): string {
@@ -81,7 +82,7 @@ export default function HelmHome({ onSelectTask, onSelectSession, scrollRestorat
   const bridgeNames = run?.bridges.filter((bridge) => bridge.ok).map((bridge) => bridge.label).join(" and ");
 
   const needsCount = openItems.length + (reviews.data?.length ?? 0);
-  const reviewRows = <HomeReviewFindings query={reviews} onSelectSession={onSelectSession} />;
+  const reviewRows = <HomeReviewFindings query={reviews} onSelectSession={onSelectSession} askHelm />;
   return <div className="flex-1 min-h-0 relative"><PullToRefresh className="absolute inset-0" scrollRestoration={scrollRestoration} onRefresh={async () => { await invalidate(); }}>
     <div className={column ? "space-y-6 px-4 py-5" : cx(DS.layout.pageColumn, "max-w-6xl space-y-6")}>
       <header className="space-y-2">
@@ -97,7 +98,7 @@ export default function HelmHome({ onSelectTask, onSelectSession, scrollRestorat
             {!everythingInNav && <Button variant="ghost" size="sm" onClick={() => navigate("/dashboard/home?view=classic")}>Everything<ArrowRight size={14} /></Button>}
           </div>}
         </div>
-        {phone && <HomeWeekStrip compact phone />}
+        {phone && <HomeWeekStrip compact phone askHelm />}
         {brief && <p className="max-w-3xl text-[15px] leading-relaxed text-text-primary">{brief.summary}</p>}
         {(run || data?.nextRunAt) && <div className="flex items-start gap-1">
           {run ? <Details className="flex-1" label={`Updated ${formatClock(run.startedAt)}`} detail={data?.nextRunAt ? `next ${formatClock(data.nextRunAt)}` : undefined}>
@@ -116,7 +117,7 @@ export default function HelmHome({ onSelectTask, onSelectSession, scrollRestorat
         {run?.sources.filter((source) => !source.ok).map((source) => <Notice key={source.serverId} tone="warning" title={`${source.name} couldn't be read`}>{source.error}</Notice>)}
       </header>
 
-      {!phone && <HomeWeekStrip compact={column} />}
+      {!phone && <HomeWeekStrip compact={column} askHelm />}
 
       {data?.lastFailure && !data.running && <Notice tone="warning" title="Helm's last look didn't finish">{data.lastFailure.error ?? "Unknown error"} ({formatAgo(data.lastFailure.startedAt)})</Notice>}
       {data?.preview && <Notice tone="neutral" title="Staged preview">Previews don't think on a schedule or change other Bridges.</Notice>}
@@ -143,13 +144,14 @@ export default function HelmHome({ onSelectTask, onSelectSession, scrollRestorat
             <Section label="Needs you" count={needsCount || undefined} level="page" surface>
               {reviewRows}
               {needsCount === 0 && reviews.isSuccess && <EmptyHint>{closedItems.length ? "All done. Nothing else needs you right now." : "Nothing needs you right now."}</EmptyHint>}
-              {openItems.map((item) => <ItemCard key={item.id} runId={run!.id} item={item} bridgeLabel={labels.get(item.bridge) ?? item.bridge} preview={data.preview}
+              {openItems.map((item) => <ItemCard key={item.id} run={run!} item={item} bridgeLabel={labels.get(item.bridge) ?? item.bridge} preview={data.preview}
                 onOpen={open} onChanged={invalidate} onError={setError}
                 onCloseTasks={closeTasks} />)}
               {closedItems.length > 0 && <div className="mt-2 space-y-1 border-t border-border pt-3">
-                {closedItems.map((item) => <div key={item.id} className="flex items-center gap-2 text-[13px] text-text-muted">
-                  <Check size={14} className="shrink-0 text-success" /><span className="min-w-0 flex-1 truncate">{item.title}</span>
+                {closedItems.map((item) => <div key={item.id} className="flex flex-wrap items-center gap-x-2 text-[13px] text-text-muted">
+                  <Check size={14} className="shrink-0 text-success" /><span className="min-w-0 flex-1 basis-40 truncate" title={item.title}>{item.title}</span>
                   <span className={DS.text.meta}>{data.itemStates[item.id]?.outcome}</span>
+                  <AskHelm card={itemCard(run!, item, labels.get(item.bridge) ?? item.bridge, data.itemStates[item.id])} />
                   <Button variant="ghost" size="sm" onClick={async () => { await itemFeedback(run!.id, item.id, "reopen"); await invalidate(); }}>Reopen</Button>
                 </div>)}
               </div>}
@@ -159,7 +161,10 @@ export default function HelmHome({ onSelectTask, onSelectSession, scrollRestorat
                 <button type="button" className={cx(DS.focus, "text-left text-[13px] font-medium text-text-primary hover:underline")}
                   onClick={() => open({ bridge: entry.bridge, taskId: entry.taskId, url: entry.url })}>{entry.title}{entry.bridge !== "local" && " ↗"}</button>
                 {entry.nextAction && <p className="text-[13px] text-text-secondary">{entry.nextAction}</p>}
-                <p className={DS.text.meta}>{entry.reasons.join(" · ")}</p>
+                <div className="flex flex-wrap items-center justify-between gap-x-2">
+                  <p className={DS.text.meta}>{entry.reasons.join(" · ")}</p>
+                  <AskHelm card={onYouCard(run!, entry, labels.get(entry.bridge))} />
+                </div>
               </div>)}
               {brief.onYouMore ? <p className={cx(DS.text.meta, "mt-2")}>{brief.onYouMore} more</p> : null}
             </Section>}
@@ -167,7 +172,8 @@ export default function HelmHome({ onSelectTask, onSelectSession, scrollRestorat
               {data.proposed.map((entry) => <div key={entry.id} className="border-t border-border py-3 first:border-t-0 first:pt-0">
                 <p className={DS.text.content}><span className="font-medium">{entry.kind === "rule" ? "Rule" : "Priority"}:</span> {entry.text}</p>
                 {entry.source && <p className={cx(DS.text.meta, "mt-1")}>From {entry.source}</p>}
-                <div className="mt-2 flex gap-2">
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <AskHelm card={memoryCard(entry, data.sourceNames)} />
                   <Button size="sm" onClick={async () => { await updateHelmMemory(entry.id, { status: "active" }); await invalidate(); }}>Keep</Button>
                   <Button size="sm" variant="ghost" onClick={async () => { await updateHelmMemory(entry.id, { status: "forgotten" }); await invalidate(); }}>Forget</Button>
                 </div>
@@ -239,11 +245,12 @@ function ActionButtons({ runId, itemId, actions, preview, bridge, onOpen, onChan
   </div>;
 }
 
-function ItemCard({ runId, item, bridgeLabel, preview, onOpen, onChanged, onError, onCloseTasks }: {
-  runId: string; item: HelmBriefItem; bridgeLabel: string; preview: boolean;
+function ItemCard({ run, item, bridgeLabel, preview, onOpen, onChanged, onError, onCloseTasks }: {
+  run: HelmRunView; item: HelmBriefItem; bridgeLabel: string; preview: boolean;
   onOpen: (target: { bridge: string; sessionId?: string; taskId?: string; url?: string }) => void;
   onChanged: () => Promise<unknown>; onError: (message: string) => void; onCloseTasks: (taskIds: string[]) => Promise<void>;
 }) {
+  const runId = run.id;
   const [replying, setReplying] = useState(false);
   const [reply, setReply] = useState("");
   const [declining, setDeclining] = useState(false);
@@ -279,6 +286,7 @@ function ItemCard({ runId, item, bridgeLabel, preview, onOpen, onChanged, onErro
     </p>}
     <ActionButtons runId={runId} itemId={item.id} actions={item.actions} preview={preview} bridge={item.bridge} onOpen={onOpen} onChanged={onChanged} onError={onError} onCloseTasks={onCloseTasks} />
     <div className="mt-2 flex flex-wrap gap-1">
+      <AskHelm card={itemCard(run, item, bridgeLabel)} />
       {item.reply && <Button size="sm" variant="ghost" disabled={pending || blocked} onClick={() => setReplying((value) => !value)}>{item.reply.requestId ? "Answer…" : "Reply…"}</Button>}
       <Button size="sm" variant="ghost" disabled={pending} onClick={() => void feedback("done")}>Done</Button>
       <Button size="sm" variant="ghost" disabled={pending} onClick={() => setDeclining((value) => !value)}>Not for Helm</Button>
@@ -313,6 +321,7 @@ function SideColumn({ data, labels, onOpen, onChanged, onError, onCloseTasks }: 
         <div className="min-w-0 flex-1">
           <button type="button" className={cx(DS.focus, "text-left text-[13px] text-text-primary hover:underline")} onClick={() => onOpen({ bridge: entry.bridge, sessionId: entry.sessionId, url: entry.url })}>Marked read: {entry.title}</button>
           <p className={DS.text.meta}>{entry.undoneAt ? "Undone" : entry.why}</p>
+          <AskHelm card={handledCard(run, entry, labels.get(entry.bridge))} />
         </div>
         {!entry.undoneAt && <Button size="sm" variant="ghost" onClick={async () => { try { await undoHandled(entry.id); await onChanged(); } catch (cause) { onError(cause instanceof Error ? cause.message : String(cause)); } }}>Undo</Button>}
       </div>)}
@@ -321,7 +330,10 @@ function SideColumn({ data, labels, onOpen, onChanged, onError, onCloseTasks }: 
       {proposals.map((proposal: HelmProposal) => <div key={proposal.id} className="border-t border-border py-3 first:border-t-0 first:pt-0">
         <p className={DS.text.content}>{proposal.text}</p>
         <ActionButtons runId={run.id} itemId={proposal.id} actions={proposal.actions} preview={data.preview} bridge={proposal.actions[0]?.do.bridge ?? "local"} onOpen={onOpen} onChanged={onChanged} onError={onError} onCloseTasks={onCloseTasks} />
-        <Button size="sm" variant="ghost" className="mt-1" onClick={async () => { await itemFeedback(run.id, proposal.id, "not_for_helm"); await onChanged(); }}>Not now</Button>
+        <div className="mt-1 flex flex-wrap gap-1">
+          <AskHelm card={proposalCard(run, proposal)} />
+          <Button size="sm" variant="ghost" onClick={async () => { await itemFeedback(run.id, proposal.id, "not_for_helm"); await onChanged(); }}>Not now</Button>
+        </div>
       </div>)}
     </Section>}
     {brief.watching.length > 0 && <Section label="Watching" level="page" surface>
@@ -329,13 +341,17 @@ function SideColumn({ data, labels, onOpen, onChanged, onError, onCloseTasks }: 
         {watch.taskId
           ? <button type="button" className={cx(DS.focus, "text-left text-[13px] text-text-primary hover:underline")} onClick={() => onOpen({ bridge: watch.bridge, taskId: watch.taskId, url: watch.url })}>{watch.text}</button>
           : <p className="text-[13px] text-text-primary">{watch.text}</p>}
-        <p className={DS.text.meta}>{labels.get(watch.bridge) ?? watch.bridge}</p>
+        <div className="flex flex-wrap items-center justify-between gap-x-2">
+          <p className={DS.text.meta}>{labels.get(watch.bridge) ?? watch.bridge}</p>
+          <AskHelm card={watchingCard(run, watch, labels.get(watch.bridge))} />
+        </div>
       </div>)}
     </Section>}
     {data.changes.length > 0 && <Section label="What Helm learned" level="page" surface>
       <ul className="space-y-1.5">
-        {data.changes.filter((change) => change.op !== "confirmed").slice(0, 12).map((change, index) => <li key={index} className="text-[13px] text-text-secondary">
-          <span className={change.op === "removed" ? "text-text-faint line-through" : ""}>{change.text.length > 140 ? `${change.text.slice(0, 140)}…` : change.text}</span>
+        {data.changes.filter((change) => change.op !== "confirmed").slice(0, 12).map((change, index) => <li key={index} className="flex items-start gap-1 text-[13px] text-text-secondary">
+          <span className={cx("min-w-0 flex-1 break-words", change.op === "removed" && "text-text-faint line-through")}>{change.text.length > 140 ? `${change.text.slice(0, 140)}…` : change.text}</span>
+          <AskHelm card={learnedCard(run, change)} />
         </li>)}
       </ul>
       {data.changes.some((change) => change.op === "confirmed") && <p className={cx(DS.text.meta, "mt-2")}>{data.changes.filter((change) => change.op === "confirmed").length} facts confirmed still true</p>}

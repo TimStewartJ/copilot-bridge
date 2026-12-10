@@ -1,9 +1,11 @@
 import { useCallback } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { API_BASE } from "../api";
+import type { HelmCard } from "../../shared/helm-card";
 
 export interface HelmConversation {
   sessionId: string;
+  card?: HelmCard;
   title: string | null;
   createdAt: string;
   lastActiveAt: string;
@@ -49,7 +51,7 @@ async function helmRequest<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const fetchHelmState = (signal?: AbortSignal) => helmRequest<HelmState>("", { signal });
-export const createHelmConversation = (options: { model?: string } = {}) =>
+export const createHelmConversation = (options: { model?: string; card?: HelmCard } = {}) =>
   helmRequest<HelmConversation>("/conversations", { method: "POST", body: JSON.stringify(options) });
 export const closeHelmConversation = (sessionId: string) =>
   helmRequest<HelmState>(`/conversations/${encodeURIComponent(sessionId)}/close`, { method: "POST" });
@@ -60,6 +62,19 @@ export const setHelmConversationKept = (sessionId: string, kept: boolean) =>
   helmRequest<HelmConversation>(`/conversations/${encodeURIComponent(sessionId)}`, { method: "PATCH", body: JSON.stringify({ kept }) });
 export const deleteHelmConversation = (sessionId: string) =>
   helmRequest<{ ok: true }>(`/conversations/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
+
+export function upsertOpen(previous: HelmState, conversation: HelmConversation): HelmState {
+  const open = previous.open.some((entry) => entry.sessionId === conversation.sessionId)
+    ? previous.open.map((entry) => (entry.sessionId === conversation.sessionId ? conversation : entry))
+    : [...previous.open, conversation];
+  return {
+    ...previous,
+    current: conversation,
+    open,
+    resumable: null,
+    recent: previous.recent.filter((entry) => entry.sessionId !== conversation.sessionId),
+  };
+}
 
 export const helmStateQueryKey = ["helm", "state"] as const;
 

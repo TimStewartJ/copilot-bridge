@@ -45,6 +45,7 @@ import {
   helmStateQueryKey,
   resumeHelmConversation,
   setHelmConversationKept,
+  upsertOpen,
   useHelmStateQuery,
   type HelmConversation,
   type HelmState,
@@ -52,6 +53,7 @@ import {
 import { helmColors, helmGridClass, helmPaneStatus, helmTileGridClass, splitHelmGrid, type HelmPaneStatus } from "./helm-layout";
 import { clearHelmScreen, updateHelmScreen } from "./helm-screen";
 import { HelmBriefToggle } from "./HelmPage";
+import { AttachedHelmCard } from "./AskHelm";
 import { DS, cx } from "../design/tokens";
 import { IconButton, IdentitySwatch, StatusIcon } from "../design/primitives";
 import Sheet from "../design/Sheet";
@@ -91,6 +93,10 @@ export interface HelmViewProps {
 
 function conversationLabel(conversation: Pick<HelmConversation, "title">): string {
   return conversation.title?.trim() || "Untitled conversation";
+}
+
+function paneTitle(conversation: HelmConversation): string {
+  return conversation.turnCount > 0 ? conversationLabel(conversation) : conversation.card?.title ?? "New Helm";
 }
 
 function describeConversation(conversation: HelmConversation): string {
@@ -279,22 +285,9 @@ function HelmStatus({ status, wordless = false }: { status: HelmPaneStatus; word
   );
 }
 
-function upsertOpen(previous: HelmState, conversation: HelmConversation): HelmState {
-  const open = previous.open.some((entry) => entry.sessionId === conversation.sessionId)
-    ? previous.open.map((entry) => (entry.sessionId === conversation.sessionId ? conversation : entry))
-    : [...previous.open, conversation];
-  return {
-    ...previous,
-    current: conversation,
-    open,
-    resumable: null,
-    recent: previous.recent.filter((entry) => entry.sessionId !== conversation.sessionId),
-  };
-}
-
 interface HelmChatPaneProps {
   wiring: HelmViewProps;
-  sessionId: string | null;
+  conversation: HelmConversation | null;
   focused: boolean;
   focusRequest: number;
   emptyState?: ReactNode;
@@ -313,7 +306,7 @@ interface HelmChatPaneProps {
 /** One Helm conversation's chat, or the fresh composer that starts one. */
 function HelmChatPane({
   wiring,
-  sessionId,
+  conversation,
   focused,
   focusRequest,
   emptyState,
@@ -328,6 +321,9 @@ function HelmChatPane({
   hideStatusLine = false,
 }: HelmChatPaneProps) {
   const handsFree = useHandsFree();
+  const sessionId = conversation?.sessionId ?? null;
+  const card = conversation?.card;
+  const fresh = conversation?.turnCount === 0;
   const composerKey = sessionId ?? HELM_DRAFT_COMPOSER_KEY;
   const modelsQuery = useModelsQuery({ enabled: Boolean(sessionId) });
   const sessionModelQuery = useSessionModelQuery(sessionId);
@@ -360,7 +356,7 @@ function HelmChatPane({
       onDraftChange={handleDraftChange}
       onDraftClear={handleDraftClear}
       onCreateAndSend={sessionId ? undefined : onCreateAndSend}
-      emptyState={emptyState}
+      emptyState={card ? (fresh ? <AttachedHelmCard card={card} fresh /> : <div className="flex-1" />) : emptyState}
       defaultSendMode={DEFAULT_SEND_MODE}
       voiceJob={wiring.getVoiceJob(composerKey)}
       onSubmitVoiceCapture={onSubmitVoiceCapture ?? wiring.startBackgroundVoiceJob}
@@ -373,7 +369,7 @@ function HelmChatPane({
       historySignal={sessionId ? wiring.sessionHistorySignals[sessionId] ?? 0 : 0}
       newWorkDisabled={newWorkDisabled}
       newWorkDisabledHint={newWorkDisabledHint}
-      composerAccessory={chatHandsFree.accessory}
+      composerAccessory={card && !fresh ? <><AttachedHelmCard card={card} fresh={false} />{chatHandsFree.accessory}</> : chatHandsFree.accessory}
       composerTool={chatHandsFree.composerTool ?? undefined}
       // One recorder at a time: only the pane being worked in offers the microphone.
       hideVoiceInput={handsFree.active || !focused}
@@ -413,7 +409,7 @@ function HelmPaneHeader({
   onKeep(): void;
   onClose(): void;
 }) {
-  const title = conversation.turnCount > 0 ? conversationLabel(conversation) : "New Helm";
+  const title = paneTitle(conversation);
   return (
     <div className={cx("flex min-h-9 shrink-0 items-center gap-2 border-b border-border pl-3 pr-1 @max-[19rem]/helm-pane:gap-1 @max-[19rem]/helm-pane:pl-2", focused ? DS.surface.selected : "bg-bg-secondary")}>
       <IdentitySwatch color={color} size="md" />
@@ -447,7 +443,7 @@ function HelmTile({
   status: HelmPaneStatus;
   onOpen(): void;
 }) {
-  const title = conversation.turnCount > 0 ? conversationLabel(conversation) : "New Helm";
+  const title = paneTitle(conversation);
   return (
     <button
       type="button"
@@ -459,7 +455,7 @@ function HelmTile({
         <span className={cx("min-w-0 flex-1 truncate text-sm text-text-primary", status === "unread" ? "font-semibold" : "font-medium")}>{title}</span>
       </span>
       <span className={cx(DS.text.prose, "line-clamp-4")}>
-        {conversation.preview ?? (conversation.turnCount > 0 ? describeConversation(conversation) : "Ask Helm anything.")}
+        {conversation.preview ?? (conversation.turnCount > 0 ? describeConversation(conversation) : conversation.card?.section ?? "Ask Helm anything.")}
       </span>
       <span className="mt-auto flex min-h-5 items-center gap-2">
         <HelmStatus status={status} />
@@ -833,7 +829,7 @@ export default function HelmView(props: HelmViewProps) {
     return (
       <HelmChatPane
         wiring={props}
-        sessionId={sessionId}
+        conversation={conversation}
         focused={options.focused}
         focusRequest={focusRequests[sessionId ?? HELM_DRAFT_COMPOSER_KEY] ?? 0}
         emptyState={welcome(sessionId)}
@@ -1080,7 +1076,7 @@ export default function HelmView(props: HelmViewProps) {
             return (
               <section
                 key={paneKey(conversation)}
-                aria-label={conversation.turnCount > 0 ? conversationLabel(conversation) : "New Helm"}
+                aria-label={paneTitle(conversation)}
                 onPointerDownCapture={() => selectPane(conversation.sessionId)}
                 onFocusCapture={() => selectPane(conversation.sessionId)}
                 className={cx(
@@ -1118,7 +1114,7 @@ export default function HelmView(props: HelmViewProps) {
               className={cx(DS.button.base, DS.button.size.sm, DS.button.variant.secondary, "max-w-56")}
             >
               <IdentitySwatch color={colors.get(conversation.sessionId)} size="md" />
-              <span className="truncate">{conversation.turnCount > 0 ? conversationLabel(conversation) : "New Helm"}</span>
+              <span className="truncate">{paneTitle(conversation)}</span>
               <HelmStatus status={statusOf(conversation)} wordless />
             </button>
           ))}

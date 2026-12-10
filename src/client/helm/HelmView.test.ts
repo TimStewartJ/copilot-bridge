@@ -77,6 +77,7 @@ const queryCache = vi.hoisted(() => ({
   setQueryData: vi.fn((_key: unknown, update: unknown) => {
     state.helm = typeof update === "function" ? (update as (previous: unknown) => unknown)(state.helm) : update;
   }),
+  cancelQueries: vi.fn(async () => undefined),
   invalidateQueries: vi.fn(async () => undefined),
 }));
 
@@ -126,7 +127,7 @@ function helmState(overrides: Partial<HelmState>): HelmState {
 function createProps() {
   return {
     onMessageSent: vi.fn(),
-    getDraft: vi.fn(() => null),
+    getDraft: vi.fn((_key: string): typeof SENT_DRAFT | null => null),
     setDraft: vi.fn(),
     clearDraft: vi.fn(),
     readDraft: vi.fn(() => SENT_DRAFT),
@@ -363,6 +364,32 @@ describe("HelmView", () => {
     await waitUntilAct(harness.act, () => (state.helm as HelmState).open.length === 1);
     expect(api.closeHelmConversation).toHaveBeenCalledWith(SESSION_B);
     expect(api.deleteHelmConversation).not.toHaveBeenCalled();
+  });
+
+  it("opens the referenced pane with its own empty composer, not another Helm's draft or starters", async () => {
+    const first = conversation({});
+    const card = { section: "Watching", title: "Ferry service", details: ["Seasonal timetable"], sources: ["https://example.com/ferry"] };
+    const next = conversation({ sessionId: SESSION_B, title: null, turnCount: 0, card });
+    state.helm = helmState({ current: first });
+    props.getDraft.mockImplementation((key) => key === SESSION_A ? SENT_DRAFT : null);
+    api.createHelmConversation.mockResolvedValue(next);
+    const { AskHelm } = await import("./AskHelm");
+    await harness.render(createElement(MemoryRouter, { initialEntries: ["/dashboard/home"] },
+      createElement(AskHelm, { card }), createElement(HelmView, props)));
+    const ask = findButton(harness.dom.container, (p) => p["aria-label"] === "Ask Helm about Ferry service");
+    await harness.act(() => ask.onClick());
+    await waitUntilAct(harness.act, () => state.chatViews[SESSION_B]?.urlOwner === true);
+    expect(api.createHelmConversation).toHaveBeenCalledWith({ card });
+    const panes = findAllByTag(harness.dom.container, "SECTION");
+    const a = panes.find((pane) => getReactProps(pane)?.["aria-label"] === first.title)!;
+    const b = panes.find((pane) => getReactProps(pane)?.["aria-label"] === card.title)!;
+    expect(b.textContent).toContain("Attached card");
+    expect(b.textContent).toContain(card.details[0]);
+    expect(b.textContent).toContain(card.sources[0]);
+    expect(a.textContent).not.toContain(card.title);
+    expect(state.chatViews[SESSION_B]).toMatchObject({ composerKey: SESSION_B, draft: null, urlOwner: true });
+    expect(state.chatViews[SESSION_A]!.draft).toEqual(SENT_DRAFT);
+    expect(api.sendChatMessage).not.toHaveBeenCalled();
   });
 
   it("on a phone, lists open Helms as tiles and shows one chat when a Helm is picked", async () => {

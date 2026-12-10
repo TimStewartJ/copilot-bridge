@@ -4,6 +4,8 @@ import { useNavigate } from "react-router-dom";
 import { ArrowRight, CalendarDays, ChevronRight } from "lucide-react";
 import { calendarEntryState } from "./calendar-entry";
 import type { CalendarItem } from "../../shared/calendar";
+import { formatBridgeLink } from "../../shared/bridge-links";
+import { AskHelm } from "../helm/AskHelm";
 import { DS, cx } from "../design/tokens";
 import { IdentitySwatch } from "../design/primitives";
 import { useNow } from "../hooks/useNow";
@@ -18,7 +20,7 @@ function shortLabel(item: CalendarItem): string {
   return item.allDay ? item.title : `${formatClockShort(item.start)} ${item.title}`;
 }
 
-export default function HomeWeekStrip({ compact = false, phone = false }: { compact?: boolean; phone?: boolean }) {
+export default function HomeWeekStrip({ compact = false, phone = false, askHelm = false }: { compact?: boolean; phone?: boolean; askHelm?: boolean }) {
   const navigate = useNavigate();
   const now = useNow(true, 60_000);
   const today = toDateKey(new Date(now));
@@ -128,6 +130,12 @@ export default function HomeWeekStrip({ compact = false, phone = false }: { comp
             {index > 0 && <span className="text-text-faint" aria-hidden="true">·</span>}
             <span className={part.tone === "warning" ? "text-warning" : "text-text-secondary"}>{part.text}</span>
           </span>)}
+        {askHelm && data && <AskHelm card={{
+          section: "Calendar", title: `This week: ${today} to ${days[6]}`,
+          details: [...line.map((part) => part.text), ...days.map((day) => `${day}: ${byDay.get(day)!.length} items`)],
+          sources: [`/calendar?date=${today}`, ...days.flatMap((day) => byDay.get(day)!.slice(0, LINES).map((item) =>
+            [day, shortLabel(item), item.source, item.id, item.taskId && formatBridgeLink({ kind: "task", taskId: item.taskId })].filter(Boolean).join(" · ")))],
+        }} />}
         {!phone && <button type="button" onClick={() => navigate(`/calendar?date=${today}`)}
           className={cx(DS.focus, "ml-auto inline-flex items-center gap-1 text-[13px] text-text-secondary hover:text-text-primary")}>
           Calendar<ArrowRight size={13} />

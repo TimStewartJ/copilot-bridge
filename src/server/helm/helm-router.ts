@@ -1,5 +1,6 @@
 // Helm conversation routes under /api/helm; messages use the ordinary chat routes.
 import express from "express";
+import { parseHelmCard } from "../../shared/helm-card.js";
 import { HelmError, type HelmService } from "./helm-service.js";
 
 function sendError(res: express.Response, error: unknown): void {
@@ -47,7 +48,9 @@ export function createHelmRouter(helm: HelmService): express.Router {
   router.post("/conversations", async (req, res) => {
     const body = req.body && typeof req.body === "object" ? req.body as Record<string, unknown> : {};
     try {
-      const conversation = await helm.createConversation({ model: optionalString(body.model) });
+      const card = parseHelmCard(body.card);
+      if (body.card !== undefined && !card) throw new HelmError("Invalid or oversized card. Refresh Home and try again.", 400);
+      const conversation = await helm.createConversation({ model: optionalString(body.model), card });
       res.status(201).json(conversation);
     } catch (error) {
       sendError(res, error);
