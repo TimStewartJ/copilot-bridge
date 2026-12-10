@@ -1,4 +1,4 @@
-import { useId, useState, useRef, useCallback, useEffect, useMemo, type ReactNode } from "react";
+import { useId, useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo, type ReactNode } from "react";
 import { ArrowUp, Check, Square, Paperclip, Loader2, Mic, MoreHorizontal, X } from "lucide-react";
 import type { BlobAttachment, Attachment, SlashCommandInfo } from "../api";
 import { uploadFile } from "../api";
@@ -39,7 +39,10 @@ import { haptic } from "../lib/haptics";
 import { useIsMobile } from "../useIsMobile";
 
 const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024; // 10 MB
-const COMPOSER_RAIL_CLASS = "mx-auto w-full max-w-4xl px-3 pb-3 pt-1 sm:px-4 md:px-6 md:pb-4 lg:px-8";
+const COMPOSER_RAIL_CLASS = `${DS.layout.readingColumn} pb-3 pt-1 md:pb-4`;
+// Allow for all three tools, Autopilot and Send, then a useful line of text beside them.
+const TOOL_ROW_WIDTH = 216;
+const INLINE_COMPOSER_WIDTH = TOOL_ROW_WIDTH + 200;
 
 interface SlashDraftState {
   query: string;
@@ -152,7 +155,7 @@ interface ChatInputProps {
   autoFocus?: boolean;
 }
 
-/** A composer tool: a round button beside the record button, or a row in the phone's tools menu. */
+/** A composer tool: a round button beside the record button, or a row in the tools menu. */
 export interface ComposerTool {
   label: string;
   title: string;
@@ -239,7 +242,7 @@ export default function ChatInput({
   const lastHeightRef = useRef(0);
   /** Hidden behind the recording line; measuring the text box then would collapse it. */
   const textareaHiddenRef = useRef(false);
-  const recordingRowRef = useRef<HTMLDivElement>(null);
+  const composerRowRef = useRef<HTMLDivElement>(null);
   const finishRecordingRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef(input);
   const attachmentsRef = useRef<Attachment[]>(attachments);
@@ -283,6 +286,8 @@ export default function ChatInput({
     reset: resetSendModeMenu,
   } = useLongPressMenu<"send-mode" | "voice-finish">();
   const isMobile = useIsMobile();
+  const [layout, setLayout] = useState<"inline" | "stacked" | "compact">("inline");
+  const stacked = !isMobile && layout !== "inline";
   const [toolsMenu, setToolsMenu] = useState<ContextMenuPosition | null>(null);
 
   useEffect(() => {
@@ -310,6 +315,29 @@ export default function ChatInput({
     lastHeightRef.current = next;
     el.style.height = `${next}px`;
   }, []);
+
+  useLayoutEffect(() => {
+    const row = composerRowRef.current;
+    const text = textareaRef.current;
+    if (!row || !text) return;
+    let textWidth = text.clientWidth;
+    const measure = () => {
+      const width = row.clientWidth;
+      if (!width) return;
+      setLayout(width < TOOL_ROW_WIDTH ? "compact" : width < INLINE_COMPOSER_WIDTH ? "stacked" : "inline");
+      // Zoom, focus and tool changes can rewrap a draft without a keystroke.
+      if (textWidth !== text.clientWidth) {
+        textWidth = text.clientWidth;
+        if (textWidth && text.value) requestAnimationFrame(adjustTextareaHeight);
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(row);
+    observer.observe(text);
+    return () => observer.disconnect();
+  }, [adjustTextareaHeight]);
 
   const updateDraft = useCallback((value: string, nextAttachments = attachmentsRef.current) => {
     onDraftChange?.(value, nextAttachments);
@@ -516,7 +544,7 @@ export default function ChatInput({
   // The mic button is gone, so focus goes to the recording row, then Finish once recording.
   useEffect(() => {
     if (!recordingView) return;
-    const row = recordingRowRef.current;
+    const row = composerRowRef.current;
     const dropped = focusWasDropped();
     if (!dropped && !row?.contains(document.activeElement)) return;
     if (voice.phase === "recording") finishRecordingRef.current?.focus({ preventScroll: true });
@@ -1067,8 +1095,8 @@ export default function ChatInput({
     nothingHeard: voice.nothingHeard,
   });
   const showVoiceButton = voiceUi.showButton && !hideVoiceInput;
-  // On a phone, typed text gets the room: tools fold into one menu unless recording.
-  const collapseTools = isMobile && input.trim().length > 0 && (!showVoiceButton || voiceUi.buttonState === "mic");
+  const collapseTools = layout === "compact"
+    || (isMobile && input.trim().length > 0 && (!showVoiceButton || voiceUi.buttonState === "mic"));
   const toggleVoiceRecording = () => {
     if (voice.phase === "recording") {
       stopVoiceRecordingRef.current();
@@ -1123,6 +1151,7 @@ export default function ChatInput({
     chooseSendMode("autopilot");
     stopVoiceRecordingRef.current("autopilot");
   };
+  const autopilotHint = customMode ? `Minimum: ${formatMinimums(customMode)}` : "Autopilot keeps going until done. Questions still wait for you.";
   const autopilotToggle = showAutopilotToggle && (
     <button
       type="button"
@@ -1138,15 +1167,15 @@ export default function ChatInput({
       data-autopilot-toggle={autopilotNext ? "on" : "off"}
       className={cx(
         "flex h-10 flex-shrink-0 items-center justify-center gap-1.5 rounded-full transition-colors md:h-8",
-        !recordingView && "mb-1 md:mb-2",
+        !recordingView && "ml-auto mb-1 md:mb-2",
         DS.focus,
         autopilotNext
-          ? "px-2.5 text-agent hover:bg-bg-hover/60"
+          ? "w-10 text-agent hover:bg-bg-hover/60 md:w-8 @[40rem]/chat:w-auto @[40rem]/chat:px-2.5"
           : "w-10 text-text-muted hover:text-text-primary md:w-8",
       )}
     >
       <AutopilotIcon size={17} />
-      {autopilotNext && <span className="hidden text-xs font-medium sm:inline">{customMode ? "Custom Autopilot" : "Autopilot"}</span>}
+      {autopilotNext && <span className="hidden text-xs font-medium @[40rem]/chat:inline">{customMode ? "Custom Autopilot" : "Autopilot"}</span>}
     </button>
   );
 
@@ -1280,10 +1309,10 @@ export default function ChatInput({
         {showAutopilotToggle && autopilotNext && (
           <div className="mb-2 flex min-w-0 items-center gap-1.5 px-1 text-xs text-text-secondary" data-autopilot-hint>
             <AutopilotIcon size={12} className="text-agent" />
-            <span className="min-w-0">
-              {customMode ? `Minimum: ${formatMinimums(customMode)}` : "Autopilot keeps going until done. Questions still wait for you."}
+            <span className="min-w-0" title={layout === "compact" ? autopilotHint : undefined}>
+              {layout === "compact" && !customMode ? "Autopilot" : autopilotHint}
             </span>
-            <button type="button" className={cx(DS.focus, DS.button.size.md, "underline")} onClick={() => setEditingMinimums(true)}>
+            <button type="button" className={cx(DS.focus, DS.button.size.md, "underline @max-[28rem]/chat:px-0")} onClick={() => setEditingMinimums(true)}>
               {customMode ? "Edit minimums" : "Set minimums"}
             </button>
           </div>
@@ -1308,11 +1337,11 @@ export default function ChatInput({
             imageQuality={imageQuality}
           />
           <div
-            ref={recordingRowRef}
+            ref={composerRowRef}
             role={recordingView ? "group" : undefined}
             aria-label={recordingView ? "Voice recording" : undefined}
             tabIndex={recordingView ? -1 : undefined}
-            className={cx("flex gap-0.5 focus:outline-none", recordingView ? "items-center" : "items-end")}
+            className={cx("flex gap-x-0.5 focus:outline-none", stacked && "flex-wrap", recordingView ? "items-center" : "items-end")}
           >
           {recordingView ? (
             <>
@@ -1439,12 +1468,13 @@ export default function ChatInput({
             placeholder={placeholder}
             rows={1}
             className={cx(
-              "min-h-[48px] max-h-[200px] flex-1 resize-none bg-transparent py-3 pl-1 pr-2 text-base leading-6 text-text-primary placeholder:text-text-faint focus:outline-none md:text-sm",
+              "min-w-0 max-h-[min(200px,30cqh)] resize-none bg-transparent text-base leading-6 text-text-primary placeholder:text-text-faint focus:outline-none md:text-sm",
+              stacked ? "order-first min-h-10 basis-full px-3 py-2" : "min-h-12 flex-1 py-3 pl-1 pr-2",
               recordingView && "hidden",
             )}
           />
           {recordingView && (
-            <div className={cx("flex h-12 min-w-0 flex-1 items-center gap-2 pl-1 pr-2", DS.motion.reveal)}>
+            <div className={cx("flex h-12 min-w-0 items-center gap-2", stacked ? "order-first basis-full px-3" : "flex-1 pl-1 pr-2", DS.motion.reveal)}>
               <div className="h-8 min-w-0 flex-1">
                 <VoiceRecordingWave getLevel={voice.getLevel} live={voice.phase === "recording"} />
               </div>
@@ -1464,7 +1494,7 @@ export default function ChatInput({
               type="button"
               onClick={cancelVoiceRecording}
               disabled={!canCancelRecording}
-              className={cx("mr-1", COMPOSER_TOOL_BUTTON_CLASS, DS.focus, "text-text-muted hover:text-text-primary disabled:text-text-faint/60")}
+              className={cx("ml-auto mr-1 md:w-8", COMPOSER_TOOL_BUTTON_CLASS, DS.focus, "text-text-muted hover:text-text-primary disabled:text-text-faint/60")}
               title="Discard this recording without sending (Esc)"
               aria-label="Cancel voice recording"
             >
@@ -1474,7 +1504,7 @@ export default function ChatInput({
           <>
           {autopilotToggle}
           <div
-            className={`mb-1 mr-1 flex-shrink-0 select-none touch-manipulation md:mb-2 md:mr-2 ${isSendModeMenuTarget("send-mode") ? "scale-[0.97]" : ""}`}
+            className={cx("mb-1 mr-1 flex-shrink-0 select-none touch-manipulation md:mb-2 md:mr-2", !showAutopilotToggle && "ml-auto", isSendModeMenuTarget("send-mode") && "scale-[0.97]")}
             style={{ WebkitTouchCallout: "none" } as React.CSSProperties}
             onClick={modeMenuBindings.onClick}
             onContextMenu={modeMenuEnabled ? modeMenuBindings.onContextMenu : undefined}

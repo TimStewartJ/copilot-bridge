@@ -3189,7 +3189,7 @@ export default function ChatView({
         />
       )}
       {/* Keep transcript and composer mounted so uploads and voice survive. */}
-      <div className={cx("flex min-h-0 flex-1 flex-col", showAttachments && "hidden")}>
+      <div className={cx("@container-[size]/chat flex min-h-0 flex-1 flex-col", showAttachments && "hidden")}>
       {loading && displayEntries.length === 0 ? (
         <LoadingSkeletonRegion
           isLoading

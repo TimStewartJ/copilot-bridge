@@ -209,9 +209,9 @@ function HelmWelcome({
   onSuggestion(prompt: string): void;
 }) {
   return (
-    <div className="flex flex-1 items-center justify-center overflow-y-auto px-4 py-8">
-      <div className="w-full max-w-xl">
-        <div className="flex items-center gap-2 text-text-primary">
+    <div className="flex min-h-0 flex-1 justify-center overflow-y-auto px-4 py-8 @max-[24rem]/chat:p-3">
+      <div className="my-auto w-full max-w-xl">
+        <div className="flex flex-wrap items-center gap-2 text-text-primary">
           <ShipWheel size={22} aria-hidden="true" className="text-accent" />
           <h1 className="text-xl font-semibold tracking-tight">Helm</h1>
           <Link to="/helm/memory" className={cx(DS.text.meta, DS.focus, "ml-auto rounded hover:text-text-primary")}>What Helm knows</Link>
@@ -231,7 +231,7 @@ function HelmWelcome({
             </span>
           </button>
         )}
-        <div className="mt-5 grid gap-2 sm:grid-cols-2">
+        <div className="mt-5 grid grid-cols-1 gap-2 @[28rem]/chat:grid-cols-2">
           {SUGGESTIONS.map((prompt) => {
             const sending = pendingSuggestion === prompt;
             return (
@@ -271,9 +271,9 @@ function HelmStatus({ status, wordless = false }: { status: HelmPaneStatus; word
     ? <AudioLines size={13} aria-hidden="true" className="shrink-0 text-text-secondary" />
     : <StatusIcon kind={status === "waiting" ? "needs-input" : status === "working" ? "working" : "unread"} decorative={!wordless} />;
   return (
-    <span className={cx("inline-flex shrink-0 items-center gap-1", status === "waiting" ? DS.text.attention : "text-xs text-text-secondary")}>
+    <span title={STATUS_TEXT[status]} className={cx("inline-flex shrink-0 items-center gap-1", status === "waiting" ? DS.text.attention : "text-xs text-text-secondary")}>
       {glyph}
-      {!wordless && STATUS_TEXT[status]}
+      {!wordless && <span className="@max-[19rem]/helm-pane:sr-only">{STATUS_TEXT[status]}</span>}
     </span>
   );
 }
@@ -413,9 +413,9 @@ function HelmPaneHeader({
 }) {
   const title = conversation.turnCount > 0 ? conversationLabel(conversation) : "New Helm";
   return (
-    <div className={cx("flex min-h-9 shrink-0 items-center gap-2 border-b border-border pl-3 pr-1", focused ? DS.surface.selected : "bg-bg-secondary")}>
+    <div className={cx("flex min-h-9 shrink-0 items-center gap-2 border-b border-border pl-3 pr-1 @max-[19rem]/helm-pane:gap-1 @max-[19rem]/helm-pane:pl-2", focused ? DS.surface.selected : "bg-bg-secondary")}>
       <IdentitySwatch color={color} size="md" />
-      <span title={number <= 9 ? `Alt+${number}` : undefined} className={cx("min-w-0 truncate text-[13px] text-text-primary", status === "unread" ? "font-semibold" : "font-medium")}>{title}</span>
+      <span title={number <= 9 ? `${title} (Alt+${number})` : title} className={cx("min-w-0 truncate text-[13px] text-text-primary", status === "unread" ? "font-semibold" : "font-medium")}>{title}</span>
       <HelmStatus status={status} />
       <span className="flex-1" />
       {conversation.turnCount > 0 && (
@@ -1081,7 +1081,7 @@ export default function HelmView(props: HelmViewProps) {
                 onPointerDownCapture={() => selectPane(conversation.sessionId)}
                 onFocusCapture={() => selectPane(conversation.sessionId)}
                 className={cx(
-                  "relative flex min-h-0 min-w-0 flex-col bg-surface-canvas",
+                  "@container/helm-pane relative flex min-h-0 min-w-0 flex-col bg-surface-canvas",
                   hidden && "hidden",
                 )}
               >

@@ -259,6 +259,31 @@ describe("ChatInput voice retry", () => {
     expect(queryButtonByAriaLabel(root, "More tools")).toBeUndefined();
   });
 
+  it("folds tools in a tiny desktop pane and restores them on zoom without replacing the draft", async () => {
+    const observers = new Map<Element, () => void>();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private readonly measure: () => void) {}
+      observe(element: Element) { observers.set(element, this.measure); }
+      disconnect() { observers.clear(); }
+    });
+    const { act, dom } = getHarness();
+    await renderChatInput({ draft: { text: "Keep typing here", attachments: [] } });
+    const text = findTextarea(dom.container);
+    const row = text.parentNode;
+    const resize = (width: number) => act(() => {
+      Object.defineProperty(row, "clientWidth", { configurable: true, value: width });
+      observers.get(row)!();
+    });
+
+    await resize(170);
+    expect(queryButtonByAriaLabel(dom.container, "More tools")).toBeDefined();
+    expect(queryButtonByAriaLabel(dom.container, "Send message")).toBeDefined();
+    await resize(670);
+    expect(queryButtonByAriaLabel(dom.container, "Record voice input")).toBeDefined();
+    expect(findTextarea(dom.container)).toBe(text);
+    expect(text.value).toBe("Keep typing here");
+  });
+
   it("names composer icon buttons and reveals attachment removal on keyboard focus", async () => {
     await renderChatInput({
       draft: {

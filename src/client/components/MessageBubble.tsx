@@ -54,7 +54,7 @@ function BubbleActions({ side, children }: { side: "left" | "right"; children?: 
         side === "right" ? "right-full top-1 mr-1" : "chat-reply-actions -top-3 right-0"
       }`}
     >
-      <div className={cx("pointer-events-auto inline-flex gap-0.5 rounded-lg border border-border bg-bg-elevated p-0.5 text-text-muted", DS.surface.lift)}>
+      <div className={cx("pointer-events-auto inline-flex gap-0.5 rounded-lg border border-border bg-bg-elevated p-0.5 text-text-muted", side === "right" && "@max-[15rem]/chat:flex-col", DS.surface.lift)}>
         {children}
       </div>
     </div>

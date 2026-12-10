@@ -345,7 +345,7 @@ export const DS = {
 
   /** The readable column shared by the transcript and the composer. */
   layout: {
-    readingColumn: "mx-auto w-full max-w-4xl px-3 sm:px-4 md:px-6 lg:px-8",
+    readingColumn: "mx-auto w-full max-w-4xl px-3 sm:px-4 md:px-6 lg:px-8 @max-[36rem]/chat:px-3 @max-[16rem]/chat:px-2",
     /** A full-page view such as a task overview. */
     pageColumn: "mx-auto w-full max-w-5xl px-4 py-5 md:px-8 md:py-7",
     /** One quiet line of chrome on the page background; its container owns the bottom hairline. */
