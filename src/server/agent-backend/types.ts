@@ -12,6 +12,7 @@ import type {
   SectionOverride,
 } from "@microsoft/copilot-sdk";
 import type { CopilotAccount } from "../../shared/copilot-accounts.js";
+import type { CopilotQuotaStatus } from "../copilot-quota.js";
 import type { CopilotModelContextMetadata } from "../../shared/copilot-context.js";
 import type { SubagentPlan } from "../../shared/subagent-settings.js";
 import type { RuntimeFenceOptions } from "./runtime-fence.js";
@@ -544,14 +545,11 @@ export interface AgentBackend {
     opts?: { toEventId?: string },
   ): Promise<{ sessionId: string }>;
 
-  /** Live quota for the signed-in account, backend-shaped; the caller normalizes it. */
-  getAccountQuota?(): Promise<unknown>;
+  /** Quota and identity for this runtime's active account, without credentials. */
+  getAccountQuota?(): Promise<CopilotQuotaStatus>;
 
   /** Current authentication state, including the backend's raw account passthrough. */
   getAccountAuth?(): Promise<unknown>;
-
-  /** Fetches the Copilot user now (the backend's copy is from startup) for a fresh quota. */
-  fetchAccountCopilotUser?(): Promise<unknown>;
 
   /** The accounts the runtime has signed in, without their tokens. */
   listAccounts?(): Promise<CopilotAccount[]>;

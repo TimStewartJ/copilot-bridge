@@ -20,9 +20,10 @@ import {
 import { BACKEND_DISCONNECTED_MESSAGE } from "../backend-availability.js";
 import { isSdkPersistenceSessionError } from "../sdk-event-identity.js";
 import { writeAgentShellInitScripts, type AgentShellInitScript } from "../agent-shell-env.js";
-import { accountKey, signedInAccountIds, toCopilotAccounts } from "../copilot-accounts.js";
+import { accountKey, authAccountKey, signedInAccountIds, toCopilotAccounts } from "../copilot-accounts.js";
+import { buildCopilotQuotaStatus, buildGitHubQuotaStatus, type CopilotQuotaStatus } from "../copilot-quota.js";
 import type { CopilotAccount } from "../../shared/copilot-accounts.js";
-import { capDeadline, createDeadline, settleByDeadline, sleepUntilDeadline, type Deadline } from "../deadline.js";
+import { capDeadline, createDeadline, remainingMs, settleByDeadline, sleepUntilDeadline, type Deadline } from "../deadline.js";
 import {
   getProcessIdentityStatuses,
   sampleProcessTree,
@@ -78,6 +79,10 @@ import type {
   AgentUsageTokenTotals,
   AgentUserInputResponse,
 } from "./types.js";
+
+const GITHUB_QUOTA_URL = "https://api.github.com/copilot_internal/user";
+const GITHUB_QUOTA_TIMEOUT_MS = 5_000;
+const GITHUB_QUOTA_BODY_LIMIT = 1_048_576;
 
 const COPILOT_CAPABILITIES: AgentCapabilities = {
   resumeSession: true,
@@ -921,6 +926,7 @@ export class CopilotBackend implements AgentBackend {
   private ownedChild: ChildProcess | undefined;
   private ownedTree: ProcessTreeSnapshot | null = null;
   private modelCatalog: Promise<AgentModelInfo[]> | undefined;
+  private quotaFallbackReported = false;
   /** Filled when the catalog loads; until then Auto tiers are requested by their ids. */
   private fusionTierNames: FusionTierNames = new Map();
   private readonly localStdioOwnership: boolean;
@@ -1567,76 +1573,78 @@ export class CopilotBackend implements AgentBackend {
     return this.rpc("backend.forkSession", () => fork.call(sessions, params));
   }
 
-  async getAccountQuota(): Promise<unknown> {
-    const account = property(property(this.client, "rpc"), "account");
-    const getQuota = property(account, "getQuota");
-    if (typeof getQuota !== "function") {
-      throw new Error("Account quota lookup is not available in this Copilot SDK build");
-    }
-    return this.rpc("backend.getAccountQuota", () => getQuota.call(account, {}));
+  async getAccountQuota(): Promise<CopilotQuotaStatus> {
+    return this.rpc("backend.getAccountQuota", async () => {
+      const deadline = createDeadline(GITHUB_QUOTA_TIMEOUT_MS);
+      const current = await settleByDeadline(() => this.getAccountAuth(), deadline);
+      const auth = current.status === "fulfilled" ? current.value : undefined;
+      const exact = await this.readGitHubQuota(auth?.authInfo, deadline);
+      if (!exact && !this.quotaFallbackReported) {
+        this.logger.warn("[quota] No verified recent GitHub balance; using Copilot's quota API.");
+      }
+      this.quotaFallbackReported = !exact;
+      return exact ?? buildCopilotQuotaStatus(await this.client.rpc.account.getQuota({}), auth);
+    });
   }
 
-  async getAccountAuth(): Promise<unknown> {
-    const account = property(property(this.client, "rpc"), "account");
-    const getCurrentAuth = property(account, "getCurrentAuth");
-    if (typeof getCurrentAuth !== "function") {
-      throw new Error("Account auth lookup is not available in this Copilot SDK build");
-    }
-    return this.rpc("backend.getAccountAuth", () => getCurrentAuth.call(account));
+  /** Optional private SDK protocol. Credentials stay in the runtime, scoped to this fixed GET. */
+  private async readGitHubQuota(authInfo: unknown, deadline: Deadline): Promise<CopilotQuotaStatus | null> {
+    const host = normalizeString(property(authInfo, "host"))?.replace(/\/+$/, "").toLowerCase();
+    const expected = authAccountKey(authInfo);
+    if (host !== "https://github.com" || !expected) return null;
+
+    let cancel: (() => Promise<unknown>) | undefined;
+    const result = await settleByDeadline(async () => {
+      const api = property(property(this.client, "internalRpc"), "gitHubFetch");
+      if (typeof property(api, "request") !== "function") return null;
+      const requestId = property(await callMethod(api, "allocateRequestId"), "requestId");
+      if (typeof requestId !== "number" || !Number.isSafeInteger(requestId) || requestId < 0) return null;
+      const cancelRequest = async () => callMethod(api, "cancel", { requestId });
+      const timeoutMs = remainingMs(deadline);
+      // Allocation itself may have completed after the caller moved on to the public RPC.
+      if (!timeoutMs) {
+        await cancelRequest();
+        return null;
+      }
+      cancel = cancelRequest;
+      const response = await callMethod(api, "request", {
+        requestId, method: "GET", url: GITHUB_QUOTA_URL, apiName: "copilot-quota",
+        headers: [{ name: "Accept", value: "application/json" }], redirect: "error",
+        timeoutMs, bodyLimitBytes: GITHUB_QUOTA_BODY_LIMIT, retryOptions: { maxRetries: 0 },
+      });
+      cancel = undefined;
+      if (!isRecord(response) || response.kind !== "response" || response.status !== 200
+        || response.url !== GITHUB_QUOTA_URL || typeof response.bodyBase64 !== "string"
+        || Buffer.byteLength(response.bodyBase64, "base64") > GITHUB_QUOTA_BODY_LIMIT) return null;
+      const user: unknown = JSON.parse(Buffer.from(response.bodyBase64, "base64").toString("utf8"));
+      if (!isRecord(user) || typeof user.login !== "string" || accountKey(host, user.login) !== expected) return null;
+      return buildGitHubQuotaStatus(user);
+    }, deadline);
+    if (result.status === "fulfilled") return result.value;
+    void cancel?.().catch(() => this.logger.warn("[quota] Could not cancel the GitHub quota request."));
+    return null;
+  }
+
+  async getAccountAuth(): Promise<{ authInfo?: unknown }> {
+    return this.rpc("backend.getAccountAuth", () => this.client.rpc.account.getCurrentAuth());
   }
 
   async listAccounts(): Promise<CopilotAccount[]> {
-    const account = property(property(this.client, "rpc"), "account");
-    const getAllUsers = property(account, "getAllUsers");
-    const getCurrentAuth = property(account, "getCurrentAuth");
-    const getQuota = property(account, "getQuota");
-    if (typeof getAllUsers !== "function" || typeof getCurrentAuth !== "function") {
-      throw new Error("Account listing is not available in this Copilot SDK build");
-    }
-    const [users, auth]: [unknown, unknown] = await Promise.all([
-      this.rpc("backend.getAccountUsers", () => getAllUsers.call(account)),
-      this.rpc("backend.getAccountAuth", () => getCurrentAuth.call(account)),
+    const account = this.client.rpc.account;
+    const [users, auth] = await Promise.all([
+      this.rpc("backend.getAccountUsers", () => account.getAllUsers()),
+      this.getAccountAuth(),
     ]);
     const quotaById = new Map<string, unknown>();
-    if (typeof getQuota === "function") {
-      await Promise.all(signedInAccountIds(users).map(async (selectionId) => {
-        try {
-          quotaById.set(selectionId, await this.rpc("backend.getAccountUsageQuota", () => getQuota.call(account, { selectionId })));
-        } catch { /* the row shows no usage */ }
-      }));
-    }
-    return toCopilotAccounts(users, property(auth, "authInfo"), quotaById);
-  }
-
-  async fetchAccountCopilotUser(): Promise<unknown> {
-    const account = property(property(this.client, "rpc"), "account");
-    const getCurrentAuth = property(account, "getCurrentAuth");
-    const getAllUsers = property(account, "getAllUsers");
-    if (typeof getCurrentAuth !== "function" || typeof getAllUsers !== "function") {
-      throw new Error("Account user lookup is not available in this Copilot SDK build");
-    }
-    const [auth, users]: [unknown, unknown] = await Promise.all([
-      this.rpc("backend.getAccountAuth", () => getCurrentAuth.call(account)),
-      this.rpc("backend.getAccountUsers", () => getAllUsers.call(account)),
-    ]);
-    const authInfo = property(auth, "authInfo");
-    const login = accountLogin(authInfo);
-    const host = property(authInfo, "host");
-    const current: unknown = login && Array.isArray(users)
-      ? users.find((user: unknown) => {
-        const userAuthInfo = property(user, "authInfo");
-        return accountLogin(userAuthInfo) === login && property(userAuthInfo, "host") === host;
-      })
-      : undefined;
-    const currentToken = property(current, "token");
-    const token = typeof currentToken === "string" ? currentToken : null;
-    if (!login || !token) throw new Error("No token for the current Copilot account");
-    const response = await fetch(`${githubApiBase(host)}/copilot_internal/user`, {
-      headers: { Authorization: `token ${token}`, Accept: "application/json", "User-Agent": "copilot-bridge" },
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!response.ok) throw new Error(`Copilot user lookup failed with HTTP ${response.status}`);
-    return response.json();
+    await Promise.all(signedInAccountIds(users).map(async (selectionId) => {
+      try {
+        const quota = await this.rpc("backend.getAccountUsageQuota", () => account.getQuota({ selectionId }));
+        quotaById.set(selectionId, quota);
+      } catch {
+        this.logger.warn("[quota] Could not read usage for a signed-in Copilot account.");
+      }
+    }));
+    return toCopilotAccounts(users, auth.authInfo, quotaById);
   }
 
   async askDecision(request: AgentDecisionRequest) {
@@ -1670,15 +1678,4 @@ export class CopilotBackend implements AgentBackend {
       throw error;
     }
   }
-}
-
-/** Token auth (`--auth-token-env`) omits `authInfo.login`; only the Copilot user has it. */
-function accountLogin(authInfo: unknown): string | null {
-  const login = property(authInfo, "login") ?? property(property(authInfo, "copilotUser"), "login");
-  return typeof login === "string" && login.trim() ? login.trim() : null;
-}
-
-function githubApiBase(host: unknown): string {
-  const origin = typeof host === "string" && host.trim() ? host.trim().replace(/\/+$/, "") : "https://github.com";
-  return origin === "https://github.com" ? "https://api.github.com" : `${origin}/api/v3`;
 }

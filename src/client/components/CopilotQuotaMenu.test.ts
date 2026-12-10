@@ -285,12 +285,12 @@ describe("CopilotQuotaMenu", () => {
   it("preserves precision qualifiers and shows refresh errors beside cached quota", async () => {
     const refresh = vi.fn().mockRejectedValue(new Error("Quota service offline"));
     useCopilotQuotaQueryMock.mockReturnValue({
-      data: createQuotaStatus({ primary: { ...createQuotaStatus().primary!, usedIsPrecise: false } }),
+      data: createQuotaStatus({ primary: { ...createQuotaStatus().primary!, used: 80_000, remaining: null, usedIsPrecise: false } }),
       error: new Error("Cached quota read"), isLoading: false, refresh,
     });
     harness = await createReactDomHarness();
     await harness.render(routed(CopilotQuotaMenu));
-    const trigger = findButtonByLabel(harness.dom.container, "Cached Copilot quota, ~79,393.9 AI credits used");
+    const trigger = findButtonByLabel(harness.dom.container, "Cached Copilot quota, ~80,000 AI credits used");
     expect(getReactProps(trigger)?.["aria-haspopup"]).toBe("dialog");
     await harness.act(async () => getReactProps(trigger)?.onClick?.());
     expect(harness.dom.container.textContent).toContain("Refresh failed: Cached quota read");
@@ -298,7 +298,9 @@ describe("CopilotQuotaMenu", () => {
     await harness.act(async () => getReactProps(refreshButton)?.onClick?.());
     expect(refresh).toHaveBeenCalledOnce();
     expect(harness.dom.container.textContent).toContain("Quota service offline");
-    expect(harness.dom.container.textContent).toContain("~79,393.9");
+    expect(harness.dom.container.textContent).toContain("~80,000");
+    expect(harness.dom.container.textContent).toContain("~9,920,000 AI credits");
+    expect(harness.dom.container.textContent).toContain("Checked ");
   });
 
   it("keeps unlimited and unknown quota separate from a finite entitlement", async () => {

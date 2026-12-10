@@ -3,6 +3,7 @@ import {
   COPILOT_USAGE_PARSER_VERSION,
   scanCopilotUsageSession,
 } from "../server/copilot-usage.js";
+import { buildCopilotQuotaStatus } from "../server/copilot-quota.js";
 import { createCopilotModelPriceStore } from "../server/copilot-model-price-store.js";
 import { createCopilotUsageStore } from "../server/copilot-usage-store.js";
 import { openMemoryDatabase } from "../server/db.js";
@@ -651,86 +652,23 @@ describe("Copilot usage range filtering", () => {
 });
 
 describe("Copilot quota route", () => {
-  const quotaPayload = {
-    quotaSnapshots: {
-      chat: {
-        isUnlimitedEntitlement: true,
-        entitlementRequests: 0,
-        usedRequests: 0,
-        remainingPercentage: 100,
-      },
-      premium_interactions: {
-        isUnlimitedEntitlement: false,
-        entitlementRequests: 10_000_000,
-        usedRequests: 80_000,
-        remainingPercentage: 99.2,
-        resetDate: "2026-08-04T16:16:52.847-07:00",
-        tokenBasedBilling: true,
-        overageAllowedWithExhaustedQuota: true,
-        overage: 0,
-      },
-    },
-  };
-  const authPayload = {
-    authInfo: {
-      type: "user",
-      login: "octocat_example",
-      copilotUser: {
-        copilot_plan: "enterprise",
-        access_type_sku: "copilot_enterprise_seat_quota",
-        organization_login_list: ["ms-copilot"],
-        quota_reset_date: "2026-09-01",
-        quota_reset_date_utc: "2026-09-01T00:00:00.000Z",
-        quota_snapshots: {
-          premium_interactions: { entitlement: 10_000_000, quota_remaining: 9_920_606.1 },
-        },
-      },
-    },
-  };
-
-  it("GET /api/copilot-usage/quota normalizes the live counter", async () => {
-    const getAccountQuota = vi.fn(async () => quotaPayload);
-    const getAccountAuth = vi.fn(async () => authPayload);
-    const { app } = createTestApp({
-      sessionManager: { ...createMockSessionManager(), getAccountQuota, getAccountAuth } as never,
-    });
-
-    const res = await request(app).get("/api/copilot-usage/quota");
-
-    expect(res.status).toBe(200);
-    expect(res.body.available).toBe(true);
-    expect(res.body.primary).toEqual({
-      bucket: "premium_interactions",
-      unit: "ai_credits",
-      tokenBasedBilling: true,
-      isUnlimitedEntitlement: false,
-      entitlement: 10_000_000,
-      used: 79_393.9,
-      usedIsPrecise: true,
-      remaining: 9_920_606.1,
-      remainingPercentage: 99.2,
-      overage: 0,
-      overagePermitted: true,
-      resetAt: "2026-09-01T00:00:00.000Z",
-    });
-    expect(res.body.identity.login).toBe("octocat_example");
-    expect(res.body.snapshots).toHaveLength(2);
-    expect(getAccountQuota).toHaveBeenCalledTimes(1);
-
-    // Cached: a second read inside the TTL does not hit the backend again.
-    await request(app).get("/api/copilot-usage/quota");
-    expect(getAccountQuota).toHaveBeenCalledTimes(1);
-
-    await request(app).get("/api/copilot-usage/quota?refresh=1");
-    expect(getAccountQuota).toHaveBeenCalledTimes(2);
+  it("GET /api/copilot-usage/quota returns the cached account balance until refreshed", async () => {
+    let usedRequests = 99;
+    const getAccountQuota = async () => buildCopilotQuotaStatus({
+      quotaSnapshots: { premium_interactions: { entitlementRequests: 1000, usedRequests } },
+    }, { authInfo: { login: "example-user" } });
+    const { app } = createTestApp({ sessionManager: { ...createMockSessionManager(), getAccountQuota } as never });
+    const read = (query = "") => request(app).get(`/api/copilot-usage/quota${query}`).expect(200);
+    const first = await read();
+    expect(first.body).toMatchObject({ available: true, identity: { login: "example-user" }, primary: { used: 99, usedIsPrecise: false } });
+    usedRequests = 120;
+    expect((await read()).body.primary.used).toBe(99);
+    expect((await read("?refresh=1")).body.primary.used).toBe(120);
   });
 
   it("GET /api/copilot-usage/quota degrades instead of failing when the RPC is missing", async () => {
     const getAccountQuota = vi.fn().mockRejectedValue(new Error("Quota RPC unsupported by this backend"));
-    const { app } = createTestApp({ sessionManager: {
-      ...createMockSessionManager(), getAccountQuota,
-      getAccountAuth: async () => undefined, fetchAccountCopilotUser: async () => undefined,
-    } as never });
+    const { app } = createTestApp({ sessionManager: { ...createMockSessionManager(), getAccountQuota } as never });
 
     const res = await request(app).get("/api/copilot-usage/quota").expect(200);
     expect(res.body).toMatchObject({

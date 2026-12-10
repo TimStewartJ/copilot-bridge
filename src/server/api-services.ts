@@ -76,9 +76,7 @@ export function createApiServices(ctx: AppContext, options: ApiServiceOptions = 
   }
   copilotUsageReader.startBackgroundRefresh?.();
   const copilotQuotaReader = options.copilotQuotaReader ?? createCopilotQuotaReader({
-    getQuota: () => ctx.sessionManager.getAccountQuota(),
-    getAuth: () => ctx.sessionManager.getAccountAuth(),
-    getLiveUser: () => ctx.sessionManager.fetchAccountCopilotUser(),
+    load: () => ctx.sessionManager.getAccountQuota(),
   });
   const sessionList = createSessionList(ctx, {
     getStatus: (sessionId) => getSessionStatus(ctx, sessionId),

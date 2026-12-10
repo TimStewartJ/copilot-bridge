@@ -145,6 +145,8 @@ For Copilot SDK authentication, set `BRIDGE_COPILOT_GITHUB_TOKEN` if you want Br
 
 Sign in once per account with `copilot login`. In Settings > Connections > Copilot accounts, you can check each plan and quota and switch accounts while chats are running. New chats and idle chats use the selected account right away. A running chat keeps its account until its work finishes, then uses the selected account on its next turn. The CLI saves the choice in its own config.
 
+For the active GitHub.com account, the quota menu asks the Copilot runtime to read the exact balance from GitHub without passing a token to Bridge. This uses an internal SDK method and GitHub endpoint. If either is unavailable or the balance is incomplete, stale or for a different account, Bridge uses Copilot's public `account.getQuota()` instead. `~` marks estimates. The account picker uses that public API for each login. **Checked** is when Bridge read the quota; **Refresh** bypasses Bridge's cache, not Copilot's.
+
 A non-empty `BRIDGE_COPILOT_GITHUB_TOKEN` fixes the account and turns switching off. Accounts borrowed from `gh` or token environment variables are not listed. Bridge uses that same SDK auth to host GitHub MCP `web_search`, so no PAT or separate OAuth app is needed for the built-in web-search path.
 
 Use **Refresh models** in Settings > Models > Advanced while chats are running. Bridge checks that the new Copilot runtime uses the same account and has models available before it replaces the current list. If either check fails, you can keep working with the previous list. Refreshing the list does not change the model you picked for a chat.

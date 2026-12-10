@@ -57,7 +57,7 @@ function useQuotaDetails() {
     usedPercent: getUsedPercent(snapshot),
     monthElapsedPercent: getQuotaPeriod(snapshot, new Date()).elapsedPercent,
     accessibleLabel: snapshot
-      ? `${quota.error ? "Cached" : "Live"} Copilot quota, ${formatUsedAmount(snapshot)} ${getUnitLabel(snapshot)} used`
+      ? `${quota.error ? "Cached" : "Live"} Copilot quota, ${formatBalance(snapshot)} ${getUnitLabel(snapshot)} used`
       : "Live Copilot quota",
     detailsOpen,
     openDetails: () => setDetailsOpen(true),
@@ -317,7 +317,7 @@ function QuotaHoverSummary({
       </div>
       <div className="mt-2 flex items-baseline gap-1.5">
         <span className="text-base font-semibold tabular-nums text-text-primary">
-          {formatUsedAmount(snapshot)}
+          {formatBalance(snapshot)}
         </span>
         <span className="text-text-secondary">{getUnitLabel(snapshot)} used</span>
       </div>
@@ -454,7 +454,7 @@ function QuotaDetailsCard({
     <div className="space-y-5">
       <div>
         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-          <span className={cx(DS.text.pageTitle, "tabular-nums")}>{formatUsedAmount(snapshot)}</span>
+          <span className={cx(DS.text.pageTitle, "tabular-nums")}>{formatBalance(snapshot)}</span>
           <span className="text-sm text-text-secondary">{getUnitLabel(snapshot)} used</span>
         </div>
         <p className={cx(DS.usage.prose, "mt-1")}>
@@ -472,7 +472,7 @@ function QuotaDetailsCard({
       )}
       <FieldList>
         <Field label="Remaining">
-          <span className="tabular-nums">{snapshot.isUnlimitedEntitlement ? "Unlimited allowance" : `${formatQuotaAmount(getRemainingAmount(snapshot))} ${getUnitLabel(snapshot)}`}</span>
+          <span className="tabular-nums">{snapshot.isUnlimitedEntitlement ? "Unlimited allowance" : `${formatBalance(snapshot, getRemainingAmount(snapshot))} ${getUnitLabel(snapshot)}`}</span>
         </Field>
         <Field label="Resets">{snapshot.resetAt ? formatDateTime(snapshot.resetAt) : "Not reported"}</Field>
         <Field label="Current run rate">
@@ -483,7 +483,7 @@ function QuotaDetailsCard({
         </Field>
       </FieldList>
       <p className={DS.usage.prose}>Covers this account across all clients.</p>
-      <MetaLine items={[identityLabel || "Signed-in account", `Updated ${formatDateTime(status.fetchedAt)}`]} />
+      <MetaLine items={[identityLabel || "Signed-in account", `Checked ${formatDateTime(status.fetchedAt)}`]} />
     </div>
   );
 }
@@ -492,15 +492,15 @@ function getUnitLabel(snapshot: CopilotQuotaStatus["primary"]): string {
   return snapshot?.unit === "ai_credits" ? "AI credits" : "premium requests";
 }
 
-function formatUsedAmount(snapshot: NonNullable<CopilotQuotaStatus["primary"]>): string {
-  const prefix = !snapshot.usedIsPrecise && snapshot.used !== null ? "~" : "";
-  return `${prefix}${formatQuotaAmount(snapshot.used)}`;
+function formatBalance(snapshot: NonNullable<CopilotQuotaStatus["primary"]>, amount = snapshot.used): string {
+  const prefix = !snapshot.usedIsPrecise && amount !== null ? "~" : "";
+  return `${prefix}${formatQuotaAmount(amount)}`;
 }
 
 function formatUsedOfAllowance(snapshot: NonNullable<CopilotQuotaStatus["primary"]>): string {
   return snapshot.isUnlimitedEntitlement
-    ? `${formatUsedAmount(snapshot)} ${getUnitLabel(snapshot)} used · Unlimited allowance`
-    : `${formatUsedAmount(snapshot)} of ${formatQuotaAmount(snapshot.entitlement)} ${getUnitLabel(snapshot)}`;
+    ? `${formatBalance(snapshot)} ${getUnitLabel(snapshot)} used · Unlimited allowance`
+    : `${formatBalance(snapshot)} of ${formatQuotaAmount(snapshot.entitlement)} ${getUnitLabel(snapshot)}`;
 }
 
 function getUsedPercent(snapshot: CopilotQuotaStatus["primary"]): number | null {
@@ -514,7 +514,9 @@ function formatDailyRate(
   days: number,
 ): string {
   if (amount === null || !Number.isFinite(amount)) return "Unknown";
-  return `${formatQuotaAmount(amount / days)} ${getUnitLabel(snapshot)}/day`;
+  const perDay = amount / days;
+  const rate = snapshot.usedIsPrecise || perDay < 1 ? perDay : Math.round(perDay);
+  return `${formatBalance(snapshot, rate)} ${getUnitLabel(snapshot)}/day`;
 }
 
 function formatExhaustionRate(
@@ -524,10 +526,10 @@ function formatExhaustionRate(
   if (snapshot.isUnlimitedEntitlement) return "Unlimited allowance";
   const remaining = getRemainingAmount(snapshot);
   if (remaining === null) return "Unknown";
-  if (remaining <= 0) return "Exhausted";
+  if (remaining <= 0) return snapshot.usedIsPrecise ? "Exhausted" : "At or near limit";
   if (remainingDays <= 0) return "Resetting now";
   // A per-day figure over less than a day would exceed what is left, so say what is left and when.
-  if (remainingDays < 1) return `${formatQuotaAmount(remaining)} ${getUnitLabel(snapshot)} in the next ${formatTimeLeft(remainingDays)}`;
+  if (remainingDays < 1) return `${formatBalance(snapshot, remaining)} ${getUnitLabel(snapshot)} in the next ${formatTimeLeft(remainingDays)}`;
   return formatDailyRate(remaining, snapshot, remainingDays);
 }
 

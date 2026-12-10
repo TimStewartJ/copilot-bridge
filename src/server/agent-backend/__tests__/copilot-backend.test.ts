@@ -1247,62 +1247,98 @@ describe("CopilotAgentSession wrap fidelity", () => {
   });
 });
 
-describe("CopilotBackend fetchAccountCopilotUser", () => {
-  it("fetches the Copilot user from GitHub with the current account's token", async () => {
-    const client: any = createFakeClient();
-    client.rpc.account = {
-      getCurrentAuth: vi.fn(async () => ({ authInfo: { login: "me", host: "https://github.com" } })),
-      getAllUsers: vi.fn(async () => [
-        { authInfo: { login: "other", host: "https://github.com" }, token: "other-token" },
-        { authInfo: { login: "me", host: "https://github.com" }, token: "my-token" },
-      ]),
+describe("CopilotBackend account quota", () => {
+  const url = "https://api.github.com/copilot_internal/user";
+
+  function reply(fields: Record<string, unknown> = {}, login = "Example") {
+    const body = {
+      login, copilot_plan: "business", unrelated: "not-for-the-client",
+      quota_snapshots: { premium_interactions: {
+        timestamp_utc: new Date().toISOString(), entitlement: 100, quota_remaining: 80.1,
+        remaining: 80, percent_remaining: 80, token_based_billing: true, ...fields,
+      } },
     };
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ login: "me", quota_snapshots: {} }), { status: 200 }));
-    vi.stubGlobal("fetch", fetchMock);
-    try {
-      const user = await new CopilotBackend(client).fetchAccountCopilotUser();
-      expect(user).toEqual({ login: "me", quota_snapshots: {} });
-      const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-      expect(url).toBe("https://api.github.com/copilot_internal/user");
-      expect((init.headers as Record<string, string>).Authorization).toBe("token my-token");
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    return { kind: "response", url, status: 200, bodyBase64: Buffer.from(JSON.stringify(body)).toString("base64") };
+  }
+
+  function setup(host = "https://github.com") {
+    const client = createFakeClient();
+    const getCurrentAuth = vi.fn(async () => ({ authInfo: { host, type: "token", copilotUser: {
+      login: "example", quota_snapshots: { premium_interactions: { entitlement: 100, quota_remaining: 99.5 } },
+    } } }));
+    const getQuota = vi.fn(async () => ({ quotaSnapshots: {
+      premium_interactions: { entitlementRequests: 100, usedRequests: 20, remainingPercentage: 80, tokenBasedBilling: true },
+    } }));
+    Object.assign(client.rpc, { account: { getQuota, getCurrentAuth } });
+    const api = {
+      allocateRequestId: vi.fn(async () => ({ requestId: 7 })),
+      request: vi.fn(async () => reply()),
+      cancel: vi.fn(async () => ({})),
+    };
+    const runtime = Object.assign(client, { internalRpc: { gitHubFetch: api } });
+    const logger = { warn: vi.fn(), error: vi.fn() };
+    return { backend: new CopilotBackend(runtime as any, { logger }), runtime, api, getQuota, getCurrentAuth, logger };
+  }
+
+  it("uses a matched exact balance without supplying credentials or merging the public estimate", async () => {
+    const { backend, api, getQuota } = setup();
+    const status = await backend.getAccountQuota();
+    expect(status).toMatchObject({
+      available: true, identity: { login: "Example", plan: "business" },
+      primary: { unit: "ai_credits", usedIsPrecise: true, used: 19.9, remaining: 80.1 },
+    });
+    expect(JSON.stringify(status)).not.toContain("not-for-the-client");
+    expect(api.request).toHaveBeenCalledWith(expect.objectContaining({
+      requestId: 7, method: "GET", url, redirect: "error", headers: [{ name: "Accept", value: "application/json" }],
+    }));
+    expect(getQuota).not.toHaveBeenCalled();
   });
 
-  it("finds the token under token auth, where authInfo carries no login", async () => {
-    // Shape recorded from CLI 1.0.88 started with --auth-token-env.
-    const tokenAuth = (login: string) => ({ type: "token", host: "https://github.com", copilotUser: { login } });
-    const client: any = createFakeClient();
-    client.rpc.account = {
-      getCurrentAuth: vi.fn(async () => ({ authInfo: tokenAuth("me") })),
-      getAllUsers: vi.fn(async () => [
-        { authInfo: tokenAuth("other"), selectionId: "a", token: "other-token" },
-        { authInfo: tokenAuth("me"), selectionId: "b", token: "my-token" },
-      ]),
-    };
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ login: "me", quota_snapshots: {} }), { status: 200 }));
-    vi.stubGlobal("fetch", fetchMock);
-    try {
-      await new CopilotBackend(client).fetchAccountCopilotUser();
-      const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-      expect((init.headers as Record<string, string>).Authorization).toBe("token my-token");
-    } finally {
-      vi.unstubAllGlobals();
-    }
+  it.each([
+    ["another login", () => reply({}, "other")],
+    ["another origin", () => ({ ...reply(), url: "https://api.example.com/user" })],
+    ["a stale sample", () => reply({ timestamp_utc: new Date(Date.now() - 301_000).toISOString() })],
+    ["an undated sample", () => reply({ timestamp_utc: undefined })],
+    ["a future timestamp", () => reply({ timestamp_utc: new Date(Date.now() + 120_000).toISOString() })],
+    ["only the truncated balance", () => reply({ quota_remaining: undefined })],
+    ["a failed request", () => ({ ...reply(), status: 403 })],
+    ["invalid JSON", () => ({ ...reply(), bodyBase64: "ew==" })],
+  ] as const)("uses the public estimate instead of %s", async (_reason, response) => {
+    const { backend, api } = setup();
+    api.request.mockResolvedValueOnce(response());
+    expect(await backend.getAccountQuota()).toMatchObject({
+      identity: { login: "example" }, primary: { used: 20, usedIsPrecise: false, remaining: null },
+    });
   });
 
-  it("rejects when GitHub refuses the request", async () => {
-    const client: any = createFakeClient();
-    client.rpc.account = {
-      getCurrentAuth: vi.fn(async () => ({ authInfo: { login: "me", host: "https://github.com" } })),
-      getAllUsers: vi.fn(async () => [{ authInfo: { login: "me", host: "https://github.com" }, token: "t" }]),
-    };
-    vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 401 })));
+  it("still reads quota when the SDK lacks the private method or account metadata", async () => {
+    const { backend, runtime, getCurrentAuth } = setup();
+    Reflect.deleteProperty(runtime, "internalRpc");
+    expect((await backend.getAccountQuota()).primary?.used).toBe(20);
+    getCurrentAuth.mockRejectedValueOnce(new Error("No account details"));
+    expect(await backend.getAccountQuota()).toMatchObject({ identity: null, primary: { used: 20 } });
+  });
+
+  it("never requests github.com quota for another host", async () => {
+    const { backend, api } = setup("https://git.example.com");
+    expect((await backend.getAccountQuota()).primary?.usedIsPrecise).toBe(false);
+    expect(api.request).not.toHaveBeenCalled();
+  });
+
+  it("cancels a stalled exact lookup and recovers on the next read", async () => {
+    vi.useFakeTimers();
     try {
-      await expect(new CopilotBackend(client).fetchAccountCopilotUser()).rejects.toThrow("HTTP 401");
+      const { backend, api } = setup();
+      let finish!: (value: ReturnType<typeof reply>) => void;
+      api.request.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+      const pending = backend.getAccountQuota();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect((await pending).primary?.usedIsPrecise).toBe(false);
+      expect(api.cancel).toHaveBeenCalledWith({ requestId: 7 });
+      finish(reply({ quota_remaining: 60 }));
+      expect((await backend.getAccountQuota()).primary?.used).toBe(19.9);
     } finally {
-      vi.unstubAllGlobals();
+      vi.useRealTimers();
     }
   });
 });

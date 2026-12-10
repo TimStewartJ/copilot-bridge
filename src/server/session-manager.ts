@@ -4136,7 +4136,7 @@ export class SessionManager {
   }
 
   /** Live account quota counter from the agent backend, when the SDK exposes it. */
-  async getAccountQuota(): Promise<unknown> {
+  async getAccountQuota() {
     const client = await this.getBackendAfterRotation();
     if (typeof client.getAccountQuota !== "function") {
       throw new Error("Account quota lookup is not supported by the active agent backend");
@@ -4145,18 +4145,6 @@ export class SessionManager {
     const quota = await client.getAccountQuota();
     this.recordSpan("session.getAccountQuota", Date.now() - t0);
     return quota;
-  }
-
-  /** The current account's Copilot user response, fetched from GitHub now. */
-  async fetchAccountCopilotUser(): Promise<unknown> {
-    const client = await this.getBackendAfterRotation();
-    if (typeof client.fetchAccountCopilotUser !== "function") {
-      throw new Error("Account user lookup is not supported by the active agent backend");
-    }
-    const t0 = Date.now();
-    const user = await client.fetchAccountCopilotUser();
-    this.recordSpan("session.fetchAccountCopilotUser", Date.now() - t0);
-    return user;
   }
 
   async askDecision(request: AgentDecisionRequest) {
@@ -4175,18 +4163,6 @@ export class SessionManager {
     const result = await this.holdBackendFor(client, client.classifyTrajectory(request));
     this.recordSpan(request.validateOnly ? "session.validateTrajectory" : "session.classifyTrajectory", Date.now() - t0);
     return result;
-  }
-
-  /** Current backend auth state, used to enrich the quota counter. */
-  async getAccountAuth(): Promise<unknown> {
-    const client = await this.getBackendAfterRotation();
-    if (typeof client.getAccountAuth !== "function") {
-      throw new Error("Account auth lookup is not supported by the active agent backend");
-    }
-    const t0 = Date.now();
-    const auth = await client.getAccountAuth();
-    this.recordSpan("session.getAccountAuth", Date.now() - t0);
-    return auth;
   }
 
   private usesFixedCopilotToken(): boolean {
