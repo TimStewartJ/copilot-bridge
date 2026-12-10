@@ -1279,6 +1279,7 @@ function initSchema(db: DatabaseSync): void {
     ["helm_memory", "fromSources"], ["helm_runs", "sourcesJson"], ["helm_runs", "fromSourcesJson"],
     ["helm_conversations", "lastReplyAt"], ["helm_conversations", "cardJson"],
     ["helm_runs", "seenAt"], ["helm_runs", "publishedKind"],
+    ["helm_runs", "sessionReleasedAt"],
     // Thread lines: whose move a task is, how long it holds off, and the task fields it read.
     ["helm_memory", "owner"], ["helm_memory", "holdUntil"], ["helm_memory", "basis"],
   ] as const) {

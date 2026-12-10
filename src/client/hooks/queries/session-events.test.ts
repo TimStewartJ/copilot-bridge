@@ -84,6 +84,20 @@ describe("session event projection", () => {
     },
   );
 
+  it("only inserts a newly created voice chat, even before Helm and task lists load", () => {
+    const { queryClient, activeKey, allKey } = fixture();
+    const active = () => queryClient.getQueryData<Session[]>(activeKey)!;
+    queryClient.setQueryData(allKey, [...active(), { sessionId: "archived", archived: true }]);
+    projectVoiceSessionActivity(queryClient, { sessionId: "helm", status: "uploading" });
+    projectVoiceSessionActivity(queryClient, { sessionId: "helm", status: "transcribing" });
+    expect(projectVoiceSessionActivity(queryClient, { sessionId: "archived", status: "sending", createdSession: true })).toBe(false);
+    projectVoiceSessionActivity(queryClient, { sessionId: "quick", status: "accepted", createdSession: true });
+    projectVoiceSessionActivity(queryClient, { sessionId: "linked", taskId: "task", status: "accepted", createdSession: true });
+    expect(active().map((row) => row.sessionId)).toEqual(["linked", "quick", "one", "two"]);
+    expect(active()[0]).toMatchObject({ linkedTaskIds: ["task"], runState: "busy" });
+    expect(queryClient.getQueryData<Session[]>(allKey)?.at(-1)).toMatchObject({ archived: true, runState: "busy" });
+  });
+
   it("protects projected voice activity from an older list response", async () => {
     const { queryClient, activeKey } = fixture();
     let resolve!: (rows: Session[]) => void;

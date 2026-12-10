@@ -270,14 +270,17 @@ describe("voice job restart gating", () => {
     const sourceFilePath = join(runtimePaths.dataDir, "input.wav");
     writeFileSync(sourceFilePath, "test-audio");
 
-    const accepted = await manager.acceptVoiceJob({
+    const accepting = manager.acceptVoiceJob({
       composerKey: "existing-session",
       targetSessionId: "existing-session",
       sourceFilePath,
       originalFilename: "recording.wav",
       mode: "autopilot",
     });
+    expect(manager.hasOpenJobForSession("existing-session")).toBe(true);
+    const accepted = await accepting;
     await vi.waitFor(() => expect(store.getVoiceJob(accepted.id)?.status).toBe("done"));
+    expect(manager.hasOpenJobForSession("existing-session")).toBe(false);
     expect(accepted.mode).toBe("autopilot");
     expect(sessionManager.startWork).toHaveBeenCalledExactlyOnceWith(
       "existing-session",
@@ -433,6 +436,7 @@ describe("voice job restart gating", () => {
 
       expect(harness.manager.listOpenVoiceJobs().map((job) => job.id).sort()).toEqual(["held", "held-elsewhere", "running"]);
 
+      expect(harness.manager.hasOpenJobForSession("other")).toBe(true);
       harness.manager.forgetHeldForChat("chat");
 
       expect(harness.manager.listOpenVoiceJobs().map((job) => job.id).sort()).toEqual(["held-elsewhere", "running"]);

@@ -93,7 +93,7 @@ import { usePlaybooksQuery } from "./hooks/queries/usePlaybooks";
 import { useActiveTask } from "./hooks/queries/useActiveTask";
 import { useTaskGroupsQuery } from "./hooks/queries/useTaskGroups";
 import { addOptimisticSessionToCache, mergeActiveAndArchivedSessions, patchSessionQueryData, useSessionsQuery } from "./hooks/queries/useSessions";
-import { getVoiceSessionIntent, projectSessionEvent, projectVoiceSessionActivity, settleVoiceSessionActivity } from "./hooks/queries/session-events";
+import { projectSessionEvent, projectVoiceSessionActivity, settleVoiceSessionActivity } from "./hooks/queries/session-events";
 import { useCachedTaskArchivedSessions } from "./hooks/queries/useTaskArchivedSessions";
 import PaneResizeHandle, { usePaneWidth, useViewportWidth } from "./components/shared/PaneResizeHandle";
 import { useExternalSessionUseQuery } from "./hooks/queries/useExternalSessionUse";
@@ -835,20 +835,14 @@ function AppShell() {
   }, [queryClient]);
 
   const handleVoiceSessionActivity = useCallback((activity: VoiceSessionActivity) => {
-    const intent = getVoiceSessionIntent(activity.status);
-    addOptimisticSession(activity.sessionId, {
-      runState: "busy",
-      intentText: intent,
-      voiceIntent: true,
-    });
-    projectVoiceSessionActivity(queryClient, activity);
+    const created = projectVoiceSessionActivity(queryClient, activity);
     if (activity.statusChanged !== false) {
       bumpSessionBusySignal(activity.sessionId);
     }
-    if (activity.taskId) {
+    if (created && activity.taskId) {
       linkOptimisticTaskSession(activity.taskId, activity.sessionId);
     }
-  }, [addOptimisticSession, bumpSessionBusySignal, linkOptimisticTaskSession, queryClient]);
+  }, [bumpSessionBusySignal, linkOptimisticTaskSession, queryClient]);
 
   const handleVoiceSessionSettled = useCallback((settled: VoiceSessionSettled) => {
     if (settled.status !== "done") settleVoiceSessionActivity(queryClient, settled.sessionId);

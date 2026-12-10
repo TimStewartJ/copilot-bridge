@@ -22,7 +22,7 @@ export interface HelmConversation {
   waiting?: boolean;
   /** The start of Helm's latest reply, when the server has it. */
   preview?: string;
-  /** When retention deletes it; absent for kept conversations. */
+  /** Idle archive deadline; absent for kept conversations. */
   expiresAt?: string;
 }
 
@@ -92,17 +92,16 @@ export function useInvalidateHelmState() {
   return useCallback(() => queryClient.invalidateQueries({ queryKey: helmStateQueryKey }), [queryClient]);
 }
 
-/** "in 13d", "today": how long until retention removes a conversation. */
+/** Time left in Helm before an idle chat moves to Archived. */
 export function describeHelmExpiry(conversation: Pick<HelmConversation, "kept" | "expiresAt">, now = Date.now()): string {
   if (conversation.kept) return "Kept";
   if (!conversation.expiresAt) return "";
   const remaining = Date.parse(conversation.expiresAt) - now;
   if (!Number.isFinite(remaining)) return "";
-  if (remaining <= 0) return "Expires soon";
   const days = Math.floor(remaining / 86_400_000);
-  if (days >= 1) return `Expires in ${days}d`;
+  if (days >= 1) return `Archives in ${days}d`;
   const hours = Math.floor(remaining / 3_600_000);
-  return hours >= 1 ? `Expires in ${hours}h` : "Expires soon";
+  return hours >= 1 ? `Archives in ${hours}h` : "Archives soon";
 }
 
 export function describeDuration(ms: number): string {

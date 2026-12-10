@@ -5682,6 +5682,10 @@ export class SessionManager {
     return [...this.pendingSessionCreations.keys()];
   }
 
+  isSessionCreatingOrDeleting(sessionId: string): boolean {
+    return this.isSessionCreationPending(sessionId) || this.deletingSessions.has(sessionId);
+  }
+
   async getSessionCreationState(sessionId: string): Promise<"pending" | "present" | "absent"> {
     if (!isCanonicalSessionId(sessionId)) throw new Error("A canonical session ID is required");
     if (this.isSessionCreationPending(sessionId)) return "pending";

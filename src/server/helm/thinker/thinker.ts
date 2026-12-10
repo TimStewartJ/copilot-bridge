@@ -1,5 +1,6 @@
 // Helm's looks: runs only read and publish; changes come from user clicks (FYI reads excepted).
 import { createListedSessionId } from "../../unlisted-sessions.js";
+import { expireHelmSession } from "../retention.js";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { AppContext } from "../../app-context.js";
@@ -81,7 +82,6 @@ export interface HelmThinkerOptions {
   facade: HelmBridgeFacade;
   runtime: HelmToolRuntime;
   readSessions(): Promise<unknown[]>;
-  deleteSession(sessionId: string): Promise<void>;
   emitReadStateChanged(): void;
   now?: () => Date;
   fetchImpl?: typeof fetch;
@@ -153,7 +153,6 @@ export class HelmThinker {
   private readonly facade: HelmBridgeFacade;
   private readonly runtime: HelmToolRuntime;
   private readonly readSessions: () => Promise<unknown[]>;
-  private readonly deleteSession: (sessionId: string) => Promise<void>;
   private readonly emitReadStateChanged: () => void;
   private readonly now: () => Date;
   private readonly fetchImpl?: typeof fetch;
@@ -174,7 +173,6 @@ export class HelmThinker {
     this.facade = options.facade;
     this.runtime = options.runtime;
     this.readSessions = options.readSessions;
-    this.deleteSession = options.deleteSession;
     this.emitReadStateChanged = options.emitReadStateChanged;
     this.now = options.now ?? (() => new Date());
     this.fetchImpl = options.fetchImpl;
@@ -209,10 +207,6 @@ export class HelmThinker {
       active.sources?.close() ?? Promise.resolve(),
       new Promise((resolve) => setTimeout(resolve, SOURCE_CLOSE_TIMEOUT_MS).unref()),
     ]);
-  }
-
-  isRunSession(sessionId: string | undefined | null): boolean {
-    return this.store.isRunSession(sessionId);
   }
 
   // ── Settings ──────────────────────────────────────────────
@@ -903,22 +897,23 @@ export class HelmThinker {
     }
   }
 
-  private async retention(): Promise<void> {
+  async retention(): Promise<void> {
     const now = this.now().getTime();
-    const runs = this.store.listRuns(200);
-    const keep = new Set(runs.slice(0, KEEP_RECENT_SESSIONS).map((run) => run.id));
-    for (const run of runs) {
-      if (keep.has(run.id) || run.sessionDeleted || run.status === "running") continue;
-      if (now - Date.parse(run.startedAt) < KEEP_RUN_SESSIONS_MS) continue;
+    const cutoff = new Date(now - KEEP_RUN_SESSIONS_MS).toISOString();
+    let changed = false;
+    for (const run of this.store.expiredSessions(cutoff, KEEP_RECENT_SESSIONS)) {
       try {
-        await this.deleteSession(run.sessionId);
-        this.store.markSessionDeleted(run.id);
-      } catch {
-        // Busy or mid-delete: retry next time. A session already gone deletes without error.
+        if (await expireHelmSession(this.ctx, this.store, {
+          sessionId: run.sessionId, activityAt: run.finishedAt ?? run.startedAt,
+          expectsHistory: run.status === "done",
+          stillEligible: () => this.store.isRunSession(run.sessionId) && this.active?.sessionId !== run.sessionId,
+        })) changed = true;
+      } catch (error) {
+        console.warn(`[helm-thinker] Could not retire look ${run.sessionId.slice(0, 8)}:`, error);
       }
     }
-    // Prune only runs whose session is gone: the run record hides its session from chat lists.
     this.store.pruneRuns(new Date(now - KEEP_RUNS_MS).toISOString());
+    if (changed) this.announce();
   }
 
   // ── Schedule ──────────────────────────────────────────────

@@ -111,6 +111,7 @@ export function createApiServices(ctx: AppContext, options: ApiServiceOptions = 
       backendDeleteError = error;
     }
     if (!opts.deferInvalidation) sessionList.invalidate(reason);
+    if (ctx.helmThinkerStore?.markSessionDeleted(sessionId)) ctx.globalBus.emit({ type: "helm:changed", reason: "brief" });
     ctx.sessionMetaStore.deleteMeta(sessionId);
     ctx.readStateStore.markUnread(sessionId);
     ctx.sessionContextStore?.deleteSessionContext(sessionId);
@@ -190,9 +191,6 @@ export function createApiServices(ctx: AppContext, options: ApiServiceOptions = 
     ctx.helmThinker = new HelmThinker({
       ctx, store: ctx.helmThinkerStore, facade, runtime: ctx.helm,
       readSessions: () => sessionList.read(),
-      deleteSession: async (sessionId) => {
-        await deleteSessionWithOwnedState(sessionId, "helm:thinker-run:delete");
-      },
       emitReadStateChanged,
     });
     ctx.helmThinker.start();

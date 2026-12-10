@@ -1,6 +1,8 @@
 // Helm memory and runs; user-authored memory is only ever changed by the user.
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "../../db.js";
+import { runTransaction } from "../../db-transaction.js";
+import { createHelmSessionOwnership } from "../session-ownership.js";
 import {
   HELM_THINKER_DEFAULTS,
   type HelmBridgeStatus,
@@ -27,11 +29,10 @@ import {
 
 const MAX_PENDING_WATCHER_EVENTS = 50;
 
-export interface HelmRunRecord extends Omit<HelmRunView, "transcriptAvailable"> {
+export interface HelmRunRecord extends HelmRunView {
   contextJson: string | null;
   briefJson: string | null;
   changesJson: string | null;
-  sessionDeleted: boolean;
 }
 
 export interface HelmFeedbackRecord {
@@ -87,7 +88,7 @@ type HelmRunRow = {
   finishedAt: string | null; error: string | null; model: string | null; effort: string | null; credits: number | null;
   changeCount: number | null; bridgesJson: string | null; contextJson: string | null; briefJson: string | null;
   changesJson: string | null; sessionDeleted: number; sourcesJson: string | null; fromSourcesJson: string | null;
-  seenAt: string | null; publishedKind: HelmPublishedKind | null;
+  seenAt: string | null; publishedKind: HelmPublishedKind | null; sessionReleasedAt: string | null;
 };
 
 type HelmHandledRow = {
@@ -116,14 +117,14 @@ function hydrateRun(row: HelmRunRow): HelmRunRecord {
     sources: parseJson<HelmRunSourceStatus[]>(row.sourcesJson, []),
     fromSources: stringList(row.fromSourcesJson),
     contextJson: row.contextJson ?? null, briefJson: row.briefJson ?? null, changesJson: row.changesJson ?? null,
-    sessionDeleted: Number(row.sessionDeleted) === 1,
+    transcriptAvailable: !row.sessionDeleted || !!row.sessionReleasedAt,
     seenAt: row.seenAt ?? null,
   };
 }
 
 export function toRunView(run: HelmRunRecord): HelmRunView {
-  const { contextJson: _c, briefJson: _b, changesJson: _ch, sessionDeleted, ...view } = run;
-  return { ...view, transcriptAvailable: !sessionDeleted };
+  const { contextJson: _c, briefJson: _b, changesJson: _ch, ...view } = run;
+  return view;
 }
 
 function hydrateHandled(row: HelmHandledRow): HelmHandledRecord {
@@ -135,13 +136,13 @@ function hydrateHandled(row: HelmHandledRow): HelmHandledRecord {
 }
 
 export function createHelmThinkerStore(db: DatabaseSync, now: () => Date = () => new Date()) {
-  let runSessionIds: Set<string> | undefined;
   const iso = () => now().toISOString();
-
-  function runIds(): Set<string> {
-    runSessionIds ??= new Set((db.prepare("SELECT sessionId FROM helm_runs").all() as Array<{ sessionId: string }>).map((row) => row.sessionId));
-    return runSessionIds;
-  }
+  const ownership = createHelmSessionOwnership(db, "SELECT sessionId FROM helm_runs WHERE sessionDeleted = 0",
+    // Older versions must skip destructive retention even after a restore.
+    (sessionId, archived) => db.prepare(`
+      UPDATE helm_runs SET sessionDeleted = 1, sessionReleasedAt = ?
+      WHERE sessionId = ? AND sessionDeleted = 0 AND status != 'running'
+    `).run(archived ? iso() : null, sessionId).changes);
 
   // ── Settings ──────────────────────────────────────────────
 
@@ -228,7 +229,7 @@ export function createHelmThinkerStore(db: DatabaseSync, now: () => Date = () =>
       `INSERT INTO helm_runs (id, sessionId, trigger, rebuild, status, startedAt, model, effort)
        VALUES (?, ?, ?, ?, 'running', ?, ?, ?)`,
     ).run(id, run.sessionId, run.trigger, run.rebuild ? 1 : 0, iso(), run.model, run.effort);
-    runIds().add(run.sessionId);
+    ownership.added(run.sessionId);
     return getRun(id)!;
   }
 
@@ -258,15 +259,6 @@ export function createHelmThinkerStore(db: DatabaseSync, now: () => Date = () =>
       "SELECT * FROM helm_runs WHERE trigger != 'event' ORDER BY startedAt DESC, rowid DESC LIMIT 1",
     ).get() as HelmRunRow | undefined;
     return row ? hydrateRun(row) : undefined;
-  }
-
-  function getRunBySession(sessionId: string): HelmRunRecord | undefined {
-    const row = db.prepare("SELECT * FROM helm_runs WHERE sessionId = ?").get(sessionId) as HelmRunRow | undefined;
-    return row ? hydrateRun(row) : undefined;
-  }
-
-  function isRunSession(sessionId: string | undefined | null): boolean {
-    return typeof sessionId === "string" && runIds().has(sessionId);
   }
 
   function listRuns(limit = 20): HelmRunRecord[] {
@@ -403,19 +395,33 @@ export function createHelmThinkerStore(db: DatabaseSync, now: () => Date = () =>
     return Number(result.changes) || 0;
   }
 
-  function markSessionDeleted(id: string): void {
-    db.prepare("UPDATE helm_runs SET sessionDeleted = 1 WHERE id = ?").run(id);
+  function expiredSessions(cutoff: string, keepRecent: number) {
+    // Count recent runs before filtering. Blocked sessions must not age out of the retry window.
+    return db.prepare(`
+      SELECT sessionId, startedAt, finishedAt, status FROM helm_runs
+      WHERE sessionDeleted = 0 AND status != 'running' AND startedAt <= ?
+        AND id NOT IN (SELECT id FROM helm_runs ORDER BY startedAt DESC, rowid DESC LIMIT ?)
+      ORDER BY startedAt DESC, rowid DESC
+    `).all(cutoff, keepRecent) as Pick<HelmRunRow, "sessionId" | "startedAt" | "finishedAt" | "status">[];
+  }
+
+  function markSessionDeleted(sessionId: string): boolean {
+    const result = db.prepare(
+      "UPDATE helm_runs SET sessionDeleted = 1, sessionReleasedAt = NULL WHERE sessionId = ?",
+    ).run(sessionId);
+    ownership.removed(sessionId);
+    return !!result.changes;
   }
 
   function pruneRuns(olderThan: string): void {
-    const doomed = db.prepare("SELECT id, sessionId FROM helm_runs WHERE startedAt < ? AND status != 'running' AND sessionDeleted = 1").all(olderThan) as Array<{ id: string; sessionId: string }>;
+    const doomed = db.prepare("SELECT id FROM helm_runs WHERE startedAt < ? AND status != 'running' AND sessionDeleted = 1")
+      .all(olderThan) as Array<{ id: string }>;
     if (doomed.length === 0) return;
     const ids = JSON.stringify(doomed.map((row) => row.id));
     db.prepare("DELETE FROM helm_item_state WHERE runId IN (SELECT value FROM json_each(?))").run(ids);
     db.prepare("DELETE FROM helm_handled WHERE runId IN (SELECT value FROM json_each(?))").run(ids);
     db.prepare("DELETE FROM helm_feedback WHERE runId IN (SELECT value FROM json_each(?))").run(ids);
     db.prepare("DELETE FROM helm_runs WHERE id IN (SELECT value FROM json_each(?))").run(ids);
-    for (const row of doomed) runIds().delete(row.sessionId);
   }
 
   // ── Items, feedback, handled ─────────────────────────────
@@ -482,28 +488,17 @@ export function createHelmThinkerStore(db: DatabaseSync, now: () => Date = () =>
     db.prepare("UPDATE helm_handled SET undoneAt = ? WHERE id = ? AND undoneAt IS NULL").run(iso(), id);
   }
 
-  function transaction<T>(work: () => T): T {
-    db.exec("BEGIN");
-    try {
-      const result = work();
-      db.exec("COMMIT");
-      return result;
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
-  }
-
   return {
     getSettings, updateSettings,
     listMemory, getMemory, findByKey, countActive, addMemory, updateMemory, noteUse,
-    createRun, getRun, getBriefStatus, getRunBySession, isRunSession, listRuns, latestRun, latestBriefRun, latestNonEventRun, setRunContext, setRunSources, publishRun, publishQuietRun, publishMergedRun, finishRun, markRunSeen,
+    isRunSession: ownership.has, releaseSession: ownership.releaseSession,
+    createRun, getRun, getBriefStatus, listRuns, latestRun, latestBriefRun, latestNonEventRun, setRunContext, setRunSources, publishRun, publishQuietRun, publishMergedRun, finishRun, markRunSeen,
     getSourceCoverage, setSourceCoverage,
     listPendingEvents, appendPendingEvent, consumePendingEvents,
-    setRunCredits, failInterruptedRuns, markSessionDeleted, pruneRuns,
+    setRunCredits, failInterruptedRuns, expiredSessions, markSessionDeleted, pruneRuns,
     setItemState, claimItem, getItemStates, addFeedback, pendingFeedback, consumeFeedback,
     addHandled, getHandled, listHandled, markHandledUndone,
-    transaction,
+    transaction: <T>(work: () => T) => runTransaction(db, work),
   };
 }
 

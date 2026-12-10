@@ -77,7 +77,7 @@ export function createVoiceJobManager({
 
   const processingJobRuns = new Map<string, Promise<void>>();
   const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  const creatingJobIds = new Set<string>();
+  const creatingJobIds = new Map<string, string | undefined>();
   const SEND_REFUSED_RETRY_MS = 30_000;
   const SEND_REFUSED_POLL_MS = 500;
   /** Refused before reaching the agent, for a moment: the turn is starting, or just ended. */
@@ -123,7 +123,7 @@ export function createVoiceJobManager({
   }: AcceptVoiceJobInput): Promise<VoiceJobSnapshot> {
     const id = randomUUID();
     const jobDir = join(voiceJobsDir, id);
-    creatingJobIds.add(id);
+    creatingJobIds.set(id, targetSessionId);
 
     try {
       mkdirSync(jobDir, { recursive: true });
@@ -537,6 +537,8 @@ export function createVoiceJobManager({
     findLatestRelevantForComposer,
     markRecovered,
     listOpenVoiceJobs,
+    hasOpenJobForSession: (sessionId: string) => [...creatingJobIds.values()].includes(sessionId)
+      || listOpenVoiceJobs().some((job) => job.targetSessionId === sessionId),
     forgetHeldForChat,
     resumePendingJobs,
     runMaintenance,

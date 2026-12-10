@@ -2,6 +2,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { setupTestDb } from "../../__tests__/helpers.js";
 import { createReadStateStore } from "../../read-state-store.js";
 import { createHelmThinkerStore } from "../thinker/store.js";
+import { retentionFixture } from "./retention-fixture.js";
 import { HelmThinker } from "../thinker/thinker.js";
 import type { PacketBridge, ThinkerPacket } from "../thinker/context.js";
 import { RunSources } from "../thinker/outside-sources.js";
@@ -45,10 +46,9 @@ function setup(options: { staging?: boolean } = {}) {
     facade: { listSessions: async () => [], markRead: () => undefined, listArchiveCandidateIds: async () => new Set<string>(), sendMessage: async () => "started", createSession: async () => ({ sessionId: "x" }) },
     runtime: { watchSession: () => undefined },
     readSessions: async () => [],
-    deleteSession: async () => undefined,
     emitReadStateChanged,
   });
-  return { ctx, store, thinker, readStateStore, submitUserInputResponse, emitReadStateChanged };
+  return { ctx, db, store, thinker, readStateStore, submitUserInputResponse, emitReadStateChanged };
 }
 
 function setupClock(at: Date, options?: { staging?: boolean }) {
@@ -454,25 +454,55 @@ describe("Helm thinker", () => {
     expect((await thinker.getBrief()).nextRunAt).toBe(new Date(2026, 9, 26, 8).toISOString());
   });
 
-  it("forgets old runs only after their conversations are deleted", async () => {
-    const { store, thinker } = setup();
-    const old = store.createRun({ sessionId: "old-run", trigger: "schedule", rebuild: false, model: null, effort: null });
-    store.finishRun(old.id, { status: "done" });
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    for (let index = 0; index < 5; index++) {
-      const recent = store.createRun({ sessionId: `recent-${index}`, trigger: "schedule", rebuild: false, model: null, effort: null });
-      store.finishRun(recent.id, { status: "done" });
+  it("releases old looks without losing the transcript link or reclaiming a restored chat", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const { ctx, db, store, thinker } = setup();
+    const { persist, ...history } = retentionFixture(db);
+    Object.assign(ctx, history);
+    const { sessionMetaStore: meta } = history;
+    function create(sessionId: string, status: "done" | "failed" | "running" = "done") {
+      const run = store.createRun({ sessionId, trigger: "schedule", rebuild: false, model: null, effort: null });
+      if (status !== "failed") persist(sessionId);
+      if (status !== "running") store.finishRun(run.id, { status });
+      return run;
     }
-    const deleteSession = vi.fn(async (_sessionId: string): Promise<void> => { throw new Error("Cannot delete a busy session"); });
-    (thinker as any).deleteSession = deleteSession;
-    (thinker as any).now = () => new Date(Date.now() + 90 * 86_400_000);
-    await (thinker as any).retention();
-    expect(deleteSession).toHaveBeenCalledWith("old-run");
-    expect(store.getRun(old.id)).toBeTruthy();
-    deleteSession.mockImplementation(async () => undefined);
-    await (thinker as any).retention();
-    expect(store.getRun(old.id)).toBeFalsy();
-    thinker.dispose();
+    const old = create("old");
+    create("never-started", "failed");
+    create("running", "running");
+    for (let index = 0; index < 5; index++) create(`recent-${index}`);
+    await thinker.retention();
+    expect(meta.listArchivedSessionIds()).toEqual([]);
+    vi.setSystemTime(Date.now() + 7 * 86_400_000);
+    const busy = vi.spyOn(ctx.sessionManager, "isSessionBusy").mockReturnValue(true);
+    await thinker.retention();
+    expect(store.isRunSession("old")).toBe(true);
+    busy.mockRestore();
+    vi.spyOn(meta, "setArchived").mockImplementationOnce(() => { throw new Error("Write failed"); });
+    await thinker.retention();
+    expect(createHelmThinkerStore(db).isRunSession("old")).toBe(true);
+    expect(store.isRunSession("old")).toBe(true);
+    expect(meta.getMeta("old")).toBeUndefined();
+    const concurrent = thinker.retention();
+    meta.setLastVisibleActivityAt("old", new Date().toISOString());
+    await concurrent;
+    expect(store.isRunSession("old")).toBe(true);
+    await thinker.retention();
+    expect(meta.listArchivedSessionIds()).toEqual(["old"]);
+    expect(store.isRunSession("old")).toBe(false);
+    expect(createHelmThinkerStore(db).isRunSession("old")).toBe(false);
+    expect(thinker.listRuns()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sessionId: "old", transcriptAvailable: true }),
+      expect.objectContaining({ sessionId: "never-started", transcriptAvailable: false }),
+    ]));
+    meta.setArchived("old", false);
+    vi.setSystemTime(Date.now() + 60 * 86_400_000);
+    await thinker.retention();
+    expect(store.getRun(old.id)).toBeUndefined();
+    expect(meta.listArchivedSessionIds()).toEqual([]);
+    expect(store.isRunSession("recent-0")).toBe(true);
+    expect(store.isRunSession("running")).toBe(true);
+    await thinker.dispose();
   });
 
   it("lets Helm's chat read any configured Bridge without marking anything read", async () => {

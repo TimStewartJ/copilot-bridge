@@ -69,7 +69,7 @@ export interface HelmRunView {
   sources: HelmRunSourceStatus[];
   /** Ids of outside sources that may have shaped this run's brief, read now or carried in. */
   fromSources: string[];
-  /** False once retention deleted the run's conversation. */
+  /** Archived and restored transcripts remain available while the run is recorded. */
   transcriptAvailable: boolean;
   /** When the user first had this run's brief on screen; null while it is new to them. */
   seenAt: string | null;

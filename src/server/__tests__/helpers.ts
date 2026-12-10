@@ -295,6 +295,7 @@ export function createMockSessionManager() {
       options?.onCreateStarting?.();
       return { sessionId: options?.expectedSessionId ?? "test-session" };
     },
+    isSessionCreatingOrDeleting: () => false,
     getSessionCreationState: async () => "absent" as const,
     forkSession: async () => ({ sessionId: "fork-session" }),
     setSessionName: async () => {},

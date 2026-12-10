@@ -7,25 +7,34 @@ import { queryKeys } from "../../queryClient";
 import { helmStateQueryKey } from "../../helm/helm-api";
 import { archivedEventSessionIds } from "../../../shared/session-archive-event.js";
 import { TASK_OVERVIEW_KEY } from "./useTaskOverview";
-import { patchSessionQueryData } from "./useSessions";
+import { addOptimisticSessionToCache, patchSessionQueryData } from "./useSessions";
 
-export function getVoiceSessionIntent(status: VoiceSessionActivity["status"]): string {
+function getVoiceSessionIntent(status: VoiceSessionActivity["status"]): string {
   if (status === "uploading") return "Uploading voice input";
   if (status === "sending") return "Sending voice message";
   return "Processing voice input";
 }
 
-/** The dictation placeholder follows the voiceIntent flag, never the intent's wording. */
-export function projectVoiceSessionActivity(queryClient: QueryClient, activity: VoiceSessionActivity): void {
-  const intent = getVoiceSessionIntent(activity.status);
+/** Returns whether to link a newly created chat. Voice activity alone never creates a row. */
+export function projectVoiceSessionActivity(queryClient: QueryClient, activity: VoiceSessionActivity): boolean {
+  const dictation = { intentText: getVoiceSessionIntent(activity.status), voiceIntent: true };
+  const created = !!activity.createdSession && !queryClient.getQueryData<Session[]>(queryKeys.sessions({ includeArchived: true }))
+    ?.some((row) => row.sessionId === activity.sessionId && row.archived);
+  if (created) {
+    addOptimisticSessionToCache(queryClient, activity.sessionId, {
+      runState: "busy", ...dictation,
+      ...(activity.taskId ? { linkedTaskIds: [activity.taskId] } : {}),
+    });
+  }
   patchSessionQueryData(queryClient, [activity.sessionId], (session: Session): Partial<Session> => {
     const existingIntent = session.intentText?.trim() ?? "";
     const preserveExistingIntent = isSessionActive(session) && existingIntent.length > 0 && !session.voiceIntent;
     return {
       runState: session.runState === "stalled" ? "stalled" : "busy",
-      ...(preserveExistingIntent ? {} : { intentText: intent, voiceIntent: true }),
+      ...(preserveExistingIntent ? {} : dictation),
     };
   });
+  return created;
 }
 
 /** The dictation ended without starting a run, so a chat marked as working on it is idle again. */

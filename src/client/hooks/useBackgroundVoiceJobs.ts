@@ -10,7 +10,7 @@ import {
   type CreateSessionOptions,
   type VoiceJobStatusResponse,
 } from "../api";
-import { getTaskIdFromDraftComposerKey, isDraftComposerKey } from "../lib/composer-key";
+import { getDraftComposerKey, getTaskIdFromDraftComposerKey, isDraftComposerKey } from "../lib/composer-key";
 import { whileHoldingVoiceCapture } from "../lib/voice-capture-guard";
 import { clearOwnedVoiceJobs, replaceVoiceJob, shouldHandleDraftVoiceTarget } from "../lib/voice-job-map";
 import { mergeTranscript } from "../lib/voice-transcript";
@@ -38,6 +38,8 @@ export interface VoiceSessionActivity {
   sessionId: string;
   taskId?: string;
   status: VoiceSessionActivityStatus;
+  /** Only the upload response for a new quick or task chat, never a polled or restored job. */
+  createdSession?: boolean;
   statusChanged?: boolean;
 }
 
@@ -390,30 +392,10 @@ export function useBackgroundVoiceJobs({
     return null;
   }, []);
 
-  const notifyVoiceSessionActivity = useCallback((jobId: string, activity: VoiceSessionActivity) => {
-    const statusChanged = lastNotifiedActivityStatusRef.current[jobId] !== activity.status;
-    lastNotifiedActivityStatusRef.current[jobId] = activity.status;
-    optionsRef.current.onVoiceSessionActivity?.({
-      ...activity,
-      statusChanged,
-    });
-  }, []);
-
   const notifyVoiceSessionSettled = useCallback((jobId: string, settled: VoiceSessionSettled) => {
     delete lastNotifiedActivityStatusRef.current[jobId];
     optionsRef.current.onVoiceSessionSettled?.({ ...settled, jobId });
   }, []);
-
-  const notifySnapshotVoiceSessionActivity = useCallback((snapshot: VoiceJobStatusResponse) => {
-    if (!snapshot.targetSessionId) return;
-    if (!isVoiceServerActivityStatus(snapshot.status)) return;
-
-    notifyVoiceSessionActivity(snapshot.id, {
-      sessionId: snapshot.targetSessionId,
-      taskId: snapshot.taskId,
-      status: snapshot.status,
-    });
-  }, [notifyVoiceSessionActivity]);
 
   const markError = useCallback((
     composerKey: string,
@@ -487,12 +469,20 @@ export function useBackgroundVoiceJobs({
   const applyServerSnapshot = useCallback(async (
     snapshot: VoiceJobStatusResponse,
     originComposerKey: string,
-    options: { allowDraftRecovery?: boolean } = {},
+    options: { allowDraftRecovery?: boolean; createdSession?: boolean } = {},
   ): Promise<boolean> => {
     const displayKey = snapshot.targetSessionId ?? originComposerKey;
     const taskId = snapshot.taskId ?? getTaskIdFromDraftComposerKey(originComposerKey);
     const claimedOriginServerJobId = claimedOriginServerJobIdsRef.current[originComposerKey] ?? null;
-    notifySnapshotVoiceSessionActivity(snapshot);
+    const status = snapshot.status === "done" ? "sending" : snapshot.status;
+    if (snapshot.targetSessionId && isVoiceServerActivityStatus(status)) {
+      const statusChanged = lastNotifiedActivityStatusRef.current[snapshot.id] !== status;
+      lastNotifiedActivityStatusRef.current[snapshot.id] = status;
+      optionsRef.current.onVoiceSessionActivity?.({
+        sessionId: snapshot.targetSessionId, taskId, status, statusChanged,
+        ...(options.createdSession ? { createdSession: true } : {}),
+      });
+    }
     const canHandleDraftTarget =
       !!snapshot.targetSessionId
       && isDraftComposerKey(originComposerKey)
@@ -525,13 +515,6 @@ export function useBackgroundVoiceJobs({
     }
 
     if (snapshot.status === "done" || snapshot.status === "recovered") {
-      if (snapshot.status === "done" && snapshot.targetSessionId) {
-        notifyVoiceSessionActivity(snapshot.id, {
-          sessionId: snapshot.targetSessionId,
-          taskId,
-          status: "sending",
-        });
-      }
       setJobsState((prev) => clearOwnedVoiceJobs(
         prev,
         { composerKey: originComposerKey, serverJobId: snapshot.id, claimedServerJobId: claimedOriginServerJobId },
@@ -690,7 +673,7 @@ export function useBackgroundVoiceJobs({
       optionsRef.current.navigateToSession(navigateTargetSessionId, taskId, true);
     }
     return true;
-  }, [draftHasContent, forgetRecordingForServerJob, insertTranscriptIntoDraft, moveDraftContent, moveRecordingOwnership, notifySnapshotVoiceSessionActivity, notifyVoiceSessionSettled, setJobsState, stopPolling]);
+  }, [draftHasContent, forgetRecordingForServerJob, insertTranscriptIntoDraft, moveDraftContent, moveRecordingOwnership, notifyVoiceSessionSettled, setJobsState, stopPolling]);
 
   const pollServerJob = useCallback((jobId: string, originComposerKey: string) => {
     stopPolling(jobId);
@@ -780,7 +763,9 @@ export function useBackgroundVoiceJobs({
           await patchPendingVoiceRecording(composerKey, ownedRecordingId, { serverJobId: snapshot.id })
             .catch(() => {});
         }
-        const keepPolling = await applyServerSnapshot(snapshot, composerKey);
+        const keepPolling = await applyServerSnapshot(snapshot, composerKey, {
+          createdSession: composerKey === getDraftComposerKey(snapshot.taskId),
+        });
         if (keepPolling) {
           pollServerJob(snapshot.id, composerKey);
         }

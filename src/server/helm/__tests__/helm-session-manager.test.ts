@@ -8,6 +8,10 @@ import type { SessionConfigBuilderDeps } from "../../session-config-builder.js";
 import { SessionManager, type SessionConfigProfile, type SessionManagerDeps } from "../../session-manager.js";
 import { createTestBus, makeAgentSessionStub, makeTestRuntimePaths, setupTestDb } from "../../__tests__/helpers.js";
 import { applyHelmChatProfile, applyHelmSessionProfile } from "../helm-session-profile.js";
+import { createHelmThinkerStore } from "../thinker/store.js";
+import { expireHelmSession } from "../retention.js";
+import { retentionFixture } from "./retention-fixture.js";
+import type { AppContext } from "../../app-context.js";
 
 const HELM_TOOLS = [
   defineBridgeTool("bridge_overview", { description: "Overview", handler: async () => "ok" }),
@@ -59,12 +63,11 @@ function createManager(
     supportedEfforts?: string[];
     defaultTurnEffort?: () => string | undefined;
     computerUsePluginDirectory?: string;
-    /** Sessions built as a look (locked down) instead of as Helm's chat. */
-    lookSessionIds?: Set<string>;
     conversationContext?: SessionConfigProfile["conversationContext"];
   } = {},
 ) {
   const db = setupTestDb();
+  const looks = createHelmThinkerStore(db);
   const runtimePaths = makeTestRuntimePaths("helm-session-manager");
   const bridgeToolsMcpServer = new BridgeToolsMcpServer({} as any);
   bridgeToolsMcpServer.registerTool(defineBridgeTool("staging_deploy", { description: "Deploys", handler: async () => "deployed" }));
@@ -113,7 +116,7 @@ function createManager(
     createBackend: vi.fn(() => backend as any),
     runtimePaths,
     copilotHome: runtimePaths.copilotHome,
-    resolveSessionProfile: (sessionId) => (options.lookSessionIds?.has(sessionId) ? lookProfile : helmSessionIds.has(sessionId) ? profile : undefined),
+    resolveSessionProfile: (sessionId) => (looks.isRunSession(sessionId) ? lookProfile : helmSessionIds.has(sessionId) ? profile : undefined),
     onUserPrompt,
     ...(options.computerUsePluginDirectory
       ? {
@@ -126,7 +129,7 @@ function createManager(
       : {}),
   };
   const manager = new SessionManager(deps);
-  return { manager, backend, db, onUserPrompt };
+  return { manager, backend, db, looks, onUserPrompt, runtimePaths };
 }
 
 afterEach(() => {
@@ -183,10 +186,11 @@ describe("SessionManager with the Helm profile", () => {
     }
   });
 
-  it("builds and resumes a look as an ordinary session with Helm's prompt and tools", async () => {
+  it("resumes a look with Helm's profile only until retention releases it, even when warm", async () => {
     const lookId = crypto.randomUUID();
     const plainId = crypto.randomUUID();
-    const { manager, backend, db } = createManager(new Set(), { computerUsePluginDirectory: "/plugins/computer-use", lookSessionIds: new Set([lookId]) });
+    const { manager, backend, db, looks, runtimePaths } = createManager(new Set(), { computerUsePluginDirectory: "/plugins/computer-use" });
+    const run = looks.createRun({ sessionId: lookId, trigger: "manual", rebuild: false, model: null, effort: null });
     try {
       await manager.initialize();
       await manager.createSession({ expectedSessionId: plainId });
@@ -206,6 +210,19 @@ describe("SessionManager with the Helm profile", () => {
         expect(config.tools.map((tool: { name: string }) => tool.name)).not.toContain("browser_session_start");
         expect(config.memory).toEqual({ enabled: false });
       }
+      const { persist, ...history } = retentionFixture(db, runtimePaths.copilotHome);
+      persist(lookId);
+      looks.finishRun(run.id, { status: "done" });
+      const ctx = { ...history, sessionManager: manager, globalBus: createTestBus() } as AppContext;
+      expect(await expireHelmSession(ctx, looks, {
+        sessionId: lookId, activityAt: run.startedAt, expectsHistory: true, stillEligible: () => true,
+      })).toBe(true);
+      history.sessionMetaStore.setArchived(lookId, false);
+      await manager.warmSession(lookId);
+      const [, restored] = backend.resumeSession.mock.calls.at(-1)!;
+      expect(restored.clientName).toBeUndefined();
+      expect(restored.systemMessage.mode).toBe("customize");
+      expect(restored.tools.map((tool: { name: string }) => tool.name)).not.toContain("bridge_overview");
     } finally {
       await manager.gracefulShutdown();
       db.close();

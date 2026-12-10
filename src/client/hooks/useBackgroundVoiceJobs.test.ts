@@ -204,6 +204,7 @@ describe("useBackgroundVoiceJobs retry uploads", () => {
     expect(options.onVoiceSessionActivity).toHaveBeenCalledWith({
       sessionId: "new-session",
       taskId: "task-1",
+      createdSession: true,
       status: "accepted",
       statusChanged: true,
     });
@@ -739,10 +740,13 @@ describe("useBackgroundVoiceJobs restart recovery", () => {
     const onVoiceSessionSettled = vi.fn();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 
-    await renderWithActiveComposer("session-1", { onVoiceSessionSettled });
+    const onVoiceSessionActivity = vi.fn();
+    await renderWithActiveComposer("session-1", { onVoiceSessionSettled, onVoiceSessionActivity });
     await runNextPoll();
     await waitUntilAct(getHarness().act, () => onVoiceSessionSettled.mock.calls.length > 0);
 
+    expect(onVoiceSessionActivity.mock.calls.map(([activity]) => [activity.status, !!activity.createdSession]))
+      .toEqual([["transcribing", false], ["sending", false]]);
     expect(await getPendingVoiceRecording("session-2")).toMatchObject({ recordingId: "failed-upload" });
   });
 

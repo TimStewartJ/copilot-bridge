@@ -11,6 +11,7 @@ import type { AppContext } from "../../app-context.js";
 import { createTestBus, makeTestDir, setupTestDb } from "../../__tests__/helpers.js";
 import { HELM_POLICY, HelmError, HelmService } from "../helm-service.js";
 import { createHelmStore } from "../helm-store.js";
+import { retentionFixture } from "./retention-fixture.js";
 import { applyHelmSessionProfile } from "../helm-session-profile.js";
 import { defineBridgeTool } from "../../agent-tools-mcp/adapter.js";
 import type { HelmBridgeFacade } from "../helm-tools.js";
@@ -24,8 +25,10 @@ function createHarness() {
   const copilotHome = join(dataDir, ".copilot");
   const busy = new Set<string>();
   const globalBus = createTestBus();
-  const visibleActivity = new Map<string, string>();
+  const db = setupTestDb();
+  const { persist, ...history } = retentionFixture(db, copilotHome);
   const sessionManager = {
+    ...history.sessionManager,
     isSessionBusy: vi.fn((sessionId: string) => busy.has(sessionId)),
     hasRunInFlight: vi.fn(() => false),
     isSessionStalled: vi.fn(() => false),
@@ -38,14 +41,13 @@ function createHarness() {
     createSession: vi.fn(async (options: { expectedSessionId?: string }) => ({ sessionId: options.expectedSessionId! })),
   };
   const ctx = {
+    ...history,
     globalBus,
     sessionManager,
     settingsStore: { getSettings: () => ({ model: "claude-opus-5" }) },
     taskStore: { getTask: () => undefined, listTasks: () => [] },
     eventBusRegistry: { getBus: () => undefined },
     runtimePaths: { dataDir, docsDir: join(dataDir, "docs"), env: {} },
-    copilotHome,
-    sessionMetaStore: { getMeta: (sessionId: string) => ({ lastVisibleActivityAt: visibleActivity.get(sessionId) }) },
   } as unknown as AppContext;
   const facade: HelmBridgeFacade = {
     listSessions: async () => [],
@@ -55,7 +57,7 @@ function createHarness() {
     createSession: async () => ({ sessionId: "worker" }),
   };
   const deleted: string[] = [];
-  const store = createHelmStore(setupTestDb());
+  const store = createHelmStore(db);
   const helm = new HelmService({
     ctx,
     store,
@@ -74,7 +76,7 @@ function createHarness() {
     deleted,
     busy,
     copilotHome,
-    visibleActivity,
+    persist,
     advance: (ms: number) => {
       now += ms;
     },
@@ -226,14 +228,16 @@ describe("HelmService conversations", () => {
   });
 
   it("the phone app's reset drops a conversation nobody spoke in and leaves the others open", async () => {
-    const { helm, deleted, store } = createHarness();
+    const { helm, deleted, store, persist, ctx } = createHarness();
     const spoken = await helm.createConversation();
     helm.recordTurn(spoken.sessionId);
     const empty = await helm.createConversation();
+    persist(empty.sessionId, "session.resume");
     const state = await helm.startFresh();
     expect(state.current).toBeNull();
     expect(state.open.map((conversation) => conversation.sessionId)).toEqual([spoken.sessionId]);
-    await vi.waitFor(() => expect(deleted).toEqual([empty.sessionId]));
+    expect(deleted).toEqual([]);
+    expect(ctx.sessionMetaStore.isArchived(empty.sessionId)).toBe(false);
     expect(store.list().map((record) => record.sessionId)).toEqual([spoken.sessionId]);
   });
 
@@ -260,19 +264,19 @@ describe("HelmService conversations", () => {
   });
 
   it("tracks activity and reply time separately when Helm’s turn ends", async () => {
-    const { helm, globalBus, store, visibleActivity, advance } = createHarness();
+    const { helm, globalBus, store, ctx, advance } = createHarness();
     const conversation = await helm.createConversation();
     const announced: unknown[] = [];
     globalBus.subscribe((event) => { if (event.type === "helm:changed") announced.push(event); });
 
     // A turn that ended without a reply (aborted, or only the user's own message) is not a reply.
     advance(HOUR);
-    visibleActivity.set(conversation.sessionId, "2026-09-18T09:05:00.000Z");
+    ctx.sessionMetaStore.setLastVisibleActivityAt(conversation.sessionId, "2026-09-18T09:05:00.000Z");
     globalBus.emit({ type: "session:idle", sessionId: conversation.sessionId });
     expect((await helm.getConversation(conversation.sessionId))?.lastReplyAt).toBeNull();
     expect(store.get(conversation.sessionId)?.lastActiveAt).toBe("2026-09-18T10:00:00.000Z");
 
-    visibleActivity.set(conversation.sessionId, "2026-09-18T09:10:00.000Z");
+    ctx.sessionMetaStore.setLastVisibleActivityAt(conversation.sessionId, "2026-09-18T09:10:00.000Z");
     globalBus.emit({ type: "session:idle", sessionId: conversation.sessionId, assistantPreview: "Done." });
     expect((await helm.getConversation(conversation.sessionId))?.lastReplyAt).toBe("2026-09-18T09:10:00.000Z");
     expect(announced).toEqual([{ type: "helm:changed", reason: "conversation" }]);
@@ -282,7 +286,7 @@ describe("HelmService conversations", () => {
     expect(store.get(conversation.sessionId)?.lastReplyAt).toBe("2026-09-18T09:10:00.000Z");
 
     // Undoing the turn takes the reply with it.
-    visibleActivity.set(conversation.sessionId, "2026-09-18T09:05:00.000Z");
+    ctx.sessionMetaStore.replaceLastVisibleActivityAt(conversation.sessionId, "2026-09-18T09:05:00.000Z");
     globalBus.emit({ type: "session:history-truncated", sessionId: conversation.sessionId });
     expect(store.get(conversation.sessionId)?.lastReplyAt).toBe("2026-09-18T09:05:00.000Z");
     expect(announced).toHaveLength(2);
@@ -337,7 +341,7 @@ describe("HelmService conversations", () => {
 
 describe("HelmService retention", () => {
   it("expires idle conversations but spares kept, open, in-use and waiting ones", async () => {
-    const { helm, advance, deleted, busy, store, ctx } = createHarness();
+    const { helm, advance, deleted, busy, store, ctx, persist } = createHarness();
     const old = await helm.createConversation();
     helm.recordTurn(old.sessionId);
     const keeper = await helm.createConversation();
@@ -346,7 +350,7 @@ describe("HelmService retention", () => {
     const working = await helm.createConversation();
     helm.recordTurn(working.sessionId);
     busy.add(working.sessionId);
-    // Deleting a conversation cancels its triggers and drops a result still on its way.
+    // Archiving cancels triggers and drops pending deliveries.
     const deferring = await helm.createConversation();
     helm.recordTurn(deferring.sessionId);
     const awaitingResult = await helm.createConversation();
@@ -364,31 +368,72 @@ describe("HelmService retention", () => {
     const current = await helm.createConversation();
     helm.recordTurn(current.sessionId);
 
+    for (const record of store.list()) persist(record.sessionId);
     advance(HELM_POLICY.retainMs + DAY);
     // Open ones still in use; an open one left idle closes first and is pruned like the rest.
     helm.recordTurn(stillOpen.sessionId);
     helm.recordTurn(current.sessionId);
     expect(await helm.prune()).toBe(1);
-    expect(deleted).toEqual([old.sessionId]);
+    expect(deleted).toEqual([]);
+    expect(ctx.sessionMetaStore.listArchivedSessionIds()).toEqual([old.sessionId]);
     expect(store.list().map((record) => record.sessionId).sort())
       .toEqual([keeper.sessionId, working.sessionId, deferring.sessionId, awaitingResult.sessionId, stillOpen.sessionId, current.sessionId].sort());
     expect((await helm.getConversation(keeper.sessionId))?.expiresAt).toBeUndefined();
     expect((await helm.getConversation(working.sessionId))?.expiresAt).toEqual(expect.any(String));
   });
 
+  it("protects uncounted history on reset and retries a blocked or failed archive without losing ownership", async () => {
+    const { helm, advance, store, ctx, persist, deleted, copilotHome } = createHarness();
+    const { sessionId } = await helm.createConversation();
+    // Don't forget a session whose folder exists but whose log isn't available yet.
+    mkdirSync(join(copilotHome, "session-state", sessionId), { recursive: true });
+    await helm.startFresh();
+    await helm.resumeConversation(sessionId);
+    persist(sessionId);
+    await helm.startFresh();
+    advance(HOUR);
+    expect(await helm.prune()).toBe(0);
+    expect(store.isHelmSession(sessionId)).toBe(true);
+    advance(HELM_POLICY.retainMs);
+    const events: unknown[] = [];
+    ctx.globalBus.subscribe((event) => {
+      if (event.type === "session:archived") events.push([event.sessionId, event.archived, store.isHelmSession(sessionId)]);
+    });
+    const held = vi.spyOn(ctx.voiceJobManager, "hasOpenJobForSession").mockReturnValue(true);
+    expect(await helm.prune()).toBe(0);
+    held.mockRestore();
+    const pruning = helm.prune();
+    await helm.setKept(sessionId, true);
+    expect(await pruning).toBe(0);
+    await helm.setKept(sessionId, false);
+    vi.spyOn(ctx.sessionMetaStore, "setArchived").mockImplementationOnce(() => { throw new Error("Write failed"); });
+    expect(await helm.prune()).toBe(0);
+    expect(store.get(sessionId)).toBeDefined();
+    expect(store.isHelmSession(sessionId)).toBe(true);
+    expect(ctx.sessionMetaStore.getMeta(sessionId)).toBeUndefined();
+    expect(events).toEqual([]);
+    expect(await helm.prune()).toBe(1);
+    expect(events).toEqual([[sessionId, true, false]]);
+    ctx.sessionMetaStore.setArchived(sessionId, false);
+    expect(await helm.prune()).toBe(0);
+    expect(ctx.sessionMetaStore.getMeta(sessionId)?.lastVisibleActivityAt).toBeTruthy();
+    expect(deleted).toEqual([]);
+  });
+
   it("caps how many conversations are retained, oldest first", async () => {
-    const { helm, advance, deleted } = createHarness();
+    const { helm, advance, ctx, persist } = createHarness();
     const created: string[] = [];
     for (let index = 0; index < HELM_POLICY.maxConversations + 3; index++) {
       const conversation = await helm.createConversation();
       helm.recordTurn(conversation.sessionId);
       // The newest stays open, and open conversations are never pruned.
       if (index < HELM_POLICY.maxConversations + 2) await helm.closeConversation(conversation.sessionId);
+      persist(conversation.sessionId);
       created.push(conversation.sessionId);
       advance(60_000);
     }
     expect(await helm.prune()).toBe(2);
-    expect(deleted.sort()).toEqual(created.slice(0, 2).sort());
+    expect(ctx.sessionMetaStore.listArchivedSessionIds().sort()).toEqual(created.slice(0, 2).sort());
   });
 
   it("tracks what a conversation dispatched so hands-free can announce it", async () => {

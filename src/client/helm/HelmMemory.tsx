@@ -86,7 +86,7 @@ export default function HelmMemory() {
             {run.model && <span className={DS.text.meta}>{run.model}{run.effort ? ` · ${run.effort}` : ""}</span>}
             {run.transcriptAvailable
               ? <Link to={`/sessions/${run.sessionId}`} className={cx(DS.text.meta, DS.focus, "ml-auto rounded hover:text-text-primary hover:underline")}>Transcript</Link>
-              : <span className={cx(DS.text.meta, "ml-auto")}>Transcript expired</span>}
+              : <span className={cx(DS.text.meta, "ml-auto")}>Transcript unavailable</span>}
             {run.error && <p className="w-full text-xs text-error">{run.error}</p>}
           </div>)}
         </div>

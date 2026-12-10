@@ -172,7 +172,7 @@ function HistoryPanel({
                     type="button"
                     onClick={() => onKeep(conversation, !conversation.kept)}
                     aria-label={conversation.kept ? `Stop keeping ${conversationLabel(conversation)}` : `Keep ${conversationLabel(conversation)}`}
-                    title={conversation.kept ? "Let it expire normally" : "Keep (never expires)"}
+                    title={conversation.kept ? "Allow automatic archiving" : "Keep in Helm"}
                     className={cx(DS.button.base, DS.button.icon.sm, DS.button.variant.ghost, "text-text-faint")}
                   >
                     {conversation.kept ? <PinOff size={13} /> : <Pin size={13} />}
@@ -192,8 +192,8 @@ function HistoryPanel({
           ))}
         </div>
         <div className="shrink-0 border-t border-border px-3 py-2 text-[11px] leading-relaxed text-text-faint">
-          {/* copy-ok: when conversations expire */}
-          An open Helm closes after {describeDuration(state.policy.freshAfterMs)} idle. Conversations stay resumable for {describeDuration(state.policy.retainMs)}, then expire unless kept.
+          {/* copy-ok: when chats leave Helm and where to restore them */}
+          Idle chats close after {describeDuration(state.policy.freshAfterMs)}. Unless kept, they move to Archived after {describeDuration(state.policy.retainMs)} or when Recent exceeds {state.policy.maxConversations} chats. Restore them as regular chats.
         </div>
       </div>
     </div>
@@ -1044,7 +1044,7 @@ export default function HelmView(props: HelmViewProps) {
             onClick={() => void handleKeep(single, !single.kept)}
             aria-pressed={single.kept}
             aria-label={single.kept ? "Stop keeping this conversation" : "Keep this conversation"}
-            title={single.kept ? "Kept: never expires. Click to let it expire normally." : "Keep this conversation so it never expires"}
+            title={single.kept ? "Allow automatic archiving" : "Keep in Helm"}
             className={cx(HEADER_BUTTON, single.kept ? cx(DS.button.base, DS.button.size.sm, DS.segmented.option, DS.segmented.selected) : "")}
           >
             <Pin size={15} />
