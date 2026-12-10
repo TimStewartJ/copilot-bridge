@@ -142,7 +142,7 @@ import { MobileDetailHeader } from "./components/MobileDetailHeader";
 import { useIsMobile, useMediaQuery } from "./useIsMobile";
 import { HELM_PAGE_WIDE_QUERY } from "./helm/HelmPage";
 import { useHelmScreen } from "./helm/helm-screen";
-import { HELM_BRIEF_FOLD_AT } from "./helm/helm-layout";
+import { isHelmBriefVisible } from "./helm/helm-layout";
 import { useFavicon } from "./useFavicon";
 import { useDocumentTitle } from "./useDocumentTitle";
 import { resolveDocumentTitle } from "./lib/document-title";
@@ -187,10 +187,11 @@ function AppShell() {
   // Wide Home shows the Helm conversation beside the brief, so no hands-free dock there either.
   const helmTalkVisible = isHelmRoute || (isHelmBriefRoute && helmPageWide);
   const helmScreen = useHelmScreen();
-  const helmOpenCount = useHelmStateQuery().data?.open.length ?? 0;
-  // Beside many open Helms the brief folds to a tab, so it is not being read.
-  const helmBriefFolded = helmOpenCount >= HELM_BRIEF_FOLD_AT && !helmScreen.briefExpanded;
-  const helmBriefVisible = isHelmBriefRoute || (isHelmRoute && helmPageWide && !helmBriefFolded);
+  const helmStateQuery = useHelmStateQuery();
+  const helmBriefVisible = isHelmBriefVisible({
+    pane: isHelmRoute ? "talk" : isHelmBriefRoute ? "brief" : null,
+    wide: helmPageWide, openCount: helmStateQuery.data?.open.length ?? 0, mode: helmScreen.briefMode,
+  });
   const { hasAttention, hasAttentionRef } = usePageAttention();
   const pageHasAttention = hasAttention && !searchOpen;
   const searchOpenRef = useRef(searchOpen);
@@ -375,7 +376,6 @@ function AppShell() {
   const unreadChatsKnown = readStateHydrated && !activeSessionsPending && !activeSessionsUnavailable && tasksQuery.data !== undefined;
   const bridgeReferenceContext = useMemo(() => ({ isUnread }), [isUnread]);
   // Helm chats are not in the session lists; keep their drafts, and prune none until Helm loads.
-  const helmStateQuery = useHelmStateQuery();
   const helmDraftKeys = useMemo(() => {
     const helmState = helmStateQuery.data;
     if (!helmState) return helmStateQuery.isError ? [] : null;

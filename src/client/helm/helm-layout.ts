@@ -5,8 +5,22 @@ import type { HelmConversation } from "./helm-api";
 /** Most Helms shown side by side; the rest wait in a strip beneath the grid. */
 export const HELM_GRID_MAX = 6;
 
-/** From this many open Helms, the brief beside them folds to a tab. */
-export const HELM_BRIEF_FOLD_AT = 4;
+const HELM_BRIEF_FOLD_AT = 4;
+
+export type HelmPagePane = "brief" | "talk";
+export type HelmBriefMode = "auto" | "collapsed" | "expanded";
+
+/** The page and the brief's read timer must agree, even when the brief is cached. */
+export function isHelmBriefVisible({ pane, wide, openCount, mode }: {
+  pane: HelmPagePane | null;
+  wide: boolean;
+  openCount: number;
+  mode: HelmBriefMode;
+}): boolean {
+  if (!wide || pane === null) return pane === "brief";
+  if (mode !== "auto") return mode === "expanded";
+  return pane === "brief" || openCount < HELM_BRIEF_FOLD_AT;
+}
 
 export type HelmPaneStatus = "waiting" | "listening" | "working" | "unread" | "idle";
 

@@ -51,6 +51,7 @@ import {
 } from "./helm-api";
 import { helmColors, helmGridClass, helmPaneStatus, helmTileGridClass, splitHelmGrid, type HelmPaneStatus } from "./helm-layout";
 import { clearHelmScreen, updateHelmScreen } from "./helm-screen";
+import { HelmBriefToggle } from "./HelmPage";
 import { DS, cx } from "../design/tokens";
 import { IconButton, IdentitySwatch, StatusIcon } from "../design/primitives";
 import Sheet from "../design/Sheet";
@@ -1034,6 +1035,7 @@ export default function HelmView(props: HelmViewProps) {
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-helm-view={handsFree.active && renderedIds.includes(handsFree.sessionId ?? "") ? "hands-free" : "chat"}>
       <header className="flex shrink-0 items-center gap-2 border-b border-border bg-bg-secondary px-3 py-1.5 sm:px-4">
+        <HelmBriefToggle />
         <ShipWheel size={18} aria-hidden="true" className="shrink-0 text-accent" />
         <div className="min-w-0 flex-1">
           <div className="text-sm font-semibold leading-tight text-text-primary">Helm</div>

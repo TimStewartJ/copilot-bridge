@@ -99,7 +99,7 @@ vi.mock("../components/ChatView", () => ({
   },
 }));
 vi.mock("../voice/HandsFreeProvider", () => ({ useHandsFree: () => handsFree }));
-vi.mock("../useIsMobile", () => ({ useIsMobile: () => device.phone }));
+vi.mock("../useIsMobile", () => ({ useIsMobile: () => device.phone, useMediaQuery: () => !device.phone }));
 vi.mock("../voice/HandsFreeDock", () => ({
   HandsFreeDock: () => createElement("div", { "data-dock": "true" }),
   HandsFreeSetupPanel: () => createElement("div", { "data-setup": "true" }),
@@ -114,6 +114,8 @@ vi.mock("./helm-api", async () => {
 });
 
 const { default: HelmView } = await import("./HelmView");
+const { default: HelmPage } = await import("./HelmPage");
+const { updateHelmScreen } = await import("./helm-screen");
 
 function helmState(overrides: Partial<HelmState>): HelmState {
   // As on the server, the phone app's current conversation is one of the open ones.
@@ -314,6 +316,27 @@ describe("HelmView", () => {
     expect(api.startFreshHelm).not.toHaveBeenCalled();
     expect(api.deleteHelmConversation).not.toHaveBeenCalled();
     expect((state.helm as HelmState).open.map((entry) => entry.sessionId)).toEqual([SESSION_A, SESSION_B]);
+  });
+
+  it("can hide and restore the brief beside one chat without losing either pane", async ({ onTestFinished }) => {
+    onTestFinished(() => updateHelmScreen({ briefMode: "auto" }));
+    state.helm = helmState({ current: conversation({}) });
+    await harness.render(createElement(MemoryRouter, { initialEntries: ["/helm"] }, createElement(HelmPage, {
+      pane: "talk", brief: () => createElement("textarea"), talk: createElement(HelmView, props),
+    })));
+    const { container } = harness.dom;
+    const toggle = () => findButton(container, (_props, text) => text === "Brief");
+    const panel = findAllByTag(container, "SECTION").find((el) => el.getAttribute("id") === toggle()["aria-controls"]);
+    const reply = findAllByTag(container, "TEXTAREA")[0];
+    expect(toggle()["aria-expanded"]).toBe(true);
+    await harness.act(() => toggle().onClick());
+    expect(toggle()["aria-expanded"]).toBe(false);
+    expect(panel.style.display).toBe("none");
+    await harness.act(() => toggle().onClick());
+    expect(toggle()["aria-expanded"]).toBe(true);
+    expect(panel.style.display).not.toBe("none");
+    expect(findAllByTag(container, "TEXTAREA")[0]).toBe(reply);
+    expect(state.chatViewMounts).toBe(1);
   });
 
   it("shows open Helms side by side; only the pane being worked in owns the page and the microphone", async () => {

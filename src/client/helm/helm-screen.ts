@@ -1,5 +1,6 @@
 // What Helm shows right now, shared with the app shell (read state, voice, hands-free, brief).
 import { useSyncExternalStore } from "react";
+import type { HelmBriefMode } from "./helm-layout";
 
 export interface HelmScreen {
   /** The pane the user is working in; null on the phone overview or when Helm is off screen. */
@@ -8,11 +9,11 @@ export interface HelmScreen {
   visibleIds: readonly string[];
   /** The fresh Helm composer (no conversation yet) is on screen. */
   draftVisible: boolean;
-  /** The user opened the folded brief beside many Helms. */
-  briefExpanded: boolean;
+  /** The desktop choice survives navigating away, but not a page reload. */
+  briefMode: HelmBriefMode;
 }
 
-const EMPTY: HelmScreen = { focusedId: null, visibleIds: [], draftVisible: false, briefExpanded: false };
+const EMPTY: HelmScreen = { focusedId: null, visibleIds: [], draftVisible: false, briefMode: "auto" };
 
 let screen: HelmScreen = EMPTY;
 const listeners = new Set<() => void>();
@@ -24,7 +25,7 @@ function sameIds(a: readonly string[], b: readonly string[]): boolean {
 export function updateHelmScreen(patch: Partial<HelmScreen>): void {
   const next = { ...screen, ...patch };
   if (next.focusedId === screen.focusedId && next.draftVisible === screen.draftVisible
-    && next.briefExpanded === screen.briefExpanded && sameIds(next.visibleIds, screen.visibleIds)) return;
+    && next.briefMode === screen.briefMode && sameIds(next.visibleIds, screen.visibleIds)) return;
   screen = next;
   for (const listener of listeners) listener();
 }
