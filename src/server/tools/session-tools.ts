@@ -20,6 +20,7 @@ import {
 } from "../agent-tools-mcp/adapter.js";
 import type { BridgeToolDefinition, BridgeToolsMcpServer } from "../agent-tools-mcp/server.js";
 import { createReadSessionTool } from "../helm/helm-tools.js";
+import type { ArmResult } from "../session-watch-service.js";
 
 export interface RegisterSessionToolsOptions {
   hiddenTools?: ReadonlySet<string>;
@@ -29,10 +30,21 @@ export { SESSION_ARCHIVE_MAX_SESSIONS };
 
 interface SessionStartArgs {
   prompt: string;
+  watch?: boolean;
   taskId?: string;
   model?: string;
   reasoningEffort?: string;
   contextTier?: CopilotContextTier;
+}
+
+type SessionSendArgs = { sessionId: string; message: string; watch?: boolean };
+type SessionWatchArgs = { sessionId: string; stop?: boolean };
+
+/** What a dispatch tells the agent about the watch it opened, or why it could not. */
+function watchFields(arm: ArmResult | undefined): Record<string, unknown> {
+  if (!arm) return { watching: false };
+  if (!arm.ok) return { watching: false, watchRefused: arm.message };
+  return { watching: true, watchId: arm.watch.id };
 }
 
 type SessionRenameArgs = { sessionId?: string; title: string };
@@ -64,13 +76,15 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
       + "For bounded delegation whose answer belongs in this conversation, use the task sub-agent tool instead. "
       + "The new chat does not copy this conversation's history; write a self-contained prompt. "
       + "Returns after the first prompt is accepted, not after the work finishes. "
-      + "Results and questions stay in the new chat; no completion report is sent back here. "
+      + "Bridge watches it: when its work is done (no agent, command, job or queued message left to wake it), its final reply arrives here as a new message, "
+      + "like a background sub-agent's result, and a question it asks the user is reported too. Pass watch: false for a chat that should work on its own. "
       + "Include the returned Markdown link in your reply so the user can open the new chat.",
     parameters: {
       type: "object",
       additionalProperties: false,
       properties: {
         prompt: { type: "string", description: "First message for the new chat, including all context and instructions it needs." },
+        watch: { type: "boolean", description: "Send its result back here when it finishes. Default true." },
         taskId: { type: "string", description: "Exact task ID from task_list or task context. Links the new chat before its first prompt, with that task's instructions and workspace. Omit for an unlinked chat using the default workspace; the current task is not inherited." },
         model: { type: "string", description: "Model ID for the new chat. Omit to use the user's default model, not this chat's model." },
         reasoningEffort: { type: "string", description: "Optional reasoning effort supported by the selected model. Omit to use the configured default." },
@@ -90,6 +104,7 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
       let sessionId: string | undefined;
       let taskLinked = false;
       let sending = false;
+      let arm: ArmResult | undefined;
       try {
         invocation.signal?.throwIfAborted();
         const creation = await resolveSessionCreationOptions(ctx, args);
@@ -108,9 +123,14 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
           taskLinked = true;
         }
         invocation.signal?.throwIfAborted();
+        if (args.watch !== false && ctx.sessionWatches) {
+          arm = ctx.sessionWatches.arm(invocation.sessionId, sessionId, "session_start");
+        }
         sending = true;
         await ctx.sessionManager.startWorkAndWaitForDelivery(sessionId, prompt);
+        if (arm?.ok) ctx.sessionWatches?.accepted(arm.watch.id);
         const link = formatBridgeLink({ kind: "session", sessionId });
+        const watching = arm?.ok === true;
         return {
           success: true,
           sessionId,
@@ -118,10 +138,15 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
           markdown: `[Open the new chat](${link})`,
           ...(taskId ? { taskId, taskLinked } : {}),
           status: "prompt_accepted",
-          message: "The first prompt was accepted. Work continues in the new chat; results and questions stay there, with no completion report back to this chat.",
+          ...watchFields(arm),
+          message: watching
+            ? "The first prompt was accepted. Its result will arrive here as a new message when it finishes; to wait for it now, call read_session with wait: true. Do not poll."
+            : "The first prompt was accepted. Work continues in the new chat; results and questions stay there, with no completion report back to this chat.",
         };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
+        // An unconfirmed send keeps its watch: the target's next run accepts it if it arrived.
+        if (!sending && arm) ctx.sessionWatches?.sendFailed(arm);
         if (!sessionId) return toolFailure(message);
         const link = formatBridgeLink({ kind: "session", sessionId });
         const status = sending ? "prompt_acceptance_unconfirmed" : "not_sent";
@@ -146,7 +171,8 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
       + "The target keeps its own task, workspace and model. Sending restores an archived chat. "
       + "An idle chat starts a new turn; an active turn is steered. If Bridge cannot dispatch yet, the message may be saved for later and reported as queued, not delivered. "
       + "If the target is waiting on a question or form, the question is set aside unanswered and the target is told this chat sent the message, not the user; it asks again later if still needed. "
-      + "Results and questions stay in the target chat; no reply is forwarded here. "
+      + "With watch, Bridge sends the target's final reply here as a new message once that work is done, like a background sub-agent's result; "
+      + "watch defaults to true when this chat sent that chat work before (session_start or an earlier watched send), otherwise false. "
       + "Returns delivery status, not the answer. Include the returned Markdown link in your reply.",
     parameters: {
       type: "object",
@@ -154,10 +180,11 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
       properties: {
         sessionId: { type: "string", description: "Exact ID of an existing Bridge chat, from session_start or a known chat link. Not a sub-agent ID or the current chat." },
         message: { type: "string", description: "Message to send, with all context the target chat needs. Normal text only, not a slash command. It never counts as the user's answer to a question." },
+        watch: { type: "boolean", description: "Send the target's result back here when this work is done. Defaults to true only for a chat this chat already sent work to." },
       },
       required: ["sessionId", "message"],
     },
-    handler: async (args: { sessionId: string; message: string }, invocation) => {
+    handler: async (args: SessionSendArgs, invocation) => {
       const sessionId = args.sessionId.trim();
       const message = args.message.trim();
       if (!isCanonicalSessionId(sessionId)) return toolFailure("sessionId must be an exact, canonical Bridge chat ID");
@@ -166,6 +193,7 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
       if (parseSlashCommandPrompt(message)) return toolFailure("session_send sends normal messages, not slash commands");
       const link = formatBridgeLink({ kind: "session", sessionId });
       let attempting = false;
+      let arm: ArmResult | undefined;
       try {
         invocation.signal?.throwIfAborted();
         if (await ctx.sessionManager.getSessionCreationState(sessionId) === "absent") {
@@ -174,6 +202,10 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
         invocation.signal?.throwIfAborted();
         const waiting = ctx.sessionManager.getPendingUserInputCount(sessionId) > 0;
         const senderName = await chatTitle(ctx, invocation.sessionId);
+        const watches = ctx.sessionWatches;
+        if (watches && (args.watch ?? watches.hasDelegated(invocation.sessionId, sessionId))) {
+          arm = watches.arm(invocation.sessionId, sessionId, "session_send");
+        }
         attempting = true;
         const result = await sendChatMessage(ctx, sessionId, message, {
           waitForDelivery: true,
@@ -184,6 +216,14 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
           signal: invocation.signal,
           sender: { kind: "agent", ...(senderName ? { name: senderName } : {}) },
         });
+        if (arm?.ok) {
+          if (result.delivery === "started" || result.delivery === "accepted" || result.delivery === "steered") {
+            ctx.sessionWatches?.accepted(arm.watch.id);
+          } else if (result.delivery !== "queued") {
+            ctx.sessionWatches?.sendFailed(arm);
+          }
+        }
+        const watching = arm?.ok === true && result.delivery !== "command" && result.delivery !== "stopped";
         const stillWaiting = result.delivery === "steered" && ctx.sessionManager.getPendingUserInputCount(sessionId) > 0;
         return {
           success: true,
@@ -193,19 +233,67 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
           ...result,
           ...(stillWaiting ? { delivery: "queued_behind_question" } : {}),
           ...(waiting && !stillWaiting && result.delivery === "steered" ? { setAsideQuestion: true } : {}),
-          message: result.delivery === "queued"
-            ? "The message is saved for later, not yet delivered. Do not resend it. Results and questions will stay in the target chat."
-            : stillWaiting
-              ? "The target is still waiting on a prompt only the user can answer, so it will see this message after that. Do not resend it."
-              : "Message acceptance confirmed. Results and questions stay in the target chat; no answer is forwarded here.",
+          ...(watching ? watchFields(arm) : watchFields(arm?.ok === false ? arm : undefined)),
+          message: [
+            result.delivery === "queued"
+              ? "The message is saved for later, not yet delivered. Do not resend it."
+              : stillWaiting
+                ? "The target is still waiting on a prompt only the user can answer, so it will see this message after that. Do not resend it."
+                : "Message acceptance confirmed.",
+            watching
+              ? "Its result will arrive here as a new message when this work is done; to wait for it now, call read_session with wait: true. Do not poll."
+              : "Results and questions stay in the target chat; no answer is forwarded here.",
+          ].join(" "),
         };
       } catch (error) {
+        if (arm && !attempting) ctx.sessionWatches?.sendFailed(arm);
         return toolFailure(error instanceof Error ? error.message : String(error), {
           detail: `Target: [Open the target chat](${link}). `
             + (attempting ? "Message acceptance was not confirmed. Inspect the target before retrying to avoid duplicate work."
               : "The message was not sent."),
         });
       }
+    },
+  }),
+  defineSessionBridgeTool("session_watch", {
+    description: "Watch another persistent Bridge chat without sending it anything: when its current or next run's work is done, "
+      + "its final reply arrives here as a new message (a question it asks the user is reported too). "
+      + "Use for a chat the user or another chat started. stop: true stops watching it. "
+      + "session_start and watched session_send already watch; read_session with wait: true waits for the result in this turn.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        sessionId: { type: "string", description: "Exact ID of the Bridge chat to watch. Not this chat." },
+        stop: { type: "boolean", description: "True to stop watching it; no result is sent." },
+      },
+      required: ["sessionId"],
+    },
+    handler: async (args: SessionWatchArgs, invocation) => {
+      const sessionId = typeof args.sessionId === "string" ? args.sessionId.trim() : "";
+      if (!isCanonicalSessionId(sessionId)) return toolFailure("sessionId must be an exact, canonical Bridge chat ID");
+      const watches = ctx.sessionWatches;
+      if (!watches) return toolFailure("Watching chats is not available until the Bridge has finished starting.");
+      const link = formatBridgeLink({ kind: "session", sessionId });
+      if (args.stop === true) {
+        const stopped = watches.stop(invocation.sessionId, sessionId);
+        return { success: true, sessionId, link, watching: false, message: stopped ? "Stopped watching it." : "This chat was not watching it." };
+      }
+      if (await ctx.sessionManager.getSessionCreationState(sessionId) === "absent") return toolFailure(`Chat ${sessionId} was not found`);
+      const running = ctx.sessionManager.isSessionBusy(sessionId);
+      const arm = watches.arm(invocation.sessionId, sessionId, "session_watch", { acceptedNow: running, passive: true });
+      if (!arm.ok) return toolFailure(arm.message);
+      return {
+        success: true,
+        sessionId,
+        link,
+        markdown: `[Open the watched chat](${link})`,
+        ...watchFields(arm),
+        running,
+        message: running
+          ? "Watching it. Its result will arrive here as a new message when its work is done. Do not poll."
+          : "Watching it. It is idle now, so its result arrives here after its next run finishes.",
+      };
     },
   }),
   defineSessionBridgeTool("session_rename", {

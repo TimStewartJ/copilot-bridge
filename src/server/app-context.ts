@@ -15,6 +15,8 @@ import type { SkillPackManager } from "./skill-packs.js";
 import type { SkillUsageStore } from "./skill-usage-store.js";
 import type { TaskStartersStore } from "./task-starters-store.js";
 import type { TaskStartersService } from "./task-starters.js";
+import type { SessionWatchStore } from "./session-watch-store.js";
+import type { SessionWatchService } from "./session-watch-service.js";
 import type { UnattendedRunStore } from "./unattended-run-store.js";
 import type { TaskHistoryStore } from "./task-history-store.js";
 import type { CompletionReportStore } from "./completion-report-store.js";
@@ -134,6 +136,10 @@ export interface AppContext {
   triggerTaskRunner?: TriggerTaskRunner;
   /** Delivers the outbox to chats. */
   deferredPromptRunner?: DeferredPromptRunner;
+  /** Receipts of chats waiting on another chat's result. */
+  sessionWatchStore?: SessionWatchStore;
+  /** Sends a watched chat's result back to the chat that sent it work. */
+  sessionWatches?: SessionWatchService;
   /** Periodic owner of session-overlay/trigger row cleanup. Started at boot. */
   sessionOverlayMaintenance?: SessionOverlayMaintenance;
   /** Discovers preview generations published by the separate management job runner. */

@@ -6,6 +6,8 @@ import { createDeferredPromptStore } from "../deferred-prompt-store.js";
 import { createDeferredPromptRunner } from "../deferred-prompt-runner.js";
 import { createGlobalBus } from "../global-bus.js";
 import { createSessionMetaStore } from "../session-meta-store.js";
+import { createSessionWatchStore } from "../session-watch-store.js";
+import { SessionWatchService, type SessionWatchServiceDeps } from "../session-watch-service.js";
 import { createTaskStore } from "../task-store.js";
 import { createSessionToolDefinitions } from "../tools/session-tools.js";
 import { createMockSessionManager, setupTestDb } from "./helpers.js";
@@ -30,9 +32,16 @@ function fixture() {
   const deferredPromptStore = createDeferredPromptStore(db);
   const deferredPromptRunner = createDeferredPromptRunner(deferredPromptStore, sessionManager, globalBus);
   const poke = vi.spyOn(deferredPromptRunner, "poke");
+  const sessionWatches = new SessionWatchService({
+    store: createSessionWatchStore(db),
+    globalBus,
+    sessionManager: sessionManager as unknown as SessionWatchServiceDeps["sessionManager"],
+    pendingQuestions: () => [],
+    sessionTitle: async () => undefined,
+  });
   const ctx = {
     sessionManager, taskStore, sessionMetaStore, globalBus, deferredPromptStore,
-    deferredPromptRunner,
+    deferredPromptRunner, sessionWatches,
   } as AppContext;
   const tool = createSessionToolDefinitions(ctx).find((definition) => definition.name === "session_send");
   if (!tool) throw new Error("session_send tool missing");
@@ -76,6 +85,14 @@ describe("session_send", () => {
     expect(sessionManager.createSession).not.toHaveBeenCalled();
     expect(taskStore.getTask(targetTask.id)).toEqual(before);
     expect(recordUserMessage).not.toHaveBeenCalled();
+  });
+
+  it("watches for the result only when asked or when this chat sent the target work before", async () => {
+    const { call } = fixture();
+    expect(await call()).toMatchObject({ success: true, watching: false });
+    expect(await call({ sessionId: TARGET, message: "Do the next step.", watch: true })).toMatchObject({ watching: true });
+    expect(await call({ sessionId: TARGET, message: "And the step after." })).toMatchObject({ watching: true });
+    expect(await call({ sessionId: TARGET, message: "Just so you know.", watch: false })).toMatchObject({ watching: false });
   });
 
   it("steers an active turn and reports steering, not a finished answer", async () => {

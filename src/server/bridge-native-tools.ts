@@ -24,7 +24,7 @@ export const DEFERRED_BRIDGE_TOOL_NAMES: ReadonlySet<string> = new Set([
   "docs_snapshot_create", "docs_snapshot_list", "docs_snapshot_restore",
   "git_worktree_release",
   "self_restart", "self_update", "staging_cleanup",
-  "session_archive", "session_rename", "session_send", "session_set_workspace", "session_start",
+  "session_archive", "session_rename", "session_send", "session_set_workspace", "session_start", "session_watch",
   "tag_create", "tag_delete", "tag_list", "tag_update",
   "task_create", "task_group_create", "task_group_delete", "task_group_list", "task_group_update",
   "task_link_work_item", "task_page_publish", "task_unlink_work_item",

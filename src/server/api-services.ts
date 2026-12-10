@@ -119,6 +119,7 @@ export function createApiServices(ctx: AppContext, options: ApiServiceOptions = 
     ctx.deferredPromptStore?.cancelForSession(sessionId);
     ctx.deferredPromptStore?.deleteForSession(sessionId);
     ctx.triggerStore?.deleteForSession(sessionId);
+    ctx.sessionWatches?.forgetSession(sessionId);
     ctx.taskStore.unlinkSessionFromAllTasks(sessionId);
     voiceJobManager.forgetHeldForChat(sessionId);
     if (backendDeleteError) throw backendDeleteError;

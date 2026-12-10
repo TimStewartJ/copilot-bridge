@@ -66,6 +66,8 @@ import { createManagementJobStore } from "./management-job-store.js";
 import { createEventLogStatsFoldStore } from "./event-log-stats-fold-store.js";
 import { resolveSessionEventsPath, setEventLogStatsPersistence } from "./session-disk-reader.js";
 import { isUnlistedSessionId } from "./unlisted-sessions.js";
+import { createSessionWatchStore } from "./session-watch-store.js";
+import { SessionWatchService } from "./session-watch-service.js";
 import {
   BridgeToolsMcpServer,
   registerAllBridgeTools,
@@ -173,6 +175,7 @@ export function createAppContext(options: CreateAppContextOptions): CreatedAppCo
     console.warn("[chat] Could not mark undelivered messages after restart:", error instanceof Error ? error.message : error);
   }
   const backgroundCommandStore = createBackgroundCommandStore(db);
+  const sessionWatchStore = createSessionWatchStore(db);
   const deferDeliveryGuard = createDeferDeliveryGuard();
   const copilotHome = runtimePaths.copilotHome;
   const voiceRuntime = createVoiceRuntime(runtimePaths);
@@ -236,6 +239,7 @@ export function createAppContext(options: CreateAppContextOptions): CreatedAppCo
     chatMessageIdStore,
     unsentMessageStore,
     backgroundCommandStore,
+    sessionWatchStore,
     copilotHome,
     apiBasePath: options.apiBasePath,
     runtimePaths,
@@ -444,6 +448,38 @@ export function createAppContext(options: CreateAppContextOptions): CreatedAppCo
       onSettled: () => ctx.triggerChatRunner?.poke(),
     },
   );
+  ctx.sessionWatches = new SessionWatchService({
+    store: sessionWatchStore,
+    globalBus,
+    sessionManager,
+    deferredPromptRunner: () => ctx.deferredPromptRunner,
+    managementJobStore,
+    interruptedRunStore,
+    completionReportStore,
+    pendingQuestions: (sessionId) => {
+      const index = eventBusRegistry.getBus(sessionId)?.getPendingInteractionIndex();
+      return [
+        ...(index?.pendingUserInputs ?? []).map((request) => ({
+          requestId: String(request.requestId),
+          kind: "question" as const,
+          text: request.question,
+          ...(request.choices?.length ? { choices: request.choices } : {}),
+        })),
+        ...(index?.pendingElicitations ?? []).map((request) => ({
+          requestId: String(request.requestId),
+          kind: "form" as const,
+          text: request.message,
+        })),
+      ];
+    },
+    sessionTitle: async (sessionId) => {
+      const override = bridgeSessionStateStore.listStatesFor([sessionId])[sessionId]?.titleOverride?.trim()
+        || sessionTitles.getTitle(sessionId)?.trim();
+      if (override) return override;
+      const [session] = await sessionManager.readSessionsFromDisk([sessionId], { includeArchived: true });
+      return typeof session?.summary === "string" ? session.summary.trim() || undefined : undefined;
+    },
+  });
   ctx.triggerChatRunner = createTriggerChatRunner(triggerStore, sessionManager, globalBus, deferDeliveryGuard, {
     telemetryStore,
     emitSummary: emitTriggerSummary,
@@ -482,6 +518,7 @@ export function initializeTriggerAndDeliveryRunners(ctx: AppContext): void {
     console.error("[management-jobs] Could not queue unsent job results at startup:", error);
   }
   ctx.deferredPromptRunner?.start();
+  ctx.sessionWatches?.start();
   ctx.triggerChatRunner?.start();
   ctx.triggerTaskRunner?.start();
   ctx.modelComparisons?.start();

@@ -9,6 +9,8 @@ import { formatBridgeLink } from "../../shared/bridge-links.js";
 import { liveLocalAttention, threadOutOfDate, type LiveTaskAttention } from "./attention-live.js";
 import { describeMomentumStamp, momentumAgeFields, NEXT_STEP_UNVERIFIED_NOTE } from "../../shared/momentum-age.js";
 import { readSessionHistory, SESSION_HISTORY_DEFAULT_LIMIT, SESSION_HISTORY_MAX_LIMIT } from "../session-history-read.js";
+import type { ArmResult, SessionWaitOutcome } from "../session-watch-service.js";
+import type { SessionWatchSource } from "../session-watch-store.js";
 
 export interface HelmSessionSummary {
   sessionId: string;
@@ -286,14 +288,17 @@ type ReadSessionArgs = {
   session?: string;
   task?: string;
   markRead?: boolean;
+  wait?: boolean;
+  timeoutSeconds?: number;
   history?: number;
   query?: string;
   before?: number;
   limit?: number;
 };
-type SendToSessionArgs = { session: string; message: string };
+type SendToSessionArgs = { session: string; message: string; watch?: boolean };
 type StartSessionArgs = {
   prompt: string;
+  watch?: boolean;
   taskId?: string;
   noTask?: boolean;
   reason?: string;
@@ -382,7 +387,38 @@ export interface ReadSessionToolOptions {
 }
 
 const READ_SESSION_DESCRIPTION = "Read a session's latest reply (and what it is doing if still running, plus any question it's asking the user). Give a task instead of a session to read that task's most recently active session in one step (\"anything from the car task?\"). Set markRead when you are telling the user this reply; looking things up leaves it unread. Set history to also get the last few exchanges. Summarize; don't repeat it verbatim unless asked. "
-  + "Set query, before or limit to get items: the user's messages, replies and sub-agent results, oldest first; query keeps items containing every word, and before pages back from a result's nextBefore.";
+  + "Set query, before or limit to get items: the user's messages, replies and sub-agent results, oldest first; query keeps items containing every word, and before pages back from a result's nextBefore. "
+  + "Set wait to wait for a session this chat sent work to (or one that is running) to finish, like read_agent with wait; if it is still working when the wait ends, its result arrives here as a message later.";
+
+/** Longest in-turn wait; longer pauses let the prompt cache expire (session-instructions.ts). */
+export const READ_SESSION_MAX_WAIT_SECONDS = 240;
+
+/** What a read_session wait found; the reply itself comes from the read that follows. */
+function describeWaitOutcome(outcome: SessionWaitOutcome | Extract<ArmResult, { ok: false }>): Record<string, unknown> {
+  if ("ok" in outcome) return { waited: "refused", waitNote: outcome.message };
+  switch (outcome.state) {
+    case "settled":
+      return {
+        waited: outcome.result.gone ? "deleted" : "finished",
+        finalReply: outcome.result.reply ? truncate(outcome.result.reply, MAX_REPLY_CHARS) : null,
+        ...(outcome.result.repliedAt ? { finalRepliedAt: outcome.result.repliedAt } : {}),
+        ...(outcome.result.report ? { completionReport: outcome.result.report } : {}),
+        waitNote: "Its work is done; finalReply is its result. It will not also arrive as a message.",
+      };
+    case "question":
+      return {
+        waited: "waiting_for_answer",
+        waitNote: "It is waiting on the user's answer (see waitingForAnswer). Bridge keeps watching and sends its result here when it finishes.",
+      };
+    case "timeout":
+      return {
+        waited: "still_running",
+        waitNote: "Still working. Its result will arrive here as a new message when it is done: end your turn instead of polling.",
+      };
+    case "not_running":
+      return { waited: "not_running", waitNote: "It is not running and this chat is not watching it, so there is nothing to wait for." };
+  }
+}
 
 const READ_SESSION_CALLER_NOTE = " With neither session nor task, reads this chat, so a sub-agent can read the conversation that started it. "
   + "Use this instead of opening events.jsonl or other files in a session-state folder: the runtime writes them while the chat runs, and a direct read can stop it from saving the chat.";
@@ -410,6 +446,8 @@ export function createReadSessionTool(ctx: AppContext, options: ReadSessionToolO
         session: { type: "string", description: "Session ref, id, link, or title words." },
         task: { type: "string", description: "Instead of session: a task id, link, or topic words." },
         markRead: { type: "boolean", description: "Mark this reply read when relaying it. Requires an exact session ID, link or unique short ref; defaults to false." },
+        wait: { type: "boolean", description: "Wait in this turn until the work this chat sent it (or its current run) is done, then read it, like read_agent with wait. Claims the result, so it is not also sent here as a message." },
+        timeoutSeconds: { type: "integer", minimum: 1, maximum: READ_SESSION_MAX_WAIT_SECONDS, description: `With wait: at most this long (default and max ${READ_SESSION_MAX_WAIT_SECONDS}).` },
         history: { type: "number", description: `Also return up to this many recent messages (max ${MAX_HISTORY_MESSAGES}).` },
         query: { type: "string", description: "Items containing every word of this text, case-insensitive." },
         before: { type: "integer", minimum: 0, description: "Items before this offset: nextBefore from an earlier result." },
@@ -443,7 +481,23 @@ export function createReadSessionTool(ctx: AppContext, options: ReadSessionToolO
         resolution = args.markRead === true ? await findDestination(args.session) : resolveSession(await facade.listSessions(), args.session);
       }
       if (!resolution.ok) return resolutionFailure(resolution);
-      const { session } = resolution;
+      let { session } = resolution;
+      let waitInfo: Record<string, unknown> | undefined;
+      if (args.wait === true) {
+        const watcherId = invocation.sessionId;
+        if (!watcherId) return toolFailure("Only a chat can wait for another chat.");
+        if (session.sessionId === watcherId) return toolFailure("A chat cannot wait for itself.");
+        if (!ctx.sessionWatches) return toolFailure("Waiting for chats is not available until the Bridge has finished starting.");
+        const seconds = Math.min(READ_SESSION_MAX_WAIT_SECONDS, Math.max(1, Math.floor(Number(args.timeoutSeconds) || READ_SESSION_MAX_WAIT_SECONDS)));
+        const outcome = await ctx.sessionWatches.wait(watcherId, session.sessionId, {
+          timeoutMs: seconds * 1_000,
+          toolCallId: invocation.toolCallId,
+          ...(invocation.signal ? { signal: invocation.signal } : {}),
+        });
+        waitInfo = describeWaitOutcome(outcome);
+        const refreshed = (await facade.listSessions({ includeArchived: true })).find((candidate) => candidate.sessionId === session.sessionId);
+        if (refreshed) session = refreshed;
+      }
       // Thinking entries roughly double the non-message entries of an agentic run.
       const { messages } = await ctx.sessionManager.readMessagesFromDisk(session.sessionId, { limit: 80 });
       const textMessages = messages.filter((entry) => entry?.type === "message" && typeof entry.content === "string" && entry.content.trim()) as Array<{ role: string; content: string; timestamp?: string }>;
@@ -464,6 +518,7 @@ export function createReadSessionTool(ctx: AppContext, options: ReadSessionToolO
       return {
         ...describeSession(ctx, session),
         ...taskInfo,
+        ...waitInfo,
         ...(latestPrompt ? { lastPrompt: truncate(latestPrompt.content, 500) } : {}),
         ...(latestReply ? { latestReply: truncate(latestReply.content, MAX_REPLY_CHARS), repliedAt: latestReply.timestamp } : { latestReply: null }),
         ...(live?.content ? { liveProgress: truncate(live.content, 800) } : {}),
@@ -489,6 +544,15 @@ export function createHelmToolDefinitions(
   runtime: HelmToolRuntime,
 ): BridgeToolDefinition[] {
   const { destination, shortRef, findDestination, searchTasks, resolutionFailure } = sessionLookups(ctx, facade);
+  const armWatch = (watcher: string | undefined, target: string, source: SessionWatchSource, wanted: boolean): ArmResult | undefined =>
+    wanted && watcher && ctx.sessionWatches ? ctx.sessionWatches.arm(watcher, target, source) : undefined;
+  const settleWatch = (arm: ArmResult | undefined, delivered: boolean) => {
+    if (!arm?.ok) return;
+    if (delivered) ctx.sessionWatches?.accepted(arm.watch.id);
+    else ctx.sessionWatches?.sendFailed(arm);
+  };
+  const watchResult = (arm: ArmResult | undefined) =>
+    arm?.ok ? { watching: true } : arm ? { watching: false, watchRefused: arm.message } : { watching: false };
 
   const tools: BridgeToolDefinition[] = [
     defineBridgeTool("bridge_overview", {
@@ -654,12 +718,13 @@ export function createHelmToolDefinitions(
     }),
     createReadSessionTool(ctx, { getFacade: () => facade }),
     defineBridgeTool("send_to_session", {
-      description: "Send the user's message or instructions to an existing session. If it's running, the message steers it immediately; a question or form it is waiting on is set aside unanswered, and the session is told Helm sent the message. Write a complete, self-contained message.",
+      description: "Send the user's message or instructions to an existing session. If it's running, the message steers it immediately; a question or form it is waiting on is set aside unanswered, and the session is told Helm sent the message. Write a complete, self-contained message. Its result comes back to this conversation as a message when the work is done, unless watch is false.",
       parameters: {
         type: "object",
         properties: {
           session: { type: "string", description: "Exact session ID, link or unique short ref from find or list_sessions." },
           message: { type: "string", description: "The message to send, written as the user would type it." },
+          watch: { type: "boolean", description: "Send its result back here when the work is done. Default true." },
         },
         required: ["session", "message"],
       },
@@ -668,16 +733,20 @@ export function createHelmToolDefinitions(
         if (!resolution.ok) return resolutionFailure(resolution);
         const message = String(args.message ?? "").trim();
         if (!message) return toolFailure("message is required");
+        let arm: ArmResult | undefined;
         try {
           const sessionId = resolution.session.sessionId;
           const waiting = ctx.sessionManager.getPendingUserInputCount(sessionId) > 0;
+          arm = armWatch(invocation.sessionId, sessionId, "helm_send", args.watch !== false);
           const mode = await facade.sendMessage(sessionId, message);
+          settleWatch(arm, true);
           runtime.watchSession(invocation.sessionId, sessionId);
           if (mode === "steered" && ctx.sessionManager.getPendingUserInputCount(sessionId) > 0) {
             return {
               success: true,
               ...describeSessionTarget(resolution.session),
               delivery: "queued_behind_question",
+              ...watchResult(arm),
               message: "It is still waiting on a prompt only the user can answer in the Bridge UI, so it sees this message after that.",
             };
           }
@@ -686,18 +755,21 @@ export function createHelmToolDefinitions(
             ...describeSessionTarget(resolution.session),
             delivery: mode,
             ...(waiting && mode === "steered" ? { setAsideQuestion: true } : {}),
+            ...watchResult(arm),
           };
         } catch (error) {
+          settleWatch(arm, false);
           return toolFailure(error instanceof Error ? error.message : String(error));
         }
       },
     }),
     defineBridgeTool("start_session", {
-      description: "Start a new Bridge session that does real work (coding, research, fixes, writing) with a capable model. Every call must decide where the work lives: pass taskId (check the task index at the start of this conversation, then find or task_list), or noTask with a reason when no task fits. Without either, nothing starts and the likeliest tasks come back to choose from. Returns immediately while it works. Write a complete, self-contained prompt with all needed context.",
+      description: "Start a new Bridge session that does real work (coding, research, fixes, writing) with a capable model. Every call must decide where the work lives: pass taskId (check the task index at the start of this conversation, then find or task_list), or noTask with a reason when no task fits. Without either, nothing starts and the likeliest tasks come back to choose from. Returns immediately while it works; its result comes back to this conversation as a message when the work is done, unless watch is false. Write a complete, self-contained prompt with all needed context.",
       parameters: {
         type: "object",
         properties: {
           prompt: { type: "string", description: "Full instructions for the worker session." },
+          watch: { type: "boolean", description: "Send its result back here when the work is done. Default true." },
           taskId: { type: "string", description: "Task id to run the session in." },
           noTask: { type: "boolean", description: "True to start it outside any task, only when no existing task fits. Requires reason." },
           reason: { type: "string", description: "With noTask: why no existing task fits, in a short sentence." },
@@ -732,13 +804,16 @@ export function createHelmToolDefinitions(
           };
         }
         if (taskId && !ctx.taskStore.getTask(taskId)) return toolFailure(`Task ${taskId} was not found. Use task_list to find the right task id.`);
+        let arm: ArmResult | undefined;
         try {
           const { sessionId } = await facade.createSession({
             ...(taskId ? { taskId } : {}),
             ...(typeof args.model === "string" && args.model.trim() ? { model: args.model.trim() } : {}),
             ...(typeof args.reasoningEffort === "string" && args.reasoningEffort.trim() ? { reasoningEffort: args.reasoningEffort.trim() } : {}),
           });
+          arm = armWatch(invocation.sessionId, sessionId, "helm_start", args.watch !== false);
           await facade.sendMessage(sessionId, prompt);
+          settleWatch(arm, true);
           runtime.watchSession(invocation.sessionId, sessionId);
           return {
             success: true,
@@ -746,8 +821,10 @@ export function createHelmToolDefinitions(
             link: formatBridgeLink({ kind: "session", sessionId }),
             ...(taskId ? { task: ctx.taskStore.getTask(taskId)?.title } : { noTask: reason }),
             model: args.model ?? ctx.settingsStore.getSettings().model ?? "default",
+            ...watchResult(arm),
           };
         } catch (error) {
+          settleWatch(arm, false);
           return toolFailure(error instanceof Error ? error.message : String(error));
         }
       },
@@ -799,14 +876,21 @@ export function createHelmToolDefinitions(
         if (!choice && !request.allowFreeform) {
           return toolFailure(`That answer must be one of: ${(request.choices ?? []).join(", ")}`);
         }
+        const target = resolution.session.sessionId;
+        // An open watch already covers the run this answer resumes; otherwise open one first.
+        const arm = invocation.sessionId && ctx.sessionWatches?.isWatching(invocation.sessionId, target)
+          ? undefined
+          : armWatch(invocation.sessionId, target, "helm_answer", true);
         try {
-          await ctx.sessionManager.submitUserInputResponse(resolution.session.sessionId, request.requestId, {
+          await ctx.sessionManager.submitUserInputResponse(target, request.requestId, {
             answer: choice ?? answer,
             wasFreeform: !choice,
           });
-          runtime.watchSession(invocation.sessionId, resolution.session.sessionId);
+          if (arm?.ok) ctx.sessionWatches?.accepted(arm.watch.id);
+          runtime.watchSession(invocation.sessionId, target);
           return { success: true, ...describeSessionTarget(resolution.session), question: request.question, answer: choice ?? answer };
         } catch (error) {
+          settleWatch(arm, false);
           return toolFailure(error instanceof Error ? error.message : String(error));
         }
       },

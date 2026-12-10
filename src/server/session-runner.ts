@@ -123,7 +123,7 @@ const LIVE_RUN_TERMINAL_EVENT_TYPES = new Set([
 ]);
 
 /** What the runtime said when the watchdog asked whether the run is still going. */
-type RuntimeAnswer = "working" | "idle" | "unknown";
+export type RuntimeAnswer = "working" | "idle" | "unknown";
 
 const SETTLED_AGENT_TASK_STATUSES = new Set(["idle", "completed", "failed", "cancelled"]);
 /** An agent the runtime will wake the main agent for; unknown statuses count as running. */
@@ -580,6 +580,26 @@ export class SessionRunner {
 
   getSessionAgentMode(sessionId: string): AgentMode | undefined {
     return this.agentModes.get(sessionId);
+  }
+
+  /** Whether the runtime will start a turn by itself; nothing wakes an unloaded chat. */
+  async getRuntimeWake(sessionId: string): Promise<RuntimeAnswer> {
+    const session = this.deps.sessionObjects.get(sessionId);
+    if (!session) return "idle";
+    try {
+      const activity = await session.getActivity();
+      if (!activity) return "unknown";
+      if (activity.processing) return "working";
+      const tasks = (await session.listTasks())?.tasks;
+      if (!tasks) return "unknown";
+      const now = Date.now();
+      const reportedAt = this.sessionFeeds.get(sessionId)?.agentReportedAt;
+      return tasks.some((task: AgentBackgroundTask) => isRunningAgentTask(task) || awaitsWake(task, reportedAt, now))
+        ? "working"
+        : "idle";
+    } catch {
+      return "unknown";
+    }
   }
 
   /** Latches a Stop on the run, so minimums applied while it stops can't keep it going. */

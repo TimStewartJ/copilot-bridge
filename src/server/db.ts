@@ -1164,6 +1164,30 @@ function initSchema(db: DatabaseSync): void {
       result TEXT
     );
   `);
+  // One receipt per chat watching another for its result (session-watch-store.ts).
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS session_watches (
+      id TEXT PRIMARY KEY,
+      watcherSessionId TEXT NOT NULL,
+      targetSessionId TEXT NOT NULL,
+      source TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('active', 'fired', 'cancelled')),
+      dispatches INTEGER NOT NULL DEFAULT 1,
+      createdAt TEXT NOT NULL,
+      armedAt TEXT NOT NULL,
+      acceptedAt TEXT,
+      turnEndedAt TEXT,
+      notifiedQuestionIdsJson TEXT NOT NULL DEFAULT '[]',
+      firedAt TEXT,
+      outcome TEXT,
+      inlineToolCallId TEXT,
+      resultJson TEXT
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_session_watches_active_pair
+      ON session_watches(watcherSessionId, targetSessionId) WHERE status = 'active';
+    CREATE INDEX IF NOT EXISTS idx_session_watches_target ON session_watches(targetSessionId, status);
+    CREATE INDEX IF NOT EXISTS idx_session_watches_watcher ON session_watches(watcherSessionId, status);
+  `);
 
   const taskColumns = db.prepare("PRAGMA table_info(tasks)").all();
   if (!taskColumns.some(column => column.name === "deferred")) {

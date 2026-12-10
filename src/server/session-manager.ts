@@ -191,6 +191,7 @@ import {
   type McpServerStatus,
   type McpStatusSnapshot,
   type PendingQuestion,
+  type RuntimeAnswer,
   type SessionResumeLease,
   type StartWorkOptions,
 } from "./session-runner.js";
@@ -6036,6 +6037,11 @@ export class SessionManager {
   /** Counts for the session-list DTO, with a `source` so stale data never passes as live. */
   getBackgroundAgentsSummary(sessionId: string): BackgroundAgentsSummary {
     return this.agentRegistry.getSummary(sessionId);
+  }
+
+  /** Asks the runtime whether it will start a turn by itself (a running or unheard agent). */
+  getRuntimeWake(sessionId: string): Promise<RuntimeAnswer> {
+    return this.sessionRunner.getRuntimeWake(sessionId);
   }
 
   /** Cached only, no SDK/process/disk reads; an unchecked or unloaded chat reports no work. */

@@ -28,6 +28,7 @@ export function shutdownAppContextServices(
     ctx.stagingPreviewDiscovery?.stop();
     const stagingShutdown = stopAllStagingBackends(deadline);
     ctx.deferredPromptRunner?.shutdown();
+    ctx.sessionWatches?.dispose();
     ctx.triggerChatRunner?.shutdown();
     ctx.helm?.dispose();
     ctx.taskStarters?.dispose();

@@ -30,6 +30,9 @@ export function isolateStagingRuntimeState(db: DatabaseSync): Record<string, num
       WHERE status IN ('awaiting_prompt','starting','running','judging')`).run(reason, now).changes);
     db.prepare("UPDATE model_comparisons SET twinRepo=NULL,twinWorktree=NULL WHERE twinWorktree IS NOT NULL").run();
   }
+  // Copied receipts name production chats; a preview must not report results to their copies.
+  if (hasTable("session_watches")) changed.sessionWatches = Number(db.prepare(`UPDATE session_watches SET status='cancelled',outcome='cancelled',firedAt=?
+    WHERE status='active'`).run(now).changes);
   if (hasTable("interrupted_run_markers")) changed.interruptedRuns = Number(db.prepare("DELETE FROM interrupted_run_markers").run().changes);
   if (hasTable("background_command_markers")) changed.backgroundCommands = Number(db.prepare("DELETE FROM background_command_markers").run().changes);
   if (hasTable("voice_jobs")) changed.voiceJobs = Number(db.prepare(`UPDATE voice_jobs SET status='error',error=?,updatedAt=?
