@@ -48,7 +48,6 @@ describe("chat scrolling", () => {
       expect(frames.size).toBe(1);
       await act(async () => get().handleUserScrollIntent());
       expect(frames.size).toBe(0);
-      expect(get().programmaticScrollRef.current).toBe(false);
       expect(get().stickToBottomRef.current).toBe(false);
       expect(get().showJumpToLatest).toBe(true);
       await act(async () => get().scrollToLatest({ immediate: true }));

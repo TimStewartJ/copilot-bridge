@@ -350,6 +350,7 @@ describe("HelmView", () => {
     const b = state.chatViews[SESSION_B]!;
     // A pane that appears must not take the keyboard from the one being typed in.
     expect([a.autoFocusComposer, b.autoFocusComposer]).toEqual([false, false]);
+    expect([a.followTail, b.followTail]).toEqual([true, true]);
     expect([a.urlOwner, b.urlOwner]).toEqual([true, false]);
     expect([a.hideVoiceInput, b.hideVoiceInput]).toEqual([false, true]);
 

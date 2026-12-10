@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { prefersReducedMotion } from "../../lib/motion";
 
 export const FOLLOW_BOTTOM_THRESHOLD_PX = 96;
+export const TAIL_THRESHOLD_PX = 1;
 export const LATEST_MESSAGE_TOP_THRESHOLD_PX = 8;
 const FOLLOW_SCROLL_EASE = 0.35;
 const FOLLOW_SCROLL_SETTLE_PX = 1.5;
@@ -21,14 +22,14 @@ export function getDistanceFromBottom(el: HTMLElement): number {
 }
 
 /** Owns live-tail following and programmatic movement; paging decides when entries change. */
-export function useChatScroll(active: boolean) {
+export function useChatScroll(offerJump: boolean) {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
   const anchoredMessageKeyRef = useRef<string | null>(null);
   const messageElementRefs = useRef(new Map<string, HTMLDivElement>());
-  const programmaticScrollRef = useRef(false);
+  const lastScrollTopRef = useRef(0);
   const followScrollFrameRef = useRef<number | null>(null);
-  const resetProgrammaticScrollFrameRef = useRef<number | null>(null);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
 
   const cancelFollowScroll = useCallback(() => {
@@ -38,22 +39,10 @@ export function useChatScroll(active: boolean) {
     }
   }, []);
 
-  const clearProgrammaticScroll = useCallback(() => {
-    if (resetProgrammaticScrollFrameRef.current != null) {
-      window.cancelAnimationFrame(resetProgrammaticScrollFrameRef.current);
-      resetProgrammaticScrollFrameRef.current = null;
-    }
-    programmaticScrollRef.current = false;
-  }, []);
-
-  const settleProgrammaticScroll = useCallback(() => {
-    if (resetProgrammaticScrollFrameRef.current != null) {
-      window.cancelAnimationFrame(resetProgrammaticScrollFrameRef.current);
-    }
-    resetProgrammaticScrollFrameRef.current = window.requestAnimationFrame(() => {
-      resetProgrammaticScrollFrameRef.current = null;
-      programmaticScrollRef.current = false;
-    });
+  // The browser can round or clamp a write and report it several frames later.
+  const setScrollTop = useCallback((el: HTMLElement, top: number) => {
+    el.scrollTop = top;
+    lastScrollTopRef.current = getSafeScrollTop(el);
   }, []);
 
   const getMessageTopWithinScroller = useCallback((key: string): number | null => {
@@ -78,75 +67,66 @@ export function useChatScroll(active: boolean) {
       return;
     }
     cancelFollowScroll();
-    const reducedMotion = prefersReducedMotion();
-    const immediate = opts.immediate || reducedMotion;
+    const immediate = opts.immediate || prefersReducedMotion();
+    const anchorKey = opts.anchorKey ?? null;
     const step = () => {
-      const anchorKey = opts.anchorKey ?? null;
       const top = getSafeScrollTop(el);
       const bottom = getMaxScrollTop(el);
       const anchorTop = anchorKey ? getMessageTopWithinScroller(anchorKey) : null;
-      const hasAnchor = anchorTop != null && Number.isFinite(anchorTop);
-      const canAnchor = hasAnchor && bottom > 0 && bottom >= anchorTop - LATEST_MESSAGE_TOP_THRESHOLD_PX;
-      if (!opts.force && anchorKey && canAnchor && anchorTop <= top + LATEST_MESSAGE_TOP_THRESHOLD_PX) {
-        programmaticScrollRef.current = true;
-        if (Math.abs(anchorTop - top) <= LATEST_MESSAGE_TOP_THRESHOLD_PX) {
-          el.scrollTop = Math.max(0, Math.min(bottom, anchorTop));
+      const canPark = anchorTop != null && Number.isFinite(anchorTop)
+        && bottom > 0 && bottom >= anchorTop - LATEST_MESSAGE_TOP_THRESHOLD_PX;
+      const target = canPark ? Math.max(0, Math.min(bottom, anchorTop)) : bottom;
+      const delta = target - top;
+      const nextTop = top + delta * FOLLOW_SCROLL_EASE;
+      const atReply = canPark && nextTop >= anchorTop - LATEST_MESSAGE_TOP_THRESHOLD_PX;
+      if (immediate || atReply || Math.abs(delta) <= FOLLOW_SCROLL_SETTLE_PX) {
+        // A live reply can already start above the reader. Only navigation may rewind it.
+        if (opts.force || !canPark || top <= anchorTop + LATEST_MESSAGE_TOP_THRESHOLD_PX) {
+          setScrollTop(el, target);
         }
         followScrollFrameRef.current = null;
-        stickToBottomRef.current = true;
-        anchoredMessageKeyRef.current = anchorKey;
+        anchoredMessageKeyRef.current = canPark ? anchorKey : null;
         setShowJumpToLatest(false);
-        settleProgrammaticScroll();
-        return;
-      }
-      const target = hasAnchor ? Math.min(bottom, anchorTop) : bottom;
-      const delta = target - top;
-      programmaticScrollRef.current = true;
-      if (immediate || Math.abs(delta) <= FOLLOW_SCROLL_SETTLE_PX) {
-        el.scrollTop = target;
-        followScrollFrameRef.current = null;
-        stickToBottomRef.current = true;
-        anchoredMessageKeyRef.current = anchorKey && canAnchor && Math.abs(target - anchorTop) <= LATEST_MESSAGE_TOP_THRESHOLD_PX
-          ? anchorKey : null;
-        setShowJumpToLatest(false);
-        settleProgrammaticScroll();
-        return;
-      }
-      const nextTop = top + delta * FOLLOW_SCROLL_EASE;
-      if (anchorKey && canAnchor && Math.abs(target - anchorTop) <= LATEST_MESSAGE_TOP_THRESHOLD_PX
-        && nextTop >= anchorTop - LATEST_MESSAGE_TOP_THRESHOLD_PX) {
-        el.scrollTop = Math.max(0, Math.min(bottom, anchorTop));
-        followScrollFrameRef.current = null;
-        stickToBottomRef.current = true;
-        anchoredMessageKeyRef.current = anchorKey;
-        setShowJumpToLatest(false);
-        settleProgrammaticScroll();
         return;
       }
       anchoredMessageKeyRef.current = null;
-      el.scrollTop = nextTop;
+      setScrollTop(el, nextTop);
       followScrollFrameRef.current = window.requestAnimationFrame(step);
     };
     if (immediate) step();
     else followScrollFrameRef.current = window.requestAnimationFrame(step);
-  }, [cancelFollowScroll, getMessageTopWithinScroller, settleProgrammaticScroll]);
+  }, [cancelFollowScroll, getMessageTopWithinScroller, setScrollTop]);
+
+  // Either the pane or its contents can resize without a new entry (zoom, wrapping, images).
+  const observeTail = useCallback((el: HTMLDivElement | null) => {
+    scrollContainerRef.current = el;
+    if (!el || !contentRef.current || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (!stickToBottomRef.current || !el.clientHeight) return;
+      // A shrinking row may already have clamped scrollTop; its event can arrive after regrowth.
+      lastScrollTopRef.current = getSafeScrollTop(el);
+      if (getDistanceFromBottom(el) > TAIL_THRESHOLD_PX) scrollToLatest({ immediate: true });
+    });
+    observer.observe(el);
+    observer.observe(contentRef.current);
+    return () => {
+      observer.disconnect();
+      scrollContainerRef.current = null;
+    };
+  }, [scrollToLatest]);
 
   const handleUserScrollIntent = useCallback(() => {
     cancelFollowScroll();
-    clearProgrammaticScroll();
     stickToBottomRef.current = false;
     anchoredMessageKeyRef.current = null;
-    if (active) setShowJumpToLatest(true);
-  }, [active, cancelFollowScroll, clearProgrammaticScroll]);
+    if (offerJump) setShowJumpToLatest(true);
+  }, [offerJump, cancelFollowScroll]);
 
-  useEffect(() => () => {
-    cancelFollowScroll();
-    clearProgrammaticScroll();
-  }, [cancelFollowScroll, clearProgrammaticScroll]);
+  useEffect(() => cancelFollowScroll, [cancelFollowScroll]);
 
   return {
-    scrollContainerRef, stickToBottomRef, anchoredMessageKeyRef, messageElementRefs, programmaticScrollRef,
-    showJumpToLatest, setShowJumpToLatest, cancelFollowScroll, clearProgrammaticScroll,
-    settleProgrammaticScroll, getMessageTopWithinScroller, scrollToLatest, handleUserScrollIntent,
+    scrollContainerRef, contentRef, observeTail, stickToBottomRef, anchoredMessageKeyRef,
+    messageElementRefs, lastScrollTopRef, showJumpToLatest, setShowJumpToLatest,
+    cancelFollowScroll, setScrollTop, getMessageTopWithinScroller, scrollToLatest, handleUserScrollIntent,
   };
 }

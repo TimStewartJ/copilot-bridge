@@ -47,6 +47,7 @@ import { NO_AGENT_RECORDS, NO_HISTORY, useChatHistoryWindow } from "./chat/useCh
 import {
   FOLLOW_BOTTOM_THRESHOLD_PX,
   LATEST_MESSAGE_TOP_THRESHOLD_PX,
+  TAIL_THRESHOLD_PX,
   getDistanceFromBottom,
   getMaxScrollTop,
   getSafeScrollTop,
@@ -209,6 +210,8 @@ interface ChatViewProps {
   composerFocusRequest?: number;
   /** Focus the composer when the chat opens (desktop only); off when chats share a screen. */
   autoFocusComposer?: boolean;
+  /** Follow the end of the transcript rather than parking at the start of a tall reply. */
+  followTail?: boolean;
   /** Owns the page's overlay and message-link parameters; one chat per screen does. */
   urlOwner?: boolean;
   /** Where a host such as Helm's phone menu renders the status line; null hides it. */
@@ -445,22 +448,6 @@ function isSameMessageTarget(
   return target.message === message;
 }
 
-function getLatestMessageAnchorKey(entries: ChatEntry[]): string | null {
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    const entry = entries[index];
-    if (isChatMessageEntry(entry)) return getMessageAnchorKey(entry, index);
-  }
-  return null;
-}
-
-function getLatestMessageRole(entries: ChatEntry[]): ChatMessage["role"] | null {
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
-    const entry = entries[index];
-    if (isChatMessageEntry(entry)) return entry.role;
-  }
-  return null;
-}
-
 function safeInternalPath(value: string | null): string | null {
   return value?.startsWith("/") && !value.startsWith("//") ? value : null;
 }
@@ -594,6 +581,7 @@ export default function ChatView({
   onStatusLineProblemChange,
   onStatusLineAction,
   autoFocusComposer = true,
+  followTail = false,
   urlOwner = true,
 }: ChatViewProps) {
   const queryClient = useQueryClient();
@@ -723,8 +711,6 @@ export default function ChatView({
   const loadingMoreRef = useRef(false);
   const scrollActivityRef = useRef<ScrollActivity>({ movedAt: 0, touching: false });
   const viewportKeeperRef = useRef<ViewportKeeper>(null);
-  /** Where the last scroll event left the transcript, to tell which way the next one moved. */
-  const lastScrollTopRef = useRef(0);
   const historyRef = useRef(NO_HISTORY_READER);
   const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sourceMessageElementRefs = useRef(new Map<string, HTMLDivElement>());
@@ -737,16 +723,8 @@ export default function ChatView({
   const loadAnchoredMessageKeyRef = useRef<string | null>(null);
   const docReturnKey = useMemo(() => ["chat-doc-return", composerKey], [composerKey]);
   const openFullDoc = (path: string, hash: string) => {
-    const scroller = scrollContainerRef.current;
-    if (scroller) {
-      const top = scroller.getBoundingClientRect().top;
-      const anchor = [...messageElementRefs.current].find(([, element]) => element.getBoundingClientRect().bottom > top);
-      queryClient.setQueryData(docReturnKey, {
-        scrollTop: getSafeScrollTop(scroller),
-        anchorKey: anchor?.[0],
-        offset: anchor ? anchor[1].getBoundingClientRect().top - top : 0,
-      });
-    }
+    const position = captureReadingPosition();
+    if (position) queryClient.setQueryData(docReturnKey, position);
     const params = new URLSearchParams(location.search);
     params.delete("doc");
     const search = params.toString();
@@ -873,12 +851,13 @@ export default function ChatView({
   useEffect(() => {
     if (isStreaming) setRetryRunError(null);
   }, [isStreaming]);
-  const pendingInteractionCount = pendingUserInputs.length + pendingElicitations.length + pendingShellAuths.length;
+  const offerJump = followTail || isStreaming || creating
+    || pendingUserInputs.length + pendingElicitations.length + pendingShellAuths.length > 0;
   const {
-    scrollContainerRef, stickToBottomRef, anchoredMessageKeyRef, messageElementRefs, programmaticScrollRef,
-    showJumpToLatest, setShowJumpToLatest, cancelFollowScroll, clearProgrammaticScroll,
-    settleProgrammaticScroll, getMessageTopWithinScroller, scrollToLatest, handleUserScrollIntent,
-  } = useChatScroll(isStreaming || creating || pendingInteractionCount > 0);
+    scrollContainerRef, contentRef, observeTail, stickToBottomRef, anchoredMessageKeyRef,
+    messageElementRefs, lastScrollTopRef, showJumpToLatest, setShowJumpToLatest,
+    cancelFollowScroll, setScrollTop, getMessageTopWithinScroller, scrollToLatest, handleUserScrollIntent,
+  } = useChatScroll(offerJump);
   // A live item leaves the overlay once its source event's entry is in the loaded window.
   const committedSourceEventIds = useMemo(() => getCommittedSourceEventIds(entries), [entries]);
   // Also check the watermark: entries above the loaded window are on disk but not in entries.
@@ -989,13 +968,8 @@ export default function ChatView({
     if (liveReadThrough) onRenderedReadThrough?.(sessionId, liveReadThrough);
   }, [onRenderedReadThrough, sessionId, showAttachments, uncommittedAssistantSegments, userMessageMerge.liveEntries]);
 
-  const attachmentsScrollRef = useRef<{
-    sessionId: string;
-    stickToBottom: boolean;
-    scrollTop: number;
-    anchorKey?: string;
-    offset: number;
-  } | null>(null);
+  type ReadingPosition = { scrollTop: number; anchorKey?: string; offset: number };
+  const attachmentsScrollRef = useRef<(ReadingPosition & { sessionId: string; stickToBottom: boolean }) | null>(null);
   const wasShowingAttachmentsRef = useRef(showAttachments);
   const lastAttachmentsRefreshSignalRef = useRef<string | null>(null);
 
@@ -1020,20 +994,36 @@ export default function ChatView({
     }
   }, [queryClient, sessionId, showAttachments]);
 
-  const captureScrollBeforeAttachments = useCallback(() => {
-    if (!sessionId) return;
+  const captureReadingPosition = useCallback((): ReadingPosition | null => {
     const scroller = scrollContainerRef.current;
-    if (!scroller) return;
+    if (!scroller) return null;
     const top = scroller.getBoundingClientRect().top;
     const anchor = [...messageElementRefs.current].find(([, element]) => element.getBoundingClientRect().bottom > top);
-    attachmentsScrollRef.current = {
-      sessionId,
-      stickToBottom: stickToBottomRef.current,
+    return {
       scrollTop: getSafeScrollTop(scroller),
       anchorKey: anchor?.[0],
       offset: anchor ? anchor[1].getBoundingClientRect().top - top : 0,
     };
-  }, [messageElementRefs, scrollContainerRef, sessionId, stickToBottomRef]);
+  }, [messageElementRefs, scrollContainerRef]);
+
+  // In a short pane even a single line of scrollback matters.
+  const followThreshold = followTail ? TAIL_THRESHOLD_PX : FOLLOW_BOTTOM_THRESHOLD_PX;
+  const restoreReadingPosition = useCallback((scroller: HTMLElement, saved: ReadingPosition) => {
+    cancelFollowScroll();
+    const top = saved.anchorKey ? getMessageTopWithinScroller(saved.anchorKey) : null;
+    setScrollTop(scroller, top == null ? saved.scrollTop : top - saved.offset);
+    const away = getDistanceFromBottom(scroller) > followThreshold;
+    stickToBottomRef.current = followTail && !away;
+    anchoredMessageKeyRef.current = null;
+    setShowJumpToLatest(away);
+  }, [cancelFollowScroll, followTail, followThreshold, getMessageTopWithinScroller, setScrollTop]);
+
+  const captureScrollBeforeAttachments = useCallback(() => {
+    const position = captureReadingPosition();
+    if (sessionId && position) {
+      attachmentsScrollRef.current = { ...position, sessionId, stickToBottom: stickToBottomRef.current };
+    }
+  }, [captureReadingPosition, sessionId, stickToBottomRef]);
 
   useLayoutEffect(() => {
     const wasShowing = wasShowingAttachmentsRef.current;
@@ -1043,34 +1033,9 @@ export default function ChatView({
     attachmentsScrollRef.current = null;
     const scroller = scrollContainerRef.current;
     if (!saved || saved.sessionId !== sessionId || !scroller) return;
-    if (saved.stickToBottom) {
-      scrollToLatest({ immediate: true, force: true });
-      return;
-    }
-    cancelFollowScroll();
-    stickToBottomRef.current = false;
-    anchoredMessageKeyRef.current = null;
-    const anchor = saved.anchorKey ? messageElementRefs.current.get(saved.anchorKey) : null;
-    programmaticScrollRef.current = true;
-    scroller.scrollTop = anchor
-      ? getSafeScrollTop(scroller) + anchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top - saved.offset
-      : saved.scrollTop;
-    lastScrollTopRef.current = getSafeScrollTop(scroller);
-    setShowJumpToLatest(getDistanceFromBottom(scroller) > FOLLOW_BOTTOM_THRESHOLD_PX);
-    settleProgrammaticScroll();
-  }, [
-    anchoredMessageKeyRef,
-    cancelFollowScroll,
-    messageElementRefs,
-    programmaticScrollRef,
-    scrollContainerRef,
-    scrollToLatest,
-    sessionId,
-    setShowJumpToLatest,
-    settleProgrammaticScroll,
-    showAttachments,
-    stickToBottomRef,
-  ]);
+    if (saved.stickToBottom) scrollToLatest({ immediate: true, force: true });
+    else restoreReadingPosition(scroller, saved);
+  }, [restoreReadingPosition, scrollContainerRef, scrollToLatest, sessionId, showAttachments]);
 
   useEffect(() => {
     if (!sessionId || historicalMode || loading || creating) {
@@ -1208,7 +1173,6 @@ export default function ChatView({
     }
     setShowJumpToLatest(false);
     cancelFollowScroll();
-    clearProgrammaticScroll();
     anchoredMessageKeyRef.current = null;
     latestMessageAnchorKeyRef.current = null;
     pendingLiveAnchorCarryRef.current = false;
@@ -1452,7 +1416,6 @@ export default function ChatView({
     applyAgentRecords,
     applyHistory,
     cancelFollowScroll,
-    clearProgrammaticScroll,
     // Switching between two drafts changes nothing else here, and must still clear the first.
     composerKey,
     ensureConnected,
@@ -1539,10 +1502,8 @@ export default function ChatView({
     [],
   );
   const shiftTranscript = useCallback((scroller: HTMLElement, delta: number) => {
-    programmaticScrollRef.current = true;
-    scroller.scrollTop = getSafeScrollTop(scroller) + delta;
-    settleProgrammaticScroll();
-  }, [settleProgrammaticScroll]);
+    setScrollTop(scroller, getSafeScrollTop(scroller) + delta);
+  }, [setScrollTop]);
   const transcriptAtRest = useCallback(() => isTranscriptAtRest(scrollActivityRef.current, Date.now()), []);
 
   const loadOlderMessages = useCallback(async () => {
@@ -1590,21 +1551,18 @@ export default function ChatView({
     viewportKeeperRef.current?.moved();
     const top = getSafeScrollTop(el);
     const previousTop = lastScrollTopRef.current;
+    if (top === previousTop) return;
     lastScrollTopRef.current = top;
-    if (programmaticScrollRef.current) return;
     const parkedOn = anchoredMessageKeyRef.current;
     const parkedTop = parkedOn ? getMessageTopWithinScroller(parkedOn) : null;
     if (isHeldOnParkedReply(parkedTop, top, LATEST_MESSAGE_TOP_THRESHOLD_PX)) return;
     scrollActivityRef.current.movedAt = Date.now();
 
-    const following = getDistanceFromBottom(el) <= FOLLOW_BOTTOM_THRESHOLD_PX;
+    const following = getDistanceFromBottom(el) <= followThreshold;
+    if (!following) cancelFollowScroll();
     stickToBottomRef.current = following;
     anchoredMessageKeyRef.current = null;
-    if (following) {
-      setShowJumpToLatest(false);
-    } else if (isStreaming || creating || pendingInteractionCount > 0) {
-      setShowJumpToLatest(true);
-    }
+    if (following || offerJump) setShowJumpToLatest(!following);
 
     if (shouldPrefetchOlderPage({
       previousScrollTop: previousTop,
@@ -1612,7 +1570,7 @@ export default function ChatView({
       clientHeight: el.clientHeight,
       loadFailed: Boolean(loadMoreError),
     })) void loadOlderMessages();
-  }, [creating, getMessageTopWithinScroller, isStreaming, loadMoreError, loadOlderMessages, pendingInteractionCount]);
+  }, [cancelFollowScroll, followThreshold, getMessageTopWithinScroller, loadMoreError, loadOlderMessages, offerJump]);
 
   const handleTouchStart = useCallback((event: ReactTouchEvent<HTMLDivElement>) => {
     const activity = scrollActivityRef.current;
@@ -2190,15 +2148,19 @@ export default function ChatView({
     onStatusLineProblemChange?.(statusLineProblem);
   }, [onStatusLineProblemChange, statusLineProblem]);
   const placeStatusLine = (line: ReactNode) => (statusLineTarget ? createPortal(line, statusLineTarget) : line);
-  const messageAnchorKeys = useMemo(() => {
+  const { messageAnchorKeys, latestMessageKey, latestMessageRole } = useMemo(() => {
     const keys = new WeakMap<object, string>();
-    displayEntries.forEach((entry, index) => {
-      if (isChatMessageEntry(entry)) {
-        keys.set(entry, getMessageAnchorKey(entry, index));
-      }
-    });
-    return keys;
+    let key: string | null = null;
+    let role: ChatMessage["role"] | null = null;
+    for (const [index, entry] of displayEntries.entries()) {
+      if (!isChatMessageEntry(entry)) continue;
+      key = getMessageAnchorKey(entry, index);
+      role = entry.role;
+      keys.set(entry, key);
+    }
+    return { messageAnchorKeys: keys, latestMessageKey: key, latestMessageRole: role };
   }, [displayEntries]);
+  const latestMessageAnchorKey = followTail ? null : latestMessageKey;
   useEffect(() => {
     if (!selectingMessageTarget) return;
     const stillVisible = displayEntries.some((entry, index) => (
@@ -2211,14 +2173,6 @@ export default function ChatView({
     ));
     if (!stillVisible) setSelectingMessageTarget(null);
   }, [displayEntries, messageAnchorKeys, selectingMessageTarget]);
-  const latestMessageAnchorKey = useMemo(
-    () => getLatestMessageAnchorKey(displayEntries),
-    [displayEntries],
-  );
-  const latestMessageRole = useMemo(
-    () => getLatestMessageRole(displayEntries),
-    [displayEntries],
-  );
   const toolEntries = useMemo(
     () => displayEntries.flatMap((entry) => entry.type === "tool" && entry.toolCall ? [entry.toolCall] : []),
     [displayEntries],
@@ -2355,21 +2309,11 @@ export default function ChatView({
     if (!pendingInitialAnchorRef.current || loading) return;
     // Disarm even with nothing to anchor, so a reply in a chat that opened empty is live output.
     pendingInitialAnchorRef.current = false;
-    const docReturn = queryClient.getQueryData<{ scrollTop: number; anchorKey?: string; offset: number }>(docReturnKey);
+    const docReturn = queryClient.getQueryData<ReadingPosition>(docReturnKey);
     const scroller = scrollContainerRef.current;
     if (docReturn && scroller) {
       queryClient.removeQueries({ queryKey: docReturnKey, exact: true });
-      cancelFollowScroll();
-      stickToBottomRef.current = false;
-      anchoredMessageKeyRef.current = null;
-      const anchor = docReturn.anchorKey ? messageElementRefs.current.get(docReturn.anchorKey) : null;
-      programmaticScrollRef.current = true;
-      scroller.scrollTop = anchor
-        ? getSafeScrollTop(scroller) + anchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top - docReturn.offset
-        : docReturn.scrollTop;
-      lastScrollTopRef.current = getSafeScrollTop(scroller);
-      setShowJumpToLatest(getDistanceFromBottom(scroller) > FOLLOW_BOTTOM_THRESHOLD_PX);
-      settleProgrammaticScroll();
+      restoreReadingPosition(scroller, docReturn);
       return;
     }
     if (!latestMessageAnchorKey || latestMessageRole !== "assistant") return;
@@ -2377,11 +2321,11 @@ export default function ChatView({
     if (isStreaming || creating) return;
     scrollToLatest({ immediate: true, force: true, anchorKey: latestMessageAnchorKey });
     loadAnchoredMessageKeyRef.current = anchoredMessageKeyRef.current;
-  }, [cancelFollowScroll, creating, docReturnKey, entries, isStreaming, latestMessageAnchorKey, latestMessageRole, loading, queryClient, scrollToLatest, settleProgrammaticScroll]);
+  }, [creating, docReturnKey, entries, isStreaming, latestMessageAnchorKey, latestMessageRole, loading, queryClient, restoreReadingPosition, scrollToLatest]);
 
   // Auto-scroll during streaming until the newest message itself reaches the viewport top.
   useEffect(() => {
-    if (showAttachments) return;
+    if (showAttachments || (followTail && typeof ResizeObserver !== "undefined")) return;
     if (!isStreaming && !creating && !hasPendingInteractions) return;
     if (loadAnchoredMessageKeyRef.current
       && anchoredMessageKeyRef.current === loadAnchoredMessageKeyRef.current) {
@@ -2397,6 +2341,7 @@ export default function ChatView({
     activeTools.length,
     displayedReasoning,
     displayedStreamingContent,
+    followTail,
     hasPendingInteractions,
     isStreaming,
     latestMessageAnchorKey,
@@ -2955,7 +2900,7 @@ export default function ChatView({
             }
           }}
           data-chat-message-key={messageAnchorKey}
-          data-latest-chat-message={messageAnchorKey === latestMessageAnchorKey ? "true" : undefined}
+          data-latest-chat-message={messageAnchorKey === latestMessageKey ? "true" : undefined}
           data-message-actions-trigger={menuBindings ? "true" : undefined}
           data-message-text-selection={isSelectingText ? "true" : undefined}
           data-source-event-id={messageSourceId}
@@ -3006,7 +2951,7 @@ export default function ChatView({
     copiedMessageKey,
     handleToggleActivity,
     intentText,
-    latestMessageAnchorKey,
+    latestMessageKey,
     liveActivityKey,
     messageAnchorKeys,
     renderBlocks,
@@ -3231,12 +3176,13 @@ export default function ChatView({
         )
       ) : (
         <div
-          ref={scrollContainerRef}
-          className="flex-1 overflow-y-auto overflow-x-hidden"
+          ref={followTail && !historicalMode ? observeTail : scrollContainerRef}
+          className={cx("flex-1 overflow-y-auto overflow-x-hidden",
+            followTail && !historicalMode && !showJumpToLatest && "[overflow-anchor:none]")}
           onScroll={handleScroll}
-          onWheel={handleUserScrollIntent}
+          onWheel={cancelFollowScroll}
           onTouchStart={handleTouchStart}
-          onTouchMove={handleUserScrollIntent}
+          onTouchMove={cancelFollowScroll}
         >
           {showHistorySync && (
             // Zero height: the strip overlays the transcript, so toggling it moves nothing.
@@ -3265,29 +3211,31 @@ export default function ChatView({
               )}
             </div>
           )}
-          {/* The cached transcript shimmers during the disk read; live content stays crisp. */}
-          <ChatRunActiveProvider value={runActive}>
-            <TranscriptAgentsProvider value={transcriptAgents}>
-              <ViewportKeeper
-                ref={viewportKeeperRef}
-                scrollerRef={scrollContainerRef}
-                className={showHistorySync ? "history-syncing" : undefined}
-                shouldKeep={shouldKeepViewport}
-                atRest={transcriptAtRest}
-                shift={shiftTranscript}
-              >
-                {renderedEntries}
-              </ViewportKeeper>
-            </TranscriptAgentsProvider>
-          </ChatRunActiveProvider>
-          {pendingContent && <div className="pt-4">{pendingContent}</div>}
+          <div ref={contentRef}>
+            {/* The cached transcript shimmers during the disk read; live content stays crisp. */}
+            <ChatRunActiveProvider value={runActive}>
+              <TranscriptAgentsProvider value={transcriptAgents}>
+                <ViewportKeeper
+                  ref={viewportKeeperRef}
+                  scrollerRef={scrollContainerRef}
+                  className={showHistorySync ? "history-syncing" : undefined}
+                  shouldKeep={shouldKeepViewport}
+                  atRest={transcriptAtRest}
+                  shift={shiftTranscript}
+                >
+                  {renderedEntries}
+                </ViewportKeeper>
+              </TranscriptAgentsProvider>
+            </ChatRunActiveProvider>
+            {pendingContent && <div className="pt-4">{pendingContent}</div>}
+          </div>
           {!historicalMode && showJumpToLatest && (
             <div className="sticky bottom-3 z-20 flex justify-center px-3 pointer-events-none">
               <button
                 type="button"
                 aria-label="Jump to latest"
                 title="Jump to latest"
-                onClick={historicalMode ? handleExitHistoricalMode : handleJumpToLatest}
+                onClick={handleJumpToLatest}
                 className={cx("pointer-events-auto flex h-9 w-9 items-center justify-center rounded-full border border-border bg-bg-elevated/95 text-text-secondary backdrop-blur transition-colors hover:bg-bg-hover hover:text-text-primary", DS.surface.lift, DS.focus)}
               >
                 <ArrowDown size={16} aria-hidden="true" />

@@ -380,6 +380,7 @@ function HelmChatPane({
       composerPlaceholder={chatHandsFree.here ? "Type to Helm. Replies are read back…" : "Ask Helm…"}
       composerFocusRequest={focusRequest}
       autoFocusComposer={false}
+      followTail
       urlOwner={focused}
       statusLineTarget={hideStatusLine ? null : statusLine?.target}
       onStatusLineProblemChange={statusLine?.onProblemChange}

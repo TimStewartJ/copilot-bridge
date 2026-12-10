@@ -180,6 +180,7 @@ type FetchMessagesFastResult = {
 };
 
 type RenderChatViewOptions = {
+  followTail?: boolean;
   busySignal?: number;
   historySignal?: number;
   composerKey?: string;
@@ -543,6 +544,7 @@ async function renderChatView(
               onMessageSent: vi.fn(),
               onCreateAndSend: nextOptions.onCreateAndSend,
               onSubmitVoiceCapture: vi.fn(),
+              followTail: nextOptions.followTail,
               busySignal: nextOptions.busySignal,
               historySignal: nextOptions.historySignal,
               externallyInUse: nextOptions.externallyInUse,
@@ -1241,11 +1243,14 @@ describe("ChatView navigation landing position", () => {
 
   async function renderSettledSession(
     messageTops: Record<string, number>,
-    { messages = landingMessages(), docReturnScrollTop }: { messages?: ChatEntry[]; docReturnScrollTop?: number } = {},
+    { messages = landingMessages(), docReturnScrollTop, followTail }: {
+      messages?: ChatEntry[]; docReturnScrollTop?: number; followTail?: boolean;
+    } = {},
   ) {
     const history = createDeferred<FetchMessagesFastResult>();
     // The DOM shim resets document properties on install: stub after mount, before history paints.
     const view = await renderChatView({
+      followTail,
       fetchMessagesFastResult: history.promise,
       streamOverrides: { isStreaming: false, streamStatus: null, pendingOrigin: null },
       seedQueryClient: (client) => {
@@ -1283,6 +1288,45 @@ describe("ChatView navigation landing position", () => {
     try {
       expect(view.scrollContainer.scrollTop).toBe(540);
       expect(view.queryClient.getQueryData(["chat-doc-return", "composer-1"])).toBeUndefined();
+    } finally {
+      await view.cleanup();
+    }
+  });
+
+  it("follows the end of a long reply through pane resizes until the reader scrolls back", async () => {
+    const resizes = stubResizeObserver();
+    const view = await renderSettledSession({ "newest-entry": -700 }, { followTail: true });
+    const { scrollContainer: el, act } = view;
+    const resize = (clientHeight: number) => act(async () => {
+      setScrollGeometry(el, { scrollHeight: SCROLL_HEIGHT, clientHeight, scrollTop: el.scrollTop });
+      resizes.notify(el);
+    });
+    try {
+      expect(el.scrollTop).toBe(BOTTOM_SCROLL_TOP);
+      // Wheeling past the bottom doesn't move the scroller or produce a scroll event.
+      await act(async () => getReactProps(el)!.onWheel({ deltaY: 100 }));
+      await resize(200);
+      expect(el.scrollTop).toBe(1800);
+
+      // A status row vanishes; the browser's clamp event lands after the reply grows back.
+      await act(async () => {
+        setScrollGeometry(el, { scrollHeight: 1940, clientHeight: 200, scrollTop: 1740 });
+        resizes.notify(el);
+        setScrollGeometry(el, { scrollHeight: 2000, clientHeight: 200, scrollTop: 1740 });
+        getReactProps(el)!.onScroll();
+        resizes.notify(el);
+      });
+      expect(el.scrollTop).toBe(1800);
+
+      await act(async () => {
+        getReactProps(el)!.onWheel({ deltaY: -300 });
+        el.scrollTop = 1500;
+        getReactProps(el)!.onScroll();
+      });
+      await resize(250);
+      expect(el.scrollTop).toBe(1500);
+      await act(async () => clickButton(findButtonByAriaLabel(view.dom.container, "Jump to latest")));
+      await waitUntilAct(act, () => el.scrollTop === 1750);
     } finally {
       await view.cleanup();
     }
