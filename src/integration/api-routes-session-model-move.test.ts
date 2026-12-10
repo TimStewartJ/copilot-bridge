@@ -59,7 +59,7 @@ describe("session model move routes", () => {
     const res = await request(app).post("/api/session-model-move").send({ fromModel: OLD, toModel: NEW, dryRun: true });
 
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({
+    expect(res.body).toMatchObject({
       dryRun: true,
       fromModel: OLD,
       toModel: NEW,
@@ -112,7 +112,7 @@ describe("session model move routes", () => {
     });
     const { app } = createMoveApp({ setSessionModel });
 
-    const started = await request(app).post("/api/session-model-move").send({ fromModel: OLD, toModel: NEW });
+    const started = await request(app).post("/api/session-model-move").send({ fromModels: [OLD, "model-other"], toModel: NEW });
     expect(started.status).toBe(202);
     await vi.waitFor(() => expect(setSessionModel).toHaveBeenCalledTimes(1));
 
@@ -121,14 +121,19 @@ describe("session model move routes", () => {
     expect(second.body.error).toMatch(/already running/);
     expect(second.body.job).toMatchObject({ id: started.body.job.id, status: "running" });
 
-    const cancelled = await request(app).post("/api/session-model-move/cancel");
+    await request(app).post("/api/session-model-move/cancel").send({ jobId: "older-job" }).expect(409);
+    const cancelled = await request(app).post("/api/session-model-move/cancel").send({ jobId: started.body.job.id });
     expect(cancelled.status).toBe(200);
     expect(cancelled.body.job).toMatchObject({ status: "running", cancelRequested: true });
 
     releaseFirst();
     const job = await waitForMoveToFinish(app);
-    expect(job).toMatchObject({ status: "cancelled", total: 2, processed: 1, counts: { moved: 1 } });
-    expect(setSessionModel).toHaveBeenCalledTimes(1);
+    expect(job).toMatchObject({ status: "cancelled", total: 3, processed: 1, counts: { moved: 1 } });
+    const resume = { retryJobId: job.id, compact: false };
+    await request(app).post("/api/session-model-move").send(resume).expect(202);
+    expect(await waitForMoveToFinish(app)).toMatchObject({ fromModels: [OLD, "model-other"], counts: { moved: 3 } });
+    await request(app).post("/api/session-model-move").send(resume).expect(400);
+    expect(setSessionModel.mock.calls.map(([id]) => id)).toEqual([SESSIONS.first, SESSIONS.second, SESSIONS.other]);
   });
 
   it("rejects a request body it cannot use", async () => {

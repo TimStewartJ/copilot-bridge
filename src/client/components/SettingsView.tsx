@@ -8,6 +8,7 @@ import { AlertTriangle, Check, Loader2, RotateCw, Settings } from "lucide-react"
 import {
   SystemPromptSection,
   ModelsSection,
+  ModelMoveTool,
   ComputerUseSection,
   ImageGenerationSection,
   AppearanceSection,
@@ -258,7 +259,7 @@ export default function SettingsView() {
   );
 
   const selectSection = useCallback(
-    (section: SettingsSectionMeta) => {
+    (section: Pick<SettingsSectionMeta, "category" | "id">) => {
       setRememberedCategory(section.category);
       setLastSettingsCategory(section.category);
       setSearchParams(
@@ -339,7 +340,9 @@ export default function SettingsView() {
             </CategoryPanel>
 
             <CategoryPanel category="models" activeCategory={activeCategory}>
-              <ModelsSection draft={draft} setDraft={setDraft} advancedOpen={sectionParam === "models-advanced"} />
+              <ModelsSection draft={draft} setDraft={setDraft} advancedOpen={sectionParam === "models-advanced"}
+                moveAction={<ModelMoveTool presets={draft.modelPresets} open={sectionParam === "models-move"}
+                  onOpenChange={(open) => open ? selectSection({ category: "models", id: "models-move" }) : setActiveCategory("models")} />} />
             </CategoryPanel>
 
             <CategoryPanel category="helm" activeCategory={activeCategory}>

@@ -10,6 +10,7 @@ describe("settings search", () => {
     expect(searchSettings("deploy guards").map((section) => section.id)).toEqual(["developer"]);
     expect(searchSettings("compare models").map((section) => section.id)).toEqual(["models-advanced"]);
     expect(searchSettings("models")[0]?.id).toBe("models");
+    expect(searchSettings("move chats")[0]?.id).toBe("models-move");
     expect(searchSettings("   ")).toEqual([]);
     expect(searchSettings("no such setting")).toEqual([]);
   });

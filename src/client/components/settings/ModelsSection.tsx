@@ -48,7 +48,6 @@ import { Button, ChoiceButton, Details, Field, FieldList, FormRow, MetaLine, Not
 import { DS, cx } from "../../design/tokens";
 import { SettingsSection } from "./SettingsSection";
 import { settingsSectionAnchor } from "./settings-layout";
-import { ModelMoveDisclosure } from "./ModelMoveDisclosure";
 
 const ROLES_KEY = ["models", "roles"] as const;
 
@@ -179,8 +178,9 @@ function ModelChoiceFields({ idPrefix, name, models, value, onChange, emptyLabel
   );
 }
 
-export function ModelsSection({ draft, setDraft, advancedOpen = false }: {
+export function ModelsSection({ draft, setDraft, moveAction, advancedOpen = false }: {
   draft: AppSettings;
+  moveAction?: React.ReactNode;
   setDraft: (draft: AppSettings) => void;
   advancedOpen?: boolean;
 }) {
@@ -251,7 +251,7 @@ export function ModelsSection({ draft, setDraft, advancedOpen = false }: {
     setDraft({ ...draft, modelRoles: nextRoles });
   };
 
-  return <SettingsSection id={settingsSectionAnchor("models")} title="Models">
+  return <SettingsSection id={settingsSectionAnchor("models")} title="Models" action={moveAction}>
     <div className="space-y-6">
       <div>
         <h3 className={cx(DS.text.sectionLabel, "mb-2")}>Tiers</h3>
@@ -299,7 +299,7 @@ export function ModelsSection({ draft, setDraft, advancedOpen = false }: {
           <div className="space-y-6 pt-3">
             <BestModelsBlock draft={draft} setDraft={setDraft} models={models} />
             <ModelAbTestBlock draft={draft} setDraft={setDraft} models={models} />
-            <ModelListFooter presets={presets} />
+            <ModelListFooter />
           </div>
         </Details>
       </div>
@@ -606,7 +606,7 @@ function RoleRow({ role, draft, view, models, available, onRole, onCustom }: {
 }
 
 /** Refreshing the model list, and moving chats off a model. */
-function ModelListFooter({ presets }: { presets: NonNullable<AppSettings["modelPresets"]> }) {
+function ModelListFooter() {
   const { data: clientInfo } = useModelClientInfoQuery();
   const queryClient = useQueryClient();
   const [refreshing, setRefreshing] = useState(false);
@@ -646,7 +646,6 @@ function ModelListFooter({ presets }: { presets: NonNullable<AppSettings["modelP
         </Button>
       </div>
       {error && <p role="alert" className="text-xs text-error">{error}</p>}
-      <ModelMoveDisclosure presets={presets} />
     </div>
   );
 }

@@ -3,7 +3,7 @@ export { SettingsSection } from "./SettingsSection";
 export { ConfigCard } from "./ConfigCard";
 export { ProviderEditor } from "./ProviderEditor";
 export { SystemPromptSection } from "./SystemPromptSection";
-export { ModelMoveDisclosure } from "./ModelMoveDisclosure";
+export { ModelMoveTool } from "./ModelMoveTool";
 export { ComputerUseSection } from "./ComputerUseSection";
 export { ImageGenerationSection } from "./ImageGenerationSection";
 export { AppearanceSection } from "./AppearanceSection";

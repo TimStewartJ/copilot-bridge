@@ -60,6 +60,8 @@ export type AgentPermissionPolicy = PermissionHandler;
 
 /** Loose create/resume config; still Copilot-shaped, as session-config-builder.ts produces it. */
 export interface AgentSessionConfig {
+  /** A guarded switch must see the original model, not a replacement applied on resume. */
+  preserveModelOnResume?: boolean;
   /** Surface native pending-interaction events without an in-process responder; may be ignored. */
   pendingInteractionEvents?: boolean;
   /** Applied after every create/resume (the runtime doesn't persist it) and on model changes. */

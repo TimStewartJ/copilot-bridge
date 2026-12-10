@@ -567,7 +567,7 @@ export type SessionModelSwitchResult =
       modelId?: string;
     }
   | { status: "confirmation_required"; model: string; confirmation: AgentModelSwitchConfirmation }
-  | { status: "cancelled"; model: string; warning?: string };
+  | { status: "cancelled"; model: string; warning?: string; sourceChanged?: boolean };
 
 function isMissingSessionError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
@@ -6471,7 +6471,7 @@ export class SessionManager {
     model: string,
     reasoningEffort?: string,
     contextTier?: string,
-    options: { compactionDecision?: AgentModelCompactionDecision } = {},
+    options: { compactionDecision?: AgentModelCompactionDecision; expectedModel?: string } = {},
   ): Promise<SessionModelSwitchResult> {
     const client = this.getBackend();
     const owner = this.captureRuntimeOwner(client);
@@ -6498,7 +6498,8 @@ export class SessionManager {
           session = await this.resumeAgentSessionWithTimeout(
             client,
             sessionId,
-            this.resumeRuntimeSession(client, sessionId, resumeConfig),
+            this.resumeRuntimeSession(client, sessionId, options.expectedModel
+              ? { ...resumeConfig, preserveModelOnResume: true } : resumeConfig),
             "resumeSession timed out after 60s",
             "model-switch",
           );
@@ -6524,6 +6525,9 @@ export class SessionManager {
       const usesDynamicSelection = modelUsesDynamicSelection(selectedModelMetadata);
       // Routed models' efforts are their own tiers: effort carries over only between like models.
       const sourceModel = currentBeforeSwitch?.modelId ?? fallbackState?.model;
+      if (options.expectedModel && sourceModel !== options.expectedModel) {
+        return { status: "cancelled", model, sourceChanged: true, warning: "The model changed before the switch." };
+      }
       const sourceIsRouted = modelUsesDynamicSelection(modelMetadata?.find((candidate) => candidate.id === sourceModel));
       const carriedReasoningEffort = sourceModel === model || sourceIsRouted === usesDynamicSelection
         ? currentBeforeSwitch?.reasoningEffort ?? fallbackState?.reasoningEffort

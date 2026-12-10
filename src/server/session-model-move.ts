@@ -11,6 +11,8 @@ import { isRecord } from "../shared/is-record.js";
 import { resolveSupportedReasoningEffort } from "../shared/reasoning-effort.js";
 import {
   SESSION_MODEL_MOVE_OUTCOMES,
+  canMoveFrom,
+  type SessionModelMoveRetry,
   type SessionModelMoveCandidate,
   type SessionModelMoveJob,
   type SessionModelMoveOutcome,
@@ -49,7 +51,7 @@ export interface SessionModelMoverDeps {
     model: string,
     reasoningEffort?: string,
     contextTier?: CopilotContextTier,
-    options?: { compactionDecision?: "compact" },
+    options?: { compactionDecision?: "compact"; expectedModel: string },
   ): Promise<SessionModelSwitchResult>;
   /** Unloads a chat the move loaded, so long moves don't leave every chat's processes running. */
   unloadSession(sessionId: string): Promise<unknown>;
@@ -71,12 +73,12 @@ export class SessionModelMoveRequestError extends Error {
 /** Only one move runs at a time, since each one loads and unloads chats in the shared runtime. */
 export class SessionModelMoveInProgressError extends Error {
   constructor(readonly job: SessionModelMoveJob) {
-    super(`A move from ${job.fromModel} to ${job.toModel} is already running`);
+    super(`A move to ${job.toModel} is already running`);
     this.name = "SessionModelMoveInProgressError";
   }
 }
 
-interface ScannedSession extends SessionModelMoveCandidate {
+interface ScannedSession extends Omit<SessionModelMoveCandidate, "model"> {
   model?: string;
 }
 
@@ -116,7 +118,7 @@ function emptyCounts(): Record<SessionModelMoveOutcome, number> {
 }
 
 function snapshot(job: SessionModelMoveJob): SessionModelMoveJob {
-  return { ...job, counts: { ...job.counts }, results: job.results.map((result) => ({ ...result })) };
+  return { ...job, fromModels: [...job.fromModels], counts: { ...job.counts }, results: job.results.map((result) => ({ ...result })) };
 }
 
 function errorMessage(error: unknown): string {
@@ -126,19 +128,26 @@ function errorMessage(error: unknown): string {
 /** Checks the shape of a move request body. Whether the new model exists is the caller's check. */
 export function parseSessionModelMoveRequest(
   body: unknown,
-): { request: SessionModelMoveRequest } | { error: string } {
-  if (!isRecord(body)) return { error: "A JSON body with fromModel and toModel is required" };
-  const { fromModel, toModel, reasoningEffort, contextTier, compact, sessionIds, dryRun, includeArchived } = body;
-  if (typeof fromModel !== "string" || !fromModel.trim()) return { error: "fromModel must be a non-empty string" };
+): { request: SessionModelMoveRequest } | { retry: SessionModelMoveRetry } | { error: string } {
+  if (!isRecord(body)) return { error: "A JSON body is required" };
+  const { fromModel, fromModels, toModel, reasoningEffort, contextTier, compact, sessionIds, dryRun, includeArchived, retryJobId } = body;
+  if (retryJobId !== undefined) {
+    if (typeof retryJobId !== "string" || !retryJobId || typeof compact !== "boolean" || Object.keys(body).length !== 2) {
+      return { error: "A retry takes only retryJobId and compact" };
+    }
+    return { retry: { retryJobId, compact } };
+  }
+  if (fromModel !== undefined && fromModels !== undefined) return { error: "Give either fromModel or fromModels, not both" };
+  const sources: unknown = fromModel === undefined ? fromModels : [fromModel];
+  if (!Array.isArray(sources) || !sources.length || !sources.every((id: unknown): id is string => typeof id === "string" && !!id.trim())) {
+    return { error: "Give a fromModel or a non-empty fromModels list of model IDs" };
+  }
   if (typeof toModel !== "string" || !toModel.trim()) return { error: "toModel must be a non-empty string" };
   if (reasoningEffort !== undefined && (typeof reasoningEffort !== "string" || !reasoningEffort.trim())) {
     return { error: "reasoningEffort must be a non-empty string" };
   }
   if (contextTier !== undefined && !isCopilotContextTier(contextTier)) {
     return { error: "contextTier must be default or long_context" };
-  }
-  if (fromModel.trim() === toModel.trim() && !reasoningEffort && !contextTier) {
-    return { error: SAME_MODEL_ERROR };
   }
   if (compact !== undefined && typeof compact !== "boolean") return { error: "compact must be a boolean" };
   if (dryRun !== undefined && typeof dryRun !== "boolean") return { error: "dryRun must be a boolean" };
@@ -153,7 +162,7 @@ export function parseSessionModelMoveRequest(
   }
   return {
     request: {
-      fromModel: fromModel.trim(),
+      fromModels: sources,
       toModel: toModel.trim(),
       ...(reasoningEffort ? { reasoningEffort: reasoningEffort.trim() } : {}),
       ...(contextTier ? { contextTier } : {}),
@@ -170,6 +179,7 @@ export function createSessionModelMover(deps: SessionModelMoverDeps) {
   const createId = deps.createId ?? randomUUID;
   const schedule = deps.schedule ?? ((run: () => Promise<void>) => { setImmediate(() => { void run(); }); });
   let job: SessionModelMoveJob | undefined;
+  let originalCandidates: SessionModelMoveCandidate[] = [];
   const usageScans = new Map<boolean, { at: number; scan: Promise<ScannedSession[]> }>();
 
   async function scanSessions(includeArchived: boolean): Promise<ScannedSession[]> {
@@ -236,33 +246,23 @@ export function createSessionModelMover(deps: SessionModelMoverDeps) {
     };
   }
 
-  function normalizeRequest(request: SessionModelMoveRequest): SessionModelMoveRequest {
-    const fromModel = request.fromModel.trim();
+  async function plan(request: SessionModelMoveRequest): Promise<SessionModelMovePlan> {
     const toModel = request.toModel.trim();
-    if (!fromModel || !toModel) throw new SessionModelMoveRequestError("fromModel and toModel are required");
-    if (fromModel === toModel && !request.reasoningEffort && !request.contextTier) {
-      throw new SessionModelMoveRequestError(SAME_MODEL_ERROR);
-    }
-    return { ...request, fromModel, toModel };
-  }
-
-  /** The chats on the old model as of the latest count. */
-  async function findCandidates(request: SessionModelMoveRequest): Promise<ScannedSession[]> {
+    const sources = new Set((request.fromModels ?? [request.fromModel]).map((model) => model.trim()));
+    if (!sources.size || sources.has("") || !toModel) throw new SessionModelMoveRequestError("Source and destination are required");
+    if (!canMoveFrom(toModel, toModel, request.reasoningEffort, request.contextTier)) sources.delete(toModel);
+    const fromModels = [...sources];
+    const fromModel = fromModels[0];
+    if (!fromModel) throw new SessionModelMoveRequestError(SAME_MODEL_ERROR);
     const only = request.sessionIds ? new Set(request.sessionIds) : undefined;
-    return (await scanSessionsOnce(request).scan)
-      .filter(({ model, sessionId }) => model === request.fromModel && (!only || only.has(sessionId))
-        && (request.includeArchived || !deps.isSessionArchived(sessionId)));
-  }
-
-  async function plan(rawRequest: SessionModelMoveRequest): Promise<SessionModelMovePlan> {
-    const request = normalizeRequest(rawRequest);
-    const candidates = await findCandidates(request);
-    return {
-      dryRun: true,
-      fromModel: request.fromModel,
-      toModel: request.toModel,
-      sessions: candidates.map(({ model: _model, ...candidate }) => candidate),
-    };
+    const sessions: SessionModelMoveCandidate[] = [];
+    for (const entry of await scanSessionsOnce(request).scan) {
+      const { sessionId, model } = entry;
+      if (!model || !sources.has(model) || (only && !only.has(sessionId))) continue;
+      if (!request.includeArchived && deps.isSessionArchived(sessionId)) continue;
+      sessions.push({ ...entry, model });
+    }
+    return { dryRun: true, fromModel, fromModels, toModel, sessions };
   }
 
   function record(active: SessionModelMoveJob, result: SessionModelMoveResult): void {
@@ -274,12 +274,12 @@ export function createSessionModelMover(deps: SessionModelMoverDeps) {
 
   async function moveOne(
     active: SessionModelMoveJob,
-    candidate: ScannedSession,
+    candidate: SessionModelMoveCandidate,
     source: CopilotModelContextMetadata | undefined,
     target: CopilotModelContextMetadata | undefined,
   ): Promise<SessionModelMoveResult> {
-    const { sessionId } = candidate;
-    const base = { sessionId, ...(candidate.title ? { title: candidate.title } : {}) };
+    const { sessionId, model: expectedModel } = candidate;
+    const base = { sessionId, previousModel: expectedModel, ...(candidate.title ? { title: candidate.title } : {}) };
     if (deps.isSessionBusy(sessionId)) return { ...base, outcome: "busy" };
 
     // The scan can be minutes old by now, and the chat may have been switched by hand since.
@@ -289,7 +289,7 @@ export function createSessionModelMover(deps: SessionModelMoverDeps) {
     } catch (error) {
       return { ...base, outcome: "failed", detail: `Its current model could not be read: ${errorMessage(error)}` };
     }
-    if (state.model !== active.fromModel) {
+    if (state.model !== expectedModel) {
       return {
         ...base,
         outcome: "changed",
@@ -309,7 +309,7 @@ export function createSessionModelMover(deps: SessionModelMoverDeps) {
     const contextTier = resolveMoveContextTier(active.contextTier, state.contextTier, source, target);
     // A same-model move that changes nothing here: the chat already has what was asked.
     if (
-      active.fromModel === active.toModel
+      expectedModel === active.toModel
       && (reasoningEffort === undefined || reasoningEffort === state.reasoningEffort)
       && (contextTier ?? state.contextTier ?? "default") === (state.contextTier ?? "default")
     ) {
@@ -317,7 +317,7 @@ export function createSessionModelMover(deps: SessionModelMoverDeps) {
     }
     const wasLoaded = deps.isSessionLoaded(sessionId);
     try {
-      let result = await deps.setSessionModel(sessionId, active.toModel, reasoningEffort, contextTier);
+      let result = await deps.setSessionModel(sessionId, active.toModel, reasoningEffort, contextTier, { expectedModel });
       if (result.status === "confirmation_required") {
         const { currentTokens, targetLimit } = result.confirmation;
         if (!active.compact) {
@@ -329,8 +329,11 @@ export function createSessionModelMover(deps: SessionModelMoverDeps) {
         }
         if (outOfScope()) return archived;
         result = await deps.setSessionModel(sessionId, active.toModel, reasoningEffort, contextTier, {
-          compactionDecision: "compact",
+          expectedModel, compactionDecision: "compact",
         });
+      }
+      if (result.status === "cancelled" && result.sourceChanged) {
+        return { ...base, outcome: "changed", detail: result.warning };
       }
       if (result.status === "confirmation_required" || result.status === "cancelled") {
         return {
@@ -353,16 +356,18 @@ export function createSessionModelMover(deps: SessionModelMoverDeps) {
     }
   }
 
-  async function run(active: SessionModelMoveJob, candidates: ScannedSession[]): Promise<void> {
-    let source: CopilotModelContextMetadata | undefined;
-    let target: CopilotModelContextMetadata | undefined;
+  async function run(
+    active: SessionModelMoveJob,
+    candidates: SessionModelMoveCandidate[],
+    pending: Map<string, SessionModelMoveResult>,
+  ): Promise<void> {
+    const models = new Map<string, CopilotModelContextMetadata>();
     try {
-      const models = await deps.listModels();
-      source = models.find((model) => model.id === active.fromModel);
-      target = models.find((model) => model.id === active.toModel);
-    } catch {
-      // Without the catalog each chat's effort and context are carried over as they are.
+      for (const model of await deps.listModels()) models.set(model.id, model);
+    } catch (error) {
+      console.warn(`[model-move] Model catalog unavailable: ${errorMessage(error)}`);
     }
+    const target = models.get(active.toModel);
 
     let consecutiveFailures = 0;
     for (const candidate of candidates) {
@@ -373,24 +378,28 @@ export function createSessionModelMover(deps: SessionModelMoverDeps) {
       active.currentSessionId = candidate.sessionId;
       let result: SessionModelMoveResult;
       try {
-        result = await moveOne(active, candidate, source, target);
+        result = await moveOne(active, candidate, models.get(candidate.model), target);
       } catch (error) {
         result = {
           sessionId: candidate.sessionId,
+          previousModel: candidate.model,
           ...(candidate.title ? { title: candidate.title } : {}),
           outcome: "failed",
           detail: errorMessage(error),
         };
       }
+      pending.delete(candidate.sessionId);
       record(active, result);
       consecutiveFailures = result.outcome === "failed" ? consecutiveFailures + 1 : 0;
-      if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES && active.processed < active.total) {
+      if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES && candidate !== candidates.at(-1)) {
         active.status = "stopped";
         active.stopReason = `${MAX_CONSECUTIVE_FAILURES} chats in a row failed. The last error: ${result.detail ?? "unknown"}`;
         break;
       }
     }
 
+    // Stopping partway through a retry must not erase the outcomes it did not revisit.
+    for (const result of pending.values()) record(active, result);
     if (active.status === "running") active.status = "completed";
     delete active.currentSessionId;
     active.completedAt = new Date(now()).toISOString();
@@ -398,7 +407,7 @@ export function createSessionModelMover(deps: SessionModelMoverDeps) {
     usageScans.clear();
     const { counts } = active;
     console.log(
-      `[model-move] ${active.status}: ${active.fromModel} -> ${active.toModel}, ${counts.moved} moved, `
+      `[model-move] ${active.status}: ${active.fromModels.join(", ")} -> ${active.toModel}, ${counts.moved} moved, `
       + `${counts.busy} busy, ${counts["needs-compaction"]} need compaction, ${counts.changed} changed, `
       + `${counts.failed} failed, ${active.total - active.processed} not tried`,
     );
@@ -413,19 +422,18 @@ export function createSessionModelMover(deps: SessionModelMoverDeps) {
     if (running) throw new SessionModelMoveInProgressError(snapshot(running));
   }
 
-  /** Starts a move and returns at once; `getJob` reports progress. */
-  async function start(rawRequest: SessionModelMoveRequest): Promise<SessionModelMoveJob> {
-    assertNoMoveRunning();
-    const request = normalizeRequest(rawRequest);
-    const candidates = await findCandidates(request);
-    // Another request may have started a move while this one was reading the chats.
-    assertNoMoveRunning();
-
+  function launch(
+    request: Pick<SessionModelMoveJob, "fromModel" | "fromModels" | "toModel" | "reasoningEffort" | "contextTier">
+      & Pick<SessionModelMoveRequest, "compact" | "includeArchived">,
+    candidates: SessionModelMoveCandidate[],
+    previous?: SessionModelMoveJob,
+  ): SessionModelMoveJob {
     const startedAt = new Date(now()).toISOString();
     const active: SessionModelMoveJob = {
       id: createId(),
       status: candidates.length > 0 ? "running" : "completed",
       fromModel: request.fromModel,
+      fromModels: request.fromModels,
       toModel: request.toModel,
       includeArchived: request.includeArchived === true,
       ...(request.reasoningEffort ? { reasoningEffort: request.reasoningEffort } : {}),
@@ -434,18 +442,49 @@ export function createSessionModelMover(deps: SessionModelMoverDeps) {
       startedAt,
       updatedAt: startedAt,
       ...(candidates.length > 0 ? {} : { completedAt: startedAt }),
-      total: candidates.length,
+      total: previous?.total ?? candidates.length,
       processed: 0,
       counts: emptyCounts(),
       cancelRequested: false,
       results: [],
     };
+    const pending = new Map<string, SessionModelMoveResult>();
+    if (previous) {
+      const queued = new Set(candidates.map((candidate) => candidate.sessionId));
+      for (const result of previous.results) {
+        if (queued.has(result.sessionId)) pending.set(result.sessionId, result);
+        else record(active, result);
+      }
+    } else {
+      originalCandidates = candidates;
+    }
     job = active;
     if (candidates.length > 0) {
-      console.log(`[model-move] started: ${active.fromModel} -> ${active.toModel}, ${candidates.length} chat(s)`);
-      schedule(() => run(active, candidates));
+      console.log(`[model-move] started: ${active.fromModels.join(", ")} -> ${active.toModel}, ${candidates.length} chat(s)`);
+      schedule(() => run(active, candidates, pending));
     }
     return snapshot(active);
+  }
+
+  async function start(request: SessionModelMoveRequest): Promise<SessionModelMoveJob> {
+    assertNoMoveRunning();
+    const { sessions, fromModel, fromModels, toModel } = await plan(request);
+    assertNoMoveRunning();
+    return launch({ ...request, fromModel, fromModels, toModel }, sessions);
+  }
+
+  function retry({ retryJobId, compact }: SessionModelMoveRetry): SessionModelMoveJob {
+    assertNoMoveRunning();
+    if (!job || job.id !== retryJobId) throw new SessionModelMoveRequestError("This move has expired. Start a new move.");
+    const outcomes = new Map(job.results.map((result) => [result.sessionId, result.outcome]));
+    const candidates = originalCandidates.filter(({ sessionId }) => {
+      const outcome = outcomes.get(sessionId);
+      return compact ? outcome === "needs-compaction" : !outcome || outcome === "busy" || outcome === "failed";
+    });
+    if (!candidates.length) throw new SessionModelMoveRequestError("No chats left to retry.");
+    // Untried chats go first so repeated failures cannot keep blocking the rest.
+    if (!compact) candidates.sort((a, b) => Number(outcomes.has(a.sessionId)) - Number(outcomes.has(b.sessionId)));
+    return launch({ ...job, compact }, candidates, job);
   }
 
   function getJob(): SessionModelMoveJob | undefined {
@@ -462,7 +501,7 @@ export function createSessionModelMover(deps: SessionModelMoverDeps) {
     return getJob();
   }
 
-  return { getUsage, plan, start, getJob, cancel };
+  return { getUsage, plan, start, retry, getJob, cancel };
 }
 
 export type SessionModelMover = ReturnType<typeof createSessionModelMover>;

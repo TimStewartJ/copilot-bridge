@@ -2306,16 +2306,18 @@ export function createApiRouter(
     if (rejectCrossSiteUiMutation(req, res, "Moving chats to another model")) return;
     const parsed = parseSessionModelMoveRequest(req.body);
     if ("error" in parsed) return res.status(400).json({ error: parsed.error });
-    const { request } = parsed;
     try {
-      if (request.dryRun) return res.json(await sessionModelMover.plan(request));
+      if ("request" in parsed && parsed.request.dryRun) return res.json(await sessionModelMover.plan(parsed.request));
+      const target = "retry" in parsed ? sessionModelMover.getJob() : parsed.request;
+      if (!target) return res.status(400).json({ error: "This move has expired. Start a new move." });
       const validation = await ctx.sessionManager.validateModelSelection({
-        model: request.toModel,
-        ...(request.reasoningEffort ? { reasoningEffort: request.reasoningEffort } : {}),
-        ...(request.contextTier ? { contextTier: request.contextTier } : {}),
+        model: target.toModel,
+        ...(target.reasoningEffort ? { reasoningEffort: target.reasoningEffort } : {}),
+        ...(target.contextTier ? { contextTier: target.contextTier } : {}),
       });
       if (!validation.ok) return res.status(400).json({ error: validation.error });
-      res.status(202).json({ job: await sessionModelMover.start(request) });
+      const job = "retry" in parsed ? sessionModelMover.retry(parsed.retry) : await sessionModelMover.start(parsed.request);
+      res.status(202).json({ job });
     } catch (err) {
       if (err instanceof SessionModelMoveRequestError) return res.status(400).json({ error: err.message });
       if (err instanceof SessionModelMoveInProgressError) {
@@ -2328,6 +2330,9 @@ export function createApiRouter(
   // POST /session-model-move/cancel — stop after the chat being switched; moved chats stay moved
   router.post("/session-model-move/cancel", (req, res) => {
     if (rejectCrossSiteUiMutation(req, res, "Stopping the model move")) return;
+    if (isRecord(req.body) && req.body.jobId !== undefined && req.body.jobId !== sessionModelMover.getJob()?.id) {
+      return res.status(409).json({ error: "The move changed. Check its progress before stopping." });
+    }
     res.json({ job: sessionModelMover.cancel() ?? null });
   });
 

@@ -144,13 +144,14 @@ describe("session model mover", () => {
       ],
     });
 
-    await expect(mover.plan({ fromModel: OLD, toModel: NEW })).resolves.toEqual({
+    await expect(mover.plan({ fromModels: [NEW, ` ${OLD} `, OLD], toModel: NEW })).resolves.toEqual({
       dryRun: true,
       fromModel: OLD,
+      fromModels: [OLD],
       toModel: NEW,
       sessions: [
-        { sessionId: "a", title: "First", busy: false, reasoningEffort: "high" },
-        { sessionId: "c", busy: true },
+        { sessionId: "a", model: OLD, title: "First", busy: false, reasoningEffort: "high" },
+        { sessionId: "c", model: OLD, busy: true },
       ],
     });
     expect(setSessionModel).not.toHaveBeenCalled();
@@ -172,9 +173,9 @@ describe("session model mover", () => {
     await runMove();
 
     expect(setSessionModel.mock.calls).toEqual([
-      ["a", NEW, "medium", "long_context"],
-      ["d", NEW, "high", undefined],
-      ["c", NEW, undefined, undefined],
+      ["a", NEW, "medium", "long_context", { expectedModel: OLD }],
+      ["d", NEW, "high", undefined, { expectedModel: OLD }],
+      ["c", NEW, undefined, undefined, { expectedModel: OLD }],
     ]);
     expect(unloadSession.mock.calls).toEqual([["a"], ["d"]]);
     expect(sessions.c!.loaded).toBe(true);
@@ -212,7 +213,7 @@ describe("session model mover", () => {
     await mover.start({ fromModel: OLD, toModel: NEW, reasoningEffort: "low", contextTier: "default" });
     await runMove();
 
-    expect(setSessionModel).toHaveBeenCalledWith("a", NEW, "low", "default");
+    expect(setSessionModel).toHaveBeenCalledWith("a", NEW, "low", "default", { expectedModel: OLD });
     expect(mover.getJob()).toMatchObject({
       reasoningEffort: "low",
       contextTier: "default",
@@ -255,14 +256,14 @@ describe("session model mover", () => {
     const sessions: Record<string, FakeSession> = { a: { model: OLD }, b: { model: OLD } };
     const { mover, setSessionModel, runMove } = createHarness(sessions);
 
-    await mover.start({ fromModel: OLD, toModel: NEW });
+    await mover.start({ fromModels: [OLD, "model-other"], toModel: NEW });
     if (change === "archived") sessions.b!.archived = true;
     else sessions.b!.model = "model-other";
     await runMove();
 
     expect(setSessionModel.mock.calls.map(([sessionId]) => sessionId)).toEqual(["a"]);
     expect(mover.getJob()?.results[1]).toEqual({
-      sessionId: "b", outcome: "changed", detail: change === "archived" ? "Archived since the count" : "Now on model-other",
+      sessionId: "b", previousModel: OLD, outcome: "changed", detail: change === "archived" ? "Archived since the count" : "Now on model-other",
     });
   });
 
@@ -301,8 +302,8 @@ describe("session model mover", () => {
     await runMove();
 
     expect(setSessionModel.mock.calls).toEqual([
-      ["big", NEW, "high", undefined],
-      ["big", NEW, "high", undefined, { compactionDecision: "compact" }],
+      ["big", NEW, "high", undefined, { expectedModel: OLD }],
+      ["big", NEW, "high", undefined, { expectedModel: OLD, compactionDecision: "compact" }],
     ]);
     expect(mover.getJob()).toMatchObject({ compact: true, counts: { moved: 1, "needs-compaction": 0 } });
   });
@@ -314,7 +315,7 @@ describe("session model mover", () => {
     await mover.start({ fromModel: OLD, toModel: NEW });
     await runMove();
 
-    expect(mover.getJob()?.results).toEqual([{ sessionId: "a", outcome: "failed", detail: "Model is not entitled" }]);
+    expect(mover.getJob()?.results).toEqual([{ sessionId: "a", previousModel: OLD, outcome: "failed", detail: "Model is not entitled" }]);
   });
 
   it("limits the move to the chats the request names", async () => {
@@ -347,6 +348,9 @@ describe("session model mover", () => {
       counts: { failed: 3 },
       stopReason: "3 chats in a row failed. The last error: Agent backend is unavailable",
     });
+    mover.retry({ retryJobId: mover.getJob()!.id, compact: false });
+    await runMove();
+    expect(mover.getJob()).toMatchObject({ processed: 5, counts: { failed: 5 } });
   });
 
   it("keeps going when failures are not consecutive", async () => {
@@ -412,19 +416,48 @@ describe("session model mover", () => {
     await mover.start({ fromModel: OLD, toModel: NEW });
     await runMove();
 
-    expect(setSessionModel).toHaveBeenCalledWith("a", NEW, undefined, undefined);
+    expect(setSessionModel).toHaveBeenCalledWith("a", NEW, undefined, undefined, { expectedModel: OLD });
   });
 
-  it("puts chats from a model with one large window on the new model's long context", async () => {
+  it("uses each chat's own source window even when multiple models move together", async () => {
     const { mover, setSessionModel, runMove } = createHarness(
-      { a: { model: OLD, reasoningEffort: "high" } },
+      { a: { model: "small" }, b: { model: OLD, reasoningEffort: "high" } },
       { models: [{ id: OLD, capabilities: { limits: { max_prompt_tokens: 1_000_000 } } }, NEW_MODEL] },
     );
 
-    await mover.start({ fromModel: OLD, toModel: NEW });
+    await mover.start({ fromModels: [OLD, "small"], toModel: NEW });
     await runMove();
 
-    expect(setSessionModel).toHaveBeenCalledWith("a", NEW, "high", "long_context");
+    expect(setSessionModel.mock.calls).toEqual([
+      ["a", NEW, undefined, undefined, { expectedModel: "small" }],
+      ["b", NEW, "high", "long_context", { expectedModel: OLD }],
+    ]);
+    expect(mover.getJob()?.results.map((result) => result.previousModel)).toEqual(["small", OLD]);
+  });
+
+  it.each([true, false])("retries each group without broadening the move (compact first: %s)", async (compactFirst) => {
+    const sessions: Record<string, FakeSession> = {
+      big: { model: OLD }, busy: { model: "other", busy: true }, moved: { model: OLD },
+    };
+    const { mover, setSessionModel, runMove } = createHarness(sessions);
+    const tooBig = {
+      status: "confirmation_required" as const, model: NEW,
+      confirmation: { targetModelDisplayName: "New", currentTokens: 310_000, targetLimit: 200_000 },
+    };
+    setSessionModel.mockResolvedValueOnce(tooBig);
+    await mover.start({ fromModels: [OLD, "other"], toModel: NEW, reasoningEffort: "high" });
+    await runMove();
+    sessions.busy!.busy = false;
+    sessions.later = { model: OLD };
+    for (const compact of [compactFirst, !compactFirst]) {
+      setSessionModel.mockClear();
+      if (compact) setSessionModel.mockResolvedValueOnce(tooBig);
+      mover.retry({ retryJobId: mover.getJob()!.id, compact });
+      await runMove();
+      expect(setSessionModel.mock.calls.map(([id]) => id)).toEqual(compact ? ["big", "big"] : ["busy"]);
+    }
+    expect(sessions.later.model).toBe(OLD);
+    expect(mover.getJob()).toMatchObject({ total: 3, processed: 3, counts: { moved: 3 }, reasoningEffort: "high" });
   });
 
   it("changes the context of chats that stay on their model, and leaves the ones already there", async () => {
@@ -438,7 +471,7 @@ describe("session model mover", () => {
     await mover.start({ fromModel: NEW, toModel: NEW, contextTier: "long_context" });
     await runMove();
 
-    expect(setSessionModel.mock.calls).toEqual([["short", NEW, "high", "long_context"]]);
+    expect(setSessionModel.mock.calls).toEqual([["short", NEW, "high", "long_context", { expectedModel: NEW }]]);
     expect(mover.getJob()).toMatchObject({ status: "completed", counts: { moved: 2 } });
   });
 });
@@ -467,10 +500,10 @@ describe("resolveMoveContextTier", () => {
 describe("parseSessionModelMoveRequest", () => {
   const sessionId = "11111111-1111-4111-8111-111111111111";
 
-  it("accepts a full request and trims the model names", () => {
+  it("accepts a full request and trims the target before catalog validation", () => {
     expect(parseSessionModelMoveRequest({
-      fromModel: ` ${OLD} `,
-      toModel: NEW,
+      fromModel: OLD,
+      toModel: ` ${NEW} `,
       reasoningEffort: "high",
       contextTier: "long_context",
       compact: true,
@@ -478,7 +511,7 @@ describe("parseSessionModelMoveRequest", () => {
       dryRun: true,
     })).toEqual({
       request: {
-        fromModel: OLD,
+        fromModels: [OLD],
         toModel: NEW,
         reasoningEffort: "high",
         contextTier: "long_context",
@@ -488,13 +521,18 @@ describe("parseSessionModelMoveRequest", () => {
       },
     });
     expect(parseSessionModelMoveRequest({ fromModel: OLD, toModel: NEW })).toEqual({
-      request: { fromModel: OLD, toModel: NEW },
+      request: { fromModels: [OLD], toModel: NEW },
     });
   });
 
   it.each([
     [undefined, /JSON body/],
     [{ toModel: NEW }, /fromModel/],
+    [{ fromModel: OLD, fromModels: [OLD], toModel: NEW }, /not both/],
+    [{ fromModels: [], toModel: NEW }, /fromModels/],
+    [{ fromModels: [OLD, " "], toModel: NEW }, /fromModels/],
+    [{ fromModels: [OLD, 3], toModel: NEW }, /fromModels/],
+    [{ retryJobId: "move-1", compact: true, dryRun: true }, /retry/],
     [{ fromModel: OLD, toModel: "  " }, /toModel/],
     [{ fromModel: OLD, toModel: NEW, reasoningEffort: 3 }, /reasoningEffort/],
     [{ fromModel: OLD, toModel: NEW, contextTier: "huge" }, /contextTier/],

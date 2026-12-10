@@ -65,7 +65,7 @@ vi.mock("./settings", () => {
     HostPowerSection: EmptySection,
     ManagementJobsSection: EmptySection,
     BridgeRuntimeSection: EmptySection,
-    ModelMoveDisclosure: EmptySection,
+    ModelMoveTool: EmptySection,
     ModelsSection: EmptySection,
     ProvidersSection: ({
       draft,

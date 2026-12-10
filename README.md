@@ -66,7 +66,7 @@ This repo is intentionally personal. The goal is not to build a generic SaaS pro
 - **Tool loading** - every Copilot session is created and resumed with tool search on, including helpers, trigger work, and custom agents. MCP servers stay fully loaded unless a server's own settings say otherwise (`deferTools`; the Cua Driver server sets `"auto"`), and so do most Bridge tools. The Bridge tools chats rarely use (`DEFERRED_BRIDGE_TOOL_NAMES` in `src/server/bridge-native-tools.ts`) load on demand: the runtime lists their names and the model loads them with `tool_search_tool`. Helm's own sessions keep every tool loaded. Existing server selections, tool allowlists/exclusions, and permission policies still apply. `copilot-tool-loading.native.test.ts` checks the model request payloads on create, model and agent switch, subagents and cold resume.
 - **Workspace customization** - model, reasoning effort, your name, agent identity, custom instructions, theme, favicon, and MCP server registry from the UI.
 - **Repository configuration discovery** - ordinary chats discover supported Copilot configuration from their resolved workspace on creation and resume, including project skills and custom agents. Personal and Bridge-bundled skill directories remain available, and Bridge's explicit session configuration takes precedence. Repository file hooks are explicitly disabled; naming helpers, deferred workers, and Helm's looks keep configuration discovery off. Existing chats pick up the change when their runtime handle is next resumed. The Skills page lists personal, pack and Bridge-bundled skills, not the workspace-specific runtime catalog.
-- **Moving chats to another model** - "Move existing chats to another model" under Settings > Models > Advanced switches non-archived chats by default. Turn on "Include archived chats" to move those too. Scripts can use the same [model move](#moving-chats-to-another-model).
+- **Moving chats to another model** - **Move chats** at the top of Settings > Models switches chats from one or more models to one model or tier. Scripts can use the same [model move](#moving-chats-to-another-model).
 - **Session details** - a compact chat bar shows MCP connections, context usage, and session cost. Expand it for a full-width details panel with current context usage and headroom. Token breakdowns and provider capabilities stay under Usage details; there is no context-history graph, turn inspector, or context-event list. MCP failures, pending connections, and sign-in actions open automatically. The MCP status endpoint owns the client snapshot; stream, login, and reload events request a refresh rather than overwriting it. While the chat is visible, connection observations refresh every 30 seconds independently of tool readiness (every 2 seconds during initialization), on window focus, and through Refresh. Pending/unknown stream observations are probed immediately; unresolved probe results are cached for only 2 seconds to bound request bursts. Repeated pending startup events cannot discard an in-flight probe, while newer resolved changes and authoritative empty lists remain protected. No status read resumes a cold session. Compact rows show the last check time; exact timestamps, provenance, and session IDs remain in tooltips and the API. Settings use the newest observation rather than cache insertion order, and replayed observations are never fresh. Tool readiness remains separate (`initializing`, `ready`, `failed`, or null); initialization failures retain their cause and are not silently retried. Connection status does not establish tool authorization or request validity. Recent tool failures distinguish resource-denied/403 permission failures, expired authentication, invalid input, and query/server failures (including Kusto assertions wrapped in 400 responses); none is treated as a connection outage or triggers automatic reauthentication. A call the runtime refused because the server was still connecting and its saved tool list could not be confirmed ("MCP tool catalog changed before tool ...") is reported as `catalog-changed`: the call was not sent, and repeating it is safe. Stale MCP runtime-session recovery is limited to transport failures. Context telemetry remains available through the API and retained in SQLite until session deletion; only the historical inspection UI is removed.
 - **Calendar** - On a phone, open **Home → Calendar** above the brief for the agenda, or tap a date in the week strip for that day. Calendar opens as its own screen; the down button takes you back. Day, Week and Agenda share filters for events, deadlines, revisits and agent runs. Desktop keeps Calendar in the sidebar. Direct `/calendar` links work on either layout.
 - **Remote-friendly local deployment** - dev tunnels or your own ingress, optional startup webhooks, and canonical public URL support for previews.
@@ -384,14 +384,20 @@ before a session exists and do not enforce runtime limits.
 
 ### Moving chats to another model
 
-A move counts and switches non-archived chats on the source model by default. Turn on **Include archived chats**
+Open **Settings > Models > Move chats**, or search Settings for **Move chats**. Select one or more source
+models or **Select all**, then choose a tier or **Custom**. A tier applies its current model, effort and
+context; it does not link the chats to future tier changes. Custom lets you keep each chat's settings
+where supported. Chats already on the destination are excluded unless you apply an effort or context.
+Review the count and choose **Move**. You can close the dialog while it runs; reopen it to see progress or stop.
+
+The count covers non-archived chats by default. Turn on **Include archived chats**
 to count and move archived chats too. They stay archived. The choice applies to this move and its retries.
 Neither scope includes hidden chats such as Helm conversations or temporary worker sessions.
 The model for new chats, trigger-started chats, trigger workers and sub-agents is a setting of its own and does not
 change.
 
 The server takes the chats one at a time, most recent first, through the same switch the model picker in
-a chat uses. A chat that is not loaded is loaded for the switch and unloaded again. Each chat keeps its
+a chat uses. A chat that is not loaded is loaded for the switch and unloaded again. Without overrides, each chat keeps its
 reasoning effort when the new model supports it and otherwise gets the nearest level the new model has; a chat on long
 context keeps it when the new model offers long context. A chat is left as it is, and reported, when:
 
@@ -403,24 +409,30 @@ context keeps it when the new model offers long context. A chat is left as it is
 | `failed` | The switch raised an error or the runtime did not apply it. |
 
 Three failures in a row stop the move (`status: "stopped"`), so a runtime that is down does not fail every
-chat in turn. Running a move again only touches the chats still on the old model. One move runs at a time,
-and the server keeps the last one in memory until it restarts.
+chat in turn. **Retry** tries only busy, failed or untried chats from the original move. **Compact and move**
+tries only the chats reported as too long. Both recheck each chat's original source and keep the other
+results. One move runs at a time. **Last results** is available until another move starts or the server restarts.
 
 | Request | Purpose |
 | --- | --- |
 | `GET /api/session-model-move/models` | Chats per model: `{ scannedAt, sessionCount, unknownCount, models: [{ model, sessionCount, busyCount }] }`. Set `includeArchived=true` to include archived chats. Dry runs and moves reuse the count for the same scope; `refresh=true` reads again. |
-| `POST /api/session-model-move` | Body `{ fromModel, toModel, includeArchived?, reasoningEffort?, contextTier?, compact?, sessionIds?, dryRun? }`. Only `includeArchived: true` includes archived chats. `dryRun: true` answers 200 with the chats that would move. Otherwise it answers 202 with `{ job }` and the move runs in the background. 400 for a body it cannot use or a `toModel` the runtime does not offer, 409 with the running `job` while another move runs. |
+| `POST /api/session-model-move` | Body `{ fromModels, toModel, includeArchived?, reasoningEffort?, contextTier?, compact?, sessionIds?, dryRun? }`. Give a non-empty `fromModels` array or a single `fromModel` string, not both. Only `includeArchived: true` includes archived chats. `dryRun: true` answers 200 with the chats that would move. Otherwise it answers 202 with `{ job }` and the move runs in the background. 400 for a body it cannot use or a `toModel` the runtime does not offer, 409 with the running `job` while another move runs. |
 | `GET /api/session-model-move` | `{ job }` for the running or last move, or `{ job: null }`. The job has `status` (`running`, `completed`, `cancelled`, `stopped`), `total`, `processed`, `counts` per outcome, and `results` with one entry per chat. |
-| `POST /api/session-model-move/cancel` | Stops after the chat being switched. Chats already moved stay moved. |
+| `POST /api/session-model-move/cancel` | Stops after the chat being switched. Chats already moved stay moved. Send `{ jobId }` to refuse a stale Stop (409). |
+
+Plans and jobs report `fromModels` and keep `fromModel` as the first effective source. Each planned
+chat has a `model`. To retry, POST only `{ retryJobId, compact }` to the same endpoint, with the last
+job's `id` and `compact: false` for **Retry** or `true` for **Compact and move**. The response has a
+new job ID, with cumulative counts and results. Stale retries are refused.
 
 `reasoningEffort` and `contextTier` apply to every moved chat. `compact: true` compacts a conversation that
 does not fit and then moves it, which costs a model call on the old model. `sessionIds` limits the move to
-those chats; each `moved` result carries `previousReasoningEffort` and `previousContextTier`, so a script
-can put the same chats back.
+those chats; each result carries `previousModel`. Moved chats also report `previousReasoningEffort`
+and `previousContextTier` when known, so a script can group chats by their original settings to put them back.
 
 ```powershell
 $api = "http://localhost:3333/api/session-model-move"
-$move = @{ fromModel = "old-model-id"; toModel = "new-model-id" }
+$move = @{ fromModels = @("old-model-id", "other-model-id"); toModel = "new-model-id" }
 
 # What would move
 Invoke-RestMethod "$api" -Method Post -ContentType "application/json" -Body (@{ dryRun = $true } + $move | ConvertTo-Json)

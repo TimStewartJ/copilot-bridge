@@ -28,7 +28,6 @@ vi.mock("../../queryClient", () => ({
     modelAbTest: (startedAt: string | null, judges: string) => ["model-ab-test", startedAt, judges],
   },
 }));
-vi.mock("./ModelMoveDisclosure", () => ({ ModelMoveDisclosure: () => null }));
 
 const { ModelsSection } = await import("./ModelsSection");
 

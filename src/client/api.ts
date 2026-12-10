@@ -17,6 +17,7 @@ import type { DeployGuardSettings } from "../shared/deploy-guards.js";
 import type {
   SessionModelMoveJob,
   SessionModelMoveRequest,
+  SessionModelMoveRetry,
   SessionModelMoveState,
   SessionModelUsage,
   SessionModelUsageOptions,
@@ -1354,14 +1355,14 @@ export function fetchSessionModelMove(): Promise<SessionModelMoveState> {
   return apiFetch<SessionModelMoveState>("/api/session-model-move", undefined, { reportTelemetry: false });
 }
 
-/** Starts a server-side move of every unarchived chat from one model to another. */
-export async function startSessionModelMove(request: SessionModelMoveRequest): Promise<SessionModelMoveJob> {
+/** Starts a move or retries a subset of the last move. */
+export async function startSessionModelMove(request: SessionModelMoveRequest | SessionModelMoveRetry): Promise<SessionModelMoveJob> {
   const result = await apiFetch<{ job: SessionModelMoveJob }>("/api/session-model-move", request);
   return result.job;
 }
 
-export function cancelSessionModelMove(): Promise<SessionModelMoveState> {
-  return apiFetch<SessionModelMoveState>("/api/session-model-move/cancel", {});
+export function cancelSessionModelMove(jobId: string): Promise<SessionModelMoveState> {
+  return apiFetch<SessionModelMoveState>("/api/session-model-move/cancel", { jobId });
 }
 
 export async function deleteSession(id: string): Promise<void> {

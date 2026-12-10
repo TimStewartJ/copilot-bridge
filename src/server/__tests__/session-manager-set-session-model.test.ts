@@ -101,6 +101,12 @@ describe("SessionManager.setSessionModel", () => {
     manager.backend = {};
     manager.sessionObjects.set("session-1", session);
 
+    const stale = await manager.setSessionModel("session-1", "adaptive-model", undefined, undefined, {
+      expectedModel: "older-model", compactionDecision: "compact",
+    });
+    expect(stale).toMatchObject({ status: "cancelled", sourceChanged: true });
+    expect(session.setModel).not.toHaveBeenCalled();
+
     // without reasoningEffort
     const result1 = await manager.setSessionModel("session-1", "gpt-5.5");
     expect(session.setModel).toHaveBeenCalledWith("gpt-5.5", undefined);

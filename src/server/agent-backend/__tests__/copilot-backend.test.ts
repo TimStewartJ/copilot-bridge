@@ -305,6 +305,8 @@ describe("CopilotBackend wrap fidelity", () => {
     const getCurrent = vi.fn(async () => ({ modelId: "hydrafusion" }));
     const backend = new CopilotBackend(createFakeClient(createFakeSession({ model: { getCurrent, switchTo } })) as any);
 
+    await backend.resumeSession("move-source", { preserveModelOnResume: true });
+    expect(switchTo).not.toHaveBeenCalled();
     await backend.resumeSession("old-chat", {});
     expect(switchTo).toHaveBeenCalledWith({ modelId: "auto", autoTier: "hydrafusion" });
 

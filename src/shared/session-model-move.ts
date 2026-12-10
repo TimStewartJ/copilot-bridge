@@ -22,8 +22,10 @@ export interface SessionModelUsage {
   models: SessionModelUsageEntry[];
 }
 
-export interface SessionModelMoveRequest {
-  fromModel: string;
+export type SessionModelMoveRequest = (
+  | { fromModel: string; fromModels?: never }
+  | { fromModels: string[]; fromModel?: never }
+) & {
   toModel: string;
   /** Omitted or false leaves archived chats alone, even when named in sessionIds. */
   includeArchived?: boolean;
@@ -37,10 +39,28 @@ export interface SessionModelMoveRequest {
   sessionIds?: string[];
   /** Report what would move without changing anything. */
   dryRun?: boolean;
+};
+
+export interface SessionModelMoveRetry {
+  retryJobId: string;
+  /** True retries only oversized chats; false retries busy, failed and untried chats. */
+  compact: boolean;
+}
+
+/** Same-model moves are useful only when applying a specific effort or context. */
+export function canMoveFrom(model: string, toModel: string, effort?: string, tier?: CopilotContextTier): boolean {
+  return model !== toModel || Boolean(effort || tier);
+}
+
+interface MoveSources {
+  /** First effective source, for single-model callers. */
+  fromModel: string;
+  fromModels: string[];
 }
 
 export interface SessionModelMoveCandidate {
   sessionId: string;
+  model: string;
   title?: string;
   busy: boolean;
   reasoningEffort?: string;
@@ -48,9 +68,8 @@ export interface SessionModelMoveCandidate {
 }
 
 /** The answer to a dry run. */
-export interface SessionModelMovePlan {
+export interface SessionModelMovePlan extends MoveSources {
   dryRun: true;
-  fromModel: string;
   toModel: string;
   sessions: SessionModelMoveCandidate[];
 }
@@ -65,7 +84,8 @@ export interface SessionModelMoveResult {
   title?: string;
   outcome: SessionModelMoveOutcome;
   detail?: string;
-  /** What the chat used before it moved, so a script can put it back. */
+  /** The source counted for this chat, even if it subsequently changed. */
+  previousModel: string;
   previousReasoningEffort?: string;
   previousContextTier?: CopilotContextTier;
 }
@@ -73,10 +93,9 @@ export interface SessionModelMoveResult {
 /** cancelled: on request; stopped: after repeated failures; both leave the rest untouched. */
 export type SessionModelMoveStatus = "running" | "completed" | "cancelled" | "stopped";
 
-export interface SessionModelMoveJob {
+export interface SessionModelMoveJob extends MoveSources {
   id: string;
   status: SessionModelMoveStatus;
-  fromModel: string;
   toModel: string;
   includeArchived: boolean;
   reasoningEffort?: string;
@@ -85,7 +104,7 @@ export interface SessionModelMoveJob {
   startedAt: string;
   updatedAt: string;
   completedAt?: string;
-  /** Chats on the old model when the move started. */
+  /** Original candidates, including during a retry. */
   total: number;
   /** Chats that have had their turn. */
   processed: number;
@@ -100,8 +119,4 @@ export interface SessionModelMoveJob {
 export interface SessionModelMoveState {
   /** The running move, or the last one since the server started. */
   job: SessionModelMoveJob | null;
-}
-
-export function isSessionModelMoveFinished(status: SessionModelMoveStatus): boolean {
-  return status !== "running";
 }

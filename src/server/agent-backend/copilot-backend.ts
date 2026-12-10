@@ -1443,7 +1443,7 @@ export class CopilotBackend implements AgentBackend {
     return this.wrapSession(session, prepared, typeof prepared.sdkConfig.model === "string" ? prepared.sdkConfig.model : undefined);
   }
 
-  async resumeSession(sessionId: string, config: AgentSessionConfig): Promise<AgentSession> {
+  async resumeSession(sessionId: string, { preserveModelOnResume, ...config }: AgentSessionConfig): Promise<AgentSession> {
     if (this.fenceRequested) throw new Error("Cannot resume a session on a fenced backend");
     const prepared = prepareCopilotSessionConfig(config, this.fusionTierNames);
     const session = await this.client.resumeSession(sessionId, prepared.sdkConfig);
@@ -1460,7 +1460,7 @@ export class CopilotBackend implements AgentBackend {
         throw error;
       }
     }
-    const model = await this.leaveRetiredModel(sessionId, session);
+    const model = await this.leaveRetiredModel(sessionId, session, preserveModelOnResume);
     await this.restoreFusionContext(sessionId, session, model, prepared.fusionContextTokens);
     return this.wrapSession(session, prepared, model);
   }
@@ -1485,7 +1485,7 @@ export class CopilotBackend implements AgentBackend {
   }
 
   /** Moves chats off the retired HydraFusion preview to Fusion High; returns the live model. */
-  private async leaveRetiredModel(sessionId: string, session: CopilotSession): Promise<string | undefined> {
+  private async leaveRetiredModel(sessionId: string, session: CopilotSession, preserve?: boolean): Promise<string | undefined> {
     const get = session?.rpc?.model?.getCurrent;
     if (typeof get !== "function") return undefined;
     let modelId: string | undefined;
@@ -1496,7 +1496,7 @@ export class CopilotBackend implements AgentBackend {
       return undefined;
     }
     const replacement = replacementForRetiredModel(modelId);
-    if (!replacement) return modelId;
+    if (preserve || !replacement) return modelId;
     try {
       await this.rpc("session.setModel", () => session.rpc.model.switchTo(replacement));
       return replacement.modelId;
