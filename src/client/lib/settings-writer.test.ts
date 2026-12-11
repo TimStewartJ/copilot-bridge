@@ -299,6 +299,19 @@ describe("settings writer", () => {
     expect(env.writer.getSnapshot().settings).toMatchObject({ model: "gpt-b", favicon: "from-other-tab" });
   });
 
+  it("does not let a delayed recheck undo a newer brief toggle", async () => {
+    const env = setup();
+    const recheck = deferred<AppSettings>();
+    env.fetch.mockImplementationOnce(() => recheck.promise);
+    const hide = env.writer.patch({ helmBriefMode: "collapsed" });
+    env.fetched({});
+    const hidden = await hide;
+    await env.writer.patch({ helmBriefMode: "expanded" });
+    recheck.resolve(hidden);
+    await flush();
+    expect(env.cache?.helmBriefMode).toBe("expanded");
+  });
+
   it("sends an explicit clear for a removed setting", async () => {
     const env = setup({ providers: { github: { owner: "octo" } } });
     env.writer.update((current) => ({ ...current, providers: undefined }));

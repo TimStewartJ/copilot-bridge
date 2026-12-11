@@ -82,6 +82,7 @@ const MESSAGE_LABELS: Partial<Record<SettingsKey, string>> = {
   browser: "browser settings",
   deployGuards: "deploy guards",
   helm: "Helm settings",
+  helmBriefMode: "Helm brief layout",
   modelPresets: "model presets",
   lastModelPreset: "model preset",
 };
@@ -231,9 +232,10 @@ export function createSettingsWriter(deps: SettingsWriterDeps): SettingsWriter {
 
   async function refreshAfterDrain(): Promise<void> {
     fetchedDuringWrite = false;
+    const before = confirmed;
     try {
       const fetched = await deps.fetch();
-      if (inflight || local.size > 0) return;
+      if (confirmed !== before || inflight || local.size > 0) return;
       confirmed = fetched;
       emit();
     } catch {

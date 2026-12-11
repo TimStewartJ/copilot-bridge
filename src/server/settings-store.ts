@@ -1,7 +1,7 @@
 // Settings store — SQLite persistence
 
 import type { DatabaseSync } from "./db.js";
-import { validateHelmSettingsPatch, type HelmLegacySettings, type HelmLegacySettingKey, type UnifiedHelmSettings } from "../shared/helm-settings.js";
+import { validateHelmSettingsPatch, type HelmBriefMode, type HelmLegacySettings, type HelmLegacySettingKey, type UnifiedHelmSettings } from "../shared/helm-settings.js";
 import { SPEECH_MODEL_IDS, type ChatMicSettings, type SpeechModelId } from "../shared/chat-mic.js";
 
 import type { ProvidersConfig } from "./providers/types.js";
@@ -128,6 +128,7 @@ export interface AppSettings {
   theme?: ThemePreference;
   /** Overrides the device prefers-reduced-motion setting when not "system". */
   motion?: MotionPreference;
+  helmBriefMode?: HelmBriefMode;
   identity?: string;
   /** What the user is called; prompts say it instead of only "the user". */
   userName?: string;
@@ -860,6 +861,12 @@ function normalizeAppSettings(base: AppSettings, value: unknown): AppSettings {
   if ("favicon" in value) normalized.favicon = normalizeOptionalString(value.favicon, "favicon");
   if ("theme" in value) normalized.theme = normalizeTheme(value.theme);
   if ("motion" in value) normalized.motion = normalizeMotion(value.motion);
+  if ("helmBriefMode" in value) {
+    const mode = value.helmBriefMode;
+    if (mode == null || mode === "auto") delete normalized.helmBriefMode;
+    else if (mode === "collapsed" || mode === "expanded") normalized.helmBriefMode = mode;
+    else validationError("helmBriefMode must be auto, collapsed, or expanded");
+  }
   if ("identity" in value) normalized.identity = normalizeOptionalString(value.identity, "identity");
   if ("userName" in value) normalized.userName = normalizeUserName(value.userName);
   if ("customInstructions" in value) {

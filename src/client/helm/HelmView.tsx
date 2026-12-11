@@ -56,7 +56,7 @@ import { helmColors, helmGridClass, helmPaneStatus, helmTileGridClass, splitHelm
 import { clearHelmScreen, updateHelmScreen } from "./helm-screen";
 import { paneSource, paneTitle, useHelmPanes, type HelmPane, type PaneTask } from "./helm-panes";
 import { helmPinLabel, useHelmPins } from "./helm-pins";
-import { HelmBriefToggle } from "./HelmPage";
+import { HelmBriefToggle, useHelmBriefCollapsed } from "./HelmPage";
 import { AttachedHelmCard } from "./AskHelm";
 import { DS, cx } from "../design/tokens";
 import { Button, IconButton, IdentitySwatch, StatusIcon } from "../design/primitives";
@@ -522,6 +522,7 @@ export default function HelmView(props: HelmViewProps) {
   const helmQuery = useHelmStateQuery();
   const handsFree = useHandsFree();
   const phone = useIsMobile();
+  const briefCollapsed = useHelmBriefCollapsed();
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
@@ -1150,7 +1151,7 @@ export default function HelmView(props: HelmViewProps) {
         </Link>
       </header>
       {errorBar}
-      <div className={cx("grid min-h-0 flex-1 gap-px bg-border", zoomed ? "grid-cols-1" : helmGridClass(grid.length))}>
+      <div className={cx("grid min-h-0 flex-1 gap-px bg-border", zoomed ? "grid-cols-1" : helmGridClass(grid.length, briefCollapsed))}>
           {/* One array: the draft keeps its key and slot when its send opens a Helm. */}
           {open.length === 0 ? [
             <section key="draft" aria-label="New Helm" className="relative flex min-h-0 min-w-0 flex-col bg-surface-canvas">

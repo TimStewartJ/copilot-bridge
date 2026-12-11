@@ -192,9 +192,10 @@ function AppShell() {
   const helmScreen = useHelmScreen();
   const helmStateQuery = useHelmStateQuery();
   const { ids: helmPins, ready: pinsLoaded } = useHelmPins();
+  const { data: settings, isLoading: settingsLoading } = useSettingsQuery();
   const helmBriefVisible = isHelmBriefVisible({
     pane: isHelmRoute ? "talk" : isHelmBriefRoute ? "brief" : null,
-    wide: helmPageWide, openCount: helmPaneIds(helmStateQuery.data?.open, helmPins).size, mode: helmScreen.briefMode,
+    wide: helmPageWide, openCount: helmPaneIds(helmStateQuery.data?.open, helmPins).size, mode: settings?.helmBriefMode,
   });
   const { hasAttention, hasAttentionRef } = usePageAttention();
   const pageHasAttention = hasAttention && !searchOpen;
@@ -301,8 +302,6 @@ function AppShell() {
   const [sessionBusySignals, setSessionBusySignals] = useState<Record<string, number>>({});
   const [sessionHistorySignals, setSessionHistorySignals] = useState<Record<string, number>>({});
 
-  // Settings query (shared with useTheme, SettingsView, etc.)
-  const { data: settings, isLoading: settingsLoading } = useSettingsQuery();
   const { data: restartStatus, isError: restartStatusUnreachable, refetch: refetchRestartStatus } = useRestartStatusQuery();
   const restartNow = useRestartBridgeMutation();
   // The server this page was loaded from. A different one answering means a restart has happened.
@@ -641,13 +640,14 @@ function AppShell() {
       case "helm:changed":
         if (event.reason === "brief") refetch(helmBriefStatusKey, helmBriefKey, calendarRootKey);
         else if (event.reason === "pins") void refreshHelmPins();
+        else if (event.reason === "layout") refetch(queryKeys.settings);
         else refetch(helmStateQueryKey);
         break;
       case "status:connected":
         void refetchRestartStatus();
         void refreshHelmPins();
         // Events missed while disconnected: sessions, Home, Helm and what has been read.
-        refetch(activeSessionsKey, queryKeys.dashboard, helmStateQueryKey, helmBriefStatusKey, calendarRootKey);
+        refetch(activeSessionsKey, queryKeys.dashboard, queryKeys.settings, helmStateQueryKey, helmBriefStatusKey, calendarRootKey);
         fetchReadState().then((state) => applyServerStateRef.current(state)).catch(() => undefined);
         break;
     }

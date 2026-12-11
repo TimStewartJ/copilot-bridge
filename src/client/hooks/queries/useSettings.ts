@@ -13,7 +13,10 @@ export function useSettingsQuery() {
 
 /** The one settings writer, so writes go one at a time and the cache shows the latest intent. */
 export const settingsWriter = createSettingsWriter({
-  patch: patchSettings,
+  patch: (updates) => patchSettings(updates).finally(() => {
+    // Restart any pending read so its older response cannot undo the acknowledged write.
+    void queryClient.refetchQueries({ queryKey: queryKeys.settings, exact: true, fetchStatus: "fetching" });
+  }),
   fetch: fetchSettings,
   readCache: () => queryClient.getQueryData<AppSettings>(queryKeys.settings),
   writeCache: (settings) => queryClient.setQueryData(queryKeys.settings, settings),

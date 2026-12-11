@@ -6,7 +6,8 @@ import { createReactDomHarness, findAllByTag, getReactProps, waitUntilAct, type 
 import type { HelmConversation, HelmState } from "./helm-api";
 import type { Session } from "../api";
 import type { PaneTask } from "./helm-panes";
-import { queryClient } from "../queryClient";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { queryClient, queryKeys } from "../queryClient";
 import { helmPinsQueryKey } from "./helm-pins";
 
 const SESSION_A = "aaaaaaaa-0000-4000-8000-000000000001";
@@ -55,6 +56,7 @@ const api = vi.hoisted(() => ({
   setHelmConversationKept: vi.fn(),
   deleteHelmConversation: vi.fn(),
   sendChatMessage: vi.fn(),
+  patchSettings: vi.fn(),
   sendMaterializedFirstPrompt: vi.fn(),
 }));
 
@@ -89,7 +91,11 @@ const queryCache = vi.hoisted(() => ({
 vi.mock("@tanstack/react-query", async (original) => ({
   ...await original<typeof import("@tanstack/react-query")>(), useQueryClient: () => queryCache, useQueries: () => [],
 }));
-vi.mock("../api", async () => ({ ...await vi.importActual<typeof import("../api")>("../api"), sendChatMessage: api.sendChatMessage }));
+vi.mock("../api", async () => ({
+  ...await vi.importActual<typeof import("../api")>("../api"),
+  sendChatMessage: api.sendChatMessage,
+  patchSettings: api.patchSettings,
+}));
 vi.mock("../hooks/queries/useModelComparison", () => ({ isModelHidden: () => false, useModelComparisonQuery: () => ({}) }));
 vi.mock("../first-send-session-cleanup", () => ({ sendMaterializedFirstPrompt: api.sendMaterializedFirstPrompt }));
 vi.mock("../hooks/queries/useModels", () => ({ useModelsQuery: () => ({ data: [] }) }));
@@ -127,7 +133,6 @@ vi.mock("./helm-api", async () => {
 
 const { default: HelmView } = await import("./HelmView");
 const { default: HelmPage } = await import("./HelmPage");
-const { updateHelmScreen } = await import("./helm-screen");
 
 function helmState(overrides: Partial<HelmState>): HelmState {
   // As on the server, the phone app's current conversation is one of the open ones.
@@ -336,21 +341,27 @@ describe("HelmView", () => {
   });
 
   it("can hide and restore the brief beside one chat without losing either pane", async ({ onTestFinished }) => {
-    onTestFinished(() => updateHelmScreen({ briefMode: "auto" }));
+    queryClient.setQueryData(queryKeys.settings, {});
+    onTestFinished(() => queryClient.removeQueries({ queryKey: queryKeys.settings }));
+    api.patchSettings.mockImplementation(async (patch) => patch);
     state.helm = helmState({ current: conversation({}) });
-    await harness.render(createElement(MemoryRouter, { initialEntries: ["/helm"] }, createElement(HelmPage, {
+    const page = createElement(HelmPage, {
       pane: "talk", brief: () => createElement("textarea"), talk: createElement(HelmView, props),
-    })));
+    });
+    await harness.render(createElement(QueryClientProvider, { client: queryClient },
+      createElement(MemoryRouter, { initialEntries: ["/helm"] }, page)));
     const { container } = harness.dom;
     const toggle = () => findButton(container, (_props, text) => text === "Brief");
     const panel = findAllByTag(container, "SECTION").find((el) => el.getAttribute("id") === toggle()["aria-controls"]);
     const reply = findAllByTag(container, "TEXTAREA")[0];
     expect(toggle()["aria-expanded"]).toBe(true);
     await harness.act(() => toggle().onClick());
-    expect(toggle()["aria-expanded"]).toBe(false);
+    await waitUntilAct(harness.act, () => !toggle()["aria-expanded"]);
+    expect(api.patchSettings).toHaveBeenLastCalledWith({ helmBriefMode: "collapsed" });
     expect(panel.style.display).toBe("none");
     await harness.act(() => toggle().onClick());
-    expect(toggle()["aria-expanded"]).toBe(true);
+    await waitUntilAct(harness.act, () => toggle()["aria-expanded"]);
+    expect(api.patchSettings).toHaveBeenLastCalledWith({ helmBriefMode: "expanded" });
     expect(panel.style.display).not.toBe("none");
     expect(findAllByTag(container, "TEXTAREA")[0]).toBe(reply);
     expect(state.chatViewMounts).toBe(1);

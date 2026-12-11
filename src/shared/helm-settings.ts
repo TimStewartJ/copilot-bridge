@@ -1,3 +1,6 @@
+/** Wide-screen layout preference, separate from the voice settings Tether writes. */
+export type HelmBriefMode = "auto" | "collapsed" | "expanded";
+
 /** Tether sends every key and checks reads echo writes; model and both efforts are unused. */
 export interface UnifiedHelmSettings {
   model: string;

@@ -4689,6 +4689,11 @@ export function createApiRouter(
 
       const prev = prepared.current;
       const updated = ctx.settingsStore.commitPreparedSettingsUpdate(prepared);
+      if (prev.helmBriefMode !== updated.helmBriefMode) {
+        ctx.globalBus.emit({ type: "helm:changed", reason: "layout" });
+      }
+      // A layout toggle must not reset provider caches or their rate-limit cooldowns.
+      if ("helmBriefMode" in req.body && Object.keys(req.body).length === 1) return res.json(updated);
       clearProviderCache();
 
       // New or changed packs are fetched in the background; removed git packs lose their checkout.
