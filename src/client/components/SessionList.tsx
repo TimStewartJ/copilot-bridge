@@ -1,4 +1,5 @@
 import { useState, useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
 import {
   getSessionActivityTime,
   getSessionRunState,
@@ -307,8 +308,14 @@ export default function SessionList({
 
   const ctxSession = ctxMenu ? sessions.find((ss) => ss.sessionId === ctxMenu.id) : null;
   const helmPins = useHelmPins();
+  const navigate = useNavigate();
+  const location = useLocation();
   const menuRef = useRef(ctxMenu);
   menuRef.current = ctxMenu;
+  useLayoutEffect(() => {
+    closeMenu();
+    return () => { menuRef.current = null; };
+  }, [location.key, closeMenu]);
   const pinnedToHelm = !!ctxSession && helmPins.ids.has(ctxSession.sessionId);
   const ctxLogSize = describeSessionLogSize(ctxSession?.eventLogSizeBytes);
 
@@ -814,7 +821,9 @@ export default function SessionList({
                 setMenuError(null);
                 try {
                   await helmPins.setPin(ctxSession.sessionId, !pinnedToHelm);
-                  if (menuRef.current === ctxMenu) closeMenu();
+                  if (menuRef.current !== ctxMenu) return;
+                  closeMenu();
+                  if (!pinnedToHelm) navigate(`/helm?c=${encodeURIComponent(ctxSession.sessionId)}`);
                 } catch (error) {
                   if (menuRef.current === ctxMenu) setMenuError(getErrorMessage(error));
                 }

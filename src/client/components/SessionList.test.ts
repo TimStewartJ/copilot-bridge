@@ -29,6 +29,12 @@ const apiMocks = vi.hoisted(() => ({
   patchSettings: vi.fn(),
 }));
 const triggerSheetMock = vi.hoisted(() => vi.fn((_props: unknown) => null));
+const navigate = vi.hoisted(() => vi.fn());
+vi.mock("react-router-dom", async (original) => ({
+  ...await original<typeof import("react-router-dom")>(),
+  useNavigate: () => navigate,
+  useLocation: () => ({ key: "list" }),
+}));
 
 vi.mock("../api", async () => {
   const actual = await vi.importActual<typeof import("../api")>("../api");
@@ -319,7 +325,7 @@ describe("SessionList rows", () => {
     };
   }
 
-  it.each(["desktop", "phone"])("pins and unpins in the %s row menu without selecting or restoring the chat", async (device) => {
+  it.each(["desktop", "phone"])("only a successful %s row pin opens Helm, without restoring the chat", async (device) => {
     const { default: SessionList } = await import("./SessionList");
     const { act, dom, render } = await createReactDomHarness();
     vi.mocked(putHelmPin).mockImplementation(async (id, pinned) => {
@@ -361,10 +367,19 @@ describe("SessionList rows", () => {
       await click(action);
     };
     const marked = () => findAllByTag(dom.container, "SPAN").some((el) => getReactProps(el)?.title === "Pinned to Helm multi-view");
+    navigate.mockClear();
+    vi.mocked(fetchHelmPins).mockResolvedValue([]);
+    vi.mocked(putHelmPin).mockRejectedValueOnce(new Error("Pin failed"));
     await chooseHelmAction("Pin to Helm multi-view");
+    expect(dom.container.textContent).toContain("Pin failed");
+    expect(navigate).not.toHaveBeenCalled();
+    await click("Pin to Helm multi-view");
     expect(marked()).toBe(true);
+    expect(navigate).toHaveBeenCalledWith(`/helm?c=${session.sessionId}`);
+    navigate.mockClear();
     await chooseHelmAction("Unpin from Helm multi-view");
     expect(marked()).toBe(false);
+    expect(navigate).not.toHaveBeenCalled();
     expect(mutation).not.toHaveBeenCalled();
   });
 

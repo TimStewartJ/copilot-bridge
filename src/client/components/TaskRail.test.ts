@@ -1,4 +1,5 @@
 import { createElement, type ComponentProps } from "react";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Session, Task } from "../api";
 import { createDialogTestHarness, type DialogTestHarness } from "../test-dialog-harness";
@@ -80,7 +81,7 @@ describe("TaskRail navigation attention", () => {
     };
     api.fetchTaskOverview.mockResolvedValue({ generatedAt: NOW, sessionsComplete: true, counts: {}, tasks: overviewTasks });
     harness ??= await createDialogTestHarness();
-    await harness.render(createElement(TaskRail, props));
+    await harness.render(createElement(MemoryRouter, null, createElement(TaskRail, props)));
     return props;
   }
 

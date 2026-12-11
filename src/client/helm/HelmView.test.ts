@@ -143,6 +143,8 @@ function helmState(overrides: Partial<HelmState>): HelmState {
 function createProps() {
   return {
     sessions: [] as Session[],
+    onArchiveSession: vi.fn(),
+    exitingIds: new Set<string>(),
     tasks: [] as PaneTask[],
     externallyInUse: new Set<string>(),
     onMessageSent: vi.fn(),
@@ -417,6 +419,23 @@ describe("HelmView", () => {
     await render();
     await waitUntilAct(harness.act, () => panes().length === 2);
     expect(panes()).toEqual(["First estimate", "Morning triage"]);
+    const archive = "Archive and unpin chat";
+    expect(findAllByTag(root, "BUTTON").filter((button) => getReactProps(button)?.["aria-label"] === archive)).toHaveLength(1);
+    handsFree.active = true;
+    handsFree.sessionId = SESSION_B;
+    await render();
+    await click(archive);
+    expect(props.onArchiveSession).not.toHaveBeenCalled();
+    handsFree.active = false;
+    await render();
+    await click(archive, findAllByTag(root, "SECTION")[0]);
+    expect(props.onArchiveSession).toHaveBeenCalledWith(SESSION_B, true);
+    props.exitingIds.add(SESSION_B);
+    await render();
+    expect(state.chatViews[SESSION_B]!.newWorkDisabled).toBe(true);
+    expect(state.chatViews[SESSION_A]!.newWorkDisabled).toBe(false);
+    props.exitingIds.delete(SESSION_B);
+    await render();
     expect(state.chatViews[SESSION_B]).toMatchObject({ warmOnOpen: false, externallyInUse: true, emptyState: undefined, composerKey: SESSION_B });
     await click("Pin to Helm multi-view");
     expect(state.chatViews[SESSION_A]!.warmOnOpen).toBe(false);

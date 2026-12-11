@@ -1593,6 +1593,7 @@ function AppShell() {
     setArchivingIds((prev) => new Set(prev).add(sessionId));
     try {
       await patchSession(sessionId, { archived });
+      if (archived && helmPins.has(sessionId)) void refreshHelmPins();
       trackArchiveTransition(sessionId, archived);
       patchSessionInCache(sessionId, {
         archived,
@@ -1600,7 +1601,11 @@ function AppShell() {
       });
       await invalidateAllSessionQueries();
     } catch (err) {
-      console.error("Failed to archive session:", err);
+      showToast({
+        tone: "error",
+        title: archived ? "Could not archive chat" : "Could not unarchive chat",
+        description: err instanceof Error ? err.message : String(err),
+      });
     } finally {
       setArchivingIds((prev) => {
         const next = new Set(prev);
@@ -1875,6 +1880,8 @@ function AppShell() {
     <Suspense fallback={<div className="flex flex-1 items-center justify-center text-sm text-text-muted">Loading Helm…</div>}>
       <HelmView
         sessions={activeSessions}
+        onArchiveSession={handleArchiveSession}
+        exitingIds={exitingIds}
         tasks={tasks}
         externallyInUse={externallyInUseSessionIds}
         onMessageSent={handleMessageSent}
