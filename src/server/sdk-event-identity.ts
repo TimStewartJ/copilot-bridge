@@ -48,6 +48,7 @@ export function isSdkUserAuthoredMessage(event: unknown): boolean {
   if (isSdkAgentUserMessage(event)) return false;
   const source = getSdkUserMessageSource(event);
   return source?.toLowerCase() !== "system"
+    && !source?.startsWith("automation-") && !source?.startsWith("agent-")
     && !isCustomContinuationMessage(event)
     && !SDK_SKILL_USER_MESSAGE_SOURCE_PATTERN.test(source ?? "");
 }

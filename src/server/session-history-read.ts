@@ -10,7 +10,8 @@ const SESSION_HISTORY_TAIL_ENTRIES = 400;
 
 export interface SessionHistoryItem {
   offset: number;
-  role: "user" | "assistant" | "agent";
+  role: "user" | "assistant" | "agent" | "automation";
+  coordination?: TransformedEntry["coordination"];
   agent?: string;
   timestamp?: string;
   content: string;
@@ -40,6 +41,12 @@ function readableItem(entry: TransformedEntry, offset: number): SessionHistoryIt
   if (entry.type === "message" && (entry.role === "user" || entry.role === "assistant")
     && typeof entry.content === "string" && entry.content.trim() && !entry.progressUpdate) {
     return { offset, role: entry.role, timestamp: entry.timestamp, content: entry.content };
+  }
+  if (entry.type === "coordination" && entry.coordination && entry.content) {
+    return {
+      offset, role: entry.coordination.sender.kind === "automation" ? "automation" : "agent",
+      coordination: entry.coordination, timestamp: entry.timestamp, content: entry.content,
+    };
   }
   const call = entry.toolCall;
   if (entry.type === "tool" && call?.isSubAgent && !call.parentToolCallId

@@ -8,6 +8,7 @@ import { buildSessionWorkspaceSummaryForList, getSessionStatus } from "./session
 import { resolveSessionCreationOptions } from "./session-creation-options.js";
 import { SessionBackendDeleteError } from "./session-manager.js";
 import { sendChatMessage } from "./chat-message-delivery.js";
+import { peerDelivery } from "./peer-message.js";
 import { createTranscriptionService, type TranscriptionService } from "./transcription-service.js";
 import type { VoiceJobManager } from "./voice-job-manager.js";
 import { createBridgeGitRevisionReader } from "./git-revisions.js";
@@ -152,10 +153,12 @@ export function createApiServices(ctx: AppContext, options: ApiServiceOptions = 
       emitReadStateChanged();
     },
     listArchiveCandidateIds: sessionList.listArchiveCandidateIds,
-    sendMessage: async (sessionId, prompt) => {
-      console.log(`[helm] [${sessionId.slice(0, 8)}] "${prompt.slice(0, 80)}"`);
-      const { delivery } = await sendChatMessage(ctx, sessionId, prompt, { queue: "none", sender: { kind: "helm" } });
-      return delivery === "started" ? "started" : "steered";
+    sendMessage: async (sessionId, prompt, invocation, peerId) => {
+      if (!invocation.sessionId) throw new Error("Helm needs a sending chat.");
+      const peer = peerDelivery({ kind: "helm", sessionId: invocation.sessionId, agentId: invocation.agentId,
+        name: ctx.sessionTitles?.getTitle(invocation.sessionId) ?? "Helm" }, "request", peerId);
+      const { delivery } = await sendChatMessage(ctx, sessionId, prompt, { waitForDelivery: true, peer });
+      return delivery === "accepted" ? "started" : "steered";
     },
     createSession: async ({ taskId, model, reasoningEffort }) => {
       const creation = await resolveSessionCreationOptions(ctx, { model, reasoningEffort });

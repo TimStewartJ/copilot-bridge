@@ -1,6 +1,7 @@
 import type { AppContext } from "./app-context.js";
 import { resolveSessionCreationOptions } from "./session-creation-options.js";
 import type { Task } from "./task-store.js";
+import type { PeerDelivery } from "../shared/coordination.js";
 
 export type TaskChatLaunch =
   | { ok: true; sessionId: string }
@@ -13,6 +14,7 @@ export async function startTaskChat(
   taskId: string,
   buildPrompt: (task: Task) => string,
   onCreated?: () => void,
+  peer?: PeerDelivery,
 ): Promise<TaskChatLaunch> {
   const task = ctx.taskStore.getTask(taskId);
   if (!task) throw new Error("Task not found");
@@ -25,7 +27,8 @@ export async function startTaskChat(
   ctx.taskStore.linkSession(task.id, sessionId);
   onCreated?.();
   try {
-    await ctx.sessionManager.startWorkAndWaitForDelivery(sessionId, buildPrompt(task));
+    if (peer) await ctx.sessionManager.startWorkAndWaitForDelivery(sessionId, buildPrompt(task), undefined, { peer });
+    else await ctx.sessionManager.startWorkAndWaitForDelivery(sessionId, buildPrompt(task));
     return { ok: true, sessionId };
   } catch (error) {
     return { ok: false, sessionId, error: error instanceof Error ? error.message : String(error) };

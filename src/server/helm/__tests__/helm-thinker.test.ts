@@ -18,7 +18,7 @@ function packetBridge(): PacketBridge {
   };
 }
 
-function setup(options: { staging?: boolean } = {}) {
+function setup(options: { staging?: boolean; fetchImpl?: typeof fetch } = {}) {
   const db = setupTestDb();
   const store = createHelmThinkerStore(db);
   const readStateStore = createReadStateStore(db);
@@ -42,7 +42,7 @@ function setup(options: { staging?: boolean } = {}) {
   };
   const emitReadStateChanged = vi.fn();
   const thinker = new HelmThinker({
-    ctx, store,
+    ctx, store, fetchImpl: options.fetchImpl,
     facade: { listSessions: async () => [], markRead: () => undefined, listArchiveCandidateIds: async () => new Set<string>(), sendMessage: async () => "started", createSession: async () => ({ sessionId: "x" }) },
     runtime: { watchSession: () => undefined },
     readSessions: async () => [],
@@ -68,9 +68,10 @@ function packet(): ThinkerPacket {
 
 function activate(thinker: HelmThinker, store: ReturnType<typeof createHelmThinkerStore>, runSession = "run-session") {
   const run = store.createRun({ sessionId: runSession, trigger: "manual", rebuild: false, model: null, effort: null });
-  (thinker as any).active = { runId: run.id, sessionId: run.sessionId, packet: packet(), controller: new AbortController(), carriedSources: [] };
+  const context = packet();
+  (thinker as any).active = { runId: run.id, sessionId: run.sessionId, packet: context, controller: new AbortController(), carriedSources: [] };
   const publish = (thinker as any).getTools().find((tool: any) => tool.name === "helm_publish");
-  return { run, publish: (args: unknown, sessionId = runSession) => publish.handler(args, { sessionId, toolCallId: "c", toolName: "helm_publish" }) };
+  return { run, context, publish: (args: unknown, sessionId = runSession) => publish.handler(args, { sessionId, toolCallId: "c", toolName: "helm_publish" }) };
 }
 
 const BRIEF = {
@@ -237,6 +238,22 @@ describe("Helm thinker", () => {
     expect(readStateStore.getReadStateFor(["s-r"])["s-r"]).toBeUndefined();
     expect(() => thinker.undoHandled(handled!.id)).toThrow(/Already undone/);
     expect(store.pendingFeedback().map((entry) => entry.kind)).toEqual(["undo"]);
+  });
+
+  it("sends a remote draft only when the user selects it in the brief", async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ ok: true }));
+    const { store, thinker } = setup({ fetchImpl });
+    const url = "https://bridge.example.org";
+    store.updateSettings({ peers: [{ id: "remote", label: "Remote", apiUrl: url, webUrl: url }] });
+    const { run, context, publish } = activate(thinker, store);
+    context.bridges.push({ ...packetBridge(), id: "remote" });
+    await publish(withItem({ bridge: "remote", actions: [{ label: "Send", type: "send", sessionId: "s-r", message: "Check the guide." }] }));
+    store.finishRun(run.id, { status: "done" });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    await thinker.act(run.id, "i1", { actionId: "a1" });
+    expect(fetchImpl).toHaveBeenCalledWith(`${url}/api/chat`, expect.objectContaining({
+      method: "POST", body: JSON.stringify({ sessionId: "s-r", prompt: "Check the guide.", clientMessageId: `helm-${run.id}-i1-a1` }),
+    }));
   });
 
   it("re-checks a question is still waiting before answering it, and records the outcome", async () => {

@@ -49,6 +49,8 @@ import {
 import type { TranscriptAgent } from "../shared/transcript-agents.js";
 import { advanceTranscriptTurnBoundary, type TranscriptTurnBoundary } from "./transcript-turn-details.js";
 import { isRecord } from "../shared/is-record.js";
+import type { PeerDelivery } from "../shared/coordination.js";
+import { readCoordination } from "./peer-message.js";
 
 const RECENT_MESSAGES_INITIAL_TAIL_BYTES = 256 * 1024;
 const RECENT_MESSAGES_SINGLE_READ_MAX_BYTES = 1024 * 1024;
@@ -1279,7 +1281,8 @@ export async function readMessagesAroundEventFromDisk(
   return {
     messages: windowMessages.map((message) => ({
       id: message.sourceEventId,
-      type: "message",
+      type: message.coordination ? "coordination" : "message",
+      ...(message.coordination ? { coordination: message.coordination } : {}),
       sourceEventId: message.sourceEventId,
       role: message.role,
       content: message.content,
@@ -1473,6 +1476,26 @@ export async function findSessionEventIndex(
     totalEvents,
     event: match.event,
   };
+}
+
+export async function hasRecordedPeerMessage(eventsPath: string, peer: PeerDelivery): Promise<boolean> {
+  const matches = (event: unknown): boolean => {
+    const recorded = readCoordination(event)?.coordination;
+    return recorded?.deliveryId === peer.deliveryId && recorded.sender.sessionId === peer.sender.sessionId;
+  };
+  try {
+    const tail = await readSessionEventsTail(eventsPath, { hasEnough: (events) => events.some(matches) });
+    if (tail.events.some(matches)) return true;
+    if (tail.complete && !tail.malformedLineCount) return false;
+    // Only ambiguous retries need to search beyond the tail. Never compare the message text.
+    for await (const line of readJsonlLines(eventsPath)) {
+      if (line.trim() && matches(JSON.parse(line))) return true;
+    }
+    return false;
+  } catch (error) {
+    if (isFileNotFoundError(error)) return false;
+    throw error;
+  }
 }
 
 function isPlainUserMessageEvent(event: unknown): event is { data: { content: string } } {

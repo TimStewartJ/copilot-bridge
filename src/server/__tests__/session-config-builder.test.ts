@@ -458,7 +458,7 @@ describe("session-config-builder", () => {
       });
 
       expect(cfg.mcpServers.cua).toBeUndefined();
-      expect(cfg.hooks).toBeUndefined();
+      expect(cfg.hooks?.onPreToolUse).toBeUndefined();
       expect(cfg.systemMessage.content).toContain("Cua Driver is not installed");
     });
 

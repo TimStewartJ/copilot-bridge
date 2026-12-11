@@ -177,6 +177,29 @@ describe("agents in a stretch of work", () => {
     };
   }
 
+  it("groups only adjacent coordination and keeps a call's finished snapshot in its original place", () => {
+    const send = tool("session_send", "turn-a", { args: { sessionId: "release", message: "Check the links" } });
+    const finished = { ...send, toolCall: { ...send.toolCall, success: true } };
+    const read = tool("read_session", "turn-b", { args: { session: "release" } });
+    const question = { ...read, toolCall: { ...read.toolCall, success: true, result: JSON.stringify({ waitingForForm: ["Choose an edition"] }) } };
+    const blocks = blocksOf([
+      tool("view", "turn-a"), send,
+      { type: "coordination", role: "agent", id: "review", content: "Ready",
+        coordination: { kind: "update", sender: { kind: "agent" } } },
+      tool("edit", "turn-a"), finished, tool("read_agent", "turn-a"),
+      { role: "user", content: "Approved" }, read, tool("session_watch", "turn-b"), question,
+    ]);
+    expect(blocks).toMatchObject([
+      { type: "activity", steps: [{ entries: [{ id: "view" }] }] },
+      { type: "coordination-segment", entries: [finished, { id: "review" }] },
+      { type: "activity", steps: [{ entries: [{ id: "edit" }] }] },
+      { type: "coordination-segment", entries: [{ id: "read_agent" }] },
+      { type: "message", entry: { role: "user" } },
+      { type: "coordination-segment", entries: [question] },
+      { type: "coordination-segment", entries: [{ id: "session_watch" }] },
+    ]);
+  });
+
   it("groups interleaved calls under their launches, then under one row per agent in a later stretch", () => {
     const blocks = blocksOf([
       tool("moves", "turn-a", { isSubAgent: true }),
@@ -187,7 +210,7 @@ describe("agents in a stretch of work", () => {
       { role: "assistant", content: "Both are running.", turnInstanceId: "turn-b" },
       agentCall("moves-3", "moves"),
       agentCall("saves-2", "saves"),
-      tool("read_agent", "turn-c"),
+      tool("view", "turn-c"),
       agentCall("moves-4", "moves"),
       agentCall("saves-3", "saves"),
     ]);
@@ -200,7 +223,7 @@ describe("agents in a stretch of work", () => {
       { type: "activity", key: "activity:moves-3-call:0", steps: [
         { kind: "agent", agentToolCallId: "moves-call", entries: [{ id: "moves-3" }, { id: "moves-4" }] },
         { kind: "agent", agentToolCallId: "saves-call", entries: [{ id: "saves-2" }, { id: "saves-3" }] },
-        { kind: "tools", entries: [{ id: "read_agent" }] },
+        { kind: "tools", entries: [{ id: "view" }] },
       ] },
     ]);
   });

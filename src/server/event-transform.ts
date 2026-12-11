@@ -28,6 +28,8 @@ import { transcriptTurnDetails } from "./transcript-turn-details.js";
 import type { ChatTurnDetails } from "../shared/chat-turn-details.js";
 import { isToolAccompanyingProgress } from "../shared/progress-update.js";
 import { isRecord } from "../shared/is-record.js";
+import type { Coordination } from "../shared/coordination.js";
+import { readCoordination } from "./peer-message.js";
 
 // Turns session events into a flat chronological list of messages, tools and visuals.
 
@@ -48,7 +50,8 @@ export interface TransformedVisual {
 
 export interface TransformedEntry {
   id: string;
-  type: "message" | "tool" | "visual" | "completion" | "skill" | "reasoning" | "continuation";
+  type: "message" | "coordination" | "tool" | "visual" | "completion" | "skill" | "reasoning" | "continuation";
+  coordination?: Coordination;
   turnId?: string;
   turnInstanceId?: string;
   sourceEventId?: string;
@@ -174,6 +177,7 @@ const FORK_BOUNDARY_SKIP_EVENT_TYPES = new Set(["system.message"]);
 /** Event types whose `data` the transcript reads; others matter only by `type` and `id`. */
 export const TRANSCRIPT_EVENT_TYPES: ReadonlySet<string> = new Set([
   "user.message",
+  "system.notification",
   "assistant.message",
   "assistant.turn_start",
   "assistant.turn_end",
@@ -287,7 +291,7 @@ export function isAutopilotContinuationEvent(event: unknown): boolean {
 }
 
 export function getUndoBoundaryEventId(event: unknown): string | undefined {
-  if (eventType(event) !== "user.message" || getSkillSource(event) || isSdkAgentUserMessage(event)) {
+  if (!isSdkUserAuthoredMessage(event)) {
     return undefined;
   }
   if (!isVisibleMessageEvent(event)) return undefined;
@@ -330,6 +334,7 @@ export function isVisibleMessageEvent(event: unknown, sessionId?: string): boole
   const data = eventData(event);
   const type = eventType(event);
 
+  if (type === "system.notification") return readCoordination(event) !== undefined;
   if (type === "user.message") {
     if (isAgentInjectedSystemMessage(event) || isSdkAgentUserMessage(event) || isAutopilotContinuationEvent(event)) return false;
     return Boolean(messageText(data).trim() || hasAttachments(data));
@@ -858,7 +863,17 @@ export function transformEventsToMessages(
     advanceTranscriptCursor(cursor, event, agentOwners);
     const { activeTurnId, activeTurnInstanceId, activeTurnStartedAt, activeUndoEventId } = cursor;
 
-    if (extractTerminalCompletion(event) || isTurnTerminalEvent(event)) {
+    const traffic = readCoordination(event);
+    if (traffic) {
+      entries.push({
+        id: `entry-${idx++}`,
+        type: "coordination",
+        role: traffic.coordination.sender.kind === "automation" ? "automation" : "agent",
+        ...traffic,
+        sourceEventId: getSdkEventId(event),
+        timestamp: messageTimestamp(event),
+      });
+    } else if (extractTerminalCompletion(event) || isTurnTerminalEvent(event)) {
       const recorded = getTranscriptCompletion(event, pendingTerminalCompletion);
       if (recorded) {
         entries.push({

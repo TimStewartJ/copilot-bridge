@@ -220,6 +220,7 @@ export function triggerIdFromDeliverySource(sourceId: string | undefined): strin
   if (
     sourceId.startsWith(MANAGEMENT_JOB_DELIVERY_ID_PREFIX)
     || sourceId.startsWith(CHAT_MESSAGE_DELIVERY_ID_PREFIX)
+    || sourceId.startsWith("peer:") || sourceId.startsWith("session-watch:")
     || sourceId.startsWith(BACKGROUND_COMMAND_DELIVERY_ID_PREFIX)
   ) {
     return undefined;

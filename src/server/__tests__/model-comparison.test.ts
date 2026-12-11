@@ -290,7 +290,7 @@ describe("model comparison service", () => {
     expect(service.view(MAIN)).toMatchObject({ suggestedKeep: "y" });
     expect(await service.combine(record.id, "y")).toMatchObject({ side: "x", combinedKeep: "y", combinable: false, taskId: "task-1" });
     expect(deps.switchModel).toHaveBeenCalledWith(MAIN, { model: "claude-9", reasoningEffort: "high", contextTier: "default" });
-    expect(deps.sendMessage).toHaveBeenCalledWith(MAIN, expect.stringContaining("Twin reply."));
+    expect(deps.sendMessage).toHaveBeenCalledWith(MAIN, expect.stringContaining("Twin reply."), twinId);
     expect(await service.combine(record.id, "x")).toBeUndefined();
     expect(deps.sendMessage).toHaveBeenCalledTimes(1);
     expect((await service.report()).arms).toEqual([

@@ -45,7 +45,7 @@ function plural(count: number, noun: string): string {
 
 function SectionLabel({ children }: { children: ReactNode }) {
   return (
-    <div className={cx("mb-1", DS.text.eyebrow)}>{children}</div>
+    <div className="mb-1 font-medium text-text-secondary [overflow-wrap:anywhere]">{children}</div>
   );
 }
 
@@ -160,7 +160,7 @@ export default memo(function SubAgentGroup({ agentTool, childNodes = [], loadedS
               {instructions.map((instruction, index) => (
                 <div key={`${instruction.kind}-${index}`}>
                   <SectionLabel>
-                    {instruction.kind === "task" ? "Task delegated by Copilot" : "Follow-up from Copilot"}
+                    {instruction.kind === "task" ? "Request" : "Follow-up"} to {agentLabel}
                   </SectionLabel>
                   <div className={AGENT_PROSE}>
                     <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks]}>
@@ -191,7 +191,7 @@ export default memo(function SubAgentGroup({ agentTool, childNodes = [], loadedS
           )}
           {result && (
             <div>
-              <SectionLabel>{running ? "Latest update" : "Response"}</SectionLabel>
+              <SectionLabel>{running ? "Update" : "Result"} from {agentLabel}</SectionLabel>
               <div className={`${AGENT_PROSE} max-h-64 overflow-auto`}>
                 <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks]}>
                   {result.length > RESPONSE_PREVIEW_CHARS ? `${result.slice(0, RESPONSE_PREVIEW_CHARS)}\n\n... (truncated)` : result}

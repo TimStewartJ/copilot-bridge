@@ -47,6 +47,8 @@ interface ToolCallBlockProps {
   renderChildNodes?: (childNodes: ToolCallTreeNode[]) => ReactNode;
   defaultExpanded?: boolean;
   contextOnly?: boolean;
+  /** A coordination row already describes the call. */
+  detailsOnly?: boolean;
 }
 
 function DetailSection({ label, children }: { label: string; children: ReactNode }) {
@@ -61,7 +63,7 @@ function DetailSection({ label, children }: { label: string; children: ReactNode
 const DETAIL_PRE_CLASS = "overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-text-secondary";
 
 /** One tool call as a quiet sentence; the raw name, arguments and result open beneath it. */
-export default memo(function ToolCallBlock({ toolCall, childNodes = [], renderChildNodes, defaultExpanded = false, contextOnly = false }: ToolCallBlockProps) {
+export default memo(function ToolCallBlock({ toolCall, childNodes = [], renderChildNodes, defaultExpanded = false, contextOnly = false, detailsOnly = false }: ToolCallBlockProps) {
   const [expanded, setExpanded] = useState(defaultExpanded && childNodes.length > 0);
   const [showFullModal, setShowFullModal] = useState(false);
   const autoExpandedRef = useRef(defaultExpanded && childNodes.length > 0);
@@ -115,9 +117,9 @@ export default memo(function ToolCallBlock({ toolCall, childNodes = [], renderCh
         </span>
         {/* The label keeps its width; the target takes whatever is left and truncates first. */}
         <span className={cx(DS.row.label, running ? DS.motion.live : failed ? DS.tone.danger : "text-text-secondary")}>
-          {presentation.verb}
+          {detailsOnly ? "Tool details" : presentation.verb}
         </span>
-        {(presentation.target || (running && progressText)) && (
+        {!detailsOnly && (presentation.target || (running && progressText)) && (
           <span
             className={cx(DS.row.detail, "text-text-muted", presentation.target && presentation.mono && "font-mono text-[12px]")}
           >

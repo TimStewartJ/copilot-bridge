@@ -31,7 +31,7 @@ function getEntryActivityTimestamp(entry: ChatEntry): string | undefined {
   if (entry.type === "tool") return entry.toolCall.completedAt ?? entry.toolCall.startedAt;
   if (entry.type === "visual") return entry.timestamp;
   if (entry.type === "completion") return entry.timestamp;
-  if (entry.type === "skill") return entry.timestamp;
+  if (entry.type === "skill" || entry.type === "coordination") return entry.timestamp;
   if ("role" in entry && ((entry.content ?? "").trim() || entry.attachments?.length)) return entry.timestamp;
   return undefined;
 }

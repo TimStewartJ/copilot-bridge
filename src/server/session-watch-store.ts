@@ -3,6 +3,8 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "./db.js";
 import { runImmediateTransaction } from "./db-transaction.js";
+import { prepareTriggerDeliveryInsert, type DeferredPromptStatus } from "./deferred-prompt-store.js";
+import { directPeerId, fitPeerResult, peerDelivery } from "./peer-message.js";
 
 /** Delivery id prefix for watched-session results (see session-watch-service.ts). */
 export const SESSION_WATCH_DELIVERY_ID_PREFIX = "session-watch:";
@@ -20,6 +22,8 @@ export type SessionWatchOutcome = "replied" | "no_reply" | "inline" | "gone" | "
 export interface SessionWatchResult {
   title: string;
   reply?: string;
+  inReplyTo?: string;
+  deliveryUnconfirmed?: boolean;
   repliedAt?: string;
   report?: { status: string; summary: string; createdAt: string };
   gone?: boolean;
@@ -31,6 +35,8 @@ export interface SessionWatch {
   targetSessionId: string;
   source: SessionWatchSource;
   status: SessionWatchStatus;
+  /** Requests this pair is waiting for. Empty for a passive or pre-peer watch. */
+  peerIds: string[];
   /** Messages this receipt covers; a later dispatch to the same chat joins the active receipt. */
   dispatches: number;
   createdAt: string;
@@ -39,6 +45,8 @@ export interface SessionWatch {
   acceptedAt?: string;
   /** When a run of the target ended after acceptedAt. */
   turnEndedAt?: string;
+  /** Passive watches follow the first completed run, even if another starts before settlement. */
+  firstIdle?: { at: string; replyId?: string };
   notifiedQuestionIds: string[];
   firedAt?: string;
   outcome?: SessionWatchOutcome;
@@ -57,6 +65,8 @@ type SessionWatchRow = {
   armedAt: string;
   acceptedAt: string | null;
   turnEndedAt: string | null;
+  peerIdsJson: string;
+  firstIdleJson: string | null;
   notifiedQuestionIdsJson: string;
   firedAt: string | null;
   outcome: string | null;
@@ -84,11 +94,13 @@ function hydrate(row: SessionWatchRow): SessionWatch {
     targetSessionId: row.targetSessionId,
     source,
     status: row.status === "fired" || row.status === "cancelled" ? row.status : "active",
+    peerIds: JSON.parse(row.peerIdsJson) as string[],
     dispatches: Number(row.dispatches) || 1,
     createdAt: row.createdAt,
     armedAt: row.armedAt,
     ...(row.acceptedAt ? { acceptedAt: row.acceptedAt } : {}),
     ...(row.turnEndedAt ? { turnEndedAt: row.turnEndedAt } : {}),
+    ...(row.firstIdleJson ? { firstIdle: JSON.parse(row.firstIdleJson) as SessionWatch["firstIdle"] } : {}),
     notifiedQuestionIds: Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [],
     ...(row.firedAt ? { firedAt: row.firedAt } : {}),
     ...(row.outcome ? { outcome: row.outcome as SessionWatchOutcome } : {}),
@@ -125,11 +137,7 @@ export function createSessionWatchStore(db: DatabaseSync) {
     SELECT * FROM session_watches
     WHERE watcherSessionId = ? AND targetSessionId = ? AND inlineToolCallId = ? LIMIT 1
   `);
-  const insertDelivery = db.prepare(`
-    INSERT OR IGNORE INTO deferred_prompts
-      (id, sessionId, prompt, purpose, sourceId, runAt, status, attempts, createdAt, updatedAt)
-    VALUES (?, ?, ?, 'delivery', ?, ?, 'pending', 0, ?, ?)
-  `);
+  const insertDelivery = prepareTriggerDeliveryInsert(db);
 
   function get(id: string): SessionWatch | undefined {
     const row = selectById.get(id) as SessionWatchRow | undefined;
@@ -146,16 +154,23 @@ export function createSessionWatchStore(db: DatabaseSync) {
     watcherSessionId: string,
     targetSessionId: string,
     source: SessionWatchSource,
-    options: { acceptedAt?: string; now?: string; passive?: boolean } = {},
+    options: { acceptedAt?: string; now?: string; passive?: boolean; peerId?: string } = {},
   ): SessionWatch {
     const now = options.now ?? new Date().toISOString();
     return runImmediateTransaction(db, () => {
       const existing = getActive(watcherSessionId, targetSessionId);
       if (existing && options.passive) return existing;
+      if (existing && options.peerId) {
+        if (existing.peerIds.includes(options.peerId)) return existing;
+        // A speculative follow-up must not destroy the earlier receipt or its turn end.
+        db.prepare(`UPDATE session_watches SET dispatches = dispatches + 1, armedAt = ?, peerIdsJson = ?
+          WHERE id = ?`).run(now, JSON.stringify([...existing.peerIds, options.peerId]), existing.id);
+        return get(existing.id)!;
+      }
       if (existing) {
         db.prepare(`
           UPDATE session_watches
-          SET dispatches = dispatches + 1, armedAt = ?, acceptedAt = ?, turnEndedAt = NULL, source = ?
+          SET dispatches = dispatches + 1, armedAt = ?, acceptedAt = ?, turnEndedAt = NULL, firstIdleJson = NULL, source = ?
           WHERE id = ? AND status = 'active'
         `).run(now, options.acceptedAt ?? null, source, existing.id);
         return get(existing.id)!;
@@ -163,9 +178,10 @@ export function createSessionWatchStore(db: DatabaseSync) {
       const id = randomUUID();
       db.prepare(`
         INSERT INTO session_watches
-          (id, watcherSessionId, targetSessionId, source, status, dispatches, createdAt, armedAt, acceptedAt)
-        VALUES (?, ?, ?, ?, 'active', 1, ?, ?, ?)
-      `).run(id, watcherSessionId, targetSessionId, source, now, now, options.acceptedAt ?? null);
+          (id, watcherSessionId, targetSessionId, source, status, dispatches, createdAt, armedAt, acceptedAt, peerIdsJson)
+        VALUES (?, ?, ?, ?, 'active', 1, ?, ?, ?, ?)
+      `).run(id, watcherSessionId, targetSessionId, source, now, now, options.acceptedAt ?? null,
+        JSON.stringify(options.peerId ? [options.peerId] : []));
       return get(id)!;
     });
   }
@@ -177,21 +193,37 @@ export function createSessionWatchStore(db: DatabaseSync) {
     `).run(at, id).changes) > 0;
   }
 
-  /** Accepts every unaccepted receipt on the target: its run has the work now. */
+  const peerStatus = db.prepare("SELECT status FROM deferred_prompts WHERE sessionId = ? AND id = ?");
+  function peerState(sessionId: string, id: string): DeferredPromptStatus | undefined {
+    const row = peerStatus.get(sessionId, directPeerId(id)) as { status: DeferredPromptStatus } | undefined;
+    return row?.status;
+  }
+
+  /** Reject only this dispatch. Concurrent sends can finish in either order. */
+  function removePeer(id: string, peerId: string): void {
+    const watch = get(id);
+    if (watch?.status !== "active" || !watch.peerIds.includes(peerId)) return;
+    const remaining = watch.peerIds.filter((value) => value !== peerId);
+    if (!remaining.length && watch.dispatches === 1) cancel(id);
+    else db.prepare("UPDATE session_watches SET peerIdsJson = ?, dispatches = dispatches - 1 WHERE id = ?")
+      .run(JSON.stringify(remaining), id);
+  }
+
+  /** Passive watches may follow the next run. Bound watches require an exact peer receipt. */
   function acceptPendingForTarget(targetSessionId: string, at: string): number {
     return Number(db.prepare(`
       UPDATE session_watches SET acceptedAt = ?
-      WHERE targetSessionId = ? AND status = 'active' AND acceptedAt IS NULL
+      WHERE targetSessionId = ? AND status = 'active' AND acceptedAt IS NULL AND peerIdsJson = '[]'
     `).run(at, targetSessionId).changes);
   }
 
   /** A run of the target ended; it counts for receipts accepted no later than it ended. */
-  function markTurnEnded(targetSessionId: string, at: string): number {
+  function markTurnEnded(targetSessionId: string, at: string, replyId?: string): number {
     return Number(db.prepare(`
-      UPDATE session_watches SET turnEndedAt = ?
-      WHERE targetSessionId = ? AND status = 'active' AND acceptedAt IS NOT NULL AND acceptedAt <= ?
+      UPDATE session_watches SET turnEndedAt = ?, firstIdleJson = COALESCE(firstIdleJson, ?)
+      WHERE targetSessionId = ? AND status = 'active' AND (peerIdsJson <> '[]' OR acceptedAt <= ?)
         AND (turnEndedAt IS NULL OR turnEndedAt < ?)
-    `).run(at, targetSessionId, at, at).changes);
+    `).run(at, JSON.stringify({ at, replyId }), targetSessionId, at, at).changes);
   }
 
   function noteQuestions(id: string, requestIds: readonly string[]): void {
@@ -203,8 +235,8 @@ export function createSessionWatchStore(db: DatabaseSync) {
   function withdrawAllQuestionNotices(id: string, now: string): void {
     const prefix = `${sessionWatchDeliveryId(id)}:question:`;
     db.prepare(`
-      UPDATE deferred_prompts SET status = 'completed', lastError = NULL, updatedAt = ?
-      WHERE substr(id, 1, ?) = ? AND purpose = 'delivery' AND status = 'pending'
+      UPDATE deferred_prompts SET status = 'cancelled', claimToken = NULL, leaseExpiresAt = NULL, updatedAt = ?
+      WHERE substr(id, 1, ?) = ? AND purpose = 'delivery' AND status IN ('pending','running')
     `).run(now, prefix.length, prefix);
   }
 
@@ -220,7 +252,7 @@ export function createSessionWatchStore(db: DatabaseSync) {
     return runImmediateTransaction(db, () => {
       const claimed = Number(db.prepare(`
         UPDATE deferred_prompts SET status = 'completed', lastError = NULL, updatedAt = ?
-        WHERE id = ? AND purpose = 'delivery' AND status = 'pending'
+        WHERE id = ? AND purpose = 'delivery' AND status = 'pending' AND peerRuntime IS NULL
       `).run(now, sessionWatchDeliveryId(id)).changes) > 0;
       if (!claimed) return undefined;
       db.prepare("UPDATE session_watches SET outcome = 'inline', inlineToolCallId = ? WHERE id = ?").run(toolCallId ?? null, id);
@@ -248,20 +280,28 @@ export function createSessionWatchStore(db: DatabaseSync) {
       withdrawAllQuestionNotices(id, now);
       if ("prompt" in delivery) {
         const deliveryId = sessionWatchDeliveryId(id);
-        insertDelivery.run(deliveryId, current.watcherSessionId, delivery.prompt, deliveryId, now, now, now);
+        // Only the target's own output can travel in its name.
+        const peer = result.gone || result.deliveryUnconfirmed ? undefined : peerDelivery({
+          kind: "agent", sessionId: current.targetSessionId, name: result.title,
+        }, "result", deliveryId);
+        if (peer && result.inReplyTo) peer.inReplyTo = result.inReplyTo;
+        insertDelivery({ id: deliveryId, sessionId: current.watcherSessionId, sourceId: deliveryId,
+          peer, prompt: peer ? fitPeerResult(peer, delivery.prompt) : delivery.prompt }, now);
       }
       return get(id);
     });
   }
 
   /** Queues one notice per question the target opened, keyed by the question's request id. */
-  function queueQuestionNotice(watch: SessionWatch, requestId: string, prompt: string, now = new Date().toISOString()): boolean {
+  function queueQuestionNotice(watch: SessionWatch, requestId: string, prompt: string, name: string, now = new Date().toISOString()): boolean {
     const deliveryId = sessionWatchQuestionDeliveryId(watch.id, requestId);
     return runImmediateTransaction(db, () => {
       const current = get(watch.id);
       if (!current || current.status !== "active" || current.notifiedQuestionIds.includes(requestId)) return false;
       noteQuestions(watch.id, [...current.notifiedQuestionIds, requestId]);
-      return Number(insertDelivery.run(deliveryId, current.watcherSessionId, prompt, deliveryId, now, now, now).changes) > 0;
+      const peer = peerDelivery({ kind: "agent", sessionId: current.targetSessionId, name }, "question", deliveryId);
+      return insertDelivery({ id: deliveryId, sessionId: current.watcherSessionId, sourceId: deliveryId,
+        peer, prompt: fitPeerResult(peer, prompt) }, now);
     });
   }
 
@@ -271,8 +311,8 @@ export function createSessionWatchStore(db: DatabaseSync) {
     for (const requestId of watch.notifiedQuestionIds) {
       if (openRequestIds.has(requestId)) continue;
       changed += Number(db.prepare(`
-        UPDATE deferred_prompts SET status = 'completed', lastError = NULL, updatedAt = ?
-        WHERE id = ? AND purpose = 'delivery' AND status = 'pending'
+        UPDATE deferred_prompts SET status = 'cancelled', claimToken = NULL, leaseExpiresAt = NULL, updatedAt = ?
+        WHERE id = ? AND purpose = 'delivery' AND status IN ('pending','running')
       `).run(now, sessionWatchQuestionDeliveryId(watch.id, requestId)).changes);
     }
     return changed;
@@ -327,6 +367,8 @@ export function createSessionWatchStore(db: DatabaseSync) {
     getInline,
     arm,
     markAccepted,
+    peerState,
+    removePeer,
     acceptPendingForTarget,
     markTurnEnded,
     fire,

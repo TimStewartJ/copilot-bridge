@@ -219,7 +219,11 @@ describe("SessionManager backend disconnect recovery", () => {
     expect(fresh.listModels).toHaveBeenCalledOnce();
 
     // The interactive turn gets a continue prompt on the new backend; the defer turn does not.
-    await vi.waitFor(() => expect(resumedInteractive.session.send).toHaveBeenCalledWith({ prompt: BACKEND_RECOVERY_CONTINUE_PROMPT }));
+    await vi.waitFor(() => expect(resumedInteractive.session.send).toHaveBeenCalledWith({
+      source: "automation-recovery",
+      displayPrompt: BACKEND_RECOVERY_CONTINUE_PROMPT,
+      prompt: expect.stringContaining(BACKEND_RECOVERY_CONTINUE_PROMPT),
+    }));
     expect(resumedInteractive.session.send).toHaveBeenCalledOnce();
     expect(fresh.resumeSession).toHaveBeenCalledWith("session-interactive", expect.anything());
     expect(fresh.resumeSession).not.toHaveBeenCalledWith("session-quiet", expect.anything());

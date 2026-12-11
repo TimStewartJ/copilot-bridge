@@ -1,6 +1,7 @@
 // Messages a trigger queues for its chat through the delivery outbox: results, notices, prompts.
 
 import { randomUUID } from "node:crypto";
+import type { PeerDelivery } from "../../shared/coordination.js";
 import { formatTriggerCheckChange, type TriggerCheckChange } from "./check.js";
 
 export const TRIGGER_RESULT_PROMPT_PREFIX = "<trigger-result>";
@@ -34,6 +35,7 @@ const MESSAGE_PATTERN = new RegExp([
 /** A message for a chat, queued in the outbox. */
 export interface TriggerDelivery {
   id: string;
+  peer?: PeerDelivery;
   sessionId: string;
   sourceId: string;
   prompt: string;

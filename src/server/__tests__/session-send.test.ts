@@ -14,7 +14,8 @@ import { createMockSessionManager, setupTestDb } from "./helpers.js";
 
 const TARGET = "00000000-0000-4000-8000-000000000001";
 const CALLER = "00000000-0000-4000-8000-000000000002";
-const DELIVERY_ID = `chat-message:session-send:${CALLER}:send-1`;
+const PEER = { kind: "request", sender: { kind: "agent", sessionId: CALLER }, deliveryId: `session-send:${CALLER}:send-1` };
+const DELIVERY_ID = `peer:${PEER.deliveryId}`;
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -49,8 +50,9 @@ function fixture() {
     args: Record<string, unknown> = { sessionId: TARGET, message: "Continue the proposal." },
     signal?: AbortSignal,
     sessionId = CALLER,
-  ) => tool.handler(args, { sessionId, requestId: "send-1", signal });
-  return { db, call, sessionManager, taskStore, sessionMetaStore, deferredPromptStore, globalBus, poke };
+    requestId = "send-1",
+  ) => tool.handler(args, { sessionId, requestId, signal });
+  return { db, call, sessionManager, sessionWatches, taskStore, sessionMetaStore, deferredPromptStore, globalBus, poke };
 }
 
 function text(result: Awaited<ReturnType<ReturnType<typeof fixture>["call"]>>) {
@@ -79,7 +81,7 @@ describe("session_send", () => {
       link: `bridge://session/${TARGET}`, markdown: `[Open the target chat](bridge://session/${TARGET})`,
     });
     expect(sessionManager.startWorkAndWaitForDelivery).toHaveBeenCalledWith(
-      TARGET, "Continue the proposal.", undefined, { clientMessageId: `session-send:${CALLER}:send-1` },
+      TARGET, "Continue the proposal.", undefined, { peer: PEER },
     );
     expect(sessionManager.startWork).not.toHaveBeenCalled();
     expect(sessionManager.createSession).not.toHaveBeenCalled();
@@ -95,13 +97,40 @@ describe("session_send", () => {
     expect(await call({ sessionId: TARGET, message: "Just so you know.", watch: false })).toMatchObject({ watching: false });
   });
 
+  it("a refused follow-up cannot replace a watched result with the next user's reply", async () => {
+    const { call, sessionManager, sessionWatches, deferredPromptStore, globalBus } = fixture();
+    sessionWatches.start();
+    try {
+      await call({ sessionId: TARGET, message: "Check layout", watch: true });
+      sessionManager.isSessionBusy = () => true;
+      sessionManager.hasRunInFlight = () => true;
+      sessionManager.steerSession = vi.fn().mockRejectedValue(new Error("Not accepting steering"));
+      const rejected = await call({ sessionId: TARGET, message: "Also check dark mode" }, undefined, CALLER, "follow-up");
+      expect(rejected).toMatchObject({ resultType: "failure" });
+      globalBus.emit({ type: "session:idle", sessionId: TARGET });
+      globalBus.emit({ type: "session:busy", sessionId: TARGET });
+      sessionManager.isSessionBusy = () => false;
+      sessionManager.getRuntimeWake = async () => "idle";
+      sessionManager.getSessionContinuationState = vi.fn().mockReturnValue({ held: false, runningAgentCount: 0 });
+      sessionManager.readMessagesFromDisk = vi.fn().mockResolvedValue({ messages: [
+        { type: "coordination", coordination: PEER, content: "Check layout" },
+        { type: "message", role: "assistant", content: "Layout result" },
+        { type: "message", role: "user", content: "New task" },
+        { type: "message", role: "assistant", content: "Unrelated result" },
+      ] });
+      globalBus.emit({ type: "session:idle", sessionId: TARGET });
+      await sessionWatches.check(TARGET);
+      expect(deferredPromptStore.listDeliveriesForSession(CALLER).map((row) => row.prompt)).toEqual(["Layout result"]);
+    } finally { sessionWatches.dispose(); }
+  });
+
   it("steers an active turn and reports steering, not a finished answer", async () => {
     const { call, sessionManager } = fixture();
     sessionManager.isSessionBusy = vi.fn(() => true);
     sessionManager.hasRunInFlight = vi.fn(() => true);
     expect(await call()).toMatchObject({ success: true, delivery: "steered" });
     expect(sessionManager.steerSession).toHaveBeenCalledWith(
-      TARGET, "Continue the proposal.", undefined, `session-send:${CALLER}:send-1`, { sender: { kind: "agent" } },
+      TARGET, "Continue the proposal.", undefined, undefined, { sender: PEER.sender, peer: PEER },
     );
     expect(sessionManager.startWorkAndWaitForDelivery).not.toHaveBeenCalled();
   });
@@ -161,8 +190,8 @@ describe("session_send", () => {
     sessionManager.steerSession = vi.fn(async () => { waiting = 0; });
     expect(await call()).toMatchObject({ success: true, delivery: "steered", setAsideQuestion: true });
     expect(sessionManager.steerSession).toHaveBeenCalledWith(
-      TARGET, "Continue the proposal.", undefined, `session-send:${CALLER}:send-1`,
-      { sender: { kind: "agent", name: "Draft review" } },
+      TARGET, "Continue the proposal.", undefined, undefined,
+      { sender: { ...PEER.sender, name: "Draft review" }, peer: { ...PEER, sender: { ...PEER.sender, name: "Draft review" } } },
     );
     expect(sessionMetaStore.isArchived(TARGET)).toBe(false);
   });
@@ -221,13 +250,14 @@ describe("session_send", () => {
     expect(recoveredStore.get(DELIVERY_ID)?.status).toBe("pending");
     sessionManager.getBackendUnavailableReason = () => undefined;
     sessionManager.listSessionsFromDisk = async () => [{ sessionId: TARGET }];
+    sessionManager.hasPersistedPeerMessage = vi.fn().mockResolvedValue(true);
     const runner = createDeferredPromptRunner(recoveredStore, sessionManager, globalBus);
     runner.start();
     try {
       await vi.waitFor(() => expect(recoveredStore.get(DELIVERY_ID)?.status).toBe("completed"));
       expect(sessionManager.startWorkAndWaitForDelivery).toHaveBeenCalledExactlyOnceWith(
         TARGET, "Continue the proposal.", undefined,
-        { completionAttention: true, origin: "defer", clientMessageId: `session-send:${CALLER}:send-1` },
+        { completionAttention: true, origin: "defer", peer: PEER, peerClaim: { id: DELIVERY_ID, token: expect.any(String) } },
       );
       expect(await call()).toMatchObject({ delivery: "accepted", deliveryId: DELIVERY_ID });
       expect(sessionManager.startWorkAndWaitForDelivery).toHaveBeenCalledOnce();

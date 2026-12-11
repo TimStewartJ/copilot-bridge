@@ -1,5 +1,6 @@
 import { DEFAULT_SEND_MODE, encodeSendMode, type SendMode } from "../shared/send-mode.js";
-import type { MessageSender } from "../shared/automatic-answer.js";
+import type { PeerDelivery } from "../shared/coordination.js";
+import { directPeerId, encodePeerMessage } from "./peer-message.js";
 import type { AppContext } from "./app-context.js";
 import { isBackendUnavailableError } from "./backend-availability.js";
 import { queueChatMessageDelivery } from "./chat-message-outbox.js";
@@ -30,8 +31,8 @@ function assertSameMinimums(first: SendMode | undefined, next: SendMode | undefi
   }
 }
 
-export interface ChatMessageDeliveryOptions {
-  directChat?: boolean;
+export type ChatMessageDeliveryOptions = ({ sender: { kind: "user" }; directChat?: boolean; peer?: never }
+  | { peer: PeerDelivery; sender?: never; directChat?: never }) & {
   attachments?: StartWorkAttachment[];
   mode?: SendMode;
   clientMessageId?: string;
@@ -40,9 +41,7 @@ export interface ChatMessageDeliveryOptions {
   signal?: AbortSignal;
   /** A person's message: kept as not sent if its run ends first; sent once per clientMessageId. */
   keepUndelivered?: boolean;
-  /** Who wrote it. A busy chat's open questions are set aside, and the agent is told who wrote. */
-  sender: MessageSender;
-}
+};
 
 export interface ChatMessageDelivery {
   /** "stopped": Stop came before the agent had it; the chat keeps it as not sent. */
@@ -94,7 +93,12 @@ export async function sendChatMessage(
 ): Promise<ChatMessageDelivery> {
   const manager = ctx.sessionManager;
   const store = ctx.deferredPromptStore;
-  const { attachments, mode, clientMessageId, waitForDelivery, signal } = options;
+  const { attachments, mode, clientMessageId, waitForDelivery, signal, peer } = options;
+  if (peer) {
+    if (peer.sender.sessionId === sessionId) throw new Error("A peer message must target another chat.");
+    if (parseSlashCommandPrompt(prompt)) throw new Error("Agents cannot send slash commands to another chat.");
+    encodePeerMessage(peer, prompt);
+  }
   const keepUndelivered = options.keepUndelivered === true && Boolean(clientMessageId);
   if (keepUndelivered && clientMessageId) {
     const admitting = admittingMessages.get(sessionId) ?? new Map<string, Admission>();
@@ -134,7 +138,7 @@ export async function sendChatMessage(
     function queue(reason: string): ChatMessageDelivery {
       signal?.throwIfAborted();
       if (!store || !canKeep) throw new Error(reason);
-      const deliveryId = queueChatMessageDelivery(store, sessionId, prompt, clientMessageId);
+      const deliveryId = queueChatMessageDelivery(store, sessionId, prompt, clientMessageId, peer);
       try {
         restore();
       } catch (error) {
@@ -154,8 +158,9 @@ export async function sendChatMessage(
     }
 
     signal?.throwIfAborted();
-    if (queuePolicy === "before_send") {
-      const previous = clientMessageId ? store?.get(`${CHAT_MESSAGE_DELIVERY_ID_PREFIX}${clientMessageId}`) : undefined;
+    if (peer || queuePolicy === "before_send") {
+      const previous = peer ? store?.get(directPeerId(peer.deliveryId))
+        : clientMessageId ? store?.get(`${CHAT_MESSAGE_DELIVERY_ID_PREFIX}${clientMessageId}`) : undefined;
       if (previous) {
         if (previous.sessionId !== sessionId || previous.prompt !== prompt) {
           throw new Error("This message delivery ID already belongs to a different target or message");
@@ -169,7 +174,9 @@ export async function sendChatMessage(
           deliveryId: previous.id,
         };
       }
-      // A refused SDK send may already have arrived. Native tools only queue before trying it.
+    }
+    if (queuePolicy === "before_send") {
+      if (peer && manager.isRunAwaitingPrompt?.(sessionId)) return queue("The recipient is starting its turn");
       const unavailable = manager.getBackendUnavailableReason()
         ?? (manager.getSessionHold(sessionId) || (manager.isSessionBusy(sessionId) && !manager.hasRunInFlight(sessionId))
           ? "Session is held or reconnecting"
@@ -191,7 +198,8 @@ export async function sendChatMessage(
         const isCommand = Boolean(parseSlashCommandPrompt(prompt));
         // Any message sets the open questions aside so it is acted on now; a command does not.
         if (!isCommand) {
-          await manager.steerSession(sessionId, prompt, attachments, clientMessageId, { sender: options.sender });
+          await manager.steerSession(sessionId, prompt, attachments, clientMessageId,
+            options.peer ? { sender: options.peer.sender, peer: options.peer } : { sender: options.sender });
         } else if (clientMessageId) {
           await manager.steerSession(sessionId, prompt, attachments, clientMessageId);
         } else {
@@ -199,11 +207,12 @@ export async function sendChatMessage(
         }
         return { delivery: isCommand ? "command" : "steered" };
       }
-      const coordinatorMessage = options.directChat && options.sender.kind === "user" && clientMessageId
+      const coordinatorMessage = !peer && options.directChat && options.sender.kind === "user" && clientMessageId
         && (mode ?? DEFAULT_SEND_MODE) === "interactive" && !parseSlashCommandPrompt(prompt)
         ? ctx.teamRuns?.directMessage(sessionId, clientMessageId, prompt) : undefined;
-      const launchOptions = mode || clientMessageId ? {
+      const launchOptions = peer || mode || clientMessageId ? {
         ...(coordinatorMessage ? { coordinatorMessage } : {}),
+        ...(peer ? { peer } : {}),
         ...(mode ? { mode } : {}),
         ...(clientMessageId ? { clientMessageId } : {}),
         ...(keepUndelivered ? { keepUndelivered: true } : {}),

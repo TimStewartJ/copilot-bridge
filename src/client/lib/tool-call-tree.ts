@@ -1,5 +1,6 @@
 import type { ChatCompletionEntry, ChatContinuationEntry, ChatEntry, ChatMessage, ChatReasoningEntry, ChatSkillEntry, ChatToolEntry, ChatVisualEntry, ToolCall } from "../api";
 import { getToolCallStatus, type ToolCallStatus } from "./tool-call-status";
+import { coordinationKey, isCoordinationCall, type CoordinationEntry } from "./coordination";
 
 export interface ToolCallTreeNode {
   toolCall: ToolCall;
@@ -35,6 +36,7 @@ export type ChatRenderSegment =
       turnId?: string;
       turnInstanceId?: string;
     }
+  | { type: "coordination-segment"; key: string; entries: CoordinationEntry[] }
   | { type: "visual-segment"; entry: ChatVisualEntry }
   | { type: "skill-segment"; entry: ChatSkillEntry }
   | { type: "completion-segment"; entry: ChatCompletionEntry }
@@ -238,7 +240,29 @@ export function segmentChatEntries(entries: ChatEntry[]): ChatRenderSegment[] {
     interactionEntries = [];
   };
 
+  // Split here, before turn grouping can move a call across a conversation boundary.
+  const coordination = new Map<string, { entries: CoordinationEntry[]; index: number }>();
   for (const entry of entries) {
+    if (entry.type === "coordination" || (entry.type === "tool" && isCoordinationCall(entry.toolCall))) {
+      const key = coordinationKey(entry);
+      const seen = coordination.get(key);
+      if (seen) {
+        const first = seen.entries[seen.index]!;
+        if (first.type === "tool" && getToolCallStatus(first.toolCall) === "running") {
+          seen.entries[seen.index] = entry;
+        }
+        continue;
+      }
+      flushInteraction();
+      let segment = segments.at(-1);
+      if (segment?.type !== "coordination-segment") {
+        segment = { type: "coordination-segment", key: `coordination:${key}`, entries: [] };
+        segments.push(segment);
+      }
+      coordination.set(key, { entries: segment.entries, index: segment.entries.length });
+      segment.entries.push(entry);
+      continue;
+    }
     if ((!entry.type || entry.type === "message") && entry.role === "user") {
       flushInteraction();
       segments.push({ type: "message", entry });

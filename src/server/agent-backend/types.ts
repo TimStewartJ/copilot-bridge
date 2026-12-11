@@ -302,6 +302,12 @@ export interface AgentSessionActivity {
   processing: boolean;
 }
 
+/** A negative acknowledgment, as opposed to a lost response after possible admission. */
+export class PeerRejectedError extends Error {}
+
+/** Native peer tools bypass run ownership and outbox claims; only the host uses this RPC. */
+export const UNMANAGED_PEER_TOOLS = ["send_session_message", "message_session"] as const;
+
 /** Required facade: methods always exist; unsupported calls resolve undefined or throw. */
 export interface AgentSession {
   // No full-history RPC: one big reply kills the shared connection. Read events.jsonl instead.
@@ -309,6 +315,8 @@ export interface AgentSession {
 
   send(args: AgentSendArgs): Promise<unknown>;
   sendConditionally?(args: AgentSendArgs, gate: { probe(): Promise<void>; claim(): void }): Promise<unknown>;
+  /** Dispatches from this live peer. Claim the recipient run immediately before admission. */
+  sendPeerMessage?(target: AgentSession, message: string, claimSend: () => void): Promise<void>;
   /** Sends and resolves on `session.idle`; pass null to wait without a timeout. */
   sendAndWait(args: AgentSendArgs, timeoutMs?: number | null): Promise<unknown>;
   abort(): Promise<unknown>;

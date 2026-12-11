@@ -11,7 +11,7 @@ import type { BridgeToolDefinition } from "../../agent-tools-mcp/server.js";
 import type { AgentModelInfo } from "../../agent-backend/types.js";
 import type { SessionConfigProfile } from "../../session-manager.js";
 import { registerDeadlineJob, type DeadlineJob } from "../../scheduler-deadlines.js";
-import { sendChatMessage } from "../../chat-message-delivery.js";
+import { peerDelivery } from "../../peer-message.js";
 import { toolFailure } from "../../tool-results.js";
 import {
   HELM_ENTRY_MAX_CHARS,
@@ -932,7 +932,7 @@ export class HelmThinker {
       }, remaining);
     });
     try {
-      await sendChatMessage(this.ctx, sessionId, prompt, { queue: "none", sender: { kind: "helm" } });
+      this.ctx.sessionManager.startWork(sessionId, prompt, undefined, { promptSource: "automation-helm" });
       await idle;
     } finally {
       unsubscribe();
@@ -1144,7 +1144,7 @@ export class HelmThinker {
     if (!this.store.claimItem(run.id, itemId)) throw new HelmError("This has already been done", 409);
     let result: { outcome: string; sessionId?: string };
     try {
-      result = await this.carryOut(run.id, itemId, item, proposal, input, actor);
+      result = await this.carryOut(run.id, run.sessionId, itemId, item, proposal, input, actor);
     } catch (error) {
       this.store.setItemState(run.id, itemId, "open", null);
       throw error;
@@ -1154,7 +1154,7 @@ export class HelmThinker {
     return { ok: true, ...result };
   }
 
-  private async carryOut(runId: string, itemId: string, item: HelmBriefItem | undefined, proposal: HelmProposal | undefined, input: { actionId?: unknown; text?: unknown }, actor?: TaskEditActor): Promise<{ outcome: string; sessionId?: string }> {
+  private async carryOut(runId: string, senderSessionId: string, itemId: string, item: HelmBriefItem | undefined, proposal: HelmProposal | undefined, input: { actionId?: unknown; text?: unknown }, actor?: TaskEditActor): Promise<{ outcome: string; sessionId?: string }> {
     let outcome: string;
     if (typeof input.text === "string") {
       const words = input.text.trim();
@@ -1187,8 +1187,9 @@ export class HelmThinker {
       }
       if (what.type === "start_chat") {
         if (what.bridge !== "local") throw new HelmError("New chats only start on this Bridge", 400);
+        const peer = peerDelivery({ kind: "helm", sessionId: senderSessionId, name: "Helm" }, "request");
         if (what.taskId) {
-          const launch = await startTaskChat(this.ctx, what.taskId, () => what.prompt);
+          const launch = await startTaskChat(this.ctx, what.taskId, () => what.prompt, undefined, peer);
           return launch.ok
             ? { outcome: `Started: ${action.label}`, sessionId: launch.sessionId }
             : { outcome: "Started a new chat; open it to check its first message arrived", sessionId: launch.sessionId };
@@ -1197,7 +1198,7 @@ export class HelmThinker {
         if (creation.error) throw new HelmError(creation.error, 400);
         const { sessionId } = await this.ctx.sessionManager.createSession(creation.options);
         try {
-          await this.ctx.sessionManager.startWorkAndWaitForDelivery(sessionId, what.prompt);
+          await this.ctx.sessionManager.startWorkAndWaitForDelivery(sessionId, what.prompt, undefined, { peer });
           return { outcome: `Started: ${action.label}`, sessionId };
         } catch {
           return { outcome: "Started a new chat; open it to check its first message arrived", sessionId };
@@ -1210,7 +1211,9 @@ export class HelmThinker {
         await source.answer(what.sessionId, what.requestId, what.answer, what.wasFreeform);
         outcome = `Answered: ${what.answer}`;
       } else if (what.type === "send") {
-        await source.send(what.sessionId, what.message, `helm-${runId}-${itemId}-${action.id}`);
+        // The user selected Send. Only a local recipient shares Helm's runtime identity.
+        await source.send(what.sessionId, what.message, `helm-${runId}-${itemId}-${action.id}`,
+          source.local ? senderSessionId : undefined);
         outcome = `Sent: ${action.label}`;
       } else if (what.type === "tick") {
         await source.tick(what.actionId, actor);

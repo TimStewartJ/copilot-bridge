@@ -130,9 +130,9 @@ describe("ToolCallNodeGroup", () => {
     const text = visibleText(html);
     expect(text).toMatch(/Explore agent.*Child agent.*Grandchild a.*Grandchild b/);
     expect(text).toContain("Investigate scheduler race");
-    expect(text).toContain("Task delegated by Copilot");
+    expect(text).toContain("Request to Explore agent");
     expect(text).toContain("Inspect the scheduler tests.");
-    expect(text).toContain("Follow-up from Copilot");
+    expect(text).toContain("Follow-up to Explore agent");
     expect(text).toContain("Also verify Windows behavior.");
   });
 
@@ -184,7 +184,7 @@ describe("ToolCallNodeGroup", () => {
     const opened = renderAgentRow(roots[0]!, { defaultExpanded: true });
     expect(opened).toContain('data-agent-later-steps="7"');
     expect(visibleText(opened)).toContain("7 more steps in the stretches of work that follow");
-    expect(visibleText(opened)).toContain("Response");
+    expect(visibleText(opened)).toContain("Result from moves-agent");
   });
 
   it("counts the steps already on screen when the session's records have not caught up", () => {
@@ -217,8 +217,8 @@ describe("ToolCallNodeGroup", () => {
     expect(newest).toContain('data-tool-status="running"');
     expect(newest).toContain("animate-spin");
     // What it has said so far is not yet its answer.
-    expect(visibleText(newest)).toContain("Latest update");
-    expect(visibleText(newest)).not.toContain("Response");
+    expect(visibleText(newest)).toContain("Update from moves-agent");
+    expect(visibleText(newest)).not.toContain("Result from moves-agent");
 
     // The agent has moved on to a later stretch: this row no longer turns.
     const earlier = renderAgentRow(roots[0]!, { newestStretch: "stretch-2" });
@@ -273,7 +273,7 @@ describe("ToolCallNodeGroup", () => {
     expect(text).toContain("moves-agent Refactor move generation 2 steps");
     expect(text).not.toContain("2m 05s");
     expect(text).toContain("Read repo/moves.ts");
-    expect(text).not.toContain("Task delegated by Copilot");
+    expect(text).not.toContain("Request to");
     expect(html).not.toContain("data-agent-later-steps");
   });
 });

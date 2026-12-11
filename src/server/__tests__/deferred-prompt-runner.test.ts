@@ -18,6 +18,7 @@ import { createGlobalBus } from "../global-bus.js";
 import { createTelemetryStore } from "../telemetry-store.js";
 import { createTriggerMessageDelivery, createTriggerResultDelivery } from "../triggers/messages.js";
 import { queueChatMessageDelivery } from "../chat-message-outbox.js";
+import { peerDelivery } from "../peer-message.js";
 import { createBackgroundCommandStore } from "../background-command-store.js";
 import { queueStoppedCommandWake } from "../background-commands.js";
 import {
@@ -143,6 +144,32 @@ describe("deferred-prompt-runner", () => {
       expect(sm._started).toEqual([]);
       expect(store.get(delivery.id)?.status).toBe("completed");
       runner.shutdown();
+    });
+
+    it("does not redispatch an ambiguous live peer or replay stopped work", async () => {
+      const store = createDeferredPromptStore(db);
+      const sender = { kind: "agent" as const, sessionId: "sender" };
+      const peer = peerDelivery(sender, "request");
+      const id = store.beginPeerSend("session-1", { peer, content: "Check" }, "alive");
+      const sm = { ...makeMockDeferSessionManager({ sessions: ["session-1"], persistedUserMessage: true }),
+        ownsPeerRuntime: () => true, hasPersistedPeerMessage: vi.fn().mockResolvedValue(false) };
+      const runner = createDeferredPromptRunner(store, sm as any, createGlobalBus());
+      runner.start();
+      try {
+        await vi.advanceTimersByTimeAsync(LEASE_MS + DEFER_WATCHDOG_INTERVAL_MS);
+        expect(store.get(id)).toMatchObject({ attempts: 1, status: "pending", lastError: expect.stringContaining("unconfirmed") });
+        expect(sm._attention).toHaveLength(1);
+        sm.hasPersistedPeerMessage.mockResolvedValue(true);
+        await vi.advanceTimersByTimeAsync(DEFER_WATCHDOG_INTERVAL_MS);
+        expect(store.get(id)?.status).toBe("completed");
+        const stopped = store.beginPeerSend("session-1", { peer: peerDelivery(sender, "update"), content: "Check" }, "alive");
+        store.cancelPendingPeers("session-1");
+        sm.ownsPeerRuntime = () => false;
+        await vi.advanceTimersByTimeAsync(DEFER_WATCHDOG_INTERVAL_MS);
+        expect(store.get(stopped)?.status).toBe("cancelled");
+        expect(sm._started).toEqual([]);
+        expect(sm.hasPersistedUserMessage).not.toHaveBeenCalled();
+      } finally { runner.shutdown(); }
     });
 
     it("deduplicates a persisted result even after its final attempt", async () => {

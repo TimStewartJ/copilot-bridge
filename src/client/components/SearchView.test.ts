@@ -147,7 +147,8 @@ describe("SearchView", () => {
             role: "assistant",
             timestamp: "2026-09-09T18:00:00.000Z",
             snippet: "needle <img src=x onerror=alert(1)> remains plain text",
-          }],
+          }, { sourceEventId: "event-78", role: "agent", snippet: "needle request" },
+          { sourceEventId: "event-79", role: "automation", snippet: "needle update" }],
         }],
       },
       tasks: {
@@ -171,7 +172,9 @@ describe("SearchView", () => {
     expect(rendered.dom.container.textContent).toContain("task:task-1");
     expect(rendered.dom.container.textContent).toContain("Archived");
     expect(rendered.dom.container.textContent).toContain("Assistant");
-    expect(rendered.dom.container.textContent).toContain("Showing 1 of 7 matching messages");
+    expect(rendered.dom.container.textContent).toContain("Agent ·");
+    expect(rendered.dom.container.textContent).toContain("Automation ·");
+    expect(rendered.dom.container.textContent).toContain("Showing 3 of 7 matching messages");
     expect(rendered.dom.container.textContent).toContain("Showing 3 results");
     expect(rendered.dom.container.textContent).toContain("Tool logs, attachments and external pages are not searched.");
     expect(rendered.dom.container.textContent).toContain("<img src=x onerror=alert(1)>");

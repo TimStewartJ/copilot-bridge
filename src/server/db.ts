@@ -1347,6 +1347,14 @@ function initSchema(db: DatabaseSync): void {
     (db.prepare("PRAGMA table_info(deferred_prompts)").all() as Array<{ name: string }>)
       .map((column) => column.name),
   );
+  if (!deferredPromptColumns.has("peerJson")) db.exec("ALTER TABLE deferred_prompts ADD COLUMN peerJson TEXT");
+  if (!deferredPromptColumns.has("peerRuntime")) db.exec("ALTER TABLE deferred_prompts ADD COLUMN peerRuntime TEXT");
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('session_watches') WHERE name = 'peerIdsJson'").get()) {
+    db.exec("ALTER TABLE session_watches ADD COLUMN peerIdsJson TEXT NOT NULL DEFAULT '[]'");
+  }
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('session_watches') WHERE name = 'firstIdleJson'").get()) {
+    db.exec("ALTER TABLE session_watches ADD COLUMN firstIdleJson TEXT");
+  }
   const needsPurposeColumn = !deferredPromptColumns.has("purpose");
   const needsSourceIdColumn = !deferredPromptColumns.has("sourceId");
   const hasMessageOutbox = db.prepare(

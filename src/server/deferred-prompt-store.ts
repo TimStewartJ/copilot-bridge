@@ -2,6 +2,7 @@
 
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "./db.js";
+import { directPeerId, type PeerDispatch } from "./peer-message.js";
 import { parseTriggerResultPrompt, type TriggerDelivery } from "./triggers/messages.js";
 
 // ── Types ─────────────────────────────────────────────────────────
@@ -22,6 +23,9 @@ export const BACKGROUND_COMMAND_DELIVERY_ID_PREFIX = "background-commands:";
 export const DEFAULT_TERMINAL_PRUNE_LIMIT = 500;
 
 export interface DeferredPrompt {
+  peerJson?: string;
+  /** The only runtime that could still drain this unconfirmed message. */
+  peerRuntime?: string;
   id: string;
   sessionId: string;
   prompt: string;
@@ -41,8 +45,8 @@ export interface DeferredPrompt {
 export function prepareTriggerDeliveryInsert(db: DatabaseSync) {
   const insert = db.prepare(`
     INSERT OR IGNORE INTO deferred_prompts
-      (id, sessionId, prompt, purpose, sourceId, runAt, status, attempts, createdAt, updatedAt)
-    VALUES (?, ?, ?, 'delivery', ?, ?, 'pending', 0, ?, ?)
+      (id, sessionId, prompt, purpose, sourceId, peerJson, runAt, status, attempts, createdAt, updatedAt)
+    VALUES (?, ?, ?, 'delivery', ?, ?, ?, 'pending', 0, ?, ?)
   `);
   return (message: TriggerDelivery, now = new Date().toISOString()): boolean =>
     insert.run(
@@ -50,6 +54,7 @@ export function prepareTriggerDeliveryInsert(db: DatabaseSync) {
       message.sessionId,
       message.prompt,
       message.sourceId,
+      message.peer ? JSON.stringify(message.peer) : null,
       now,
       now,
       now,
@@ -70,6 +75,8 @@ type DeferredPromptRow = {
   prompt: string;
   purpose: string;
   sourceId: string | null;
+  peerJson: string | null;
+  peerRuntime: string | null;
   runAt: string;
   status: string;
   attempts: number;
@@ -89,6 +96,37 @@ export function createDeferredPromptStore(db: DatabaseSync) {
     VALUES (?, ?, ?, ?, 'pending', 0, ?, ?)
   `);
   const insertDelivery = prepareTriggerDeliveryInsert(db);
+
+  const saveDirectPeer = db.prepare(`
+    INSERT INTO deferred_prompts
+      (id, sessionId, prompt, purpose, sourceId, peerJson, peerRuntime, runAt, status, attempts, createdAt, updatedAt)
+    VALUES (?, ?, ?, 'delivery', ?, ?, ?, ?, 'pending', 1, ?, ?) ON CONFLICT(id) DO NOTHING
+  `);
+  const stampClaimedPeer = db.prepare(`
+    UPDATE deferred_prompts SET peerRuntime = ?, updatedAt = ?
+    WHERE id = ? AND sessionId = ? AND prompt = ? AND peerJson = ? AND peerRuntime IS NOT ?
+      AND status = 'running' AND claimToken = ?
+  `);
+
+  /** Synchronous at the last point before the RPC. A failed write must prevent dispatch. */
+  function beginPeerSend(sessionId: string, dispatch: PeerDispatch, runtime: string): string {
+    const { peer, content, claim } = dispatch;
+    const id = claim?.id ?? directPeerId(peer.deliveryId);
+    const metadata = JSON.stringify(peer);
+    const now = new Date().toISOString();
+    const write = claim
+      ? stampClaimedPeer.run(runtime, now, id, sessionId, content, metadata, runtime, claim.token)
+      : saveDirectPeer.run(id, sessionId, content, id, metadata, runtime, now, now, now);
+    if (!write.changes) throw new Error("This peer delivery already exists or no longer belongs to this attempt.");
+    return id;
+  }
+
+  function cancelPendingPeers(sessionId: string): void {
+    db.prepare(`UPDATE deferred_prompts SET status = 'cancelled', claimToken = NULL,
+      leaseExpiresAt = NULL, lastError = 'Stopped', updatedAt = ?
+      WHERE sessionId = ? AND peerJson IS NOT NULL AND status IN ('pending','running')`)
+      .run(new Date().toISOString(), sessionId);
+  }
 
   const selectById = db.prepare(
     "SELECT * FROM deferred_prompts WHERE id = ?",
@@ -255,6 +293,8 @@ export function createDeferredPromptStore(db: DatabaseSync) {
       prompt: raw.prompt,
       purpose: raw.purpose as DeferredPromptPurpose,
       sourceId: raw.sourceId ?? undefined,
+      ...(raw.peerJson != null ? { peerJson: raw.peerJson } : {}),
+      ...(raw.peerRuntime != null ? { peerRuntime: raw.peerRuntime } : {}),
       runAt: raw.runAt,
       status: raw.status as DeferredPromptStatus,
       attempts: raw.attempts,
@@ -463,6 +503,8 @@ export function createDeferredPromptStore(db: DatabaseSync) {
     listForSession,
     listDeliveriesForSession,
     enqueueDelivery,
+    beginPeerSend,
+    cancelPendingPeers,
     listDue,
     getNextWakeAt,
     listPendingDeliveryCountsBySession,

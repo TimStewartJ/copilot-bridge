@@ -52,7 +52,8 @@ describe("session_start", () => {
     expect(sessionManager.createTaskSession).not.toHaveBeenCalled();
     expect(sessionManager.validateModelSelection).not.toHaveBeenCalled();
     expect(sessionManager.startWorkAndWaitForDelivery).toHaveBeenCalledWith(
-      SESSION_ID, "Prepare a proposal in this separate chat.",
+      SESSION_ID, "Prepare a proposal in this separate chat.", undefined,
+      { peer: { kind: "request", sender: { kind: "agent", sessionId: CALLER_ID }, deliveryId: expect.any(String) } },
     );
     expect(taskStore.getTask(task.id)?.sessionIds).toEqual([CALLER_ID]);
     expect(await result).toMatchObject({

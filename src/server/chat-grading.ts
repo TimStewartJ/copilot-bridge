@@ -10,6 +10,7 @@ import { scanJsonlRecords, withoutCarriageReturn } from "./jsonl-lines.js";
 import { isAutopilotContinuationEvent } from "./event-transform.js";
 import { isCustomContinuationMessage } from "./custom-autopilot.js";
 import { isRecord } from "../shared/is-record.js";
+import { isSdkUserAuthoredMessage } from "./sdk-event-identity.js";
 import { isUnlistedSessionId } from "./unlisted-sessions.js";
 import { isComparisonTwinSessionId } from "./comparison-twin.js";
 import { isCanonicalSessionId } from "./outbound-attachments.js";
@@ -473,7 +474,7 @@ function messageEvent(event: unknown): MessageEvent | undefined {
   if (typeof data.parentToolCallId === "string" && data.parentToolCallId) return undefined;
   const content = typeof data.content === "string" ? data.content.trim() : "";
   // A keep-going prompt is not the person's turn: the reply runs on to the run's real end.
-  if (record.type === "user.message" && isAutopilotContinuationEvent(event)) return undefined;
+  if (record.type === "user.message" && (!isSdkUserAuthoredMessage(event) || isAutopilotContinuationEvent(event))) return undefined;
   if (record.type === "user.message") return { id: record.id, type: "user", content };
   if (record.type === "assistant.message" && content) return { id: record.id, type: "agent", content };
   return undefined;

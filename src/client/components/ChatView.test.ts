@@ -205,6 +205,7 @@ type RenderChatViewOptions = {
   newWorkDisabled?: boolean;
   newWorkDisabledHint?: string;
   routeEntry?: string;
+  basename?: string;
   searchBridgeResult?: BridgeSearchResponse;
   prepareDom?: () => void;
 };
@@ -537,7 +538,7 @@ async function renderChatView(
         { client: queryClient },
         createElement(
           MemoryRouter,
-          { initialEntries: [nextOptions.routeEntry ?? "/sessions/session-1"] },
+          { basename: nextOptions.basename, initialEntries: [nextOptions.routeEntry ?? "/sessions/session-1"] },
           createElement(Fragment, null,
             createElement(ChatView, {
               composerKey: nextOptions.composerKey ?? "composer-1",
@@ -711,6 +712,55 @@ describe("ChatView exact-message history", () => {
       expect(warmSessionMock).not.toHaveBeenCalled();
       expect(reconnectMock).not.toHaveBeenCalled();
       expect(ensureConnectedMock).not.toHaveBeenCalled();
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it("opens a coordination match at its own anchor and never collapses the adjacent question", async () => {
+    const body = "Review the layout. ".repeat(12);
+    const sender = { kind: "agent", name: "Release review", sessionId: "session-2" } as const;
+    const { act, dom, cleanup } = await renderChatView({
+      basename: "/staging/example",
+      routeEntry: "/staging/example/sessions/session-1?message=event-2&search=needle",
+      fetchMessagesFastResult: {
+        messages: [
+          { type: "message", id: "human", role: "user", content: "Wait for approval." },
+          { type: "coordination", id: "row-1", role: "automation", content: "Ready for review.",
+            coordination: { kind: "update", sender: { kind: "automation" } } },
+          { type: "coordination", id: "row-2", sourceEventId: "event-2", role: "agent", content: `${body}needle`,
+            coordination: { kind: "result", sender } },
+          { type: "coordination", id: "row-3", role: "agent", content: `${body}Proceed?`,
+            coordination: { kind: "question", sender } },
+          { type: "coordination", id: "row-4", role: "agent", content: "Follow-up result.",
+            coordination: { kind: "result", sender } },
+        ],
+        runState: "idle", total: 5, warm: false,
+      },
+    });
+    try {
+      const anchor = (id: string) => findAllByTag(dom.container, "DIV").find((node) => node.getAttribute("data-source-event-id") === id);
+      await waitUntilAct(act, () => Boolean(anchor("event-2")));
+      const disclosure = findButtonContainingText(dom.container, "2 messages from Automation, Release review");
+      expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+      expect(anchor("row-1")?.textContent).toContain("Update from Automation");
+      expect(anchor("event-2")?.textContent).toContain(`${body}needle`);
+      expect(anchor("event-2")?.getAttribute("data-message-actions-trigger")).toBeFalsy();
+      expect(anchor("human")?.getAttribute("data-message-actions-trigger")).toBe("true");
+      await act(async () => clickButton(disclosure));
+      expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+      expect(dom.container.textContent).not.toContain(`${body}needle`);
+      expect(dom.container.textContent).not.toContain("Follow-up result.");
+      expect(anchor("row-3")?.textContent).toContain(`${body}Proceed?`);
+      const source = "/staging/example/sessions/session-2";
+      expect(findAllByTag(anchor("row-3")!, "A")[0]?.getAttribute("href")).toBe(source);
+      const single = findButtonContainingText(dom.container, "Result from Release review");
+      expect(single.getAttribute("aria-expanded")).toBe("false");
+      expect(findAllByTag(single, "A")).toHaveLength(0);
+      await act(async () => clickButton(single));
+      expect(anchor("row-4")?.textContent).toContain("Follow-up result.");
+      expect(findAllByTag(anchor("row-4")!, "A")[0]?.getAttribute("href")).toBe(source);
+      expect(disclosure.getAttribute("aria-expanded")).toBe("false");
     } finally {
       await cleanup();
     }

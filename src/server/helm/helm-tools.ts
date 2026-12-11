@@ -1,4 +1,7 @@
 import type { AppContext } from "../app-context.js";
+import type { Coordination } from "../../shared/coordination.js";
+import { randomUUID } from "node:crypto";
+import { directPeerId, peerCallId } from "../peer-message.js";
 import { defineBridgeTool, type BridgeToolInvocation } from "../agent-tools-mcp/adapter.js";
 import type { BridgeToolDefinition } from "../agent-tools-mcp/server.js";
 import { toolFailure, toolFailureWithContext } from "../tool-results.js";
@@ -32,7 +35,7 @@ export interface HelmBridgeFacade {
   listSessions(options?: { includeArchived?: boolean }): Promise<HelmSessionSummary[]>;
   markRead(sessionIds: string[]): void;
   listArchiveCandidateIds(): Promise<Set<string>>;
-  sendMessage(sessionId: string, prompt: string): Promise<"started" | "steered">;
+  sendMessage(sessionId: string, prompt: string, invocation: BridgeToolInvocation, peerId: string): Promise<"started" | "steered">;
   createSession(options: { taskId?: string; model?: string; reasoningEffort?: string }): Promise<{ sessionId: string }>;
 }
 
@@ -399,11 +402,13 @@ function describeWaitOutcome(outcome: SessionWaitOutcome | Extract<ArmResult, { 
   switch (outcome.state) {
     case "settled":
       return {
-        waited: outcome.result.gone ? "deleted" : "finished",
+        waited: outcome.result.gone ? "deleted" : outcome.result.deliveryUnconfirmed ? "delivery_unconfirmed" : "finished",
+        ...(outcome.result.inReplyTo ? { inReplyTo: outcome.result.inReplyTo } : {}),
         finalReply: outcome.result.reply ? truncate(outcome.result.reply, MAX_REPLY_CHARS) : null,
         ...(outcome.result.repliedAt ? { finalRepliedAt: outcome.result.repliedAt } : {}),
         ...(outcome.result.report ? { completionReport: outcome.result.report } : {}),
-        waitNote: "Its work is done; finalReply is its result. It will not also arrive as a message.",
+        waitNote: outcome.result.deliveryUnconfirmed ? "No matching receipt. Check the target before retrying."
+          : "Only finalReply belongs to this watch. It will not also arrive as a message.",
       };
     case "question":
       return {
@@ -500,7 +505,10 @@ export function createReadSessionTool(ctx: AppContext, options: ReadSessionToolO
       }
       // Thinking entries roughly double the non-message entries of an agentic run.
       const { messages } = await ctx.sessionManager.readMessagesFromDisk(session.sessionId, { limit: 80 });
-      const textMessages = messages.filter((entry) => entry?.type === "message" && typeof entry.content === "string" && entry.content.trim()) as Array<{ role: string; content: string; timestamp?: string }>;
+      const textMessages = messages.filter((entry) => (entry?.type === "message" || entry?.type === "coordination")
+        && typeof entry.content === "string" && entry.content.trim()) as Array<{
+          role: string; content: string; timestamp?: string; coordination?: Coordination;
+        }>;
       const latestReply = [...textMessages].reverse().find((entry) => entry.role === "assistant");
       const latestPrompt = [...textMessages].reverse().find((entry) => entry.role === "user");
       const bus = ctx.eventBusRegistry.getBus(session.sessionId);
@@ -524,7 +532,7 @@ export function createReadSessionTool(ctx: AppContext, options: ReadSessionToolO
         ...(live?.content ? { liveProgress: truncate(live.content, 800) } : {}),
         ...(session.runState !== "idle" ? { progress: describeProgress(messages as TranscriptEntry[]) } : {}),
         ...(historyCount > 0
-          ? { recentMessages: textMessages.slice(-historyCount).map((entry) => ({ role: entry.role, content: truncate(entry.content, 1_200) })) }
+          ? { recentMessages: textMessages.slice(-historyCount).map((entry) => ({ role: entry.role, ...(entry.coordination ? { coordination: entry.coordination } : {}), content: truncate(entry.content, 1_200) })) }
           : {}),
         ...(page ? page : {}),
         ...(questions.userInputs.length
@@ -544,12 +552,11 @@ export function createHelmToolDefinitions(
   runtime: HelmToolRuntime,
 ): BridgeToolDefinition[] {
   const { destination, shortRef, findDestination, searchTasks, resolutionFailure } = sessionLookups(ctx, facade);
-  const armWatch = (watcher: string | undefined, target: string, source: SessionWatchSource, wanted: boolean): ArmResult | undefined =>
-    wanted && watcher && ctx.sessionWatches ? ctx.sessionWatches.arm(watcher, target, source) : undefined;
+  const armWatch = (watcher: string | undefined, target: string, source: SessionWatchSource, wanted: boolean, peerId?: string): ArmResult | undefined =>
+    wanted && watcher && ctx.sessionWatches ? ctx.sessionWatches.arm(watcher, target, source, { peerId }) : undefined;
   const settleWatch = (arm: ArmResult | undefined, delivered: boolean) => {
     if (!arm?.ok) return;
-    if (delivered) ctx.sessionWatches?.accepted(arm.watch.id);
-    else ctx.sessionWatches?.sendFailed(arm);
+    ctx.sessionWatches?.finishPeer(arm, delivered);
   };
   const watchResult = (arm: ArmResult | undefined) =>
     arm?.ok ? { watching: true } : arm ? { watching: false, watchRefused: arm.message } : { watching: false };
@@ -737,8 +744,13 @@ export function createHelmToolDefinitions(
         try {
           const sessionId = resolution.session.sessionId;
           const waiting = ctx.sessionManager.getPendingUserInputCount(sessionId) > 0;
-          arm = armWatch(invocation.sessionId, sessionId, "helm_send", args.watch !== false);
-          const mode = await facade.sendMessage(sessionId, message);
+          if (!invocation.sessionId) return toolFailure("Helm needs a sending chat.");
+          const peerId = peerCallId(invocation.sessionId, "send_to_session", invocation.toolCallId) ?? randomUUID();
+          if (ctx.deferredPromptStore?.get(directPeerId(peerId))) {
+            return toolFailure("This dispatch already exists. Check the destination before retrying.");
+          }
+          arm = armWatch(invocation.sessionId, sessionId, "helm_send", args.watch !== false, peerId);
+          const mode = await facade.sendMessage(sessionId, message, invocation, peerId);
           settleWatch(arm, true);
           runtime.watchSession(invocation.sessionId, sessionId);
           if (mode === "steered" && ctx.sessionManager.getPendingUserInputCount(sessionId) > 0) {
@@ -806,13 +818,17 @@ export function createHelmToolDefinitions(
         if (taskId && !ctx.taskStore.getTask(taskId)) return toolFailure(`Task ${taskId} was not found. Use task_list to find the right task id.`);
         let arm: ArmResult | undefined;
         try {
+          if (!invocation.sessionId) return toolFailure("Helm needs a sending chat.");
+          const peerId = peerCallId(invocation.sessionId, "start_session", invocation.toolCallId) ?? randomUUID();
+          const previous = ctx.deferredPromptStore?.get(directPeerId(peerId));
+          if (previous) return toolFailure(`Already started chat ${previous.sessionId}. Check it before retrying.`);
           const { sessionId } = await facade.createSession({
             ...(taskId ? { taskId } : {}),
             ...(typeof args.model === "string" && args.model.trim() ? { model: args.model.trim() } : {}),
             ...(typeof args.reasoningEffort === "string" && args.reasoningEffort.trim() ? { reasoningEffort: args.reasoningEffort.trim() } : {}),
           });
-          arm = armWatch(invocation.sessionId, sessionId, "helm_start", args.watch !== false);
-          await facade.sendMessage(sessionId, prompt);
+          arm = armWatch(invocation.sessionId, sessionId, "helm_start", args.watch !== false, peerId);
+          await facade.sendMessage(sessionId, prompt, invocation, peerId);
           settleWatch(arm, true);
           runtime.watchSession(invocation.sessionId, sessionId);
           return {
@@ -890,7 +906,7 @@ export function createHelmToolDefinitions(
           runtime.watchSession(invocation.sessionId, target);
           return { success: true, ...describeSessionTarget(resolution.session), question: request.question, answer: choice ?? answer };
         } catch (error) {
-          settleWatch(arm, false);
+          if (arm) ctx.sessionWatches?.sendFailed(arm);
           return toolFailure(error instanceof Error ? error.message : String(error));
         }
       },

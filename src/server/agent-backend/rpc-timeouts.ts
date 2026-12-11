@@ -3,6 +3,8 @@
 export const AGENT_RPC_TIMEOUTS_MS = {
   // Session-scoped
   "session.send": 120_000,
+  "session.management.configure": 30_000,
+  "session.management.message": 120_000,
   "session.abort": 30_000,
   "session.setModel": 60_000,
   "session.setReasoningEffort": 30_000,

@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { isRecord } from "../../shared/is-record.js";
+import { subagentOrigin } from "../session-config-builder.js";
 import { CopilotBackend } from "../agent-backend/copilot-backend.js";
 import type { AgentSession } from "../agent-backend/types.js";
 import { fixtureClientOptions, fixtureProvider } from "./copilot-fixture-options.js";
@@ -113,6 +114,7 @@ async function fixture(signal: AbortSignal) {
   const config = {
     model: "gpt-5-mini", workingDirectory: cwd,
     memory: { enabled: false }, enableConfigDiscovery: false, skillDirectories: [], instructionDirectories: [],
+    hooks: { onSubagentStart: subagentOrigin },
     availableTools: ["task", "custom:*", "mcp:*"],
     mcpServers: { fixture: { type: "http", url: `http://127.0.0.1:${address.port}/mcp`, tools: ["*"] } },
     tools: [
@@ -194,6 +196,7 @@ describe("native tool loading policy", () => {
       const childRequests = requests.slice(beforeChild).filter(isFixtureAgentRequest);
       expect(childRequests).toHaveLength(1);
       assertToolPolicy(childRequests[0]);
+      expect(JSON.stringify(childRequests[0]?.messages)).toContain("not human answers or approvals");
       await session.release();
 
       const resumed = await backend.resumeSession(session.sessionId, config);

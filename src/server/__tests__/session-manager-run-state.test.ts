@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeRestartState } from "../restart-state.js";
 import { SessionManager } from "../session-manager.js";
 import { AUTOMATIC_ANSWERS, unshowableQuestionAnswer } from "../../shared/automatic-answer.js";
+import { peerDelivery } from "../peer-message.js";
+import { createDeferredPromptStore } from "../deferred-prompt-store.js";
 import { PROVIDER_RETRY_DELAY_MS, PROVIDER_RETRY_PROMPT } from "../session-provider-retry.js";
 import {
   CUSTOM_CONTINUATION_SOURCE, CustomAutopilotApplyError, customContinuationPrompt, isCustomContinuationMessage,
@@ -58,6 +60,7 @@ describe("SessionManager run state", () => {
       globalBus,
       eventBusRegistry,
       sessionTitles: createSessionTitlesStore(db),
+      deferredPromptStore: createDeferredPromptStore(db),
       sessionMetaStore,
       chatMessageIdStore,
       unsentMessageStore,
@@ -1515,7 +1518,7 @@ describe("SessionManager run state", () => {
     });
   });
 
-  it("routes slash command agent prompts through the backend before sending", async () => {
+  it.each(["user", "schedule"] as const)("routes a %s slash command without changing who sent it", async (origin) => {
     const { manager, eventBusRegistry } = createManager();
     const { session, getHandler, getReleaseSend } = makeSession();
     session.invokeSlashCommand.mockResolvedValueOnce({
@@ -1528,24 +1531,29 @@ describe("SessionManager run state", () => {
       resumeSession: vi.fn().mockResolvedValue(session),
     };
 
-    manager.startWork("session-1", "/goal fix tests");
+    const scheduled = origin === "schedule";
+    manager.startWork("session-1", "/goal fix tests", undefined,
+      scheduled ? { origin, promptSource: "automation-schedule" } : {});
     await flushMicrotasks();
 
     expect(session.invokeSlashCommand).toHaveBeenCalledWith({ name: "goal", input: "fix tests" });
     expect(session.setSendMode).toHaveBeenCalledWith({ mode: "autopilot" });
     await flushMicrotasks();
+    const source = scheduled ? { source: "automation-schedule" } : {};
+    const objective = "The user set this explicit autopilot objective with /autopilot:\n\nfix tests";
     expect(session.send).toHaveBeenCalledWith({
-      prompt: "The user set this explicit autopilot objective with /autopilot:\n\nfix tests",
+      ...source,
+      prompt: scheduled ? expect.stringContaining(objective) : objective,
       displayPrompt: "Autopilot objective: fix tests",
     });
 
     getHandler()?.({
       type: "user.message",
-      data: { content: "Autopilot objective: fix tests" },
+      data: { ...source, content: "Autopilot objective: fix tests" },
       timestamp: "2026-04-24T12:00:00.000Z",
     });
     const bus = eventBusRegistry.getBus("session-1");
-    expect(bus?.getSnapshot().pendingUserMessages).toEqual([
+    expect(bus?.getSnapshot().pendingUserMessages).toEqual(scheduled ? [] : [
       expect.objectContaining({
         content: "Autopilot objective: fix tests",
         pending: false,
@@ -2429,13 +2437,20 @@ describe("SessionManager run state", () => {
     { sender: { kind: "agent", name: "Draft review" } as const, names: ["Another agent", "\"Draft review\""] },
     { sender: { kind: "trigger", name: "Release watch" } as const, names: ["The trigger \"Release watch\""] },
   ])("sets the open questions aside once a message from $sender.kind is with the runtime", async ({ sender, names }) => {
-    const sessionId = "session-skip-questions";
     const { manager, eventBusRegistry } = createManager();
     const { session, getHandler, getReleaseSend } = makeSession();
-    manager.backend = { resumeSession: vi.fn().mockResolvedValue(session) };
+    const sessionId = session.sessionId;
     const order: string[] = [];
+    const source = makeAgentSessionStub({
+      sessionId: "source-chat",
+      sendPeerMessage: async (_target: AgentSession, _message: string, claim: () => void) => {
+        claim();
+        order.push("send:peer");
+      },
+    });
+    manager.backend = { resumeSession: vi.fn(async (id: string) => id === sessionId ? session : source) };
     session.send.mockImplementation(async (...[options]: any[]) => {
-      order.push(`send:${options.prompt}`);
+      order.push(`send:${options.displayPrompt ?? options.prompt}`);
       return undefined;
     });
     session.respondToUserInput.mockImplementation(async (...[requestId]: any[]) => {
@@ -2472,10 +2487,19 @@ describe("SessionManager run state", () => {
     await manager.steerSession(sessionId, "from a tool");
     expect(order).toEqual(["send:from a tool"]);
 
-    await manager.steerSession(sessionId, "wait, first explain X", undefined, undefined, { sender });
+    const peer = sender.kind === "agent" || sender.kind === "helm"
+      ? peerDelivery({ ...sender, sessionId: source.sessionId }, "request") : undefined;
+    const prompt = sender.kind === "user" ? "wait, first explain X" : "/review fixture";
+    await manager.steerSession(sessionId, prompt, undefined, undefined, { sender, peer });
     await flushMicrotasks();
 
-    expect(order[1]).toBe("send:wait, first explain X");
+    expect(order[1]).toBe(peer ? "send:peer" : `send:${prompt}`);
+    if (sender.kind === "trigger") {
+      expect(session.send).toHaveBeenCalledWith({
+        mode: "immediate", source: "automation-defer", displayPrompt: prompt,
+        prompt: expect.stringContaining("not a human answer or approval"),
+      });
+    }
     const reply = (session.respondToUserInput.mock.calls[0] as unknown[])[1] as { answer: string; wasFreeform: boolean };
     if (sender.kind === "user") {
       expect(reply).toEqual({ answer: AUTOMATIC_ANSWERS.skipped, wasFreeform: true });
@@ -4098,6 +4122,37 @@ describe("SessionManager run state", () => {
     expect(manager.getSessionRunState("session-1")).toBe("idle");
     expect(bus.getSnapshot().terminalType).toBe("aborted");
     expect(session.disconnect).not.toHaveBeenCalled();
+  });
+
+  it("Stop revokes peer admission while the live sender is enrolling", async () => {
+    const { manager } = createManager();
+    const { session: target } = makeSession();
+    let release!: () => void;
+    const enrollment = new Promise<void>((resolve) => { release = resolve; });
+    let enrolling!: () => void;
+    const started = new Promise<void>((resolve) => { enrolling = resolve; });
+    const dispatch = vi.fn();
+    const source = makeAgentSessionStub({
+      sessionId: "source-chat",
+      sendPeerMessage: async (_target: AgentSession, _wire: string, claim: () => void) => {
+        enrolling();
+        await enrollment;
+        claim();
+        dispatch();
+      },
+    });
+    manager.backend = { resumeSession: vi.fn(async (id: string) => id === target.sessionId ? target : source) };
+    const peer = peerDelivery({ kind: "agent", sessionId: source.sessionId }, "result");
+    const delivery = manager.startWorkAndWaitForDelivery(target.sessionId, "Result", undefined, { peer });
+    const stopped = expect(delivery).rejects.toThrow();
+    await started;
+    try {
+      await manager.abortSession(target.sessionId);
+      await stopped;
+    } finally { release(); }
+    await vi.waitFor(() => expect(manager.isSessionBusy(source.sessionId)).toBe(false));
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(target.send).not.toHaveBeenCalled();
   });
 
   it("sends nothing and keeps the resumed session ready after a stop during initial resume", async () => {

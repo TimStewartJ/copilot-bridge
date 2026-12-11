@@ -990,7 +990,7 @@ export interface ModelComparisonDeps {
   /** Moves an idle chat to this setup; false when the runtime would not switch. */
   switchModel(sessionId: string, setup: ModelAbTestSetup): Promise<boolean>;
   /** Sends a chat a message from the Bridge and resolves once the runtime has it. */
-  sendMessage(sessionId: string, prompt: string): Promise<void>;
+  sendMessage(sessionId: string, prompt: string, twinSessionId: string): Promise<void>;
   /** Sends the twin its first message and resolves once the runtime has it. */
   sendFirstMessage(sessionId: string, prompt: string, attachments: StartWorkAttachment[] | undefined, mode: SendMode | undefined): Promise<void>;
   readEvents(sessionId: string): Promise<ChatEventsRead>;
@@ -1511,7 +1511,7 @@ export function createModelComparisonService(deps: ModelComparisonDeps) {
     }
     const worktree = record.twinWorkspace?.worktree;
     const changed = worktree ? await deps.twinWorkspaceChanged(worktree).catch(() => true) : false;
-    await deps.sendMessage(record.mainSessionId, buildCombinePrompt(twin.reply, changed ? worktree : undefined));
+    await deps.sendMessage(record.mainSessionId, buildCombinePrompt(twin.reply, changed ? worktree : undefined), record.twinSessionId);
     return view(record.mainSessionId);
   }
 

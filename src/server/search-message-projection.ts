@@ -4,9 +4,13 @@ import {
 } from "./sdk-event-identity.js";
 import { isAgentOwnedEvent } from "./agent-event-ownership.js";
 
+import type { Coordination } from "../shared/coordination.js";
+import { readCoordination } from "./peer-message.js";
+
 export interface SearchableMessage {
   sourceEventId: string;
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "agent" | "automation";
+  coordination?: Coordination;
   timestamp?: string;
   content: string;
 }
@@ -19,6 +23,12 @@ export function projectSearchableMessage(event: unknown): SearchableMessage | nu
     : undefined;
   const sourceEventId = getSdkEventId(event);
   if (!sourceEventId || !data) return null;
+  const traffic = readCoordination(event);
+  if (traffic) return {
+    sourceEventId, ...traffic,
+    role: traffic.coordination.sender.kind === "automation" ? "automation" : "agent",
+    ...(typeof record.timestamp === "string" ? { timestamp: record.timestamp } : {}),
+  };
 
   if (record.type === "user.message" && isSdkUserAuthoredMessage(event)) {
     const content = typeof data.content === "string"

@@ -5,14 +5,14 @@ import type { BridgeNativeTool } from "../server/bridge-native-tools.js";
 installApiRouteTestHooks();
 
 describe("Helm routes", () => {
-  it.each(["idle", "busy"])("keeps Helm's existing %s send behavior through the shared delivery helper", async (state) => {
+  it.each(["idle", "busy"])("identifies Helm's sending chat when the recipient is %s", async (state) => {
     const targetId = "11111111-2222-4333-8444-555555555555";
     const sessionManager = createMockSessionManager();
     sessionManager.listSessionsFromDisk = async () => [{
       sessionId: targetId, summary: "Target chat", startTime: "2026-10-09T12:00:00.000Z",
     }];
     sessionManager.isSessionBusy = () => state === "busy";
-    sessionManager.startWork = vi.fn();
+    sessionManager.startWorkAndWaitForDelivery = vi.fn().mockResolvedValue(undefined);
     sessionManager.steerSession = vi.fn().mockResolvedValue(undefined);
     const { ctx } = createTestApp({ sessionManager });
     ctx.sessionMetaStore.setArchived(targetId, true);
@@ -25,12 +25,15 @@ describe("Helm routes", () => {
     });
     expect(JSON.stringify(result)).toContain(state === "busy" ? "steered" : "started");
     expect(ctx.sessionMetaStore.isArchived(targetId)).toBe(false);
+    const sender = { kind: "helm", name: "Helm", sessionId: "22222222-2222-4333-8444-555555555555" };
+    const peer = { sender, kind: "request", deliveryId: expect.any(String) };
     if (state === "busy") {
       expect(sessionManager.steerSession).toHaveBeenCalledWith(
-        targetId, "Continue the proposal.", undefined, undefined, { sender: { kind: "helm" } },
+        targetId, "Continue the proposal.", undefined, undefined, { sender, peer },
       );
+    } else {
+      expect(sessionManager.startWorkAndWaitForDelivery).toHaveBeenCalledWith(targetId, "Continue the proposal.", undefined, { peer });
     }
-    else expect(sessionManager.startWork).toHaveBeenCalledWith(targetId, "Continue the proposal.", undefined);
     expect(ctx.deferredPromptStore?.listDeliveriesForSession(targetId)).toEqual([]);
   });
 

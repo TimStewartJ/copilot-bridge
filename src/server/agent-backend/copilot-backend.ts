@@ -79,6 +79,7 @@ import type {
   AgentUsageTokenTotals,
   AgentUserInputResponse,
 } from "./types.js";
+import { PeerRejectedError, UNMANAGED_PEER_TOOLS } from "./types.js";
 
 const GITHUB_QUOTA_URL = "https://api.github.com/copilot_internal/user";
 const GITHUB_QUOTA_TIMEOUT_MS = 5_000;
@@ -393,6 +394,44 @@ class CopilotAgentSession implements AgentSession {
         gate?.claim();
         return this.session.send(toMessageOptions(args));
       });
+    });
+  }
+
+  private peerEnrollment?: Promise<void>;
+
+  private enrollPeer(): Promise<void> {
+    if (!UNMANAGED_PEER_TOOLS.every((name) => this.excludedTools.includes(name))) {
+      throw new Error("Session does not exclude the unmanaged peer tool");
+    }
+    return this.peerEnrollment ??= this.rpc("session.management.configure", async () => {
+      const management = this.session.rpc.management;
+      const policy = await management.configure({
+        enabled: true, scope: "in-process", tools: { message: true, list: false, create: false, close: false },
+      });
+      if (policy.enabled !== true || policy.scope !== "in-process" || policy.message !== true
+        || policy.list !== false || policy.create !== false || policy.close !== false) {
+        await management.configure({ enabled: false });
+        throw new Error("Copilot runtime did not restrict peer messaging to this process");
+      }
+    }).catch((error: unknown) => {
+      this.peerEnrollment = undefined;
+      throw error;
+    });
+  }
+
+  async sendPeerMessage(target: AgentSession, message: string, claimSend: () => void): Promise<void> {
+    if (!(target instanceof CopilotAgentSession) || target.rpc !== this.rpc || target.sessionId === this.sessionId) {
+      throw new Error("Peer delivery needs two chats in the same runtime");
+    }
+    await target.withToolPermissions(async () => {
+      await this.enrollPeer();
+      await target.enrollPeer();
+      if (this.releasePromise || target.releasePromise) throw new Error("Peer session is closing");
+      claimSend();
+      const result = await this.rpc("session.management.message", () =>
+        this.session.rpc.management.message({ targetSessionId: target.sessionId, message }));
+      if (result.accepted === false) throw new PeerRejectedError("Copilot rejected the peer message");
+      if (result.accepted !== true) throw new Error("Copilot did not confirm the peer message");
     });
   }
 

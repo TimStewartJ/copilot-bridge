@@ -7,6 +7,7 @@ import type { HelmPeer } from "../../../shared/helm-thinker.js";
 import { buildTaskOverview, toOverviewSessions } from "../../task-overview.js";
 import { createHomeReader } from "../../home.js";
 import { sendChatMessage } from "../../chat-message-delivery.js";
+import { peerDelivery } from "../../peer-message.js";
 import { isRecord } from "../../../shared/is-record.js";
 
 export interface SourceSession {
@@ -39,7 +40,7 @@ export interface HelmSource {
   messages(sessionId: string, limit: number): Promise<SourceMessage[]>;
   answer(sessionId: string, requestId: string, answer: string, wasFreeform: boolean): Promise<void>;
   /** clientMessageId makes a retried send land once. */
-  send(sessionId: string, message: string, clientMessageId: string): Promise<void>;
+  send(sessionId: string, message: string, clientMessageId: string, senderSessionId?: string): Promise<void>;
   tick(actionId: string, actor?: TaskEditActor): Promise<void>;
 }
 
@@ -62,7 +63,7 @@ function toSourceSession(raw: unknown): SourceSession | undefined {
 
 function toMessages(raw: unknown): SourceMessage[] {
   if (!Array.isArray(raw)) return [];
-  return raw.flatMap((entry: unknown) => isRecord(entry) && entry.type === "message" && typeof entry.content === "string" && entry.content.trim()
+  return raw.flatMap((entry: unknown) => isRecord(entry) && (entry.type === "message" || entry.type === "coordination") && typeof entry.content === "string" && entry.content.trim()
     ? [{ role: String(entry.role ?? ""), content: entry.content, ...(entry.timestamp ? { timestamp: String(entry.timestamp) } : {}) }]
     : []);
 }
@@ -102,8 +103,12 @@ export function createLocalSource(ctx: AppContext, readSessions: () => Promise<u
     async answer(sessionId, requestId, answer, wasFreeform) {
       await ctx.sessionManager.submitUserInputResponse(sessionId, requestId, { answer, wasFreeform });
     },
-    async send(sessionId, message, clientMessageId) {
-      await sendChatMessage(ctx, sessionId, message, { queue: "on_failure", clientMessageId, sender: { kind: "helm" } });
+    async send(sessionId, message, clientMessageId, senderSessionId) {
+      const options = senderSessionId ? {
+        peer: peerDelivery({ kind: "helm", sessionId: senderSessionId, name: "Helm" }, "request", clientMessageId),
+        waitForDelivery: true,
+      } : { clientMessageId, sender: { kind: "user" as const }, keepUndelivered: true };
+      await sendChatMessage(ctx, sessionId, message, options);
     },
     async tick(actionId, actor) {
       if (!ctx.checklistStore) throw new HelmSourceError("Checklists are not available on this Bridge.");

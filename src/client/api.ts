@@ -25,6 +25,7 @@ import type {
 import type { UnifiedHelmSettings } from "../shared/helm-settings.js";
 import type { SpeechCoverage, VoiceReviewReason } from "../shared/chat-mic.js";
 import type { ChatTurnDetails } from "../shared/chat-turn-details.js";
+import type { Coordination } from "../shared/coordination.js";
 import { maxIsoTime } from "../shared/session-activity.js";
 import { isRecord } from "../shared/is-record.js";
 import { ConditionalGetCache, readEtagHeader } from "./conditional-get-cache";
@@ -639,9 +640,22 @@ export interface ChatReasoningEntry {
   };
 }
 
+export interface ChatCoordinationEntry {
+  id: string;
+  type: "coordination";
+  turnId?: string;
+  turnInstanceId?: string;
+  sourceEventId?: string;
+  timestamp?: string;
+  role: "agent" | "automation";
+  coordination: Coordination;
+  content: string;
+}
+
 /** Union type for chronological chat rendering */
 export type ChatEntry =
   | (ChatMessage & { type?: "message" })
+  | ChatCoordinationEntry
   | ChatToolEntry
   | ChatVisualEntry
   | ChatCompletionEntry

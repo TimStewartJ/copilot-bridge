@@ -21,6 +21,7 @@ import { DS, cx } from "../design/tokens";
 import { Button, SegmentedControl, Select, TextInput } from "../design/primitives";
 import { parseSearchWhen, resolveSearchDateRange, type SearchDateRange, type SearchWhen } from "../lib/search-dates";
 
+const AUTHOR_LABELS = { user: "You", assistant: "Assistant", agent: "Agent", automation: "Automation" };
 const PAGE_SIZE = 20;
 const SEARCH_DEBOUNCE_MS = 300;
 const INDEXING_REFRESH_MS = 2_000;
@@ -444,7 +445,7 @@ export default function SearchView({ tasks = [], sessions = [], isUnread, active
                 );
                 return <div key={match.sourceEventId} className="py-3 first:pt-0 last:pb-0">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-muted">
-                    <span>{match.role === "user" ? "You" : "Assistant"} · {formatDate(match.timestamp)}</span>
+                    <span>{AUTHOR_LABELS[match.role]} · {formatDate(match.timestamp)}</span>
                     <button type="button" aria-label="Copy link to message" onClick={() => {
                       const canonical = getAppAbsoluteUrl(target);
                       canonical.searchParams.delete("from");

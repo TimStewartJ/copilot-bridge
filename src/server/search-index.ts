@@ -218,6 +218,14 @@ export function createSearchIndex(db: DatabaseSync, deps: SearchIndexDeps) {
     });
   }
 
+  // Reproject old automation roles on the regular bounded sweep, without touching event logs.
+  if (!db.prepare("SELECT 1 FROM search_index_state WHERE key = 'coordination-v1'").get()) {
+    runTransaction(db, () => {
+      db.exec("UPDATE search_indexed_sessions SET mtimeMs = -1 WHERE size >= 0");
+      db.exec("INSERT INTO search_index_state(key, value) VALUES ('coordination-v1', '1')");
+    });
+  }
+
   let activeWrite: Promise<string[]> | null = null;
   let pendingSessionIds: string[] = [];
   let sweepErrors: string[] = [];
@@ -798,7 +806,7 @@ export function createSearchIndex(db: DatabaseSync, deps: SearchIndexDeps) {
         LIMIT ? OFFSET ?
       `).all(fts, sessionId, ...messageDates.params, messageLimit, messageOffset) as Array<{
         sourceEventId: string;
-        role: "user" | "assistant";
+        role: SearchableMessage["role"];
         timestamp?: string | null;
         content: string;
       }>;

@@ -69,7 +69,7 @@ export interface ChatWork<Item extends { id: string; sessionId: string }> {
   /** The chat is gone: end the item. Returns whether anything changed. */
   orphaned(item: Item): boolean;
   /** The item's own reasons to end before running: whether it ended, or undefined to go on. */
-  preflight(item: Item): Promise<boolean | undefined> | boolean | undefined;
+  preflight(item: Item): Promise<boolean | "waiting" | undefined> | boolean | undefined;
   /** Record why the item is not being started yet. */
   noteWait(item: Item, reason: string): void;
   claim(id: string): { item: Item; claimToken: string } | undefined;
@@ -351,6 +351,7 @@ export function createChatWorkRunner<Item extends { id: string; sessionId: strin
       return changed ? "changed" : "unchanged";
     }
     const ended = await work.preflight(item);
+    if (ended === "waiting") return ended;
     if (ended !== undefined) {
       if (ended) emitSummary(sessionId);
       return ended ? "changed" : "unchanged";

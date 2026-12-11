@@ -13,15 +13,21 @@ import {
 } from "./chat-work-runner.js";
 import { chatMessageDeliveryClientId, isChatMessageDeliveryId } from "./chat-message-outbox.js";
 import { parseTriggerMessagePrompt } from "./triggers/messages.js";
+import { parsePeerDelivery } from "./peer-message.js";
 
-export type DeferredPromptRunnerOptions = ChatWorkOptions;
+function queuedPeer(item: DeferredPrompt) {
+  if (item.peerJson === undefined) return undefined;
+  try { return parsePeerDelivery(JSON.parse(item.peerJson)); } catch { return undefined; }
+}
+
+export type DeferredPromptRunnerOptions = ChatWorkOptions & { onPeerSettled?(sessionId: string): void };
 
 export function createDeferredPromptRunner(
   store: DeferredPromptStore,
   sessionManager: SessionManager,
   globalBus: GlobalBus,
   deliveryGuard: DeferDeliveryGuard = createDeferDeliveryGuard(),
-  options: ChatWorkOptions = {},
+  options: DeferredPromptRunnerOptions = {},
 ) {
   // Deliveries also reach archived chats; restart notices (the only other rows) do not.
   const isDelivery = (item: DeferredPrompt) => item.purpose === "delivery";
@@ -65,8 +71,31 @@ export function createDeferredPromptRunner(
           return cancelled > 0;
         },
         preflight: async (item) => {
+          const peer = queuedPeer(item);
+          if (!peer && (item.peerJson !== undefined || item.id.startsWith("peer:") || item.id.startsWith("chat-message:session-send:"))) {
+            return giveUp(item, "The sender could not be verified. Send this again from the source chat.");
+          }
+          if (peer && (item.peerRuntime || item.attempts > 0)) {
+            const busy = sessionManager.isSessionBusy(item.sessionId);
+            if (busy && !sessionManager.getPendingUserInputCount(item.sessionId)) return false;
+            // A runtime that exits during the disk read may write its last receipt after it.
+            const ownerLive = item.peerRuntime && sessionManager.ownsPeerRuntime(item.peerRuntime);
+            if (await sessionManager.hasPersistedPeerMessage(item.sessionId, peer)) {
+              const recorded = store.complete(item.id);
+              if (recorded) options.onPeerSettled?.(item.sessionId);
+              return recorded;
+            }
+            // A live runtime can still drain an accepted steer, even after an RPC timeout.
+            if (ownerLive) {
+              if (!busy && Date.now() - Date.parse(item.updatedAt) >= LEASE_MS && !item.lastError) {
+                store.noteWait(item.id, "Receipt unconfirmed. Check the target chat before retrying.");
+                ctx.recordSessionAttention(item.sessionId);
+              }
+              return "waiting";
+            }
+          }
           if (
-            isDelivery(item)
+            !peer && isDelivery(item)
             // An untried message is not on disk yet; a short one ("yes") could match an older copy.
             && !(isChatMessageDeliveryId(item.id) && item.attempts === 0)
             && await sessionManager.hasPersistedUserMessage?.(item.sessionId, item.prompt)
@@ -80,9 +109,9 @@ export function createDeferredPromptRunner(
         },
         noteWait: (item, reason) => store.noteWait(item.id, reason),
         // A trigger's own message is not left waiting behind a question.
-        steersPastQuestions: (item) => isDelivery(item)
-          && !isChatMessageDeliveryId(item.id)
-          && parseTriggerMessagePrompt(item.prompt) !== undefined,
+        steersPastQuestions: (item) => isDelivery(item) && (item.peerJson !== undefined
+          ? item.id.startsWith("peer:")
+          : !isChatMessageDeliveryId(item.id) && parseTriggerMessagePrompt(item.prompt) !== undefined),
         claim: (id) => {
           const claimed = store.claimDue(id, LEASE_MS);
           return claimed && { item: claimed.prompt, claimToken: claimed.claimToken };
@@ -91,6 +120,28 @@ export function createDeferredPromptRunner(
         release: (id, claimToken, reason) => store.release(id, claimToken, { error: reason }),
 
         run: async (item, claimToken) => {
+          const peer = queuedPeer(item);
+          if (peer) {
+            const peerClaim = { id: item.id, token: claimToken };
+            try {
+              if (sessionManager.isSessionBusy(item.sessionId)) {
+                await sessionManager.steerSession(item.sessionId, item.prompt, undefined, undefined, { peer, peerClaim, sender: peer.sender });
+              } else {
+                await sessionManager.startWorkAndWaitForDelivery(item.sessionId, item.prompt, undefined, {
+                  completionAttention: true, origin: "defer", peer, peerClaim,
+                });
+              }
+            } catch (error) {
+              const current = store.get(item.id);
+              if (current?.status === "failed") ctx.recordSessionAttention(item.sessionId);
+              if (current?.status !== "running") return;
+              if (!current.peerRuntime || current.peerRuntime === item.peerRuntime) throw error;
+              console.warn(`[outbox-runner] Peer admission unconfirmed (${item.id}):`, error);
+            }
+            // Only preflight, after checking the recipient's saved ID, can retire this claim.
+            store.release(item.id, claimToken, { retryAt: new Date().toISOString() });
+            return;
+          }
           const clientMessageId = chatMessageDeliveryClientId(item.id);
           const trigger = clientMessageId ? undefined : parseTriggerMessagePrompt(item.prompt);
           if (
@@ -107,7 +158,6 @@ export function createDeferredPromptRunner(
           await sessionManager.startWorkAndWaitForDelivery(item.sessionId, item.prompt, undefined, {
             completionAttention: true,
             origin: "defer",
-            // A queued chat message is the person's own; everything else here is a trigger's.
             ...(clientMessageId ? { clientMessageId } : { promptSource: "automation-defer" }),
           });
           // False means it was cancelled or reactivated meanwhile; that state wins.

@@ -39,6 +39,10 @@ import {
   type SessionConfigOptions,
 } from "./session-config-builder.js";
 import { BRIDGE_EXCLUDED_TOOLS } from "./session-instructions.js";
+import type { PeerDelivery } from "../shared/coordination.js";
+import { encodePeerMessage, type PeerDispatch } from "./peer-message.js";
+import { PeerRejectedError } from "./agent-backend/types.js";
+import type { DeferredPromptStore } from "./deferred-prompt-store.js";
 export type { ScheduleContext, SessionConfigOptions } from "./session-config-builder.js";
 import type { AppContext } from "./app-context.js";
 import type { GlobalBus } from "./global-bus.js";
@@ -164,6 +168,7 @@ import {
   listSessionsFromDisk as listSessionsFromDiskWithDeps,
   readSessionsFromDisk as readSessionsFromDiskWithDeps,
   readRecentUserMessages,
+  hasRecordedPeerMessage,
   readMessagesFromDisk as readMessagesFromDiskWithDeps,
   readSessionEventsTail,
   resolveSessionEventsPath,
@@ -194,6 +199,7 @@ import {
   type RuntimeAnswer,
   type SessionResumeLease,
   type StartWorkOptions,
+  type SteerSessionOptions,
 } from "./session-runner.js";
 import { ImageBudgetController } from "./image-budget.js";
 import { SessionHolds, type SessionHoldReason } from "./session-holds.js";
@@ -579,6 +585,7 @@ export interface SessionManagerDeps {
   sessionMetaStore?: SessionMetaStore;
   interruptedRunStore?: Pick<InterruptedRunStore, "markAccepted" | "clear">;
   /** Records the browser message id each sent chat message was given by the runtime. */
+  deferredPromptStore?: DeferredPromptStore;
   chatMessageIdStore?: Pick<ChatMessageIdStore, "record" | "forgetSession">;
   /** Chat messages the Bridge accepted that the agent never received. */
   unsentMessageStore?: Pick<
@@ -696,6 +703,7 @@ interface SessionResumeLifecycleOptions {
   purpose?: ResumePurpose;
   reuseCachedSession?: boolean;
   reserveCachedSession?: boolean;
+  isCancelled?: () => boolean;
   beforeResume?: () => void | Promise<void>;
   flushPendingEviction?: boolean;
 }
@@ -737,6 +745,7 @@ export function createSessionManager(ctx: AppContext, opts: CreateSessionManager
     teamRunLeads: () => ctx.teamRuns?.activeLeads() ?? [],
     sessionMetaStore: ctx.sessionMetaStore,
     interruptedRunStore: ctx.interruptedRunStore,
+    deferredPromptStore: ctx.deferredPromptStore,
     chatMessageIdStore: ctx.chatMessageIdStore,
     unsentMessageStore: ctx.unsentMessageStore,
     onPostponedResumeSuperseded: (sessionId) => {
@@ -1145,6 +1154,7 @@ export class SessionManager {
       findLinkedTask: (sessionId) => this.findLinkedTask(sessionId),
       lookupGroupNotes: (groupId) => this.lookupGroupNotes(groupId),
       prepareTurnContext: (sessionId) => this.prepareTurnContext(sessionId),
+      dispatchPeerMessage: (target, dispatch, claim) => this.dispatchPeerMessage(target, dispatch, claim),
       resetTurnContext: (sessionId) => this.resetTurnContext(sessionId),
       imageBudget: this.imageBudget,
       persistAndRouteAttachments: (sessionId, attachments) => this.persistAndRouteAttachments(sessionId, attachments),
@@ -2450,7 +2460,7 @@ export class SessionManager {
     const resumeLease = await this.beginSessionResume(
       sessionId,
       sessionConfig,
-      { reserveCachedSession },
+      { reserveCachedSession, isCancelled: options.isCancelled },
     );
     if (!resumeLease) throw new Error(cancellationMessage);
 
@@ -2915,7 +2925,7 @@ export class SessionManager {
       cfg.hooks = { ...hooks, onPreToolUse: async (input, invocation) => {
         const reason = this.deps.handoffRefusal?.(id) ?? this.teamTurns.get(id)?.(input.toolName, input.toolArgs);
         if (reason) return { permissionDecision: "deny", permissionDecisionReason: reason };
-        return hooks?.onPreToolUse(input, invocation);
+        return hooks?.onPreToolUse?.(input, invocation);
       } };
     }
     return profile ? profile.apply(cfg) : cfg;
@@ -3990,7 +4000,9 @@ export class SessionManager {
       }
       try {
         this.backendAutoResumeAt.set(run.sessionId, Date.now());
-        this.startWork(run.sessionId, BACKEND_RECOVERY_CONTINUE_PROMPT, undefined, { completionAttention: true });
+        this.startWork(run.sessionId, BACKEND_RECOVERY_CONTINUE_PROMPT, undefined, {
+          completionAttention: true, promptSource: "automation-recovery",
+        });
         resumed += 1;
         console.warn(`[sdk] [${sid}] Re-sent continue prompt after backend recovery`);
         this.recordSpan("backend.autoResume", 0, run.sessionId, { outcome: "resumed" });
@@ -5292,6 +5304,7 @@ export class SessionManager {
   ): Promise<boolean> {
     // Anyone else's stop means an image-budget pause must not continue the turn.
     if (!options.forImageBudget) this.deps.stopTeamRun?.(sessionId);
+    if (!this.shuttingDown && !options.forImageBudget) this.deps.deferredPromptStore?.cancelPendingPeers(sessionId);
     const cancelledPause = !options.forImageBudget && this.imageBudget.cancelPause(sessionId);
     this.sessionRunner.cancelCustomAutopilot(sessionId);
     if (this.sessionRunner.cancelProviderRetry(sessionId)) return true;
@@ -5472,13 +5485,14 @@ export class SessionManager {
   }
 
   private noteUserPrompt(sessionId: string, options?: StartWorkOptions): void {
+    if (!options?.origin && (options?.peer || options?.promptSource)) return;
     try {
       if (options?.origin) this.deps.unattendedRunStore?.noteTurn(sessionId, options.origin);
-      else if (options?.promptSource !== "system" && options?.attentionMode !== "quiet") this.deps.unattendedRunStore?.clear(sessionId);
+      else if (options?.attentionMode !== "quiet") this.deps.unattendedRunStore?.clear(sessionId);
     } catch (error) {
       console.warn(`[sdk] [${sessionId.slice(0, 8)}] Could not record unattended work:`, error instanceof Error ? error.message : error);
     }
-    if (options?.origin || options?.promptSource === "system" || options?.attentionMode === "quiet") return;
+    if (options?.origin || options?.attentionMode === "quiet") return;
     try {
       this.deps.onUserPrompt?.(sessionId);
     } catch (error) {
@@ -5515,6 +5529,56 @@ export class SessionManager {
     this.noteUserPrompt(sessionId, options);
   }
 
+  hasPersistedPeerMessage(sessionId: string, peer: PeerDelivery): Promise<boolean> {
+    return hasRecordedPeerMessage(this.getSessionEventsPath(sessionId), peer);
+  }
+
+  private readonly peerRuntimePrefix = randomUUID();
+
+  ownsPeerRuntime(runtime: string): boolean {
+    const matches = (generation: number) => `${this.peerRuntimePrefix}:${generation}` === runtime;
+    return matches(this.backendGeneration) || [...this.drainingBackends.values()].some((drain) => matches(drain.generation));
+  }
+
+  /** Lease the real sender, including its normal tools and hooks if it needs resuming. */
+  private async dispatchPeerMessage(target: AgentSession, dispatch: PeerDispatch, claimSend: () => void): Promise<void> {
+    const store = this.deps.deferredPromptStore;
+    if (!store) throw new Error("Peer delivery requires a durable outbox");
+    const message = encodePeerMessage(dispatch.peer, dispatch.content);
+    const senderId = dispatch.peer.sender.sessionId;
+    if (!this.isSessionStatePathSegment(senderId) || senderId === target.sessionId || this.deletingSessions.has(senderId)) {
+      throw new Error("Peer delivery needs an existing, distinct sender");
+    }
+    const run = this.activeRunControllers.get(target.sessionId);
+    const isCancelled = () => !run || run.isCompleted() || this.deletingSessions.has(senderId);
+    await this.awaitPendingSessionCreation(senderId);
+    await this.warmSessionPromises.get(senderId);
+    if (isCancelled()) throw new Error("Peer delivery was cancelled before sender admission");
+    const backend = this.getBackend();
+    await this.withSessionResumeLifecycle({
+      backend, sessionId: senderId, reuseCachedSession: true, purpose: "send", isCancelled,
+      sessionConfig: this.buildSessionConfig({ sessionId: senderId, task: this.findLinkedTask(senderId), forResume: true }),
+      cancellationMessage: "Peer sender resume cancelled before admission",
+      timeoutMessage: "Peer sender resume timed out after 60s",
+    }, (sender) => {
+      if (isCancelled()) throw new Error("Peer delivery was cancelled while resuming the sender");
+      if (sender.sessionId !== senderId || !sender.sendPeerMessage) throw new Error("Native peer delivery is unavailable");
+      let retained: string | undefined;
+      return sender.sendPeerMessage(target, message, () => {
+        if (this.getBackend() !== backend || this.sessionObjects.get(senderId) !== sender
+          || this.deletingSessions.has(senderId) || this.deletingSessions.has(target.sessionId)
+          || this.imageBudget.isPausing(target.sessionId)) throw new Error("Peer session is no longer ready");
+        claimSend();
+        retained = store.beginPeerSend(target.sessionId, dispatch, `${this.peerRuntimePrefix}:${this.backendGeneration}`);
+      }).catch((error: unknown) => {
+        if (retained && error instanceof PeerRejectedError) {
+          store.fail(retained, error.message, { claimToken: dispatch.claim?.token });
+        }
+        throw error;
+      });
+    });
+  }
+
   async hasPersistedUserMessage(sessionId: string, prompt: string): Promise<boolean> {
     const messages = await readRecentUserMessages(
       resolveSessionEventsPath(this.getCopilotHome(), sessionId),
@@ -5528,17 +5592,15 @@ export class SessionManager {
     prompt: string,
     attachments?: StartWorkAttachment[],
     clientMessageId?: string,
-    options: {
-      /** Who sent it: the questions open now are set aside, telling the agent who wrote. */
-      sender?: MessageSender;
-    } = {},
+    options: SteerSessionOptions = {},
   ): Promise<void> {
     // A message steered into the turn being paused would be lost with it.
     if (this.imageBudget.isPausing(sessionId)) {
       throw new Error("Bridge is summarizing the images in this chat. Send your message again in a minute.");
     }
     // Only the questions open when the message was sent.
-    const open = options.sender ? this.busPendingInteractionIndex(sessionId) : undefined;
+    const sender = options.peer?.sender ?? options.sender;
+    const open = sender ? this.busPendingInteractionIndex(sessionId) : undefined;
     const openQuestions = open && {
       pendingUserInputs: [...open.pendingUserInputs],
       pendingElicitations: [...open.pendingElicitations],
@@ -5546,10 +5608,10 @@ export class SessionManager {
       pendingShellAuths: [],
     };
     this.deps.stopTeamRun?.(sessionId);
-    await this.sessionRunner.steerSession(sessionId, prompt, attachments, clientMessageId);
-    this.noteUserPrompt(sessionId, options.sender?.kind === "trigger" ? { origin: "defer" } : undefined);
+    await this.sessionRunner.steerSession(sessionId, prompt, attachments, clientMessageId, options);
+    if (!options.peer) this.noteUserPrompt(sessionId, sender?.kind === "trigger" ? { origin: "defer" } : undefined);
     // After the send, so the runtime has the message when ask_user returns to the agent.
-    if (openQuestions && options.sender) await this.setAsideOpenQuestions(sessionId, openQuestions, options.sender);
+    if (openQuestions && sender) await this.setAsideOpenQuestions(sessionId, openQuestions, sender);
   }
 
   /** MCP forms are cancelled, never answered with invented input. Never rejects. */
@@ -6138,6 +6200,10 @@ export class SessionManager {
     const waiters = this.sessionReleaseWaiters.get(sessionId);
     if (!waiters) return;
     for (const wake of [...waiters]) wake();
+  }
+
+  isRunAwaitingPrompt(sessionId: string): boolean {
+    return this.hasRunInFlight(sessionId) && this.sessionRuns.get(sessionId)?.promptAccepted !== true;
   }
 
   /** Whether a run is in flight; loading and Bridge's own holds do not count. */

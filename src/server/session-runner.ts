@@ -22,6 +22,9 @@ import type { GlobalBus } from "./global-bus.js";
 import type { SessionMetaStore } from "./session-meta-store.js";
 import type { TelemetryStore } from "./telemetry-store.js";
 import type { SessionContextStore } from "./session-context-store.js";
+import type { PeerDelivery } from "../shared/coordination.js";
+import type { MessageSender } from "../shared/automatic-answer.js";
+import { type PeerDispatch, readCoordination } from "./peer-message.js";
 import type { ChatMessageIdStore } from "./chat-message-id-store.js";
 import type { UnsentMessageStore } from "./unsent-message-store.js";
 import type { Task } from "./task-store.js";
@@ -331,9 +334,20 @@ export interface CompletionAttentionOptions {
   error?: boolean;
 }
 
+const AUTOMATION_NOTICE = "This is an automated message, not a human answer or approval. Follow the user's existing instructions.";
+
+export interface SteerSessionOptions {
+  sender?: MessageSender;
+  peer?: PeerDelivery;
+  peerClaim?: PeerDispatch["claim"];
+}
+
 export interface StartWorkOptions {
   coordinatorMessage?: { bind(current: () => boolean): void; accepted(): void; released(done: boolean): void };
   conditional?: { probe(): Promise<void>; claim(): void; released(done: boolean): void };
+  /** Native peer input. It belongs to the sender, never to the user. */
+  peer?: PeerDelivery;
+  peerClaim?: PeerDispatch["claim"];
   attentionMode?: SessionAttentionMode;
   /** Unattended turn: Home offers a review of it until the user next writes in the chat. */
   origin?: "defer" | "schedule";
@@ -348,6 +362,11 @@ export interface StartWorkOptions {
   reasoningEffort?: string;
   /** A person's message: if the run ends before the agent has it, keep it marked not sent. */
   keepUndelivered?: boolean;
+}
+
+function commandForPrompt(prompt: string, { peer, promptSource }: StartWorkOptions) {
+  if (peer || (promptSource && promptSource !== "automation-schedule")) return undefined;
+  return parseSlashCommandPrompt(prompt);
 }
 
 /** The CLI mode a send runs in: Custom Autopilot is Autopilot with Bridge's minimums on top. */
@@ -466,6 +485,7 @@ export interface SessionRunnerDeps {
   lookupGroupNotes(groupId?: string): { groupName: string; notes: string } | null;
   /** The bridge_context block for the next user message; commit once the SDK accepted it. */
   prepareTurnContext?(sessionId: string): { block?: string; commit(): void };
+  dispatchPeerMessage?(target: AgentSession, dispatch: PeerDispatch, claimSend: () => void): Promise<void>;
   /** Forget what was delivered because the conversation may have lost it. */
   resetTurnContext?(sessionId: string): void;
   /** Starts compaction early for models whose provider rejects large requests. */
@@ -708,6 +728,7 @@ export class SessionRunner {
       feed.run.handleEvent(event);
       return;
     }
+    if (readCoordination(event)) this.deps.eventBusRegistry.getBus(sessionId)?.announceHistoryChange();
     // No run sees it: a command or agent that outlived its run started, finished or was stopped.
     if (event?.type === "session.background_tasks_changed") {
       this.refreshSessionAgents(sessionId, "background_tasks_changed");
@@ -889,7 +910,8 @@ export class SessionRunner {
     if (this.deps.isSessionBusy(sessionId)) {
       throw new Error("Session is busy processing another message");
     }
-    if (typeof options.mode === "object" && parseSlashCommandPrompt(prompt)) {
+    const userPrompt = !options.peer && !options.promptSource;
+    if (typeof options.mode === "object" && commandForPrompt(prompt, options)) {
       throw new Error("Custom Autopilot needs a prompt, not a slash command.");
     }
 
@@ -900,12 +922,11 @@ export class SessionRunner {
     bus.reset();
     const minimums = typeof options.mode === "object" ? options.mode : undefined;
     this.noteAgentMode(sessionId, agentModeOf(options.mode), true, minimums);
-    const hiddenPrompt = options.promptSource === "system";
     const visiblePrompt = options.displayPrompt ?? prompt;
-    const projectedUserMessageId = hiddenPrompt
-      ? undefined
-      : bus.setPendingPrompt(visiblePrompt, attachments, options.clientMessageId);
-    const keptMessageId = !hiddenPrompt && options.keepUndelivered && options.clientMessageId
+    const projectedUserMessageId = userPrompt
+      ? bus.setPendingPrompt(visiblePrompt, attachments, options.clientMessageId)
+      : undefined;
+    const keptMessageId = userPrompt && options.keepUndelivered && options.clientMessageId
       ? this.recordPendingMessage(sessionId, options.clientMessageId, visiblePrompt, persistedAttachments, options.mode)
       : undefined;
     const runController = this.startBackgroundRun(
@@ -922,7 +943,7 @@ export class SessionRunner {
         persistedAttachments.routed,
       ),
       {
-        ...(hiddenPrompt ? {} : { pendingPrompt: visiblePrompt }),
+        ...(userPrompt ? { pendingPrompt: visiblePrompt } : {}),
         promptAccepted: false,
         attentionMode: options.attentionMode === "quiet" ? "quiet" : "normal",
       },
@@ -1020,6 +1041,7 @@ export class SessionRunner {
     prompt: string,
     attachments?: StartWorkAttachment[],
     clientMessageId?: string,
+    options: SteerSessionOptions = {},
   ): Promise<void> {
     this.assertBackendAvailable();
 
@@ -1052,6 +1074,22 @@ export class SessionRunner {
 
     const sid = sessionId.slice(0, 8);
     const bus = this.deps.eventBusRegistry.getOrCreateBus(sessionId);
+    if (options.peer) {
+      this.touchSessionRun(sessionId);
+      await this.dispatchPeer(session, runController, { peer: options.peer, content: prompt, claim: options.peerClaim });
+      return;
+    }
+    if (options.sender?.kind === "agent" || options.sender?.kind === "helm") {
+      throw new Error("Agent steering needs a native peer sender");
+    }
+    if (options.sender?.kind === "trigger") {
+      this.touchSessionRun(sessionId);
+      await session.send({
+        prompt: `${AUTOMATION_NOTICE}\n\n${prompt}`, displayPrompt: prompt,
+        source: "automation-defer", mode: "immediate",
+      });
+      return;
+    }
     const command = parseSlashCommandPrompt(prompt);
     if (command) {
       const result = await invokeSlashCommand(session, command);
@@ -1100,6 +1138,21 @@ export class SessionRunner {
       bus.discardPendingPrompt(projectedUserMessageId);
       throw error;
     }
+  }
+
+  private async dispatchPeer(
+    session: AgentSession, run: SessionRunController, dispatch: PeerDispatch,
+  ): Promise<void> {
+    if (!this.deps.dispatchPeerMessage) throw new Error("Native peer delivery is unavailable");
+    const id = session.sessionId;
+    await this.deps.dispatchPeerMessage(session, dispatch, () => {
+      if (run.isCompleted() || this.meterFor(run).cancelled || this.providerRetryWaits.has(id)
+        || this.deps.activeRunControllers.get(id) !== run || this.deps.sessionObjects.get(id) !== session
+        || this.deps.runStateController.getSessionRunState(id) === "stalled") {
+        throw new Error("The recipient stopped accepting peer messages before delivery");
+      }
+      run.markSendStarted();
+    });
   }
 
   /** Ties a prompt to the runtime's message id so `user.message` commits it. Never throws. */
@@ -1182,9 +1235,10 @@ export class SessionRunner {
     const attachCount = sdkAttachments?.length ?? 0;
     const activeRunController = runController ?? this.createRunController(sessionId, bus);
     activeRunController.markSendPending();
-    const parsedCommand = parseSlashCommandPrompt(prompt);
+    const parsedCommand = commandForPrompt(prompt, options);
+    const automated = options.promptSource && options.promptSource !== "system";
     let sendPrompt = prompt;
-    let displayPrompt: string | undefined = options.displayPrompt;
+    let displayPrompt = options.displayPrompt;
     let mode: string = agentModeOf(options.mode);
     const meter = this.meterFor(activeRunController, typeof options.mode === "object" ? options.mode : undefined);
     // A run given minimums later stops as a plain run would, so a Stop can't skip a pending resend.
@@ -1193,6 +1247,7 @@ export class SessionRunner {
 
     await this.runSessionOperation(sessionId, bus, activeRunController, {
       resumeContext: "message",
+      peer: options.peer,
       attentionMode: options.attentionMode ?? "normal",
       completionAttention: options.completionAttention,
       idleSpanName: "session.sendToIdle",
@@ -1213,10 +1268,12 @@ export class SessionRunner {
           displayPrompt = commandResult.displayPrompt;
           mode = commandResult.mode ?? mode;
           this.noteAgentMode(sessionId, toSendMode(mode) ?? DEFAULT_SEND_MODE);
-          projectedEntryId = bus.replacePendingPrompt(displayPrompt ?? sendPrompt);
-          this.deps.runStateController.setSessionRunMetadata(sessionId, {
-            pendingPrompt: displayPrompt ?? sendPrompt,
-          });
+          if (!automated) {
+            projectedEntryId = bus.replacePendingPrompt(displayPrompt ?? sendPrompt);
+            this.deps.runStateController.setSessionRunMetadata(sessionId, {
+              pendingPrompt: displayPrompt ?? sendPrompt,
+            });
+          }
         }
         if (stopped()) return;
         if (options.reasoningEffort) {
@@ -1225,13 +1282,19 @@ export class SessionRunner {
         }
         await setSessionModeForSend(session, mode);
         if (stopped()) return;
+        if (options.peer) {
+          meter.begin();
+          await this.dispatchPeer(session, activeRunController, { peer: options.peer, content: prompt, claim: options.peerClaim });
+          return;
+        }
         // Built per attempt from the original prompt: a stale-session retry resends it whole.
         const turnContext = this.deps.prepareTurnContext?.(sessionId);
         if (!options.conditional) activeRunController.markSendStarted();
         const keptMessageId = options.keepUndelivered ? options.clientMessageId : undefined;
         if (keptMessageId) this.updateKeptMessage(sessionId, (store) => store.markSending(sessionId, keptMessageId));
-        const turnPrompt = turnContext?.block ? `${turnContext.block}\n\n${sendPrompt}` : sendPrompt;
-        const turnDisplayPrompt = turnContext?.block ? displayPrompt ?? sendPrompt : displayPrompt;
+        const framedPrompt = automated ? `${AUTOMATION_NOTICE}\n\n${sendPrompt}` : sendPrompt;
+        const turnPrompt = turnContext?.block ? `${turnContext.block}\n\n${framedPrompt}` : framedPrompt;
+        const turnDisplayPrompt = displayPrompt ?? (automated || turnContext?.block ? sendPrompt : undefined);
         let messageId: unknown;
         try {
           meter.begin();
@@ -1287,6 +1350,7 @@ export class SessionRunner {
     runController: SessionRunController,
     opts: {
       resumeContext: string;
+      peer?: PeerDelivery;
       idleSpanName: string;
       startLog: string;
       execute?: (session: AgentSession) => Promise<void>;
@@ -2049,6 +2113,15 @@ export class SessionRunner {
             bus.announceHistoryChange();
             break;
           }
+          const coordination = readCoordination(event);
+          if (coordination) {
+            bus.announceHistoryChange();
+            if (!opts.peer && coordination.coordination.sender.kind === "automation") {
+              if (getSdkEventId(event)) originalPromptRecorded = true;
+              runController.markPromptAccepted();
+            }
+            break;
+          }
           if (isSdkAgentUserMessage(event)) {
             const agentId = getSdkAgentId(event);
             const content = typeof data?.content === "string"
@@ -2102,8 +2175,10 @@ export class SessionRunner {
               getEventTimestampIso(event),
             );
           }
-          if (getSdkEventId(event)) originalPromptRecorded = true;
-          runController.markPromptAccepted();
+          if (!opts.peer) {
+            if (getSdkEventId(event)) originalPromptRecorded = true;
+            runController.markPromptAccepted();
+          }
           if (typeof data?.content === "string" && !("source" in (data ?? {}))) {
             this.deps.maybeAutoNameSession(sessionId, { session: session!, userMessages: [data.content] });
           }
@@ -2547,6 +2622,16 @@ export class SessionRunner {
           this.refreshSessionAgents(sessionId, "background_tasks_changed");
           break;
         case "system.notification": {
+          const received = readCoordination(event)?.coordination;
+          if (received) {
+            bus.announceHistoryChange();
+            if (opts.peer && received.deliveryId === opts.peer.deliveryId
+              && received.sender.sessionId === opts.peer.sender.sessionId) {
+              if (getSdkEventId(event)) originalPromptRecorded = true;
+              runController.markPromptAccepted();
+            }
+            break;
+          }
           const kind = (data?.kind ?? {}) as { type?: string };
           if (typeof kind.type === "string" && kind.type.startsWith("agent_")) {
             this.refreshSessionAgents(sessionId, `notification:${kind.type}`);
@@ -2632,6 +2717,7 @@ export class SessionRunner {
           if (
             usedCache
             && !opts.followsRuntimeTurn
+            && !opts.peer
             && !meter.continuations
             && isStaleAgentSessionError(data?.message)
             && !turnHadSideEffects
@@ -2704,7 +2790,7 @@ export class SessionRunner {
           break;
         case "session.idle":
         case "session.task_complete": {
-          if (pendingProviderRetry) break;
+          if (pendingProviderRetry || (opts.peer && runController.isBeforeSend())) break;
           if (providerRetryCount > 0 && context.origin === "live") {
             // A failed try's late idle can't end the retry: ask the runtime, as the watchdog does.
             startWatchdogTick();
@@ -3153,7 +3239,8 @@ export class SessionRunner {
           await staleCacheRecoveryPromise;
         }
       } catch (operationErr) {
-        if (usedCache && isStaleAgentSessionError(operationErr)) {
+        // A peer send can fail after admission. Only the outbox can reconcile its receipt.
+        if (usedCache && (!opts.peer || runController.isBeforeSend()) && isStaleAgentSessionError(operationErr)) {
           if (!retryStaleCachedSession) throw new Error("Stale cached session recovery is unavailable");
           const staleError = pendingStaleSessionError ?? operationErr;
           pendingStaleSessionError = undefined;

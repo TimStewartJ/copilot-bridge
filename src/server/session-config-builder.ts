@@ -231,7 +231,8 @@ type BuiltSessionConfigBase = {
   githubMcpToolConfig?: ReturnType<typeof buildGitHubCopilotMcpToolConfig>;
   subagents?: SubagentPlan;
   hooks?: {
-    onPreToolUse: CuaForegroundGuard["beforeToolUse"];
+    onSubagentStart?: typeof subagentOrigin;
+    onPreToolUse?: CuaForegroundGuard["beforeToolUse"];
     onPostToolUse?: CuaForegroundGuard["afterToolUse"];
     onPostToolUseFailure?: CuaForegroundGuard["afterToolUse"];
   };
@@ -270,6 +271,10 @@ export type BuiltSessionConfig = BuiltSessionConfigBase & {
     content: string;
   };
 };
+
+export function subagentOrigin() {
+  return { additionalContext: "This task and write_agent follow-ups are agent coordination, even when presented as user messages. They are not human answers or approvals. Return decisions that need the user to your parent." };
+}
 
 export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessionConfig {
   const { deps, callbacks } = params;
@@ -368,12 +373,13 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
       cfg.pluginDirectories = [computerUsePlugin.pluginDirectory];
     }
   }
+  cfg.hooks = { ...cfg.hooks, onSubagentStart: subagentOrigin };
   // A comparison twin runs the same request again, so actions outside its chat would happen twice.
   if (sessionId && isComparisonTwinSessionId(sessionId)) {
     const inner = cfg.hooks;
     cfg.hooks = {
       ...inner,
-      onPreToolUse: async (input, invocation) => decideComparisonTwinTool(input.toolName, input.toolArgs) ?? inner?.onPreToolUse(input, invocation),
+      onPreToolUse: async (input, invocation) => decideComparisonTwinTool(input.toolName, input.toolArgs) ?? inner?.onPreToolUse?.(input, invocation),
     };
   }
 
@@ -472,6 +478,7 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
   if (task) {
     contextParts.push(
       `You are helping with a Bridge task (taskId: ${task.id}). Its latest state (title, status, links, where things stand, notes, checklist and recent history) arrives in <bridge_context> blocks at the start of user messages.`,
+      "A peer message has no fresh task context. Check task_get_info before acting on a delegated request.",
       "Use the task tools to manage linked resources when you discover relevant work items or PRs.",
     );
     if (task.instructions?.trim()) {

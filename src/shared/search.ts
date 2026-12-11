@@ -21,7 +21,7 @@ export interface BridgeSearchRequest {
 
 export interface SearchMessageMatch {
   sourceEventId: string;
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "agent" | "automation";
   timestamp?: string;
   snippet: string;
 }

@@ -121,6 +121,7 @@ import AskUserRecordBlock from "./chat/AskUserRecord";
 import ActivityBlock from "./chat/ActivityBlock";
 import { ChatRunActiveProvider } from "./chat/chat-run-context";
 import { TranscriptAgentsProvider, type TranscriptAgentsContextValue } from "./chat/transcript-agents-context";
+import CoordinationBlock from "./chat/CoordinationBlock";
 import LiveStatusLine from "./chat/LiveStatusLine";
 import { useNow } from "../hooks/useNow";
 import AutopilotRunLine from "./chat/AutopilotRunLine";
@@ -320,6 +321,10 @@ function useCounterAdvance(scope: unknown, counter: number, onAdvance: () => voi
 
 function isChatMessageEntry(entry: ChatEntry): entry is ChatMessage & { type?: "message" } {
   return !entry.type || entry.type === "message";
+}
+
+function isSearchableEntry(entry: ChatEntry) {
+  return isChatMessageEntry(entry) || entry.type === "coordination";
 }
 
 type FailedOptimisticChatMessage = ChatMessage & {
@@ -1262,7 +1267,7 @@ export default function ChatView({
         setHistoryRunBusy(busy);
         const disk = { ownerSessionId: sessionId, lastVisibleActivityAt: lastVisibleActivityAt ?? null };
         if (historicalMode) {
-          const found = !targetSourceEventId || msgs.some((entry) => isChatMessageEntry(entry)
+          const found = !targetSourceEventId || msgs.some((entry) => isSearchableEntry(entry)
             && (entry.sourceEventId === targetSourceEventId || entry.id === targetSourceEventId));
           setHistoricalUnavailable(!found);
           setHistoricalHasNewer(Boolean(hasNewer));
@@ -2670,7 +2675,7 @@ export default function ChatView({
     const afterTime = searchAfter ? Date.parse(searchAfter) : undefined;
     const beforeTime = searchBefore ? Date.parse(searchBefore) : undefined;
     return displayEntries.flatMap((entry) => {
-      if (!isChatMessageEntry(entry) || !textMatchesSearchQuery(entry.content, searchQuery)) return [];
+      if (!isSearchableEntry(entry) || !textMatchesSearchQuery(entry.content, searchQuery)) return [];
       if (afterTime !== undefined || beforeTime !== undefined) {
         const time = Date.parse(entry.timestamp ?? "");
         if (!Number.isFinite(time) || (afterTime !== undefined && time < afterTime) || (beforeTime !== undefined && time >= beforeTime)) return [];
@@ -2801,6 +2806,20 @@ export default function ChatView({
               liveLabel={intentText}
               waiting={segment.key === liveActivityKey ? waitingOnAgents : undefined}
             />
+          </div>,
+        );
+        return;
+      }
+
+      if (segment.type === "coordination-segment") {
+        const match = targetSourceEventId && segment.entries.some((entry) => (entry.sourceEventId ?? entry.id) === targetSourceEventId);
+        const expansionKey = match ? `${segment.key}:match:${targetSourceEventId}` : segment.key;
+        const expanded = activityExpansion[expansionKey] ?? Boolean(match);
+        result.push(
+          <div key={segment.key} className={`${CHAT_RAIL_CLASS} pt-3`}>
+            <CoordinationBlock entries={segment.entries} expanded={expanded}
+              onToggle={() => handleToggleActivity(expansionKey, !expanded)}
+              target={targetSourceEventId} anchors={sourceMessageElementRefs.current} />
           </div>,
         );
         return;

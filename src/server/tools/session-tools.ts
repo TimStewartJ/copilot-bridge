@@ -12,6 +12,7 @@ import { SESSION_ARCHIVE_MAX_SESSIONS, sessionArchiveBlocker } from "../session-
 import { setSessionsArchived } from "../session-archive.js";
 import { resolveSessionCreationOptions } from "../session-creation-options.js";
 import { sendChatMessage } from "../chat-message-delivery.js";
+import { directPeerId, encodePeerMessage, peerCallId, peerDelivery } from "../peer-message.js";
 import { parseSlashCommandPrompt } from "../slash-command.js";
 import {
   defineSessionBridgeTool,
@@ -37,7 +38,7 @@ interface SessionStartArgs {
   contextTier?: CopilotContextTier;
 }
 
-type SessionSendArgs = { sessionId: string; message: string; watch?: boolean };
+type SessionSendArgs = { sessionId: string; message: string; kind?: "request" | "update" | "result"; watch?: boolean };
 type SessionWatchArgs = { sessionId: string; stop?: boolean };
 
 /** What a dispatch tells the agent about the watch it opened, or why it could not. */
@@ -95,6 +96,7 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
     handler: async (args: SessionStartArgs, invocation) => {
       const prompt = args.prompt.trim();
       if (!prompt) return toolFailure("prompt is required");
+      if (parseSlashCommandPrompt(prompt)) return toolFailure("session_start sends requests, not slash commands");
       const taskId = args.taskId?.trim();
       if (args.taskId !== undefined && !taskId) return toolFailure("taskId must not be empty");
       if (taskId && !ctx.taskStore.getTask(taskId)) {
@@ -107,6 +109,22 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
       let arm: ArmResult | undefined;
       try {
         invocation.signal?.throwIfAborted();
+        const peer = peerDelivery({ kind: "agent", sessionId: invocation.sessionId,
+          agentId: invocation.agentId, name: await chatTitle(ctx, invocation.sessionId) }, "request",
+          peerCallId(invocation.sessionId, "session_start", invocation.toolCallId));
+        const previous = ctx.deferredPromptStore?.get(directPeerId(peer.deliveryId));
+        if (previous) {
+          sessionId = previous.sessionId;
+          if (previous.prompt !== prompt || previous.status === "failed" || previous.status === "cancelled") {
+            throw new Error("Check the existing chat before sending more work.");
+          }
+          const link = formatBridgeLink({ kind: "session", sessionId });
+          return { success: true, sessionId, link, markdown: `[Open the new chat](${link})`,
+            delivery: previous.status === "completed" ? "accepted" : "queued",
+            watching: !!ctx.sessionWatches?.isWatching(invocation.sessionId, sessionId),
+            message: "This request already has a chat. Do not send it again." };
+        }
+        encodePeerMessage(peer, prompt);
         const creation = await resolveSessionCreationOptions(ctx, args);
         if (creation.error) return toolFailure(creation.error);
         const task = taskId ? ctx.taskStore.getTask(taskId) : undefined;
@@ -124,11 +142,11 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
         }
         invocation.signal?.throwIfAborted();
         if (args.watch !== false && ctx.sessionWatches) {
-          arm = ctx.sessionWatches.arm(invocation.sessionId, sessionId, "session_start");
+          arm = ctx.sessionWatches.arm(invocation.sessionId, sessionId, "session_start", { peerId: peer.deliveryId });
         }
         sending = true;
-        await ctx.sessionManager.startWorkAndWaitForDelivery(sessionId, prompt);
-        if (arm?.ok) ctx.sessionWatches?.accepted(arm.watch.id);
+        await ctx.sessionManager.startWorkAndWaitForDelivery(sessionId, prompt, undefined, { peer });
+        if (arm) ctx.sessionWatches?.finishPeer(arm, true);
         const link = formatBridgeLink({ kind: "session", sessionId });
         const watching = arm?.ok === true;
         return {
@@ -138,6 +156,7 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
           markdown: `[Open the new chat](${link})`,
           ...(taskId ? { taskId, taskLinked } : {}),
           status: "prompt_accepted",
+          peerId: peer.deliveryId,
           ...watchFields(arm),
           message: watching
             ? "The first prompt was accepted. Its result will arrive here as a new message when it finishes; to wait for it now, call read_session with wait: true. Do not poll."
@@ -145,8 +164,7 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
         };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        // An unconfirmed send keeps its watch: the target's next run accepts it if it arrived.
-        if (!sending && arm) ctx.sessionWatches?.sendFailed(arm);
+        if (arm) ctx.sessionWatches?.finishPeer(arm, false);
         if (!sessionId) return toolFailure(message);
         const link = formatBridgeLink({ kind: "session", sessionId });
         const status = sending ? "prompt_acceptance_unconfirmed" : "not_sent";
@@ -179,7 +197,8 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
       additionalProperties: false,
       properties: {
         sessionId: { type: "string", description: "Exact ID of an existing Bridge chat, from session_start or a known chat link. Not a sub-agent ID or the current chat." },
-        message: { type: "string", description: "Message to send, with all context the target chat needs. Normal text only, not a slash command. It never counts as the user's answer to a question." },
+        message: { type: "string", description: "Self-contained peer message (16 KiB including header). No slash commands. Never the user's answer or approval." },
+        kind: { type: "string", enum: ["request", "update", "result"], description: "Request work (default), share progress, or return a result. Only requests inherit an earlier watch." },
         watch: { type: "boolean", description: "Send the target's result back here when this work is done. Defaults to true only for a chat this chat already sent work to." },
       },
       required: ["sessionId", "message"],
@@ -202,28 +221,25 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
         invocation.signal?.throwIfAborted();
         const waiting = ctx.sessionManager.getPendingUserInputCount(sessionId) > 0;
         const senderName = await chatTitle(ctx, invocation.sessionId);
+        const peer = peerDelivery({ kind: "agent", sessionId: invocation.sessionId, agentId: invocation.agentId,
+          name: senderName }, args.kind ?? "request",
+          peerCallId(invocation.sessionId, "session_send", invocation.toolCallId));
+        encodePeerMessage(peer, message);
         const watches = ctx.sessionWatches;
-        if (watches && (args.watch ?? watches.hasDelegated(invocation.sessionId, sessionId))) {
-          arm = watches.arm(invocation.sessionId, sessionId, "session_send");
+        const repeated = ctx.deferredPromptStore?.get(directPeerId(peer.deliveryId));
+        if (!repeated && watches && (args.watch ?? (peer.kind === "request" && watches.hasDelegated(invocation.sessionId, sessionId)))) {
+          arm = watches.arm(invocation.sessionId, sessionId, "session_send", { peerId: peer.deliveryId });
         }
         attempting = true;
         const result = await sendChatMessage(ctx, sessionId, message, {
           waitForDelivery: true,
           queue: "before_send",
-          clientMessageId: invocation.toolCallId
-            ? `session-send:${invocation.sessionId}:${invocation.toolCallId}`
-            : undefined,
           signal: invocation.signal,
-          sender: { kind: "agent", ...(senderName ? { name: senderName } : {}) },
+          peer,
         });
-        if (arm?.ok) {
-          if (result.delivery === "started" || result.delivery === "accepted" || result.delivery === "steered") {
-            ctx.sessionWatches?.accepted(arm.watch.id);
-          } else if (result.delivery !== "queued") {
-            ctx.sessionWatches?.sendFailed(arm);
-          }
-        }
-        const watching = arm?.ok === true && result.delivery !== "command" && result.delivery !== "stopped";
+        if (arm) ctx.sessionWatches?.finishPeer(arm, result.delivery !== "command" && result.delivery !== "stopped");
+        const watching = repeated ? !!watches?.isWatching(invocation.sessionId, sessionId)
+          : arm?.ok === true && result.delivery !== "command" && result.delivery !== "stopped";
         const stillWaiting = result.delivery === "steered" && ctx.sessionManager.getPendingUserInputCount(sessionId) > 0;
         return {
           success: true,
@@ -233,20 +249,21 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
           ...result,
           ...(stillWaiting ? { delivery: "queued_behind_question" } : {}),
           ...(waiting && !stillWaiting && result.delivery === "steered" ? { setAsideQuestion: true } : {}),
-          ...(watching ? watchFields(arm) : watchFields(arm?.ok === false ? arm : undefined)),
+          ...(repeated ? { watching } : watchFields(watching || arm?.ok === false ? arm : undefined)),
+          peerId: peer.deliveryId,
           message: [
             result.delivery === "queued"
               ? "The message is saved for later, not yet delivered. Do not resend it."
               : stillWaiting
                 ? "The target is still waiting on a prompt only the user can answer, so it will see this message after that. Do not resend it."
-                : "Message acceptance confirmed.",
+                : "Accepted for delivery. Bridge keeps the message until the target records it. Do not resend it.",
             watching
               ? "Its result will arrive here as a new message when this work is done; to wait for it now, call read_session with wait: true. Do not poll."
               : "Results and questions stay in the target chat; no answer is forwarded here.",
           ].join(" "),
         };
       } catch (error) {
-        if (arm && !attempting) ctx.sessionWatches?.sendFailed(arm);
+        if (arm) ctx.sessionWatches?.finishPeer(arm, false);
         return toolFailure(error instanceof Error ? error.message : String(error), {
           detail: `Target: [Open the target chat](${link}). `
             + (attempting ? "Message acceptance was not confirmed. Inspect the target before retrying to avoid duplicate work."

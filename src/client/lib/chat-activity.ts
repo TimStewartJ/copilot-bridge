@@ -1,6 +1,7 @@
 import type { ChatReasoningEntry, ChatToolEntry, ToolCall } from "../api";
 import type { TranscriptAgentDirectory } from "../../shared/transcript-agents.js";
 import type { ChatRenderSegment } from "./tool-call-tree";
+import { coordinationKey, describeCoordination, type CoordinationEntry } from "./coordination";
 import { getOwnToolCallStatus, getToolCallStatus, type ToolCallStatus } from "./tool-call-status";
 import { isSettledAskUserCall } from "./ask-user-record";
 import { isRecordedCompletionCall } from "./verification-record";
@@ -284,6 +285,20 @@ export function groupActivitySegments(
       return;
     }
     flush();
+    if (segment.type === "coordination-segment" && segment.entries.length > 1) {
+      // A finished read can reveal a question. Lift it after the tool snapshots are merged.
+      let group: CoordinationEntry[] | undefined;
+      for (const entry of segment.entries) {
+        const question = describeCoordination(entry, () => undefined, false).question;
+        if (question || !group) {
+          group = [];
+          blocks.push({ type: segment.type, key: `coordination:${coordinationKey(entry)}`, entries: group });
+        }
+        group.push(entry);
+        if (question) group = undefined;
+      }
+      return;
+    }
     blocks.push(segment);
   });
   flush();
@@ -300,6 +315,7 @@ export function findSupersededProgressBlockIndices(blocks: readonly ChatRenderBl
     for (let nextIndex = index + 1; nextIndex < blocks.length; nextIndex += 1) {
       const next = blocks[nextIndex]!;
       if (next.type === "continuation-segment" || next.type === "question") break;
+      if (next.type === "coordination-segment" && next.entries.some((entry) => entry.type === "coordination")) break;
       if (next.type === "message") {
         if (next.entry.role === "user") break;
         if (next.entry.role === "assistant" && !next.entry.progressUpdate) {
