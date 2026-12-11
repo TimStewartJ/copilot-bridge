@@ -6,7 +6,7 @@ import type { CopilotContextTier } from "../../shared/copilot-context.js";
 import { normalizeSessionTitle } from "../../shared/session-title-utils.js";
 import { toolFailure } from "../tool-results.js";
 import type { AppContext } from "../app-context.js";
-import { PeerRejectedError } from "../agent-backend/types.js";
+import { chatTitle, PeerSendError, sendSessionPeer, SESSION_SEND_KINDS, watchFields, type SessionSendArgs } from "../session-peer-send.js";
 import { mapWithConcurrency } from "../map-with-concurrency.js";
 import { isCanonicalSessionId } from "../outbound-attachments.js";
 import { SESSION_ARCHIVE_MAX_SESSIONS, sessionArchiveBlocker } from "../session-archive-policy.js";
@@ -40,31 +40,12 @@ interface SessionStartArgs {
   contextTier?: CopilotContextTier;
 }
 
-type SessionSendArgs = { sessionId: string; message: string; kind?: "request" | "update" | "result"; watch?: boolean };
 type SessionWatchArgs = { sessionId: string; stop?: boolean };
-
-/** What a dispatch tells the agent about the watch it opened, or why it could not. */
-function watchFields(arm: ArmResult | undefined): Record<string, unknown> {
-  if (!arm) return { watching: false };
-  if (!arm.ok) return { watching: false, watchRefused: arm.message };
-  return { watching: true, watchId: arm.watch.id };
-}
 
 type SessionRenameArgs = { sessionId?: string; title: string };
 type SessionSetWorkspaceArgs = { sessionId?: string; cwd?: string; taskId?: string; reset?: boolean };
 type SessionArchiveArgs = { sessionIds: string[]; archived?: boolean };
 
-/** A chat's title as the user sees it, or undefined when it cannot be read. */
-export async function chatTitle(ctx: AppContext, sessionId: string): Promise<string | undefined> {
-  const override = ctx.sessionTitles?.getTitle(sessionId);
-  if (override) return override;
-  try {
-    const [session] = await ctx.sessionManager.readSessionsFromDisk([sessionId], { includeArchived: true });
-    return typeof session?.summary === "string" && session.summary.trim() ? session.summary.trim() : undefined;
-  } catch {
-    return undefined;
-  }
-}
 // Only trim: the title normalizer would corrupt an opaque id.
 function targetSessionId(args: { sessionId?: string }, invocation: SessionBridgeToolInvocation): string {
   const explicit = typeof args.sessionId === "string" ? args.sessionId.trim() : "";
@@ -204,75 +185,40 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
       properties: {
         sessionId: { type: "string", description: "Exact ID of an existing Bridge chat, from session_start or a known chat link. Not a sub-agent ID or the current chat." },
         message: { type: "string", description: "Self-contained peer message (16 KiB including header). No slash commands. Never the user's answer or approval." },
-        kind: { type: "string", enum: ["request", "update", "result"], description: "Request work (default), share progress, or return a result. Only requests inherit an earlier watch." },
+        kind: { type: "string", enum: [...SESSION_SEND_KINDS], description: "Request work (default), share progress, or return a result. Only requests inherit an earlier watch." },
         watch: { type: "boolean", description: "Send the target's result back here when this work is done. Defaults to true only for a chat this chat already sent work to." },
       },
       required: ["sessionId", "message"],
     },
     handler: async (args: SessionSendArgs, invocation) => {
       const sessionId = args.sessionId.trim();
-      const message = args.message.trim();
-      if (!isCanonicalSessionId(sessionId)) return toolFailure("sessionId must be an exact, canonical Bridge chat ID");
-      if (sessionId === invocation.sessionId) return toolFailure("Use this conversation directly; session_send targets a different chat");
-      if (!message) return toolFailure("message is required");
-      if (parseSlashCommandPrompt(message)) return toolFailure("session_send sends normal messages, not slash commands");
-      const link = formatBridgeLink({ kind: "session", sessionId });
-      let attempting = false;
-      let arm: ArmResult | undefined;
       try {
-        invocation.signal?.throwIfAborted();
-        if (await ctx.sessionManager.getSessionCreationState(sessionId) === "absent") {
-          return toolFailure(`Chat ${sessionId} was not found`);
-        }
-        invocation.signal?.throwIfAborted();
-        const waiting = ctx.sessionManager.getPendingUserInputCount(sessionId) > 0;
-        const senderName = await chatTitle(ctx, invocation.sessionId);
-        const peer = peerDelivery({ kind: "agent", sessionId: invocation.sessionId, agentId: invocation.agentId,
-          name: senderName }, args.kind ?? "request",
-          peerCallId(invocation.sessionId, "session_send", invocation.toolCallId));
-        encodePeerMessage(peer, message);
-        const watches = ctx.sessionWatches;
-        const repeated = ctx.deferredPromptStore?.get(directPeerId(peer.deliveryId));
-        if (!repeated && watches && (args.watch ?? (peer.kind === "request" && watches.hasDelegated(invocation.sessionId, sessionId)))) {
-          arm = watches.arm(invocation.sessionId, sessionId, "session_send", { peerId: peer.deliveryId });
-        }
-        attempting = true;
-        const result = await sendChatMessage(ctx, sessionId, message, {
-          waitForDelivery: true,
-          queue: "before_send",
-          signal: invocation.signal,
-          peer,
-        });
-        if (arm) ctx.sessionWatches?.finishPeer(arm, result.delivery !== "command" && result.delivery !== "stopped");
-        const watching = repeated ? !!watches?.isWatching(invocation.sessionId, sessionId)
-          : arm?.ok === true && result.delivery !== "command" && result.delivery !== "stopped";
-        const stillWaiting = result.delivery === "steered" && ctx.sessionManager.getPendingUserInputCount(sessionId) > 0;
+        const result = await sendSessionPeer(ctx, {
+          via: "tool", sessionId: invocation.sessionId, agentId: invocation.agentId, signal: invocation.signal,
+          deliveryId: peerCallId(invocation.sessionId, "session_send", invocation.toolCallId),
+        }, args);
+        const link = formatBridgeLink({ kind: "session", sessionId });
         return {
-          success: true,
-          sessionId,
-          link,
-          markdown: `[Open the target chat](${link})`,
-          ...result,
-          ...(stillWaiting ? { delivery: "queued_behind_question" } : {}),
-          ...(waiting && !stillWaiting && result.delivery === "steered" ? { setAsideQuestion: true } : {}),
-          ...(repeated ? { watching } : watchFields(watching || arm?.ok === false ? arm : undefined)),
-          peerId: peer.deliveryId,
+          success: true, link, markdown: `[Open the target chat](${link})`, ...result,
           message: [
-            result.delivery === "queued"
-              ? "The message is saved for later, not yet delivered. Do not resend it."
-              : stillWaiting
+            result.delivery === "confirming" ? "Bridge is confirming a previous send. Do not resend it."
+              : result.delivery === "queued" ? "The message is saved for later, not yet delivered. Do not resend it."
+              : result.delivery === "queued_behind_question"
                 ? "The target is still waiting on a prompt only the user can answer, so it will see this message after that. Do not resend it."
                 : "Accepted for delivery. Bridge keeps the message until the target records it. Do not resend it.",
-            watching
+            result.watching
               ? "Its result will arrive here as a new message when this work is done; to wait for it now, call read_session with wait: true. Do not poll."
               : "Results and questions stay in the target chat; no answer is forwarded here.",
           ].join(" "),
         };
       } catch (error) {
-        if (arm) ctx.sessionWatches?.finishPeer(arm, false);
-        return toolFailure(error instanceof Error ? error.message : String(error), {
+        const message = error instanceof Error ? error.message : String(error);
+        if (error instanceof PeerSendError && (error.code === "invalid" || error.code === "missing")) return toolFailure(message);
+        const link = formatBridgeLink({ kind: "session", sessionId });
+        return toolFailure(message, {
           detail: `Target: [Open the target chat](${link}). `
-            + (attempting && !(error instanceof PeerRejectedError) ? "Message acceptance was not confirmed. Inspect the target before retrying to avoid duplicate work."
+            + (error instanceof PeerSendError && error.code === "unconfirmed"
+              ? "Message acceptance was not confirmed. Inspect the target before retrying to avoid duplicate work."
               : "The message was not sent."),
         });
       }

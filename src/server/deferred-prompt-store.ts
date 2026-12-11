@@ -135,6 +135,12 @@ export function createDeferredPromptStore(db: DatabaseSync) {
     "SELECT * FROM deferred_prompts WHERE id = ?",
   );
 
+  const activePeer = db.prepare(`
+    SELECT 1 FROM deferred_prompts WHERE status IN ('pending', 'running') AND peerJson IS NOT NULL
+      AND (sessionId = ? OR (json_valid(peerJson) AND json_extract(peerJson, '$.sender.sessionId') = ?))
+    LIMIT 1
+  `);
+
   const selectForSession = db.prepare(`
     SELECT * FROM deferred_prompts
     WHERE sessionId = ? AND purpose = 'defer'
@@ -500,6 +506,7 @@ export function createDeferredPromptStore(db: DatabaseSync) {
     listPendingDeliveryCountsBySession,
     chatGeneration: prepareChatTriggerGeneration(db),
     hasActiveForSession,
+    hasActivePeer: (sessionId: string) => !!activePeer.get(sessionId, sessionId),
     claimDue,
     complete,
     fail,

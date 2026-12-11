@@ -430,6 +430,66 @@ describe("Session routes (mocked)", () => {
     expect((await request(app).post(`/api/tasks/missing/${route}`)).status).toBe(404);
   });
 
+  const senderSessionId = "11111111-1111-4111-8111-111111111111";
+  const recipient = "22222222-2222-4222-8222-222222222222";
+  const peerUrl = `/api/sessions/${recipient}/peer-messages`;
+
+  it("queues an attributed HTTP peer once, without user engagement, and refuses conflicting retries", async () => {
+    const { app, ctx } = createTestApp();
+    ctx.sessionManager.getSessionCreationState = async () => "present";
+    ctx.sessionManager.getBackendUnavailableReason = () => "Recovering";
+    ctx.sessionTitles.setTitle(senderSessionId, "Review");
+    const record = vi.spyOn(ctx.taskStore, "recordUserMessage");
+    const body = { senderSessionId, kind: "result", message: "Reviewed.", requestId: "review-1" };
+    const res = await request(app).post(peerUrl).send(body).expect(202);
+    expect(res.body).toMatchObject({ sessionId: recipient, delivery: "queued", watching: false });
+    const previous = ctx.deferredPromptStore!.get(res.body.deliveryId)!;
+    expect(JSON.parse(previous.peerJson!)).toEqual({
+      kind: "result", deliveryId: res.body.peerId,
+      sender: { kind: "agent", sessionId: senderSessionId, name: "Review" },
+    });
+    ctx.sessionManager.getBackendUnavailableReason = () => undefined;
+    ctx.sessionManager.isTeamReserved = id => id === senderSessionId;
+    expect((await request(app).post(peerUrl).send(body).expect(202)).body).toEqual(res.body);
+    for (const change of [{ kind: "request" }, { watch: true }]) {
+      await request(app).post(peerUrl).send({ ...body, ...change }).expect(409);
+    }
+    expect(ctx.deferredPromptStore!.listDeliveriesForSession(recipient)).toHaveLength(1);
+    expect(record).not.toHaveBeenCalled();
+  });
+
+  it("refuses invalid HTTP peers before restoring the target or dispatching", async () => {
+    const { app, ctx } = createTestApp();
+    ctx.sessionMetaStore.setArchived(recipient, true);
+    const body = { senderSessionId, message: "Check the links" };
+    ctx.sessionManager.getSessionCreationState = async id => id === recipient ? "present" : "absent";
+    await request(app).post(peerUrl).send(body).expect(404);
+    ctx.sessionManager.getSessionCreationState = async () => "present";
+    await request(app).post(peerUrl).set("Sec-Fetch-Site", "cross-site").send(body).expect(403);
+    for (const invalid of [
+      { senderSessionId: recipient }, { senderSessionId: [senderSessionId] }, { sender: { kind: "user" } },
+      { kind: "question" }, { watch: "false" }, { message: "/compact" }, { message: "x".repeat(16 * 1024) },
+    ]) {
+      await request(app).post(peerUrl).send({ ...body, ...invalid }).expect(400);
+    }
+    expect(ctx.sessionMetaStore.isArchived(recipient)).toBe(true);
+    expect(ctx.deferredPromptStore!.listDeliveriesForSession(recipient)).toHaveLength(0);
+  });
+
+  it("reports an uncertain HTTP peer acknowledgment without claiming a refusal or retrying", async () => {
+    const { app, ctx } = createTestApp();
+    ctx.sessionManager.getSessionCreationState = async () => "present";
+    ctx.sessionManager.startWorkAndWaitForDelivery = vi.fn(async (id, content, _attachments, options) => {
+      ctx.deferredPromptStore!.beginPeerSend(id, { content, peer: options.peer }, "runtime");
+      throw new Error("Disconnected");
+    });
+    const body = { senderSessionId, message: "Check", requestId: "check-1" };
+    const res = await request(app).post(peerUrl).send(body).expect(500);
+    expect(res.body.code).toBe("unconfirmed");
+    expect((await request(app).post(peerUrl).send(body).expect(202)).body.delivery).toBe("confirming");
+    expect(ctx.sessionManager.startWorkAndWaitForDelivery).toHaveBeenCalledOnce();
+  });
+
   it("POST /api/chat requires sessionId and prompt", async () => {
     const { app } = createTestApp();
     const res = await request(app)

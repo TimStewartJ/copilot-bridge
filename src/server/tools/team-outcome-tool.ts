@@ -3,7 +3,7 @@ import { defineSessionBridgeTool } from "../agent-tools-mcp/adapter.js";
 import type { AppContext } from "../app-context.js";
 import { TeamConflict, type TeamChange } from "../team-outcome-store.js";
 import { toolFailure } from "../tool-results.js";
-import { chatTitle } from "./session-tools.js";
+import { chatTitle } from "../session-peer-send.js";
 
 const field = (description: string, maxLength = 240) => ({ type: "string", minLength: 1, maxLength, description });
 const target = {

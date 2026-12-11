@@ -429,6 +429,47 @@ The context meter uses its live display allowance and buffer when available; rec
 defaults remain the fallback for unloaded sessions. Catalog prompt budgets describe the choices
 before a session exists and do not enforce runtime limits.
 
+### Sending a peer message over HTTP
+
+Use `POST /api/sessions/:id/peer-messages` for agent-to-agent messages. The path names the
+recipient. Unlike `POST /api/chat`, this sends from the agent in another chat and does not
+record user activity. Both IDs must refer to distinct local chats (including API scratch
+chats). Annex workers and internal service chats are not supported. **Trusted clients only:**
+Bridge checks that the sender exists and supplies its name, but does not authenticate the
+caller as that session. Use `session_send` inside a chat to bind the sender to the invocation.
+
+```http
+POST /api/sessions/22222222-2222-4222-8222-222222222222/peer-messages
+Content-Type: application/json
+
+{
+  "senderSessionId": "11111111-1111-4111-8111-111111111111",
+  "message": "Review the proposed change and report any issues.",
+  "kind": "request",
+  "watch": true,
+  "requestId": "review-42"
+}
+```
+
+Only `senderSessionId` and `message` are required. No slash commands, attachments or sender
+metadata. The native limit is 16 KiB including the header. `kind` is `request` (default),
+`update` or `result`. Like `session_send`, only requests inherit an earlier watch. Set
+`watch: true` to send the result back to the sender chat, not the HTTP connection.
+
+`202` returns `sessionId`, `peerId`, `delivery` and `watching`. `accepted` or `steered`
+means the runtime took the message, not that the agent read it. `queued` and
+`queued_behind_question` mean wait; `confirming` means an earlier send was attempted but
+Bridge has not yet confirmed it in the transcript. Do not resend. A watch can be refused independently
+(`watchRefused`). Read `GET /api/sessions/:id/messages-fast` for the recipient's
+`coordination` entry with `coordination.deliveryId` equal to `peerId`.
+
+Supply a fresh `requestId` (1-128 ASCII letters, digits, hyphens or underscores) per send.
+After a lost response, retry with the same ID, sender and payload. Bridge deduplicates while
+it retains the receipt (see `DEFER_TERMINAL_RETENTION_MS`). A replay reports current delivery
+and watch state. Without an ID each call is a new send. Invalid input returns `400`, a missing
+chat `404`, and a conflict or refusal `409`. If `code` is `unconfirmed`, the send may have
+succeeded; inspect the recipient before retrying, and never retry with a new ID.
+
 ### Moving chats to another model
 
 Open **Settings > Models > Move chats**, or search Settings for **Move chats**. Select one or more source

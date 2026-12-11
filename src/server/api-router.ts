@@ -202,6 +202,8 @@ import {
 import { isBridgeSourceManagementAvailable } from "./distribution-mode.js";
 import { isBridgeRestartingError } from "./backend-availability.js";
 import { ChatMessageIdConflictError, sendChatMessage } from "./chat-message-delivery.js";
+import { createApiPeerSender, PeerSendError } from "./session-peer-send.js";
+import { PeerRejectedError } from "./agent-backend/types.js";
 import type { UnsentMessageView } from "../shared/unsent-message.js";
 import { requestRestart } from "./restart-signal.js";
 import { getRestartBlockers, readRestartStatus } from "./restart-status.js";
@@ -2575,6 +2577,21 @@ export function createApiRouter(
         return res.status(404).json({ error: message });
       }
       return res.status(500).json({ error: message });
+    }
+  });
+
+  const sendApiPeer = createApiPeerSender(ctx);
+  router.post("/sessions/:id/peer-messages", async (req, res) => {
+    if (rejectCrossSiteUiMutation(req, res, "Sending a peer message")) return;
+    try {
+      const result = await sendApiPeer(req.params.id, req.body);
+      res.status(202).json(result);
+    } catch (error) {
+      const code = error instanceof PeerSendError ? error.code : error instanceof PeerRejectedError ? "refused" : "unavailable";
+      const status = code === "invalid" ? 400 : code === "missing" ? 404
+        : code === "conflict" || code === "refused" ? 409
+        : getChatDeliveryErrorStatus(error instanceof PeerSendError ? error.cause : error);
+      res.status(status).json({ code, error: error instanceof Error ? error.message : String(error) });
     }
   });
 

@@ -64,6 +64,9 @@ export function createSessionOverlayMaintenance(
           || ctx.sessionManager.isSessionBusy(sessionId)
           || ctx.sessionManager.getPendingUserInputCount(sessionId) > 0
           || Boolean(ctx.deferredPromptStore?.hasActiveForSession(sessionId))
+          || Boolean(ctx.deferredPromptStore?.hasActivePeer(sessionId))
+          || Boolean(ctx.sessionWatchStore?.listActiveForWatcher(sessionId).length)
+          || Boolean(ctx.sessionWatchStore?.listActiveForTarget(sessionId).length)
           || Boolean(ctx.triggerStore?.hasActiveForSession(sessionId)),
         deleteSession,
         now,

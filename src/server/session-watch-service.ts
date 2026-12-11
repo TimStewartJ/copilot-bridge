@@ -152,8 +152,9 @@ export class SessionWatchService {
     return this.deps.store.getLatest(watcherSessionId, targetSessionId) !== undefined;
   }
 
-  isWatching(watcherSessionId: string, targetSessionId: string): boolean {
-    return this.deps.store.getActive(watcherSessionId, targetSessionId) !== undefined;
+  isWatching(watcherSessionId: string, targetSessionId: string, peerId?: string): boolean {
+    const watch = this.deps.store.getActive(watcherSessionId, targetSessionId);
+    return !!watch && (peerId === undefined || watch.peerIds.includes(peerId));
   }
 
   /** Whether the target already waits on the watcher, directly or through other chats. */
