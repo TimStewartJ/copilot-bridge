@@ -4,12 +4,13 @@ import type { AppContext } from "./app-context.js";
 import type { DatabaseSync } from "./db.js";
 import { runImmediateTransaction } from "./db-transaction.js";
 import { TeamConflict } from "./team-outcome-store.js";
-import { assertAuthority, assertParticipant, assertReady, checkRuntime } from "./team-run-guard.js";
+import { assertAuthority, assertParticipant, assertReady } from "./team-run-guard.js";
 import { createProjectTeam } from "./team-project.js";
 import { setSessionsArchived } from "./session-archive.js";
 import { BOOT_RESUME_COOLDOWN_MS, cancelScheduledRestartResume } from "./restart-resume.js";
 
-const RESTART_NOTE = "The Bridge restarted during this run. Interrupted jobs are marked for retry: inspect artifacts and checkpoints, then dispatch only missing work.";
+const RESTART_NOTE = "The Bridge restarted during this run. Interrupted jobs are being sent again to check their artifacts first; withdraw or redirect any that should not continue.";
+const INTERRUPTED = "Interrupted by a Bridge restart. Check artifacts before continuing.";
 
 type Report = NonNullable<TeamRun["report"]>;
 type RunRow = { data: string };
@@ -24,7 +25,11 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
   let stopping = false;
   const notify = (taskId: string) => ctx.globalBus.emit({ type: "task:changed", taskId });
 
-  const project = createProjectTeam(db, ctx, { edit, get, notify, addWorkers, stopping: () => stopping });
+  const led = (sessionId: string, taskId: string) => [...active].find(id => {
+    const run = get(id);
+    return run?.coordinatorId === sessionId && run.taskId === taskId && !run.report;
+  });
+  const project = createProjectTeam(db, ctx, { edit, get, notify, addWorkers, led, stopping: () => stopping });
 
   function write(run: TeamRun) {
     db.prepare("UPDATE team_runs SET active=?,data=? WHERE id=? AND active=1")
@@ -43,11 +48,8 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
     const closed = runImmediateTransaction(db, () => {
       const run = get(id);
       if (!run || run.report) return;
-      if (status === "complete") assertReady(db, ctx, run);
-      for (const a of run.attempts) {
-        if (a.status === "sent") a.status = "unknown";
-        if (a.status === "reserved") a.status = "held";
-      }
+      if (status === "complete") assertAuthority(ctx, run);
+      for (const a of run.attempts) if (a.status === "sent") a.status = "unknown";
       for (const i of run.items) {
         if (run.mode === "project") project.reconcile(run, i);
         if (i.state === "accepted" || i.state === "blocked" || i.state === "gap") continue;
@@ -90,14 +92,11 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
         if (run.resumedAt && now - run.resumedAt < BOOT_RESUME_COOLDOWN_MS) {
           return "The Bridge restarted again soon after resuming this run. Send the coordinator a message to continue.";
         }
-        for (const a of run.attempts) {
-          if (a.status === "sent") a.status = a.id === "request" ? "returned" : "unknown";
-          if (a.status === "reserved") a.status = "held";
-        }
+        for (const a of run.attempts) if (a.status === "sent") a.status = "unknown";
         for (const i of run.items) {
           if (i.state !== "working") continue;
-          i.state = "retry";
-          i.reason = "Interrupted by a Bridge restart. Check artifacts before continuing.";
+          i.state = "open";
+          i.reason = INTERRUPTED;
           project.reconcile(run, i);
         }
         delete run.waiting;
@@ -118,8 +117,7 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
         { source: "system", sessionId: run.coordinatorId });
       active.add(id);
       notify(run.taskId);
-      void project.drive(id, RESTART_NOTE).then(({ complete, summary }) => finish(id, complete ? "complete" : "attention", summary))
-        .catch(err => fail(id, err));
+      drive(id, RESTART_NOTE);
     }
   }
 
@@ -153,7 +151,7 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
       scope: "Stay within the user's request and task rules. No additional permissions.",
       material: "", build: "", mode: "project", cost: "postpaid", model: "Task chat models",
       workspaces: { [lead]: ctx.sessionManager.getEffectiveSessionCwd(lead) ?? "" },
-      participants: [], phase: "plan", items: [], attempts: [{ id: "request", role: "plan", status: "sent" }] };
+      participants: [], phase: "plan", items: [], attempts: [] };
     assertAuthority(ctx, run);
     return run;
   }
@@ -195,20 +193,24 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
     });
     active.add(run.id);
     notify(taskId);
-    void drive(run.id, fresh).catch(err => fail(run.id, err));
+    // New chats join before start returns, so this same turn can dispatch to them.
+    try { if (fresh) await addWorkers(run.id, fresh); } catch (err) {
+      fail(run.id, err);
+      throw err;
+    }
+    drive(run.id);
+    return get(run.id)!;
   }
 
   async function addWorkers(id: string, fresh: number) {
-    const run = get(id);
-    if (!run || run.report) throw new TeamConflict("Run closed.");
     const ready = () => {
-      if (!active.has(id) || get(id)?.report) throw new TeamConflict("Run closed.");
-      assertReady(db, ctx, run);
+      const run = get(id);
+      if (!active.has(id) || !run || run.report) throw new TeamConflict("Run closed.");
+      assertAuthority(ctx, run);
+      return run;
     };
     for (let i = 0; i < fresh; i++) {
-      ready();
-      await checkRuntime(ctx, run.coordinatorId);
-      ready();
+      const run = ready();
       const task = ctx.taskStore.getTask(run.taskId)!;
       const cwd = run.workspaces![run.coordinatorId];
       const { sessionId } = await ctx.sessionManager.createTaskSession(task.id, task.title, task.workItems,
@@ -225,14 +227,9 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
     }
   }
 
-  async function drive(id: string, fresh: number) {
-    const lead = get(id)!.coordinatorId;
-    // The starting turn ends first: it may not plan, and new chats need an idle coordinator.
-    await project.ready(id, lead, true);
-    edit(id, r => { r.attempts[0].status = "returned"; });
-    if (fresh) await addWorkers(id, fresh);
-    const { complete, summary } = await project.drive(id);
-    finish(id, complete ? "complete" : "attention", summary);
+  function drive(id: string, note?: string) {
+    void project.drive(id, note).then(({ complete, summary }) => finish(id, complete ? "complete" : "attention", summary))
+      .catch(err => fail(id, err));
   }
 
   function stop(taskId: string, id: string, key?: string) {
@@ -279,14 +276,8 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
     }
   });
   const activeLeads = () => [...active.keys()].flatMap(id => get(id)?.coordinatorId ?? []);
-  // The turn that called start hands off: Bridge plans once it ends.
-  function handoffRefusal(id: string) {
-    if (participantRuns(id).some(r => r.coordinatorId === id && r.attempts[0]?.id === "request" && r.attempts[0].status === "sent")) {
-      return "Team run started. Yield now without additional tools.";
-    }
-  }
   function shutdown() { stopping = true; }
-  return { get, latest, resumeAfterRestart, shutdown, eligibility, start, handoffRefusal, stop, stopForSession, reservesChat, activeLeads, project };
+  return { get, latest, resumeAfterRestart, shutdown, eligibility, start, stop, stopForSession, reservesChat, activeLeads, project };
 }
 
 export type TeamRunService = ReturnType<typeof createTeamRunService>;

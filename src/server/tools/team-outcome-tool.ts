@@ -44,8 +44,8 @@ export function teamOutcomeTool(ctx: AppContext) {
   return defineSessionBridgeTool<TeamArgs>("task_outcomes", {
     description: "Team briefs for opted-in tasks. list shows briefs and chats; list with key shows the report. " +
       "Owner: progress, block (a question for the lead), or submit proof via verify_complete.outcome. " +
-      "Coordinator: assign, revise, withdraw, or accept a report you checked. When the user asks you to run the team: list, start with the goal and owners or newChats, then yield. " +
-      "dispatch, continue, release and conclude work only in Bridge's lead turns. Never start on setup, plans, examples or a strict spending limit.",
+      "Coordinator: assign, revise, withdraw, or accept a report you checked. When the user asks you to run the team: list, then start with the goal and owners or newChats. " +
+      "While the run is active, dispatch, continue, release, accept and conclude work in any of your turns; after start, dispatch now or yield and Bridge brings you back. Never start on setup, plans, examples or a strict spending limit.",
     parameters: {
       type: "object", additionalProperties: false,
       properties: {
@@ -88,7 +88,6 @@ export function teamOutcomeTool(ctx: AppContext) {
           const outcome = outcomes.find(item => item.key === args.key);
           if (!outcome) return toolFailure("Unknown key. List all outcomes.");
           const report = "receipt" in outcome ? ctx.completionReportStore?.get(outcome.receipt.reportId) : undefined;
-          if (report && !invocation.agentId) project?.inspect(sessionId, report.id);
           return { outcome, report };
         }
         const run = coordinatorId === sessionId ? ctx.teamRuns?.latest(args.taskId) : undefined;
@@ -107,16 +106,16 @@ export function teamOutcomeTool(ctx: AppContext) {
       try {
         if (args.action === "start") {
           if (!invocation.native || !ctx.teamRuns) return toolFailure("Use the designated coordinator chat.");
-          await ctx.teamRuns.start(sessionId, args.taskId, args.goal, args.owners ?? [], args.newChats ?? 0, args.canRecruit, invocation.signal);
-          return { reserved: true, next: "End this turn now. Bridge will return here to plan and review. Stop prevents new work, not in-flight charges." };
+          const run = await ctx.teamRuns.start(sessionId, args.taskId, args.goal, args.owners ?? [], args.newChats ?? 0, args.canRecruit, invocation.signal);
+          return { started: true, participants: run.participants,
+            next: "Dispatch briefs now or end this turn. Bridge sends each job when its chat is free and returns here as jobs finish. Stop prevents new work, not in-flight charges." };
         }
         if (args.action === "conclude" || args.action === "dispatch" || args.action === "continue" || args.action === "release") {
           if (!project) return toolFailure("No active project run.");
-          project.act(sessionId, args);
-          return { success: true, action: args.action };
+          const participants = await project.act(sessionId, args);
+          return { success: true, action: args.action, participants };
         }
         const outcome = store.change(sessionId, args);
-        if (args.action === "assign") project?.assigned(sessionId, outcome);
         ctx.globalBus.emit({ type: "task:changed", taskId: args.taskId });
         return { success: true, outcome };
       } catch (err) {

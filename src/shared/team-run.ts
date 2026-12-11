@@ -67,6 +67,8 @@ export interface TeamRun extends RunContext {
   phase: "plan" | "work" | "review" | "recovery";
   /** Chat the run is waiting for: busy, asking a question or not ready yet. */
   waiting?: string;
+  /** Next pass the lead requested with continue; sent with its next turn. */
+  followUp?: string;
   /** Last time the run was resumed after a Bridge restart. */
   resumedAt?: number;
   report?: {

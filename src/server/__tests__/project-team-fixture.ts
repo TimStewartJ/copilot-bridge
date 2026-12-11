@@ -90,8 +90,6 @@ export async function proveProjectTeam(f: {
     const file = (name: string, text: string) => ({ name: "create", args: { path: join(cwd, name), file_text: text } });
     const script = (turn: string): Reply[] => {
       switch (turn) {
-        case "plan-1": return [assign("self", "Auto-approve", coordinatorId), assign("other", "Unselected", untouched),
-          assign("impl", "Implement double", impl), dispatch("impl"), dispatch("impl"), dispatch("tests")];
         case "job:impl-1": return [file("double.cjs", "module.exports = n => n * 2;\n"), report("impl", "wrong-check")];
         case "job:tests-1": return [file("check.cjs", [
           "const check = require('node:assert/strict'), double = require('./double.cjs');",
@@ -131,13 +129,15 @@ export async function proveProjectTeam(f: {
     let outside: Promise<PromiseSettledResult<unknown>[]> | undefined;
     respond(prompt => {
       const active = runs.latest(taskId);
-      if (!active) {
-        return [team("list", {}), team("start", { goal, owners: [tests], newChats: 1, canRecruit: true })][opening++] ?? "No start";
+      const sent = active?.attempts.filter(a => a.status === "sent") ?? [];
+      const a = sent.find(a => a.key && prompt.includes(`Only brief ${a.key},`)) ?? sent.find(a => !a.key);
+      if (!a) {
+        // The coordinator's own turn starts the run and dispatches before Bridge sends any turn.
+        impl ||= active?.participants?.[1] ?? "";
+        const opener = [() => team("list", {}), () => team("start", { goal, owners: [tests], newChats: 1, canRecruit: true }),
+          () => assign("impl", "Implement double", impl), () => dispatch("impl"), () => dispatch("tests")];
+        return opener[opening++]?.() ?? "Two workers will write the implementation and regression check separately.";
       }
-      const a = active.attempts.find(a => a.status === "sent" && (!a.key || prompt.includes(`Only brief ${a.key},`)));
-      if (a?.id === "request") return "I'll split the work and bring the checks back here.";
-      if (!a) return "No work";
-      impl ||= active.participants![1];
       if (a.id === "job:impl-1" && !outside) {
         const peer = peerDelivery({ sessionId: untouched, kind: "agent" }, "update");
         const helm = peerDelivery({ sessionId: untouched, kind: "helm" }, "request");
@@ -149,7 +149,6 @@ export async function proveProjectTeam(f: {
       const step = steps.get(a.id) ?? 0;
       steps.set(a.id, step + 1);
       const handoffs: Record<string, string> = {
-        "plan-1": "Two workers will write the implementation and regression check separately.",
         "review-1": "The files are in place. Requested checks only and recruited help for the remaining inputs.",
         "review-2": "Implementation accepted. Transferred the negative check and assigned zero and positive inputs.",
         "review-3": "The positive test used a negative number. Sent it back for correction and requested the missing zero check.",
@@ -176,13 +175,13 @@ export async function proveProjectTeam(f: {
     expect(decision).not.toHaveBeenCalled();
     expect(run.goal).toBe(goal);
     expect(run.report?.status, JSON.stringify(run)).toBe("complete");
-    // Jobs in one batch reserve as their chats become ready, so only their batch is fixed.
-    const batches: string[][] = [];
+    // Jobs a lead turn dispatches start as their chats become ready; only their batch is fixed.
+    const batches: string[][] = [[]];
     for (const a of run.attempts) {
       if (a.role === "worker") batches.at(-1)!.push(a.id);
       else batches.push([a.id], []);
     }
-    expect(batches.filter(b => b.length).map(b => b.sort())).toEqual([["request"], ["plan-1"], ["job:impl-1", "job:tests-1"],
+    expect(batches.filter(b => b.length).map(b => b.sort())).toEqual([["job:impl-1", "job:tests-1"],
       ["review-1"], ["job:impl-2", "job:tests-2"], ["review-2"], ["job:positive-1", "job:tests-3", "job:zero-1"], ["review-3"],
       ["job:positive-2", "job:zero-2"], ["review-4"], ["review-5"]]);
     expect(run.attempts.every(a => a.status === "returned")).toBe(true);
@@ -192,7 +191,6 @@ export async function proveProjectTeam(f: {
     const outcomes = panel.outcomes;
     const [, replacement, zero, positive] = run.participants!;
     expect(new Set(run.attempts.filter(a => a.role === "worker").map(a => a.ownerId)).size).toBe(5);
-    expect(run.attempts.find(a => a.id === "review-4")?.released).toEqual([tests]);
     expect(run.participants).not.toContain(tests);
     expect(panel.availableIds).toContain(tests);
     expect(outcomes).toMatchObject([impl, positive, replacement, zero].map(ownerId => ({
@@ -208,14 +206,21 @@ export async function proveProjectTeam(f: {
     expect(transcript.messages.filter((m: { role: string; content: string }) => m.role === "assistant" && m.content === result)).toHaveLength(1);
     expect(await readFile(join(cwd, "double.cjs"), "utf8")).toContain("n * 2");
     const wake = manager.getRuntimeWake.bind(manager);
+    const deliver = manager.runIdleTeamTurn.bind(manager);
     for (const condition of ["stop", "question"]) {
-      let opening = 0, before = 0;
+      let opening = 0, before = 0, sending = false;
       const previous = runs.latest(taskId)!.id;
       const next = () => { const run = runs.latest(taskId)!; return run.id === previous ? "" : run.id; };
       respond(() => opening++ === 0 ? team("start", { goal, owners: [tests] }) : "Ready");
+      const turn = vi.spyOn(manager, "runIdleTeamTurn").mockImplementation((sid, ...rest) => {
+        sending ||= sid === coordinatorId;
+        return deliver(sid, ...rest);
+      });
+      // The runtime probes again just before it sends; the chat is busy with the team turn by then.
       const probe = vi.spyOn(manager, "getRuntimeWake").mockImplementation(async sid => {
         const result = await wake(sid);
-        if (sid === coordinatorId && runs.get(next())?.attempts[1]?.status === "reserved" && manager.getSessionRunState(sid) === "busy") {
+        if (sid === coordinatorId && sending && manager.getSessionRunState(sid) === "busy") {
+          sending = false;
           before = f.requests.length;
           if (condition === "stop") runs.stop(taskId, next());
           else ctx.eventBusRegistry.getOrCreateBus(sid).emitUserInputRequested({ requestId: "keep-me", question: "Continue?", allowFreeform: true });
@@ -233,8 +238,9 @@ export async function proveProjectTeam(f: {
         expect(manager.getSessionRunState(coordinatorId)).toBe("idle");
       });
       probe.mockRestore();
+      turn.mockRestore();
       expect(f.requests).toHaveLength(before);
-      expect(runs.get(next())?.attempts[1].status).toBe("held");
+      expect(runs.get(next())?.attempts).toEqual([]);
     }
     expect(ctx.eventBusRegistry.getBus(coordinatorId)?.getPendingInteractionIndex().pendingUserInputs[0]?.requestId).toBe("keep-me");
     expect(ctx.teamOutcomeStore!.view(taskId).outcomes).toEqual(outcomes);

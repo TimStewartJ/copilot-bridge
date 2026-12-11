@@ -2,7 +2,7 @@ import type { CompletionEvidence } from "./completion-report.js";
 import type { EvidenceKind } from "./workflow-vocabulary.js";
 
 export const TEAM_ROLE_GUIDANCE = {
-  coordinator: "Team lead for this task. Consider the coordination playbook if none is chosen. Plans, setup and questions start nothing. When the user asks you to run the team: task_outcomes list, then start with the full goal and owners or newChats (canRecruit if the user allows more workers), then yield. Bridge brings you back to dispatch, answer blocked briefs and review. The user's messages don't stop a run. Accept only proof you checked; report here.",
+  coordinator: "Team lead for this task. Consider the coordination playbook if none is chosen. Plans, setup and questions start nothing. When the user asks you to run the team: task_outcomes list, then start with the full goal and owners or newChats (canRecruit if the user allows more workers). While it runs, dispatch, accept and conclude in any of your turns, including the one that started it. Bridge sends each dispatched job once its chat is free and brings you back to answer blocked briefs and review. The user's messages don't stop a run. Accept only proof you checked; report here.",
   owner: "Read your briefs with task_outcomes. Submit proof via verify_complete.outcome. Decide routine choices; for a real question, record a block. A finished turn is not acceptance.",
 } as const;
 

@@ -584,7 +584,6 @@ export interface SessionManagerDeps {
   teamOutcomeStore?: import("./team-outcome-store.js").TeamOutcomeStore;
   stopTeamRun?(sessionId: string): void;
   teamReservesChat?(sessionId: string): boolean;
-  handoffRefusal?(sessionId: string): string | undefined;
   teamRunLeads?(): string[];
   sessionMetaStore?: SessionMetaStore;
   interruptedRunStore?: Pick<InterruptedRunStore, "markAccepted" | "clear">;
@@ -750,7 +749,6 @@ export function createSessionManager(ctx: AppContext, opts: CreateSessionManager
     teamOutcomeStore: ctx.teamOutcomeStore,
     stopTeamRun: id => ctx.teamRuns?.stopForSession(id),
     teamReservesChat: id => ctx.teamRuns?.reservesChat(id) ?? false,
-    handoffRefusal: id => ctx.teamRuns?.handoffRefusal(id),
     teamRunLeads: () => ctx.teamRuns?.activeLeads() ?? [],
     sessionMetaStore: ctx.sessionMetaStore,
     interruptedRunStore: ctx.interruptedRunStore,
@@ -3009,7 +3007,7 @@ export class SessionManager {
       const id = opts.sessionId;
       const hooks = cfg.hooks;
       cfg.hooks = { ...hooks, onPreToolUse: async (input, invocation) => {
-        const reason = this.deps.handoffRefusal?.(id) ?? this.teamTurns.get(id)?.(input.toolName, input.toolArgs);
+        const reason = this.teamTurns.get(id)?.(input.toolName, input.toolArgs);
         if (reason) return { permissionDecision: "deny", permissionDecisionReason: reason };
         return hooks?.onPreToolUse?.(input, invocation);
       } };
@@ -3036,7 +3034,7 @@ export class SessionManager {
     const definitions = this.eligibleNativeBridgeToolDefinitions();
     if (definitions.length === 0) return undefined;
     return createNativeBridgeTools(definitions, {
-      deferRarelyUsed: true, refusal: (id, name, args) => this.deps.handoffRefusal?.(id) ?? this.teamTurns.get(id)?.(name, args),
+      deferRarelyUsed: true, refusal: (id, name, args) => this.teamTurns.get(id)?.(name, args),
     });
   }
 
