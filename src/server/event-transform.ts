@@ -290,6 +290,16 @@ export function isAutopilotContinuationEvent(event: unknown): boolean {
     && !hasAttachments(data);
 }
 
+/** New inputs end the previous reply; retries, skills and sub-agent work do not. */
+export function turnInputKind(event: unknown): "user" | "coordination" | undefined {
+  const type = eventType(event);
+  if (type !== "user.message" && type !== "system.notification") return undefined;
+  if (isAgentOwnedEvent(event) || isAutopilotContinuationEvent(event)) return undefined;
+  if (isSdkUserAuthoredMessage(event)) return "user";
+  if (type === "user.message" && eventData(event)?.source === "automation-recovery") return undefined;
+  return readCoordination(event) ? "coordination" : undefined;
+}
+
 export function getUndoBoundaryEventId(event: unknown): string | undefined {
   if (!isSdkUserAuthoredMessage(event)) {
     return undefined;

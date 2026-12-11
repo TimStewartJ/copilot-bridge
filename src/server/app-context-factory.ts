@@ -29,7 +29,6 @@ import { createReadStateStore } from "./read-state-store.js";
 import { createModelComparisonService, createModelComparisonStore } from "./model-comparison.js";
 import { createTwinWorkspace, removeTwinWorkspace, twinWorkspaceChanged } from "./comparison-workspace.js";
 import { sendChatMessage } from "./chat-message-delivery.js";
-import { fitPeerResult, peerDelivery } from "./peer-message.js";
 import { createChatGradeStore, createChatGrader, createChatGradesService, hasChatEventsLog, readChatEventsForGrading } from "./chat-grading.js";
 import { createChecklistStore } from "./checklist-store.js";
 import { createCalendarStore } from "./calendar-store.js";
@@ -304,9 +303,8 @@ export function createAppContext(options: CreateAppContextOptions): CreatedAppCo
       });
       return result.status === "applied";
     },
-    sendMessage: async (sessionId, prompt, twinSessionId) => {
-      const peer = peerDelivery({ kind: "agent", sessionId: twinSessionId, name: "Comparison chat" }, "request");
-      await sendChatMessage(ctx, sessionId, fitPeerResult(peer, prompt), { waitForDelivery: true, peer });
+    sendMessage: async (sessionId, prompt, peer) => {
+      await sendChatMessage(ctx, sessionId, prompt, { waitForDelivery: true, peer });
     },
     sendFirstMessage: async (sessionId, prompt, attachments, mode) => {
       await sendChatMessage(ctx, sessionId, prompt, {

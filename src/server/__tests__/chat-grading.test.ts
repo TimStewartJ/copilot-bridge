@@ -220,17 +220,26 @@ describe("chat grade units", () => {
     expect(units[3].textTruncated).toBe(true);
   });
 
-  it("excerpts a user anchor with the agent's last own reply before the next user message", () => {
+  it("keeps continuations with a user anchor but never borrows a scheduled or peer reply", () => {
     const events = [
       { type: "user.message", id: "u1", data: { content: "Make the build pass" } },
       { type: "assistant.message", id: "a1", data: { content: "Looking." } },
+      { type: "user.message", id: "resume", data: { source: "automation-recovery", content: "Resume the turn." } },
+      { type: "user.message", id: "auto", data: { isAutopilotContinuation: true } },
+      { type: "user.message", id: "skill", data: { source: "skill-build", content: "Build instructions" } },
+      { type: "assistant.message", id: "a4", data: { content: "Done, tests pass." } },
       { type: "assistant.message", id: "a2", agentId: "helper", data: { content: "sub-agent text" } },
       { type: "assistant.message", id: "a3", data: { content: "" } },
-      { type: "assistant.message", id: "a4", data: { content: "Done, tests pass." } },
+      { type: "user.message", id: "job", data: { source: "automation-schedule", content: "Run report" } },
+      { type: "assistant.message", id: "a5", data: { content: "Schedule reply." } },
       { type: "user.message", id: "u2", data: { content: "x".repeat(700) } },
       { type: "tool.execution_start", id: "t1", data: {} },
+      { type: "system.notification", id: "peer", data: { kind: { metadata: {
+        peerMessage: { senderSessionId: "other-chat", content: "Check the report" },
+      } } } },
+      { type: "assistant.message", id: "a6", data: { content: "Peer reply." } },
     ];
-    const excerpts = excerptsFor(events, new Set(["u1", "u2", "t1", "missing"]));
+    const excerpts = excerptsFor(events, new Set(["u1", "u2", "job", "peer", "t1", "missing"]));
     expect(excerpts.get("u1")).toEqual({ user: "Make the build pass", agent: "Done, tests pass." });
     expect(excerpts.get("u2")).toEqual({ user: `${"x".repeat(599)}\u2026`, agent: "" });
     expect([...excerpts.keys()]).toEqual(["u1", "u2"]);

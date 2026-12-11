@@ -67,9 +67,14 @@ export function encodePeerMessage(peer: PeerDelivery, content: string): string {
   return message;
 }
 
+/** UTF-8 payload budget after the actual delivery header and purpose. */
+export function peerContentLimit(peer: PeerDelivery): number {
+  return MAX_PEER_BYTES - Buffer.byteLength(encodePeerMessage(peer, ".")) + 1;
+}
+
 /** Automatic results have no caller to shorten them. Never truncate an agent's request. */
 export function fitPeerResult(peer: PeerDelivery, content: string): string {
-  const available = MAX_PEER_BYTES - Buffer.byteLength(encodePeerMessage(peer, ".")) + 1;
+  const available = peerContentLimit(peer);
   if (Buffer.byteLength(content) <= available) return content;
   const suffix = "\n[Shortened. Open the source chat or use read_session for the full text.]";
   const bytes = Buffer.from(content);

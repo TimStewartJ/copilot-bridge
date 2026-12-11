@@ -7,10 +7,10 @@ import type {
   AgentTrajectoryClassifyResult,
 } from "./agent-backend/types.js";
 import { scanJsonlRecords, withoutCarriageReturn } from "./jsonl-lines.js";
-import { isAutopilotContinuationEvent } from "./event-transform.js";
+import { turnInputKind } from "./event-transform.js";
+import { isAgentOwnedEvent } from "./agent-event-ownership.js";
 import { isCustomContinuationMessage } from "./custom-autopilot.js";
 import { isRecord } from "../shared/is-record.js";
-import { isSdkUserAuthoredMessage } from "./sdk-event-identity.js";
 import { isUnlistedSessionId } from "./unlisted-sessions.js";
 import { isComparisonTwinSessionId } from "./comparison-twin.js";
 import { isCanonicalSessionId } from "./outbound-attachments.js";
@@ -458,43 +458,34 @@ export function buildChatGradeUnits(grades: readonly ChatGrade[]): ChatGradesUni
     || left.ordinal - right.ordinal);
 }
 
-interface MessageEvent { id: string; type: "user" | "agent"; content: string }
-
 /** Bridge's keep-going prompt is graded as an Autopilot continuation, not a person's prompt. */
 function asGradedEvent(event: unknown): unknown {
   if (!isCustomContinuationMessage(event) || !isRecord(event) || !isRecord(event.data)) return event;
   return { ...event, data: { ...event.data, isAutopilotContinuation: true } };
 }
 
-function messageEvent(event: unknown): MessageEvent | undefined {
-  if (!event || typeof event !== "object") return undefined;
-  const record = event as { type?: unknown; id?: unknown; agentId?: unknown; data?: unknown };
-  if (typeof record.id !== "string" || (typeof record.agentId === "string" && record.agentId)) return undefined;
-  const data = (record.data ?? {}) as { content?: unknown; parentToolCallId?: unknown };
-  if (typeof data.parentToolCallId === "string" && data.parentToolCallId) return undefined;
-  const content = typeof data.content === "string" ? data.content.trim() : "";
-  // A keep-going prompt is not the person's turn: the reply runs on to the run's real end.
-  if (record.type === "user.message" && (!isSdkUserAuthoredMessage(event) || isAutopilotContinuationEvent(event))) return undefined;
-  if (record.type === "user.message") return { id: record.id, type: "user", content };
-  if (record.type === "assistant.message" && content) return { id: record.id, type: "agent", content };
-  return undefined;
+function excerptText(data: unknown): string {
+  const text = isRecord(data) && typeof data.content === "string" ? data.content.trim() : "";
+  return text.length > EXCERPT_CHARS ? `${text.slice(0, EXCERPT_CHARS - 1)}\u2026` : text;
 }
 
-const clip = (text: string): string => (text.length > EXCERPT_CHARS ? `${text.slice(0, EXCERPT_CHARS - 1)}\u2026` : text);
-
-/** For anchors that are user messages: that message and the agent's last reply before the next. */
+/** Each human anchor owns the main agent's last reply before the next independent input. */
 export function excerptsFor(events: readonly unknown[], anchorIds: ReadonlySet<string>): Map<string, ChatGradesExcerpt> {
-  const messages = events.map(messageEvent).filter((message): message is MessageEvent => message !== undefined);
   const excerpts = new Map<string, ChatGradesExcerpt>();
-  messages.forEach((message, index) => {
-    if (message.type !== "user" || !anchorIds.has(message.id)) return;
-    let agent = "";
-    for (const next of messages.slice(index + 1)) {
-      if (next.type === "user") break;
-      agent = next.content;
+  let current: ChatGradesExcerpt | undefined;
+  for (const event of events) {
+    if (!isRecord(event)) continue;
+    const input = turnInputKind(event);
+    if (input) {
+      current = undefined;
+      if (input !== "user" || typeof event.id !== "string" || !anchorIds.has(event.id)) continue;
+      current = { user: excerptText(event.data), agent: "" };
+      excerpts.set(event.id, current);
+    } else if (current && event.type === "assistant.message" && !isAgentOwnedEvent(event)) {
+      const reply = excerptText(event.data);
+      if (reply) current.agent = reply;
     }
-    excerpts.set(message.id, { user: clip(message.content), agent: clip(agent) });
-  });
+  }
   return excerpts;
 }
 

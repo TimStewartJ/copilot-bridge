@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { setupTestDb } from "./helpers.js";
+import { readFile, readdir } from "node:fs/promises";
+import { join } from "node:path";
+import { getSessionFilesDir } from "../outbound-attachments.js";
+import { encodePeerMessage } from "../peer-message.js";
+import { makeTestDir, setupTestDb } from "./helpers.js";
 import {
   createModelComparisonService,
   createModelComparisonStore,
@@ -68,10 +72,12 @@ describe("readFirstTurn", () => {
     const turn = readFirstTurn([
       ...answeredTurn("Tidy the list", "Done."),
       { type: "assistant.message", agentId: "helper", timestamp: at(7), data: { content: "inner", toolRequests: [] } },
+      { type: "user.message", data: { source: "automation-schedule", content: "Daily check" } },
+      say("Scheduled reply", 8),
       user("Next thing", 9),
       say("Later reply", 10),
     ]);
-    expect(turn).toMatchObject({ prompt: "Tidy the list", metrics: { toolCalls: 1 } });
+    expect(turn).toMatchObject({ state: "ended", prompt: "Tidy the list", reply: "Done.", metrics: { toolCalls: 1 } });
     expect(turn.transcript).toContain("Done.");
     expect(turn.transcript).not.toContain("inner");
     expect(turn.transcript).not.toContain("Later reply");
@@ -290,7 +296,8 @@ describe("model comparison service", () => {
     expect(service.view(MAIN)).toMatchObject({ suggestedKeep: "y" });
     expect(await service.combine(record.id, "y")).toMatchObject({ side: "x", combinedKeep: "y", combinable: false, taskId: "task-1" });
     expect(deps.switchModel).toHaveBeenCalledWith(MAIN, { model: "claude-9", reasoningEffort: "high", contextTier: "default" });
-    expect(deps.sendMessage).toHaveBeenCalledWith(MAIN, expect.stringContaining("Twin reply."), twinId);
+    expect(deps.sendMessage).toHaveBeenCalledWith(MAIN, expect.stringContaining("Twin reply."),
+      expect.objectContaining({ kind: "request", sender: expect.objectContaining({ sessionId: twinId }) }));
     expect(await service.combine(record.id, "x")).toBeUndefined();
     expect(deps.sendMessage).toHaveBeenCalledTimes(1);
     expect((await service.report()).arms).toEqual([
@@ -304,6 +311,36 @@ describe("model comparison service", () => {
     await service.tick();
     expect(deps.removeTwinWorkspace).toHaveBeenCalledWith({ repo: "/repo", worktree: `/work/${twinId}` });
     expect(events.get(twinId)).toBeDefined();
+  });
+
+  it("hands off the whole reply when the peer header and worktree put it over the byte limit", async () => {
+    const { store, events, deps, service } = setup([0.25]);
+    deps.copilotHome = makeTestDir("comparison-reply");
+    service.register(MAIN, (await service.prepare())!, {});
+    events.set(MAIN, answeredTurn("Check the plan", "Main reply."));
+    service.onFirstMessage(MAIN, "Check the plan", undefined, undefined, "accepted");
+    await vi.waitFor(() => expect(store.getBySession(MAIN)?.status).toBe("running"));
+    const { id, twinSessionId, twinWorkspace } = store.getBySession(MAIN)!;
+    const reply = "    " + "\u{1f4ac}".repeat(4000) + "\r\nLast detail.\n";
+    events.set(twinSessionId!, answeredTurn("Check the plan", reply));
+    await service.tick();
+    vi.mocked(deps.twinWorkspaceChanged).mockResolvedValue(true);
+    const dir = getSessionFilesDir(deps.copilotHome, MAIN);
+    vi.mocked(deps.switchModel).mockResolvedValueOnce(false);
+    await expect(service.combine(id, "y")).rejects.toThrow(/switch/);
+    expect(service.view(MAIN)?.combinable).toBe(true);
+    expect(await readdir(dir)).toEqual([]);
+    await service.combine(id, "x");
+    const [[target, prompt, peer]] = vi.mocked(deps.sendMessage).mock.calls;
+    expect(target).toBe(MAIN);
+    expect(peer).toMatchObject({ kind: "request", sender: { kind: "agent", sessionId: twinSessionId } });
+    expect(Buffer.byteLength(encodePeerMessage(peer, prompt))).toBeLessThanOrEqual(16 * 1024);
+    const files = await readdir(dir);
+    expect(files).toHaveLength(1);
+    const file = join(dir, files[0]!);
+    expect(prompt).toContain(twinWorkspace!.worktree);
+    expect(prompt).toContain(file);
+    expect(await readFile(file, "utf8")).toBe(reply);
   });
 
   it("counts the model kept on combining as the vote, keeps an earlier vote, and takes no vote after", async () => {
