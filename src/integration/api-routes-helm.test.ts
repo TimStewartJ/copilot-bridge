@@ -42,6 +42,27 @@ describe("Helm routes", () => {
     expect(res.body.policy).toEqual({ freshAfterMs: 6 * 3_600_000, retainMs: 14 * 86_400_000, maxConversations: 25, maxOpen: 8 });
   });
 
+  it("shares archived chat pins, rejects invalid writes and unpins on permanent deletion", async () => {
+    const { app, ctx } = createTestApp();
+    const id = "aaaaaaaa-0000-4000-8000-000000000001";
+    const pins = "/api/helm/pins";
+    const changes: string[][] = [];
+    ctx.globalBus.subscribe((event) => {
+      if (event.type === "helm:changed" && event.reason === "pins") changes.push(ctx.helm!.listPins());
+    });
+    ctx.sessionMetaStore.setArchived(id, true);
+    await request(app).put(`${pins}/${id}`).send({ pinned: "no" }).expect(400);
+    await request(app).post(`${pins}/import`).send({ sessionIds: [id, "short"] }).expect(400);
+    await request(app).put(`${pins}/${id}`).send({ pinned: true }).expect(200);
+    expect((await request(app).get(pins)).body).toEqual([id]);
+    expect(ctx.sessionMetaStore.isArchived(id)).toBe(true);
+    await request(app).delete(`/api/sessions/${id}`).expect(200);
+    await request(app).post(`${pins}/import`).send({ sessionIds: [id] }).expect(200);
+    await request(app).put(`${pins}/${id}`).send({ pinned: true }).expect(404);
+    expect((await request(app).get(pins)).body).toEqual([]);
+    expect(changes).toEqual([[id], []]);
+  });
+
   it("takes a model and effort of Helm's own in the Helm role", async () => {
     const { app } = createTestApp();
     const patched = await request(app).patch("/api/settings").send({ modelRoles: { helm: { model: "claude-opus-5", reasoningEffort: "high" } } });

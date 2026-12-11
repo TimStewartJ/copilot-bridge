@@ -13,7 +13,7 @@ import {
 import { queryClient, queryKeys } from "../queryClient";
 import { timeAgo } from "../time";
 import { ChevronDown, ChevronRight, Archive, ArchiveRestore, ClipboardList, Compass, Check, CheckCheck, Link, Unlink, Loader2, Trash2, Zap, EyeOff, Pencil, GitFork, Plus, ShipWheel, Square, SquareCheckBig, RotateCw, Bot, Terminal, HardDrive, TriangleAlert } from "lucide-react";
-import { helmPinLabel, setHelmPin, useHelmPins } from "../helm/helm-pins";
+import { helmPinLabel, useHelmPins } from "../helm/helm-pins";
 import { DS } from "../design/tokens";
 import { teamChatLabel } from "./task-sections/team-chat-label";
 import { Button, StatusIcon } from "../design/primitives";
@@ -307,6 +307,8 @@ export default function SessionList({
 
   const ctxSession = ctxMenu ? sessions.find((ss) => ss.sessionId === ctxMenu.id) : null;
   const helmPins = useHelmPins();
+  const menuRef = useRef(ctxMenu);
+  menuRef.current = ctxMenu;
   const pinnedToHelm = !!ctxSession && helmPins.ids.has(ctxSession.sessionId);
   const ctxLogSize = describeSessionLogSize(ctxSession?.eventLogSizeBytes);
 
@@ -806,13 +808,15 @@ export default function SessionList({
               icon={<ShipWheel size={14} aria-hidden="true" />}
               label={helmPinLabel(pinnedToHelm)}
               singleLine
-              title="Changes multi-view in this browser only"
-              onClick={() => {
+              title="Applies to every device on this Bridge"
+              disabled={helmPins.disabled}
+              onClick={async () => {
+                setMenuError(null);
                 try {
-                  setHelmPin(ctxSession.sessionId, !pinnedToHelm);
-                  closeMenu();
+                  await helmPins.setPin(ctxSession.sessionId, !pinnedToHelm);
+                  if (menuRef.current === ctxMenu) closeMenu();
                 } catch (error) {
-                  setMenuError(getErrorMessage(error));
+                  if (menuRef.current === ctxMenu) setMenuError(getErrorMessage(error));
                 }
               }}
             />

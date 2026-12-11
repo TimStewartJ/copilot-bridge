@@ -127,7 +127,7 @@ const UsageView = lazy(() => import("./components/UsageView"));
 import CalendarScreen from "./calendar/CalendarScreen";
 import { useCalendarPresentation } from "./calendar/calendar-entry";
 import { helmStateQueryKey, resumeHelmConversation, useHelmStateQuery } from "./helm/helm-api";
-import { helmPaneIds, useHelmPins } from "./helm/helm-pins";
+import { helmPaneIds, refreshHelmPins, useHelmPins } from "./helm/helm-pins";
 import { calendarRootKey } from "./calendar/calendar-api";
 import { helmBriefKey, helmBriefStatusKey, markHelmBriefSeen, useHelmBriefStatusQuery, useLoadedHelmBriefRunId } from "./helm/thinker-api";
 import { HandsFreeProvider, useHandsFree } from "./voice/HandsFreeProvider";
@@ -191,7 +191,7 @@ function AppShell() {
   const helmTalkVisible = isHelmRoute || (isHelmBriefRoute && helmPageWide);
   const helmScreen = useHelmScreen();
   const helmStateQuery = useHelmStateQuery();
-  const { ids: helmPins } = useHelmPins();
+  const { ids: helmPins, ready: pinsLoaded } = useHelmPins();
   const helmBriefVisible = isHelmBriefVisible({
     pane: isHelmRoute ? "talk" : isHelmBriefRoute ? "brief" : null,
     wide: helmPageWide, openCount: helmPaneIds(helmStateQuery.data?.open, helmPins).size, mode: helmScreen.briefMode,
@@ -389,8 +389,8 @@ function AppShell() {
       .flatMap((conversation) => (conversation ? [conversation.sessionId] : [])))];
   }, [helmStateQuery.data, helmStateQuery.isError]);
   // An unpinned archive chat is still a draft owner. Only a full inventory can disprove that.
-  const preservedDraftKeys = useMemo(() => archivedLoaded && hasArchive && helmDraftKeys
-    ? [...helmDraftKeys, ...helmPins] : null, [archivedLoaded, hasArchive, helmDraftKeys, helmPins]);
+  const preservedDraftKeys = useMemo(() => archivedLoaded && hasArchive && helmDraftKeys && pinsLoaded
+    ? [...helmDraftKeys, ...helmPins] : null, [archivedLoaded, hasArchive, helmDraftKeys, pinsLoaded, helmPins]);
   const helmSessionIdsRef = useRef<ReadonlySet<string>>(new Set());
   helmSessionIdsRef.current = new Set(helmDraftKeys ?? []);
 
@@ -637,10 +637,12 @@ function AppShell() {
         break;
       case "helm:changed":
         if (event.reason === "brief") refetch(helmBriefStatusKey, helmBriefKey, calendarRootKey);
+        else if (event.reason === "pins") void refreshHelmPins();
         else refetch(helmStateQueryKey);
         break;
       case "status:connected":
         void refetchRestartStatus();
+        void refreshHelmPins();
         // Events missed while disconnected: sessions, Home, Helm and what has been read.
         refetch(activeSessionsKey, queryKeys.dashboard, helmStateQueryKey, helmBriefStatusKey, calendarRootKey);
         fetchReadState().then((state) => applyServerStateRef.current(state)).catch(() => undefined);

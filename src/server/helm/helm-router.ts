@@ -1,6 +1,7 @@
 // Helm conversation routes under /api/helm; messages use the ordinary chat routes.
 import express from "express";
 import { parseHelmCard } from "../../shared/helm-card.js";
+import { HELM_PIN_IMPORT_BATCH, isHelmPinId } from "../../shared/helm-pins.js";
 import { HelmError, type HelmService } from "./helm-service.js";
 
 function sendError(res: express.Response, error: unknown): void {
@@ -40,6 +41,41 @@ export function createHelmRouter(helm: HelmService): express.Router {
   router.get("/", async (_req, res) => {
     try {
       res.json(await helm.getState());
+    } catch (error) {
+      sendError(res, error);
+    }
+  });
+
+  router.get("/pins", (_req, res) => {
+    res.set("Cache-Control", "no-store");
+    try {
+      res.json(helm.listPins());
+    } catch (error) {
+      sendError(res, error);
+    }
+  });
+
+  router.put("/pins/:id", (req, res) => {
+    const pinned: unknown = req.body?.pinned;
+    if (!isHelmPinId(req.params.id) || typeof pinned !== "boolean") {
+      return res.status(400).json({ error: "Provide a full chat ID and a boolean pinned value." });
+    }
+    try {
+      helm.setPin(req.params.id, pinned);
+      res.json({ ok: true });
+    } catch (error) {
+      sendError(res, error);
+    }
+  });
+
+  router.post("/pins/import", (req, res) => {
+    const ids: unknown = req.body?.sessionIds;
+    if (!Array.isArray(ids) || ids.length > HELM_PIN_IMPORT_BATCH || !ids.every(isHelmPinId)) {
+      return res.status(400).json({ error: "Invalid list of pinned chats." });
+    }
+    try {
+      helm.importPins(ids);
+      res.json({ ok: true });
     } catch (error) {
       sendError(res, error);
     }

@@ -591,6 +591,13 @@ function initSchema(db: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_helm_conversations_lastActiveAt ON helm_conversations(lastActiveAt);
 
+    -- Any chat can be pinned. Remember unpins so a late browser import cannot undo them.
+    CREATE TABLE IF NOT EXISTS helm_pins (
+      position INTEGER PRIMARY KEY,
+      sessionId TEXT NOT NULL UNIQUE,
+      state TEXT NOT NULL CHECK (state IN ('pinned', 'unpinned', 'deleted'))
+    );
+
     -- Helm's brief and memory: layered memory, one row per run (with its brief), item states, feedback,
     -- routine things it handled (undoable) and its settings.
     CREATE TABLE IF NOT EXISTS helm_memory (

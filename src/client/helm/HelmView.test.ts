@@ -6,6 +6,8 @@ import { createReactDomHarness, findAllByTag, getReactProps, waitUntilAct, type 
 import type { HelmConversation, HelmState } from "./helm-api";
 import type { Session } from "../api";
 import type { PaneTask } from "./helm-panes";
+import { queryClient } from "../queryClient";
+import { helmPinsQueryKey } from "./helm-pins";
 
 const SESSION_A = "aaaaaaaa-0000-4000-8000-000000000001";
 const SESSION_B = "bbbbbbbb-0000-4000-8000-000000000002";
@@ -31,6 +33,7 @@ const SENT_DRAFT = { text: "what needs me?" };
 
 const state = vi.hoisted(() => ({
   helm: null as unknown,
+  pins: new Set<string>(),
   chatViewProps: null as Record<string, any> | null,
   chatViews: {} as Record<string, Record<string, any>>,
   chatViewMounts: 0,
@@ -83,7 +86,9 @@ const queryCache = vi.hoisted(() => ({
   invalidateQueries: vi.fn(async () => undefined),
 }));
 
-vi.mock("@tanstack/react-query", () => ({ useQueryClient: () => queryCache, useQueries: () => [] }));
+vi.mock("@tanstack/react-query", async (original) => ({
+  ...await original<typeof import("@tanstack/react-query")>(), useQueryClient: () => queryCache, useQueries: () => [],
+}));
 vi.mock("../api", async () => ({ ...await vi.importActual<typeof import("../api")>("../api"), sendChatMessage: api.sendChatMessage }));
 vi.mock("../hooks/queries/useModelComparison", () => ({ isModelHidden: () => false, useModelComparisonQuery: () => ({}) }));
 vi.mock("../first-send-session-cleanup", () => ({ sendMaterializedFirstPrompt: api.sendMaterializedFirstPrompt }));
@@ -113,6 +118,9 @@ vi.mock("./helm-api", async () => {
   return {
     ...actual,
     ...api,
+    fetchHelmPins: vi.fn(async () => [...state.pins]),
+    importHelmPins: async (ids: string[]) => { for (const id of ids) state.pins.add(id); },
+    putHelmPin: async (id: string, pinned: boolean) => pinned ? state.pins.add(id) : state.pins.delete(id),
     useHelmStateQuery: () => ({ data: state.helm, isLoading: false, error: null }),
   };
 });
@@ -167,6 +175,8 @@ describe("HelmView", () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    state.pins.clear();
+    queryClient.setQueryData(helmPinsQueryKey, []);
     settings.mutate.mockResolvedValue({});
     state.chatViewProps = null;
     state.chatViews = {};
@@ -376,15 +386,13 @@ describe("HelmView", () => {
     const { API_BASE } = await import("../api");
     const saved = new Map<string, string>();
     saved.set(`bridge:helm-pins:${API_BASE}:${SESSION_B}`, "42");
-    const events = new EventTarget();
+    saved.set(`bridge:helm-pins:/staging/other:${SESSION_A}`, "41");
+    queryClient.removeQueries({ queryKey: helmPinsQueryKey });
     Object.assign(window, {
       localStorage: {
         get length() { return saved.size; }, key: (i: number) => [...saved.keys()][i],
         getItem: (k: string) => saved.get(k), setItem: (k: string, v: string) => saved.set(k, v),
-        removeItem: (k: string) => saved.delete(k),
       },
-      addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events),
-      dispatchEvent: events.dispatchEvent.bind(events),
     });
     const recent = conversation({ sessionId: "cccccccc-0000-4000-8000-000000000003", title: "Yesterday" });
     state.helm = helmState({ current: conversation({}), recent: [recent] });
@@ -396,6 +404,7 @@ describe("HelmView", () => {
     const panes = () => findAllByTag(root, "SECTION").map((el) => getReactProps(el)?.["aria-label"]);
     const click = (label: string, within: unknown = root) => harness.act(() => findButton(within, (p) => p["aria-label"] === label).onClick());
     await render();
+    await waitUntilAct(harness.act, () => panes().length === 2);
     expect(panes()).toEqual(["First estimate", "Morning triage"]);
     expect(state.chatViews[SESSION_B]).toMatchObject({ warmOnOpen: false, externallyInUse: true, emptyState: undefined, composerKey: SESSION_B });
     await click("Pin to Helm multi-view");
@@ -412,6 +421,19 @@ describe("HelmView", () => {
     expect(panes()).toEqual(["Yesterday", "Morning triage"]);
     expect(state.chatViews[recent.sessionId]!.warmOnOpen).toBe(false);
     for (const mutation of Object.values(api)) expect(mutation).not.toHaveBeenCalled();
+  });
+
+  it("waits for a linked phone pin rather than offering the open Helm's composer", async () => {
+    const { fetchHelmPins } = await import("./helm-api");
+    device.phone = true;
+    state.helm = helmState({ current: conversation({}), recent: [conversation({ sessionId: SESSION_B })] });
+    let resolve!: (ids: string[]) => void;
+    vi.mocked(fetchHelmPins).mockReturnValueOnce(new Promise<string[]>((done) => { resolve = done; }));
+    queryClient.removeQueries({ queryKey: helmPinsQueryKey });
+    await render(`/helm?c=${SESSION_B}`);
+    expect(state.chatViewProps).toBeNull();
+    await harness.act(() => resolve([SESSION_B]));
+    await waitUntilAct(harness.act, () => state.chatViewProps?.sessionId === SESSION_B);
   });
 
   it("opens the referenced pane with its own empty composer, not another Helm's draft or starters", async () => {

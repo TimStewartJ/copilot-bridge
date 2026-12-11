@@ -79,6 +79,35 @@ export function createHelmStore(db: DatabaseSync) {
     return rows.map(hydrate);
   }
 
+  function listPins(): string[] {
+    type PinRow = { sessionId: string };
+    const rows = db.prepare("SELECT sessionId FROM helm_pins WHERE state = 'pinned' ORDER BY position").all() as PinRow[];
+    return rows.map((row) => row.sessionId);
+  }
+
+  type PinState = "pinned" | "unpinned" | "deleted";
+
+  /** A repeat keeps its place; a re-pin gets a new position at the end. */
+  function setPin(sessionId: string, state: PinState) {
+    return runImmediateTransaction(db, () => {
+      type StateRow = { state: PinState };
+      const row = db.prepare("SELECT state FROM helm_pins WHERE sessionId = ?").get(sessionId) as StateRow | undefined;
+      if (row?.state === "deleted") return "deleted";
+      if (row?.state === state) return "unchanged";
+      db.prepare("INSERT OR REPLACE INTO helm_pins (sessionId, state) VALUES (?, ?)").run(sessionId, state);
+      return state === "pinned" || row?.state === "pinned" ? "changed" : "unchanged";
+    });
+  }
+
+  function importPins(sessionIds: readonly string[]): boolean {
+    return runImmediateTransaction(db, () => {
+      const insert = db.prepare("INSERT INTO helm_pins (sessionId, state) VALUES (?, 'pinned') ON CONFLICT(sessionId) DO NOTHING");
+      let changed = false;
+      for (const sessionId of sessionIds) if (insert.run(sessionId).changes) changed = true;
+      return changed;
+    });
+  }
+
   function writeCurrent(sessionId: string | null): void {
     db.prepare("UPDATE helm_conversations SET isCurrent = 0 WHERE isCurrent = 1").run();
     if (sessionId) db.prepare("UPDATE helm_conversations SET isCurrent = 1 WHERE sessionId = ?").run(sessionId);
@@ -164,6 +193,7 @@ export function createHelmStore(db: DatabaseSync) {
 
   return {
     isHelmSession: ownership.has, releaseSession: ownership.releaseSession,
+    listPins, setPin, importPins,
     get, list, listOpen, getCurrent, setCurrent, create, open, close, recordTurn, touch, recordReply, clampReply, setKept, remove,
   };
 }

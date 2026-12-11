@@ -15,6 +15,8 @@ import { formatSessionModelLabel } from "../lib/session-model";
 import { DS } from "../design/tokens";
 import { TASK_PANEL_DISCLOSURE_STORAGE_KEY } from "../task-panel-disclosure-state";
 import { canKeepCurrentReasoningEffortForModel } from "./SessionList";
+import { helmPinsQueryKey, refreshHelmPins } from "../helm/helm-pins";
+import { fetchHelmPins, putHelmPin } from "../helm/helm-api";
 
 const apiMocks = vi.hoisted(() => ({
   fetchModels: vi.fn(),
@@ -32,6 +34,8 @@ vi.mock("../api", async () => {
   const actual = await vi.importActual<typeof import("../api")>("../api");
   return { ...actual, ...apiMocks };
 });
+
+vi.mock("../helm/helm-api", () => ({ fetchHelmPins: vi.fn(), putHelmPin: vi.fn() }));
 
 vi.mock("./TriggerSheet", () => ({
   default: (props: unknown) => triggerSheetMock(props),
@@ -69,6 +73,7 @@ beforeEach(() => {
   queryClient.clear();
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-04-27T12:00:00.000Z"));
+  queryClient.setQueryData(helmPinsQueryKey, []);
   apiMocks.fetchModels.mockResolvedValue([]);
   apiMocks.refreshModels.mockResolvedValue([]);
   apiMocks.fetchSessionModelState.mockResolvedValue({ source: "unknown" });
@@ -317,9 +322,10 @@ describe("SessionList rows", () => {
   it.each(["desktop", "phone"])("pins and unpins in the %s row menu without selecting or restoring the chat", async (device) => {
     const { default: SessionList } = await import("./SessionList");
     const { act, dom, render } = await createReactDomHarness();
-    const events = new EventTarget();
-    Object.assign(window, { localStorage: stubLocalStorage(), dispatchEvent: events.dispatchEvent.bind(events),
-      addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events) });
+    vi.mocked(putHelmPin).mockImplementation(async (id, pinned) => {
+      vi.mocked(fetchHelmPins).mockResolvedValue(pinned ? [id] : []);
+      return { ok: true };
+    });
     const phone = device === "phone";
     const session = createSession({ sessionId: "aaaaaaaa-0000-4000-8000-000000000001", runState: "idle", archived: phone });
     const mutation = vi.fn();
@@ -336,7 +342,9 @@ describe("SessionList rows", () => {
       if (phone) {
         await act(() => row.onTouchStart({ touches: [point] }));
         await advanceTimersByTimeAct(act, 500);
-        await act(() => { row.onTouchEnd(); row.onClick({}); });
+        const preventDefault = vi.fn();
+        await act(() => row.onTouchEnd({ cancelable: true, preventDefault }));
+        expect(preventDefault).toHaveBeenCalled();
       } else {
         await act(() => row.onContextMenu({ ...point, preventDefault: vi.fn() }));
       }
@@ -358,6 +366,22 @@ describe("SessionList rows", () => {
     await chooseHelmAction("Unpin from Helm multi-view");
     expect(marked()).toBe(false);
     expect(mutation).not.toHaveBeenCalled();
+  });
+
+  it("shows a remote pin even if its status event arrives during the first read", async () => {
+    const sessionId = "aaaaaaaa-0000-4000-8000-000000000001";
+    let resolveOld!: (ids: string[]) => void;
+    const old = new Promise<string[]>((resolve) => { resolveOld = resolve; });
+    vi.mocked(fetchHelmPins).mockReturnValueOnce(old).mockResolvedValue([sessionId]);
+    queryClient.removeQueries({ queryKey: helmPinsQueryKey });
+    const { act, dom } = await renderSessionList([createSession({ sessionId })]);
+    await act(async () => {
+      const refreshed = refreshHelmPins();
+      resolveOld([]);
+      await refreshed;
+    });
+    await advanceTimersByTimeAct(act, 0);
+    expect(findAllByTag(dom.container, "SPAN").some((el) => getReactProps(el)?.title === "Pinned to Helm multi-view")).toBe(true);
   });
 
   it("lists the first chats and the open one, then toggles between all and fewer", async () => {

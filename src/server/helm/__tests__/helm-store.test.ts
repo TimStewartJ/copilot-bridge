@@ -48,6 +48,23 @@ describe("helm store", () => {
     expect(store.list()).toEqual([]);
   });
 
+  it("merges browser pins in order without reviving unpins or reordering retries", () => {
+    const db = setupTestDb();
+    const desktop = createHelmStore(db);
+    const C = "cccccccc-0000-4000-8000-000000000003";
+    desktop.importPins([B, A]);
+    desktop.setPin(B, "pinned");
+    expect(desktop.listPins()).toEqual([B, A]);
+    desktop.setPin(B, "unpinned");
+
+    const phone = createHelmStore(db);
+    phone.importPins([C, B, A]);
+    expect(phone.listPins()).toEqual([A, C]);
+    phone.setPin(B, "pinned");
+    expect(desktop.listPins()).toEqual([A, C, B]);
+    expect(desktop.isHelmSession(B)).toBe(false);
+  });
+
   it("never opens past the limit, even for a new row", () => {
     const store = createHelmStore(setupTestDb());
     expect(store.create(A, "2026-09-18T10:00:00.000Z", 1)?.isOpen).toBe(true);

@@ -50,6 +50,12 @@ async function helmRequest<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+export const fetchHelmPins = (signal: AbortSignal) => helmRequest<string[]>("/pins", { signal });
+export const putHelmPin = (sessionId: string, pinned: boolean) =>
+  helmRequest<{ ok: true }>(`/pins/${encodeURIComponent(sessionId)}`, { method: "PUT", body: JSON.stringify({ pinned }) });
+export const importHelmPins = (sessionIds: string[]) =>
+  helmRequest<{ ok: true }>("/pins/import", { method: "POST", body: JSON.stringify({ sessionIds }) });
+
 export const fetchHelmState = (signal?: AbortSignal) => helmRequest<HelmState>("", { signal });
 export const createHelmConversation = (options: { model?: string; card?: HelmCard } = {}) =>
   helmRequest<HelmConversation>("/conversations", { method: "POST", body: JSON.stringify(options) });

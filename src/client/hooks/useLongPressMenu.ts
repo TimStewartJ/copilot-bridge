@@ -13,7 +13,7 @@ export interface LongPressBindings {
   onContextMenu: (e: React.MouseEvent) => void;
   onTouchStart: (e: React.TouchEvent) => void;
   onTouchMove: (e: React.TouchEvent) => void;
-  onTouchEnd: () => void;
+  onTouchEnd: (e: React.TouchEvent) => void;
   onTouchCancel: () => void;
   onClick: (e?: React.MouseEvent) => void;
 }
@@ -122,7 +122,14 @@ export default function useLongPressMenu<T>(): UseLongPressMenuReturn<T> {
         const dy = touch.clientY - origin.current.y;
         if (dx * dx + dy * dy > MOVE_THRESHOLD_SQ) cancelLongPress();
       },
-      onTouchEnd: () => cancelLongPress(),
+      onTouchEnd: (e: React.TouchEvent) => {
+        // A synthetic mousedown can dismiss the menu before the row's click guard runs.
+        if (triggered.current && e.cancelable) {
+          e.preventDefault();
+          triggered.current = false;
+        }
+        cancelLongPress();
+      },
       onTouchCancel: () => {
         cancelLongPress();
         // A cancelled touch gets no click, so a kept guard would eat the next tap.

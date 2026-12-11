@@ -178,9 +178,26 @@ export class HelmService implements HelmToolRuntime {
     this.pruneTimer = undefined;
   }
 
-  /** Tells every client that Helm's conversations changed, so another device refreshes too. */
-  private announce(): void {
-    this.ctx.globalBus.emit({ type: "helm:changed", reason: "conversation" });
+  private announce(reason: "conversation" | "pins" = "conversation"): void {
+    this.ctx.globalBus.emit({ type: "helm:changed", reason });
+  }
+
+  listPins(): string[] {
+    return this.store.listPins();
+  }
+
+  setPin(sessionId: string, pinned: boolean): void {
+    const result = this.store.setPin(sessionId, pinned ? "pinned" : "unpinned");
+    if (pinned && result === "deleted") throw new HelmError("Chat was deleted. Refresh the list.", 404);
+    if (result === "changed") this.announce("pins");
+  }
+
+  markPinDeleted(sessionId: string): void {
+    if (this.store.setPin(sessionId, "deleted") === "changed") this.announce("pins");
+  }
+
+  importPins(sessionIds: readonly string[]): void {
+    if (this.store.importPins(sessionIds)) this.announce("pins");
   }
 
   isHelmSession(sessionId: string | undefined | null): boolean {

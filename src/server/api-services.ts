@@ -111,6 +111,7 @@ export function createApiServices(ctx: AppContext, options: ApiServiceOptions = 
       backendDeleteError = error;
     }
     if (!opts.deferInvalidation) sessionList.invalidate(reason);
+    if (!backendDeleteError) ctx.helm?.markPinDeleted(sessionId);
     if (ctx.helmThinkerStore?.markSessionDeleted(sessionId)) ctx.globalBus.emit({ type: "helm:changed", reason: "brief" });
     ctx.sessionMetaStore.deleteMeta(sessionId);
     ctx.readStateStore.markUnread(sessionId);
