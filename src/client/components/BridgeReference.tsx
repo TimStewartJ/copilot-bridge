@@ -1,4 +1,5 @@
-import { createContext, useContext, useMemo, type MouseEvent, type ReactNode } from "react";
+import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { defaultUrlTransform } from "react-markdown";
 import { BookOpen, ListTodo, MessageSquare, ShipWheel } from "lucide-react";
@@ -11,6 +12,7 @@ import {
 import { API_BASE, getSessionActivityTime, getSessionRunState, type Session, type Task } from "../api";
 import { useSessionsQuery } from "../hooks/queries/useSessions";
 import { useTasksQuery } from "../hooks/queries/useTasks";
+import { computeMenuPlacement } from "../lib/menu-placement";
 import { getSessionPath } from "../lib/session-path";
 import { timeAgo } from "../time";
 import { DS, cx, type DsStatusKind } from "../design/tokens";
@@ -202,29 +204,72 @@ function useReferenceNavigation(reference: ResolvedBridgeReference) {
   };
 }
 
-function describeReference(reference: ResolvedBridgeReference): string {
-  return [KIND_NAME[reference.kind], reference.title, reference.tone ? TONE_LABEL[reference.tone] : ""].filter(Boolean).join(", ");
+function describeReference(reference: ResolvedBridgeReference, ...titles: (string | undefined)[]): string {
+  return [KIND_NAME[reference.kind], ...titles, reference.tone && TONE_LABEL[reference.tone]].filter(Boolean).join(", ");
 }
 
-/** Inline form: sits in a sentence like a link, but carries the item's live state. */
-export function BridgeReferenceChip({ target, label }: { target: BridgeLinkTarget; label?: string; children?: ReactNode }) {
+/** Native title hints don't appear on Tab; float outside the clipped chat scroller. */
+function FocusedReferenceTitle({ anchor, title }: { anchor: HTMLAnchorElement; title: string }) {
+  const hint = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    function position() {
+      const node = hint.current;
+      if (!node) return;
+      const rect = anchor.getBoundingClientRect();
+      const placement = computeMenuPlacement(rect, node.getBoundingClientRect(), {
+        width: window.innerWidth, height: window.innerHeight,
+      });
+      if (!placement) return;
+      node.style.left = `${placement.left}px`;
+      node.style.top = `${placement.top}px`;
+      node.style.visibility = rect.bottom < 0 || rect.top > window.innerHeight ? "hidden" : "visible";
+    }
+    position();
+    window.addEventListener("resize", position);
+    window.addEventListener("scroll", position, true);
+    return () => {
+      window.removeEventListener("resize", position);
+      window.removeEventListener("scroll", position, true);
+    };
+  }, [anchor, title]);
+  return createPortal(
+    <span ref={hint} aria-hidden="true" className={cx(DS.surface.floating,
+      "pointer-events-none fixed z-50 w-max max-w-[min(24rem,calc(100vw-1rem))] px-3 py-1.5 text-xs text-text-primary [overflow-wrap:anywhere]",
+    )}>
+      {title}
+    </span>,
+    document.body,
+  );
+}
+
+/** Inline form: the label belongs to the sentence even when the destination is renamed. */
+export function BridgeReferenceChip({ target, label }: { target: BridgeLinkTarget; label?: string }) {
   const reference = useResolvedReference(target, label);
   const navigation = useReferenceNavigation(reference);
+  const [focused, setFocused] = useState<HTMLAnchorElement | null>(null);
   const Icon = KIND_ICON[reference.kind];
+  const status = reference.tone && TONE_STATUS[reference.tone];
+  const text = label?.trim() || reference.title;
+  const destination = text !== reference.title ? reference.title : undefined;
   return (
     <a
       {...navigation}
       data-bridge-reference={reference.kind}
       data-bridge-reference-state={reference.tone ?? "none"}
-      aria-label={describeReference(reference)}
-      title={[reference.tone ? TONE_LABEL[reference.tone] : "", reference.detail, reference.meta].filter(Boolean).join(" · ") || undefined}
-      className={cx(DS.surface.inset, DS.focus, "not-prose mx-0.5 inline-flex max-w-full items-center gap-1 px-1.5 py-px align-baseline text-[0.92em] font-medium no-underline transition-colors hover:bg-surface-selected", reference.found ? "text-text-primary" : "text-text-muted")}
+      aria-description={describeReference(reference, destination)}
+      title={[reference.title, reference.tone && TONE_LABEL[reference.tone], reference.detail, reference.meta].filter(Boolean).join(" · ")}
+      onFocus={(event) => { if (event.currentTarget.matches(":focus-visible")) setFocused(event.currentTarget); }}
+      onBlur={() => setFocused(null)}
+      onKeyDown={(event) => { if (event.key === "Escape") setFocused(null); }}
+      className={cx(DS.surface.inset, DS.focus, "not-prose inline box-decoration-clone px-1 py-px font-medium no-underline transition-colors hover:bg-surface-selected [overflow-wrap:anywhere]", reference.found ? "text-text-primary" : "text-text-muted")}
     >
-      <Icon size={12} aria-hidden="true" className="shrink-0 text-text-muted" />
-      <span className="truncate">{reference.title}</span>
-      {reference.tone && TONE_STATUS[reference.tone] && (
-        <StatusIcon kind={TONE_STATUS[reference.tone]!} decorative />
-      )}
+      {/* A trailing flex box allows a line break before sentence punctuation. */}
+      <span className="mr-1 inline-flex items-center gap-1 align-[-0.125em]" aria-hidden="true">
+        <Icon size={12} className="text-text-muted" />
+        {status && <StatusIcon kind={status} decorative />}
+      </span>
+      {text}
+      {focused && destination && <FocusedReferenceTitle anchor={focused} title={destination} />}
     </a>
   );
 }
@@ -234,15 +279,16 @@ export function BridgeReferenceCard({ target, label }: { target: BridgeLinkTarge
   const reference = useResolvedReference(target, label);
   const navigation = useReferenceNavigation(reference);
   const Icon = KIND_ICON[reference.kind];
+  const caption = label?.trim() !== reference.title ? label?.trim() : undefined;
   return (
-    <div className="not-prose my-2 max-w-xl">
+    <div className="not-prose my-2 max-w-xl [overflow-wrap:anywhere]">
       <a
         {...navigation}
         data-bridge-reference={reference.kind}
         data-bridge-reference-state={reference.tone ?? "none"}
         data-bridge-reference-card="true"
-        aria-label={describeReference(reference)}
-        className={cx(DS.surface.detail, "block border-l-2 border-l-accent px-3 py-2.5 no-underline transition-colors hover:bg-bg-hover")}
+        aria-label={describeReference(reference, reference.title, caption)}
+        className={cx(DS.surface.detail, DS.focus, "block border-l-2 border-l-accent px-3 py-2.5 no-underline transition-colors hover:bg-bg-hover")}
       >
         <span className="flex items-center gap-2">
           <Icon size={13} aria-hidden="true" className="shrink-0 text-text-muted" />
@@ -257,6 +303,7 @@ export function BridgeReferenceCard({ target, label }: { target: BridgeLinkTarge
         <span className={cx("mt-1 block text-sm font-medium leading-snug", reference.found ? "text-text-primary" : "text-text-muted")}>
           {reference.title}
         </span>
+        {caption && <span className={cx(DS.text.prose, "mt-1 block")}>{caption}</span>}
         {reference.detail && <span className="mt-1 block truncate text-xs text-text-secondary">{reference.detail}</span>}
         {reference.meta && <span className="mt-1 block truncate text-[11px] text-text-faint">{reference.meta}</span>}
       </a>

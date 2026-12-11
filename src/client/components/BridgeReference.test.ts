@@ -140,22 +140,28 @@ describe("bridgeUrlTransform", () => {
 });
 
 describe("Bridge references in chat messages", () => {
-  it("renders an inline bridge link as a live chip that navigates in-app", async () => {
-    data.sessions = [session({ summary: "Worldgen transition fix", needsUserInput: true })];
+  it("keeps the quoted claim as its destination resolves and is renamed", async () => {
+    const claim = "login worked with those restrictions on";
+    const message = assistant(`> [${claim}](bridge://session/${SESSION_ID}).\n\nSee [the docs](https://example.com).`);
     const harness = await createReactDomHarness();
-    try {
-      await harness.render(createElement(MessageBubble, {
-        message: assistant("The [Tellus fix](bridge://session/aaaaaaaa) is waiting on you, see [the docs](https://example.com)."),
-      }));
+    const render = async () => {
+      await harness.render(createElement(reference.BridgeReferenceContext.Provider, { value: {} },
+        createElement(MessageBubble, { message })));
+      expect(findAllByTag(harness.dom.container, "BLOCKQUOTE")[0].textContent.trim()).toBe(`${claim}.`);
       const [chip, ...rest] = findReferences(harness.dom.container);
       expect(rest).toHaveLength(0);
-      const props = getReactProps(chip)!;
+      return getReactProps(chip)!;
+    };
+    try {
+      expect((await render())["data-bridge-reference-state"]).toBe("unknown");
+      data.sessions = [session({ summary: "Garden access check", needsUserInput: true })];
+      const props = await render();
       expect(props["data-bridge-reference"]).toBe("session");
       expect(props["data-bridge-reference-state"]).toBe("waiting");
-      expect(props["aria-label"]).toBe("Session, Worldgen transition fix, Waiting on you");
+      expect(props["aria-description"]).toBe("Session, Garden access check, Waiting on you");
+      expect(props.title).toContain("Garden access check");
       expect(props["data-bridge-reference-card"]).toBeUndefined();
       expect(String(props.href)).toContain(`/sessions/${SESSION_ID}`);
-      expect(chip.textContent).toContain("Worldgen transition fix");
 
       const preventDefault = vi.fn();
       await harness.act(() => props.onClick({ button: 0, preventDefault }));
@@ -166,6 +172,13 @@ describe("Bridge references in chat messages", () => {
       navigate.mockReset();
       await harness.act(() => props.onClick({ button: 0, ctrlKey: true, preventDefault }));
       expect(navigate).not.toHaveBeenCalled();
+      expect(preventDefault).toHaveBeenCalledOnce();
+
+      data.sessions = [session({ summary: "Garden check complete" })];
+      const renamed = await render();
+      expect(renamed["aria-description"]).toBe("Session, Garden check complete, Idle");
+      expect(renamed.title).toContain("Garden check complete");
+      expect(renamed.href).toBe(props.href);
 
       const ordinary = findAllByTag(harness.dom.container, "A").find((anchor) => getReactProps(anchor)?.href === "https://example.com");
       expect(ordinary).toBeDefined();
@@ -179,14 +192,34 @@ describe("Bridge references in chat messages", () => {
     const harness = await createReactDomHarness();
     try {
       await harness.render(createElement(MessageBubble, {
-        message: assistant("Here it is:\n\n[Tellus](/tasks/task-1)\n\nAnything else?"),
+        message: assistant("[The route is ready](/tasks/task-1)\n\n[Tellus Expeditions](bridge://task/task-1)"),
       }));
-      const [card] = findReferences(harness.dom.container);
+      const [card, sameTitle] = findReferences(harness.dom.container);
       const props = getReactProps(card)!;
       expect(props["data-bridge-reference-card"]).toBe("true");
       expect(props["data-bridge-reference"]).toBe("task");
-      expect(card.textContent).toContain("Tellus Expeditions");
-      expect(card.textContent).toContain("Next step: Review biome blend");
+      expect(card.textContent).toMatch(/Tellus Expeditions\s*The route is ready\s*Next step: Review biome blend/);
+      expect(props["aria-label"]).toContain("The route is ready");
+      expect(sameTitle.textContent.match(/Tellus Expeditions/g)).toHaveLength(1);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("uses the live title for an empty label or a repeated URL, not for authored task text", async () => {
+    data.tasks = [task({})];
+    const url = "bridge://task/task-1";
+    const harness = await createReactDomHarness();
+    try {
+      await harness.render(createElement(MessageBubble, {
+        message: assistant(`See [](${url}) and [the **route**](${url}).\n\n[${url}](${url})`),
+      }));
+      const [empty, authored, card] = findReferences(harness.dom.container);
+      expect(empty.textContent).toBe("Tellus Expeditions");
+      expect(authored.textContent).toBe("the route");
+      expect(getReactProps(authored)!["aria-description"]).toContain("Tellus Expeditions");
+      expect(card.textContent.match(/Tellus Expeditions/g)).toHaveLength(1);
+      expect(card.textContent).not.toContain(url);
     } finally {
       await harness.cleanup();
     }
@@ -205,7 +238,9 @@ describe("Bridge references in chat messages", () => {
       expect(data.archivedRequested).toContain(true);
       const [chip] = findReferences(harness.dom.container);
       expect(getReactProps(chip)!["data-bridge-reference-state"]).toBe("archived");
-      expect(chip.textContent).toContain("Old archived chat");
+      expect(chip.textContent).toBe("old");
+      expect(getReactProps(chip)!["aria-description"]).toBe("Session, Old archived chat, Archived");
+      expect(getReactProps(chip)!.href).toBe("/sessions/dddddddd-4444-4000-8000-000000000004");
     } finally {
       await harness.cleanup();
     }
