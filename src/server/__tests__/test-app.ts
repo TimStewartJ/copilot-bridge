@@ -13,7 +13,7 @@ import { createTaskStore } from "../task-store.js";
 import { recordTaskEdit, type RecordTaskEdit } from "../task-edit-telemetry.js";
 import { createTaskHistoryStore } from "../task-history-store.js";
 import { createCompletionReportStore } from "../completion-report-store.js";
-import { createTeamOutcomeStore } from "../team-outcome-store.js";
+import { createTeamStore } from "../team-store.js";
 import { createTaskGroupStore } from "../task-group-store.js";
 import { createSettingsStore } from "../settings-store.js";
 import { createSessionMetaStore } from "../session-meta-store.js";
@@ -102,7 +102,7 @@ export function createTestApp(overrides?: Partial<AppContext>, routerOptions: Ap
     taskStore,
     taskHistoryStore: createTaskHistoryStore(db),
     completionReportStore,
-    teamOutcomeStore: createTeamOutcomeStore(db, completionReportStore),
+    teamStore: createTeamStore(db, completionReportStore),
     taskPageStore: createTaskPageStore(db),
     taskGroupStore,
     settingsStore: createSettingsStore(db),

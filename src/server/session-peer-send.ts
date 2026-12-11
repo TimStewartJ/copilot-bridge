@@ -137,9 +137,6 @@ export async function sendSessionPeer(ctx: AppContext, caller: PeerCaller, args:
   caller.signal?.throwIfAborted();
   const senderName = await chatTitle(ctx, caller.sessionId);
   caller.signal?.throwIfAborted();
-  if (caller.via === "api" && manager.isTeamReserved?.(caller.sessionId)) {
-    throw new PeerRejectedError("Not sent: the sender is reserved for a team run.");
-  }
   const peer = peerDelivery({ kind: "agent", sessionId: caller.sessionId, agentId: caller.agentId,
     name: senderName }, kind, caller.deliveryId);
   const peerId = peer.deliveryId;

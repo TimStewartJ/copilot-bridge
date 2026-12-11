@@ -9,7 +9,6 @@ import { escapePromptLiteral, formatLinkedPullRequest, formatRelatedDocManifestE
 import { notesLengthLabel, sliceTaskNotes, TASK_NOTES_BRIEF_LENGTH, taskNotesRevision, type TaskNotesSource } from "./task-note-pages.js";
 import { formatTaskMomentumContext } from "./session-task-momentum.js";
 import { NO_PLAYBOOK, type PlaybookSource } from "../shared/workflow-vocabulary.js";
-import { TEAM_ROLE_GUIDANCE } from "../shared/team-outcomes.js";
 
 /** Sent with user messages to keep the prompt cache; every section always sent so removals show. */
 export type BridgeContextSectionName = "task_state" | "task_notes" | "knowledge_base" | "playbook";
@@ -26,7 +25,7 @@ export interface BridgeContextDeps {
   docsIndex?: Pick<DocsIndex, "findDocsByTagNames">;
   docsStore?: Pick<DocsStore, "readPage">;
   taskHistoryStore?: Pick<TaskHistoryStore, "listEntries" | "countEntries">;
-  teamOutcomeStore?: Pick<import("./team-outcome-store.js").TeamOutcomeStore, "context">;
+  teamStore?: Pick<import("./team-store.js").TeamStore, "context">;
 }
 
 export const BRIDGE_CONTEXT_HISTORY_ENTRIES = 3;
@@ -59,10 +58,8 @@ function buildTaskState(deps: BridgeContextDeps, task: Task | null | undefined, 
   }
   const momentum = formatTaskMomentumContext(task);
   if (momentum) lines.push(momentum);
-  const teams = sessionId ? deps.teamOutcomeStore?.context(sessionId) : undefined;
-  for (const team of teams ?? []) {
-    lines.push(`Team outcomes: ${JSON.stringify(team)}. ${TEAM_ROLE_GUIDANCE[team.role]}`);
-  }
+  const team = sessionId && task.status === "active" ? deps.teamStore?.context(sessionId, task.id) : undefined;
+  if (team) lines.push(team);
   const checklist = deps.checklistStore?.listChecklistItems(task.id) ?? [];
   if (checklist.length > 0) {
     const open = checklist.filter((item) => !item.done);

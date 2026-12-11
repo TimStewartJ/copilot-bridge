@@ -384,18 +384,7 @@ class CopilotAgentSession implements AgentSession {
   }
 
   send(args: AgentSendArgs): Promise<unknown> {
-    return this.sendConditionally(args);
-  }
-
-  sendConditionally(args: AgentSendArgs, gate?: { probe(): Promise<void>; claim(): void }): Promise<unknown> {
-    return this.withToolPermissions(async () => {
-      if (gate) await gate.probe();
-      return this.rpc("session.send", () => {
-        if (this.releasePromise) throw new Error("Session released before delivery.");
-        gate?.claim();
-        return this.session.send(toMessageOptions(args));
-      });
-    });
+    return this.withToolPermissions(() => this.rpc("session.send", () => this.session.send(toMessageOptions(args))));
   }
 
   private peerEnrollment?: Promise<void>;

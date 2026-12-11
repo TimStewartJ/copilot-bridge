@@ -1,8 +1,7 @@
 import TaskDatesSection, { useTaskDatesQuery } from "../calendar/TaskDatesSection";
 import { TaskStartersSection } from "./task-sections/TaskStartersSection";
-import { TeamOutcomes } from "./task-sections/TeamOutcomes";
+import { coordinatorFor, TeamCard } from "./task-sections/TeamCard";
 import { ChooseCoordinator } from "./task-sections/ChooseCoordinator";
-import { coordinatorFor } from "./task-sections/Coordinator";
 import { useTaskTeam } from "../hooks/queries/useTaskTeam";
 import type { TaskStarter } from "../../shared/task-starters.js";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -622,7 +621,7 @@ export default function TaskPanel({
           ) : null}
 
           {teamQuery.isError && <Button onClick={() => void teamQuery.refetch()}>Team unavailable. Retry</Button>}
-          {team?.coordinatorId && <TeamOutcomes key={task.id} team={team} sessions={linkedSessions} onSelect={onSelectSession}
+          {team?.coordinatorId && <TeamCard key={task.id} taskId={task.id} team={team} sessions={linkedSessions} onSelect={onSelectSession}
             manage={currentTask.status === "active" ? () => setPicker({ taskId: task.id }) : undefined} />}
           {picker?.taskId === task.id && team && currentTask.status === "active" && (
             <ChooseCoordinator taskId={task.id} preferred={picker.preferred} team={team} sessions={linkedSessions}
@@ -646,7 +645,6 @@ export default function TaskPanel({
             <TaskSessionList
               task={task}
               coordinatorId={coordinatorFor(team, currentTask.status === "active")}
-              teamRun={team?.run}
               onChooseCoordinator={currentTask.status === "active" && team ? preferred => setPicker({ taskId: task.id, preferred }) : undefined}
               linkedSessions={linkedSessions}
               activeSessionId={activeSessionId}

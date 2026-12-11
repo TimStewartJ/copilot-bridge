@@ -1,283 +1,284 @@
 import { randomUUID } from "node:crypto";
-import type { TeamRun } from "../shared/team-run.js";
+import type { Brief, TeamRun } from "../shared/team.js";
 import type { AppContext } from "./app-context.js";
 import type { DatabaseSync } from "./db.js";
-import { runImmediateTransaction } from "./db-transaction.js";
-import { TeamConflict } from "./team-outcome-store.js";
-import { assertAuthority, assertParticipant, assertReady } from "./team-run-guard.js";
-import { createProjectTeam } from "./team-project.js";
-import { setSessionsArchived } from "./session-archive.js";
 import { BOOT_RESUME_COOLDOWN_MS, cancelScheduledRestartResume } from "./restart-resume.js";
+import { setSessionsArchived } from "./session-archive.js";
+import { TeamConflict } from "./team-store.js";
 
-const RESTART_NOTE = "The Bridge restarted during this run. Interrupted jobs are being sent again to check their artifacts first; withdraw or redirect any that should not continue.";
-const INTERRUPTED = "Interrupted by a Bridge restart. Check artifacts before continuing.";
+export type TeamArgs = {
+  taskId: string; action: "list" | "start" | "assign" | "accept" | "withdraw" | "conclude" | "block";
+  key?: string; goal?: string; newChats?: number; ownerId?: string; title?: string; next?: string;
+  question?: string; summary?: string; coverage?: "complete" | "gap";
+};
+type Stored = TeamRun & { mode?: string };
+type Turn = { runId: string; key?: string };
 
-type Report = NonNullable<TeamRun["report"]>;
-type RunRow = { data: string };
-const decode = (row?: RunRow): TeamRun | undefined => row && JSON.parse(row.data) as TeamRun;
+const RECHECK_MS = 30_000;
+const WAKE = new Set(["session:idle", "session:user-input", "session:archived", "sessions:changed", "task:changed", "backend:status"]);
+const text = (value?: string) => {
+  if (!value?.trim()) throw new TeamConflict("A required field was blank. Supply a value.");
+  return value.trim();
+};
+
+function workerPrompt(run: TeamRun, b: Brief) {
+  return `Team brief "${b.key}" on task ${run.taskId}. Goal: ${run.goal}\nYour brief: ${b.title}\nNext: ${b.next}`
+    + `${b.note ? `\nNote: ${b.note}` : ""}\nDo only this brief and check current artifacts first. Decide routine choices yourself. `
+    + `When it is done, prove it with verify_complete and outcome {taskId: "${run.taskId}", key: "${b.key}"}. If only the `
+    + "coordinator or the user can decide something, task_outcomes block with your question. End with task_complete.";
+}
+
+function leadPrompt(run: TeamRun, briefs: Brief[], nudge: boolean) {
+  const lines = briefs.filter(b => b.state !== "dropped").map(b => `- ${b.key} (${b.state}, owner ${b.ownerId}): ${b.title}`
+    + `${b.question ? ` Question: ${b.question}` : ""}${b.reportId ? ` Report: ${b.reportId}` : ""}${b.note ? ` ${b.note}` : ""}`);
+  return `Team ${nudge ? "check-in" : "review"} for task ${run.taskId}. Goal: ${run.goal}\n${lines.join("\n") || "No briefs yet."}\n`
+    + (nudge ? "Nothing is open or running and the run is not concluded. Assign the remaining work or conclude.\n" : "")
+    + "Check submitted work, then accept it or assign it again with corrections. Answer a blocked brief by assigning it with "
+    + "the answer in next. Assign or withdraw returned briefs. When the goal is met, conclude and report to the user here.";
+}
 
 export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
-  const latestRow = db.prepare("SELECT data FROM team_runs WHERE taskId=? ORDER BY rowid DESC LIMIT 1");
-  const byId = db.prepare("SELECT data FROM team_runs WHERE id=?");
-  function latest(taskId: string) { return decode(latestRow.get(taskId) as RunRow | undefined); }
-  function get(id: string) { return decode(byId.get(id) as RunRow | undefined); }
-  const active = new Set<string>();
-  let stopping = false;
+  const store = ctx.teamStore!;
+  const turns = new Map<string, Turn>();
+  const review = new Set<string>();
+  let stopping = false, scheduled = false;
+  const m = () => ctx.sessionManager;
   const notify = (taskId: string) => ctx.globalBus.emit({ type: "task:changed", taskId });
+  const decode = (row: unknown) => row ? JSON.parse((row as { data: string }).data) as Stored : undefined;
+  const latest = (taskId: string) => decode(db.prepare("SELECT data FROM team_runs WHERE taskId=? ORDER BY rowid DESC LIMIT 1").get(taskId));
+  const active = () => db.prepare("SELECT data FROM team_runs WHERE active=1").all().map(row => decode(row)!);
+  const current = (taskId: string) => decode(db.prepare("SELECT data FROM team_runs WHERE taskId=? AND active=1").get(taskId));
+  const write = (run: TeamRun) => db.prepare("UPDATE team_runs SET active=?, data=? WHERE id=?")
+    .run(run.report ? 0 : 1, JSON.stringify(run), run.id);
+  const asking = (taskId: string, id: string) => m().getPendingUserInputCount(id) > 0 || !store.available(taskId).includes(id);
 
-  const led = (sessionId: string, taskId: string) => [...active].find(id => {
-    const run = get(id);
-    return run?.coordinatorId === sessionId && run.taskId === taskId && !run.report;
-  });
-  const project = createProjectTeam(db, ctx, { edit, get, notify, addWorkers, led, stopping: () => stopping });
-
-  function write(run: TeamRun) {
-    db.prepare("UPDATE team_runs SET active=?,data=? WHERE id=? AND active=1")
-      .run(run.report ? 0 : 1, JSON.stringify(run), run.id);
-  }
-
-  // Chats a run created serve only that run; chats the user chose are left as they are.
-  function archiveRecruits(run: TeamRun) {
-    const m = ctx.sessionManager;
-    const done = (run.recruited ?? []).filter(id => id !== run.coordinatorId
-      && m.getSessionRunState(id) === "idle" && m.getPendingUserInputCount(id) === 0);
-    if (done.length) setSessionsArchived(ctx, done, true);
-  }
-
-  function finish(id: string, status: Report["status"], summary: string) {
-    const closed = runImmediateTransaction(db, () => {
-      const run = get(id);
-      if (!run || run.report) return;
-      if (status === "complete") assertAuthority(ctx, run);
-      for (const a of run.attempts) if (a.status === "sent") a.status = "unknown";
-      for (const i of run.items) {
-        if (run.mode === "project") project.reconcile(run, i);
-        if (i.state === "accepted" || i.state === "blocked" || i.state === "gap") continue;
-        i.reason ??= i.proof ? "Review unfinished." : "No matching proof.";
-        i.state = "gap";
-      }
-      if (status === "complete" && run.items.some(i => i.state !== "accepted")) {
-        status = "attention";
-        summary = "Brief changed. Review outstanding outcomes.";
-      }
-      run.report = { status, summary, at: Date.now() };
-      write(run);
-      const label = run.mode === "scripted" ? "Scripted team run" : "Team run";
-      ctx.taskHistoryStore?.addEntry(run.taskId, `${label} ${status}. ${run.items.filter(i => i.state === "accepted").length}/${run.items.length} accepted. Report ${run.id}. ${summary}`,
-        { source: "system", sessionId: run.coordinatorId });
-      return run;
+  function schedule() {
+    if (scheduled || stopping) return;
+    scheduled = true;
+    setImmediate(() => {
+      scheduled = false;
+      try { pass(); } catch (err) { console.warn("[team-run] Check failed", err); }
     });
-    active.delete(id);
-    if (!closed) return;
-    archiveRecruits(closed);
-    notify(closed.taskId);
   }
 
-  // A staged preview never resumes runs; production resumes them in resumeAfterRestart.
-  if (ctx.isStaging) {
-    for (const { id } of db.prepare("SELECT id FROM team_runs WHERE active=1").all()) {
-      finish(String(id), "interrupted", "Server changed. No work was replayed. Review any uncertain attempts.");
+  function finish(run: TeamRun, status: string, summary: string) {
+    for (const b of store.list(run.taskId)) {
+      if (b.state === "working") store.save(run.taskId, { ...b, state: "returned", note: "The run ended while this was running." });
+    }
+    run.report = { at: Date.now(), status, summary };
+    delete run.waiting;
+    write(run);
+    review.delete(run.id);
+    for (const [sid, turn] of turns) if (turn.runId === run.id) turns.delete(sid);
+    const briefs = store.list(run.taskId).filter(b => b.state !== "dropped");
+    ctx.taskHistoryStore?.addEntry(run.taskId, `Team run ${status}. ${briefs.filter(b => b.state === "accepted").length}/`
+      + `${briefs.length} briefs accepted. ${summary}`, { source: "system", sessionId: run.coordinatorId });
+    const idle = (run.recruited ?? []).filter(id => !m().isSessionBusy(id) && m().getPendingUserInputCount(id) === 0);
+    if (idle.length) setSessionsArchived(ctx, idle, true);
+    notify(run.taskId);
+  }
+
+  function send(run: TeamRun, sid: string, prompt: string, displayPrompt: string, key?: string) {
+    try {
+      m().startWork(sid, prompt, undefined, { promptSource: "automation-team", attentionMode: "quiet", displayPrompt,
+        clientMessageId: randomUUID(), mode: key ? "autopilot" : "interactive" });
+    } catch (err) {
+      console.warn(`[team-run] [${sid.slice(0, 8)}] Turn not sent; waiting`, err);
+      return false;
+    }
+    turns.set(sid, { runId: run.id, key });
+    return true;
+  }
+
+  // A worker turn that ended without proof or a block goes back to the coordinator, never resent.
+  function settle(sid: string, { runId, key }: Turn) {
+    turns.delete(sid);
+    const run = active().find(r => r.id === runId);
+    const b = run && key ? store.get(run.taskId, key) : undefined;
+    if (!run || !b) return;
+    if (b.state === "working") store.save(run.taskId, { ...b, state: "returned", note: "Turn ended without proof or a block." });
+    if (b.state !== "accepted" && b.state !== "dropped") review.add(run.id);
+    notify(run.taskId);
+  }
+
+  function pump(run: TeamRun) {
+    const before = JSON.stringify(run);
+    let waiting: string | undefined;
+    for (const b of store.list(run.taskId)) {
+      if (b.state !== "open" || turns.has(b.ownerId)) continue;
+      if (m().isSessionBusy(b.ownerId) || asking(run.taskId, b.ownerId)
+        || !send(run, b.ownerId, workerPrompt(run, b), `Team brief · ${b.title}`, b.key)) waiting ??= b.ownerId;
+      else store.save(run.taskId, { ...b, state: "working" });
+    }
+    const briefs = store.list(run.taskId);
+    const busy = briefs.some(b => b.state === "open" || b.state === "working");
+    if (busy) run.nudged = false;
+    const lead = run.coordinatorId;
+    if (!turns.has(lead) && (review.has(run.id) || !busy)) {
+      const nudge = !review.has(run.id);
+      // One check-in when the coordinator yields with nothing running; then the run waits for it.
+      if (asking(run.taskId, lead) || (nudge && run.nudged)) waiting ??= lead;
+      else if (!m().isSessionBusy(lead) && send(run, lead, leadPrompt(run, briefs, nudge), nudge ? "Team check-in" : "Team review")) {
+        review.delete(run.id);
+        run.nudged = nudge;
+      }
+    }
+    run.waiting = waiting;
+    if (JSON.stringify(run) === before) return;
+    write(run);
+    notify(run.taskId);
+  }
+
+  function pass() {
+    if (stopping || m().getBackendUnavailableReason()) return;
+    for (const [sid, turn] of [...turns]) if (!m().isSessionBusy(sid)) settle(sid, turn);
+    for (const run of active()) {
+      if (ctx.taskStore.getTask(run.taskId)?.status !== "active") finish(run, "stopped", "The task was closed.");
+      else if (store.coordinator(run.taskId) !== run.coordinatorId) finish(run, "stopped", "Coordination was turned off or moved.");
+      else pump(run);
     }
   }
 
-  // Production boot, before chat recovery: the run owns its chats' restart recovery.
+  async function recruit(id: string, count: number) {
+    const ids: string[] = [];
+    for (let i = 0; i < count; i++) {
+      const run = active().find(r => r.id === id);
+      const task = run && ctx.taskStore.getTask(run.taskId);
+      if (!run || !task) break;
+      const { sessionId } = await m().createTaskSession(task.id, task.title, task.workItems, task.notes,
+        m().getEffectiveSessionCwd(run.coordinatorId));
+      ctx.taskStore.linkSession(task.id, sessionId);
+      const live = active().find(r => r.id === id) ?? run;
+      (live.recruited ??= []).push(sessionId);
+      write(live);
+      ids.push(sessionId);
+    }
+    return ids;
+  }
+
+  function lead(sessionId: string, taskId: string) {
+    if (store.coordinator(taskId) !== sessionId || ctx.taskStore.getTask(taskId)?.status !== "active") {
+      throw new TeamConflict("Only this task's coordinator can do that.");
+    }
+    return current(taskId);
+  }
+
+  async function start(sessionId: string, taskId: string, goal?: string, newChats = 0) {
+    if (lead(sessionId, taskId)) throw new TeamConflict("A team run is already active for this task.");
+    const run: TeamRun = { id: randomUUID(), taskId, coordinatorId: sessionId, goal: text(goal), startedAt: Date.now() };
+    db.prepare("INSERT INTO team_runs(id,taskId,coordinatorId,active,data) VALUES(?,?,?,1,?)").run(run.id, taskId, sessionId, JSON.stringify(run));
+    const recruited = await recruit(run.id, newChats);
+    notify(taskId);
+    schedule();
+    return { started: true, recruited, next: "Assign briefs now. Bridge sends each one when its owner is free and returns to you." };
+  }
+
+  // An owner's report outside a Bridge turn reaches the coordinator now, else when its turn ends.
+  function change(taskId: string, b: Brief, owner?: string) {
+    store.save(taskId, b);
+    const run = current(taskId);
+    if (run && owner && !turns.has(owner)) review.add(run.id);
+    notify(taskId);
+    schedule();
+    return { success: true, brief: b };
+  }
+
+  function owned(sessionId: string, taskId: string, key?: string) {
+    const b = store.get(taskId, text(key));
+    if (b?.ownerId !== sessionId) throw new TeamConflict("Only the brief's owner can report on it.");
+    if (b.state === "accepted" || b.state === "dropped") throw new TeamConflict("This brief is closed.");
+    return b;
+  }
+
+  async function act(sessionId: string, a: TeamArgs) {
+    const { taskId } = a;
+    if (a.action === "block") return change(taskId, { ...owned(sessionId, taskId, a.key), state: "blocked", question: text(a.question) }, sessionId);
+    const run = lead(sessionId, taskId);
+    const b = a.key ? store.get(taskId, a.key) : undefined;
+    if (a.action === "conclude") {
+      const briefs = store.list(taskId);
+      if (!run) throw new TeamConflict("No team run is active.");
+      if (briefs.some(x => x.state === "working")) throw new TeamConflict("Briefs are still running. Bridge returns when they finish.");
+      if (a.coverage === "complete" && briefs.some(x => x.state !== "accepted" && x.state !== "dropped")) {
+        throw new TeamConflict("Not every brief is accepted. Conclude with gap or finish them first.");
+      }
+      finish(run, a.coverage === "complete" ? "complete" : "gap", text(a.summary));
+      return { success: true, concluded: true };
+    }
+    if (a.action === "assign") {
+      const key = text(a.key);
+      if (!/^[a-z][a-z0-9-]{0,39}$/.test(key)) throw new TeamConflict("Use a short lowercase key starting with a letter.");
+      if (b?.state === "working") throw new TeamConflict("This brief is running. Bridge returns when it ends.");
+      const ownerId = a.ownerId ?? b?.ownerId ?? (run ? (await recruit(run.id, 1))[0] : undefined);
+      if (!ownerId || ownerId === sessionId || !store.available(taskId).includes(ownerId)) {
+        throw new TeamConflict("Choose an owner chat linked to this task, other than yours.");
+      }
+      return change(taskId, { key, ownerId, title: text(a.title ?? b?.title), next: text(a.next), state: "open" });
+    }
+    if (!b) throw new TeamConflict("No such brief. List briefs first.");
+    if (a.action === "accept" && b.state !== "submitted") throw new TeamConflict("Only submitted proof can be accepted.");
+    return change(taskId, { ...b, state: a.action === "accept" ? "accepted" : "dropped" });
+  }
+
+  function submit<T extends { report: { id: string } }>(sessionId: string, proof: { taskId: string; key: string }, record: () => T) {
+    const b = owned(sessionId, proof.taskId, proof.key);
+    const result = record();
+    change(proof.taskId, { ...b, state: "submitted", reportId: result.report.id, question: undefined, note: undefined }, sessionId);
+    return result;
+  }
+
+  function list(sessionId: string, taskId: string) {
+    const view = store.view(taskId);
+    if (!view.coordinatorId || !view.availableIds.includes(sessionId)) throw new TeamConflict("This chat has no team on that task.");
+    return { ...view, run: latest(taskId), chats: view.availableIds.map(id => ({ id, title: ctx.sessionTitles.getTitle(id) })) };
+  }
+
+  /** The user's Stop in the coordinator chat ends its run; in a worker chat, only that job. */
+  function stopForSession(sessionId: string) {
+    for (const run of active()) if (run.coordinatorId === sessionId) finish(run, "stopped", "Stopped from the coordinator chat.");
+  }
+
+  function stop(taskId: string) {
+    const run = current(taskId);
+    if (run) finish(run, "stopped", "Stopped by the user.");
+  }
+
+  // Production boot, before chat recovery: the run resends its own interrupted briefs.
   function resumeAfterRestart() {
-    for (const { id } of db.prepare("SELECT id FROM team_runs WHERE active=1").all() as Array<{ id: string }>) {
-      const run = runImmediateTransaction(db, () => {
-        const run = get(id);
-        if (!run || run.report) return;
-        const now = Date.now();
-        // Same loop guard as chats: work that keeps taking the server down is left for the user.
-        if (run.mode !== "project") return "Server changed. No work was replayed. Review any uncertain attempts.";
-        if (run.resumedAt && now - run.resumedAt < BOOT_RESUME_COOLDOWN_MS) {
-          return "The Bridge restarted again soon after resuming this run. Send the coordinator a message to continue.";
-        }
-        for (const a of run.attempts) if (a.status === "sent") a.status = "unknown";
-        for (const i of run.items) {
-          if (i.state !== "working") continue;
-          i.state = "open";
-          i.reason = INTERRUPTED;
-          project.reconcile(run, i);
-        }
-        delete run.waiting;
-        run.resumedAt = now;
-        write(run);
-        return run;
-      });
-      if (!run) continue;
-      if (typeof run === "string") {
-        finish(id, "interrupted", run);
+    for (const run of active()) {
+      if (run.mode) {
+        finish(run, "interrupted", "The Bridge was updated. Ask the coordinator to start again.");
         continue;
       }
-      for (const sid of [run.coordinatorId, ...run.participants ?? []]) {
+      const again = !!run.resumedAt && Date.now() - run.resumedAt < BOOT_RESUME_COOLDOWN_MS;
+      const briefs = store.list(run.taskId);
+      for (const b of briefs.filter(x => x.state === "working")) {
+        store.save(run.taskId, { ...b, state: again ? "returned" : "open",
+          note: again ? "Interrupted by restarts twice. Assign it again to retry." : "Interrupted by a Bridge restart. Check artifacts first." });
+      }
+      for (const sid of [run.coordinatorId, ...briefs.map(b => b.ownerId)]) {
         ctx.interruptedRunStore?.clear(sid);
         if (ctx.deferredPromptStore) cancelScheduledRestartResume({ deferredPromptStore: ctx.deferredPromptStore, globalBus: ctx.globalBus }, sid);
       }
-      ctx.taskHistoryStore?.addEntry(run.taskId, `Team run resumed after a Bridge restart. Report ${run.id}.`,
-        { source: "system", sessionId: run.coordinatorId });
-      active.add(id);
-      notify(run.taskId);
-      drive(id, RESTART_NOTE);
-    }
-  }
-
-  function edit(id: string, apply: (run: TeamRun) => void) {
-    return runImmediateTransaction(db, () => {
-      const run = get(id);
-      if (!run || run.report) throw new TeamConflict("Run is closed.");
-      assertAuthority(ctx, run);
-      apply(run);
+      if (again) review.add(run.id);
+      run.resumedAt = Date.now();
       write(run);
-      return run;
-    });
-  }
-
-  function fail(id: string, err: unknown) {
-    // A shutdown leaves the run active so the next production boot resumes it.
-    if (!active.has(id) || stopping) return;
-    if (!(err instanceof TeamConflict)) console.warn("Team run ended", err);
-    finish(id, "attention",
-      err instanceof TeamConflict ? err.message : "Turn or runtime unavailable. Check the report before retrying.");
-  }
-
-  // A run as the coordinator would start it now; readiness is checked at start and every send.
-  function draft(lead: string, taskId: string, goal: string) {
-    const task = ctx.taskStore.getTask(taskId);
-    const config = ctx.teamOutcomeStore?.config(taskId);
-    if (!task || config?.coordinatorId !== lead) throw new TeamConflict("Use the designated coordinator chat for this task.");
-    const run: TeamRun = { taskId, id: randomUUID(), coordinatorId: lead, version: config.version, startedAt: Date.now(),
-      previousId: latest(taskId)?.id ?? null,
-      taskCwd: task.cwd, instructions: task.instructions ?? "", goal,
-      scope: "Stay within the user's request and task rules. No additional permissions.",
-      material: "", build: "", mode: "project", cost: "postpaid", model: "Task chat models",
-      workspaces: { [lead]: ctx.sessionManager.getEffectiveSessionCwd(lead) ?? "" },
-      participants: [], phase: "plan", items: [], attempts: [] };
-    assertAuthority(ctx, run);
-    return run;
-  }
-
-  function candidate(run: TeamRun, id: string) {
-    const cwd = ctx.sessionManager.getEffectiveSessionCwd(id) ?? "";
-    assertReady(db, ctx, { ...run, workspaces: { ...run.workspaces, [id]: cwd } }, id);
-    return cwd;
-  }
-
-  /** Whether a linked chat could join a run the coordinator starts now. */
-  function eligibility(lead: string, taskId: string, id: string) {
-    if (id === lead) return;
-    try { return { workspace: candidate(draft(lead, taskId, "-"), id) }; }
-    catch (err) { if (err instanceof TeamConflict) return { unavailable: err.message }; throw err; }
-  }
-
-  async function start(lead: string, taskId: string, goal: string, ids: string[], fresh: number, canRecruit = false, signal?: AbortSignal) {
-    goal = goal.trim();
-    if (!goal || goal.length > 8000) throw new TeamConflict("Give the run a goal of at most 8000 characters.");
-    if (new Set(ids).size !== ids.length || ids.includes(lead) || !Number.isSafeInteger(fresh) || fresh < 0
-      || ids.length + fresh < 1) {
-      throw new TeamConflict("Select distinct workers or request new chats. Exclude the coordinator.");
     }
-    const run = draft(lead, taskId, goal);
-    for (const id of ids) run.workspaces![id] = candidate(run, id);
-    run.participants = [...ids];
-    run.canRecruit = canRecruit;
-    runImmediateTransaction(db, () => {
-      signal?.throwIfAborted();
-      assertReady(db, ctx, run, lead, "request");
-      for (const id of ids) assertReady(db, ctx, run, id);
-      if (run.previousId !== (latest(taskId)?.id ?? null)
-        || db.prepare("SELECT 1 FROM team_runs WHERE active=1 AND (taskId=? OR coordinatorId=?)").get(taskId, lead)) {
-        throw new TeamConflict("A team run is already active for this task.");
-      }
-      db.prepare("INSERT INTO team_runs(id,taskId,coordinatorId,active,data) VALUES(?,?,?,1,?)")
-        .run(run.id, taskId, lead, JSON.stringify(run));
-    });
-    active.add(run.id);
-    notify(taskId);
-    // New chats join before start returns, so this same turn can dispatch to them.
-    try { if (fresh) await addWorkers(run.id, fresh); } catch (err) {
-      fail(run.id, err);
-      throw err;
-    }
-    drive(run.id);
-    return get(run.id)!;
+    schedule();
   }
 
-  async function addWorkers(id: string, fresh: number) {
-    const ready = () => {
-      const run = get(id);
-      if (!active.has(id) || !run || run.report) throw new TeamConflict("Run closed.");
-      assertAuthority(ctx, run);
-      return run;
-    };
-    for (let i = 0; i < fresh; i++) {
-      const run = ready();
-      const task = ctx.taskStore.getTask(run.taskId)!;
-      const cwd = run.workspaces![run.coordinatorId];
-      const { sessionId } = await ctx.sessionManager.createTaskSession(task.id, task.title, task.workItems,
-        task.notes, cwd, undefined, { onCreateStarting: ready });
-      ready();
-      ctx.taskStore.linkSession(task.id, sessionId);
-      edit(id, r => {
-        r.participants!.push(sessionId);
-        (r.recruited ??= []).push(sessionId);
-        r.workspaces![sessionId] = cwd;
-        assertParticipant(ctx, r, sessionId);
-      });
-      notify(task.id);
-    }
+  // A staged preview never resumes runs copied from production.
+  if (ctx.isStaging) for (const run of active()) finish(run, "interrupted", "Server changed. Nothing was resent.");
+  // Events cover most changes; the recheck covers a chat that frees up without one.
+  const timer = setInterval(schedule, RECHECK_MS).unref();
+  ctx.globalBus.subscribe(e => { if (WAKE.has(e.type)) schedule(); });
+
+  function shutdown() {
+    stopping = true;
+    clearInterval(timer);
   }
 
-  function drive(id: string, note?: string) {
-    void project.drive(id, note).then(({ complete, summary }) => finish(id, complete ? "complete" : "attention", summary))
-      .catch(err => fail(id, err));
-  }
-
-  function stop(taskId: string, id: string, key?: string) {
-    if (get(id)?.taskId !== taskId) throw new TeamConflict("Unknown run.");
-    if (key === undefined) finish(id, "stopped", "Stopped. Sent work may still incur charges; later replies are ignored.");
-    else {
-      edit(id, r => {
-        const item = r.items.find(i => i.key === key);
-        if (!item || item.state === "accepted") throw new TeamConflict("Select an unfinished brief.");
-        if (item.state === "gap") return;
-        item.state = "gap";
-        if (r.mode !== "project") item.revision++;
-        item.reason = "Brief withdrawn. Revised scope needs a new launch.";
-      });
-      notify(taskId);
-    }
-  }
-
-  function participantRuns(id: string) {
-    return [...active.keys()].map(get).filter((run): run is TeamRun =>
-      !!run && (run.coordinatorId === id || !!run.participants?.includes(id)));
-  }
-
-  function reservesChat(id: string) {
-    return participantRuns(id).length > 0;
-  }
-
-  // Stop in the coordinator chat ends its run; Stop in a worker chat ends only that turn.
-  function stopForSession(id: string) {
-    // Shutdown aborts every chat; that is a restart, not a user taking over.
-    if (stopping) return;
-    for (const run of participantRuns(id)) if (run.coordinatorId === id) stop(run.taskId, run.id);
-  }
-
-  ctx.globalBus.subscribe(event => {
-    if (!["task:changed", "session:busy", "session:archived", "session:user-input", "session:stalled"].includes(event.type)) return;
-    for (const id of active.keys()) {
-      const run = get(id);
-      if (!run) { active.delete(id); continue; }
-      if (event.taskId && event.taskId !== run.taskId || event.sessionId && event.sessionId !== run.coordinatorId) continue;
-      try {
-        assertAuthority(ctx, run);
-      } catch (err) { fail(id, err); }
-    }
-  });
-  const activeLeads = () => [...active.keys()].flatMap(id => get(id)?.coordinatorId ?? []);
-  function shutdown() { stopping = true; }
-  return { get, latest, resumeAfterRestart, shutdown, eligibility, start, stop, stopForSession, reservesChat, activeLeads, project };
+  return { latest, list, start, act, submit, stop, stopForSession, resumeAfterRestart, shutdown };
 }
 
 export type TeamRunService = ReturnType<typeof createTeamRunService>;

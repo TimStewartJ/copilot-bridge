@@ -1,388 +1,191 @@
-import { randomUUID } from "node:crypto";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
+import request from "supertest";
+import { getBridgeToolDefinitions } from "../agent-tools-mcp/register.js";
+import { NATIVE_INVOCATION } from "../agent-tools-mcp/adapter.js";
+import { queueBootRecoveryPrompts, queueRestartRecoveryPrompts } from "../restart-resume.js";
 import { createTeamRunService } from "../team-run-service.js";
 import { createTestApp } from "./test-app.js";
-import { createSessionWatchStore } from "../session-watch-store.js";
-import { teamOutcomeTool } from "../tools/team-outcome-tool.js";
-import { NATIVE_INVOCATION } from "../agent-tools-mcp/adapter.js";
-import { isolateStagingRuntimeState } from "../staging-seed-state.js";
-import { teamUsage, type TeamRun } from "../../shared/team-run.js";
-import type { ProjectAction } from "../team-project.js";
 
-type Turn = { id: string; attempt: string; run: TeamRun };
-type Action<T = ProjectAction> = T extends unknown ? Omit<T, "taskId"> : never;
-type Gate = Parameters<ReturnType<typeof createTestApp>["ctx"]["sessionManager"]["runIdleTeamTurn"]>[3];
+const failure = { resultType: "failure" };
+type Sent = { id: string; prompt: string; mode: unknown };
 
 function fixture() {
-  const { db, ctx } = createTestApp();
+  const { app, ctx, db } = createTestApp();
   const taskId = ctx.taskStore.createTask("Parser").id;
-  const lead = randomUUID(), worker = randomUUID();
+  const lead = "lead-chat", worker = "worker-chat";
   for (const id of [lead, worker]) ctx.taskStore.linkSession(taskId, id);
-  ctx.teamOutcomeStore!.configure(taskId, lead, 0);
-  ctx.sessionWatchStore = createSessionWatchStore(db);
-  const busy = new Set<string>();
+  ctx.teamStore!.setCoordinator(taskId, lead);
+  // The coordinator is in its own turn, the one that starts the run.
+  const busy = new Set([lead]);
+  const sent: Sent[] = [];
   const m = ctx.sessionManager;
+  let recruits = 0;
   Object.assign(m, {
-    getEffectiveSessionCwd: () => process.cwd(), getSessionRunState: (id: string) => busy.has(id) ? "busy" : "idle",
-    getSessionCreationState: async () => "present", getRuntimeWake: async () => "idle",
-    getDeferDeliveryReadiness: () => ({ ready: true }), getExternalSessionUse: async () => ({ status: "available", inUse: [] }),
-    getSessionContinuationState: () => ({ runningAgentCount: 0, runningCommandCount: 0, held: false }),
-    canRequestElicitation: () => true,
+    isSessionBusy: (id: string) => busy.has(id),
+    startWork: (id: string, prompt: string, _attachments: unknown, options?: { mode?: unknown }) => {
+      if (busy.has(id)) throw new Error("Session is busy processing another message");
+      busy.add(id);
+      sent.push({ id, prompt, mode: options?.mode });
+    },
+    createTaskSession: vi.fn(async () => ({ sessionId: `recruit-${++recruits}` })),
   });
   const runs = ctx.teamRuns = createTeamRunService(db, ctx);
-  // The coordinator is in the turn that calls start.
-  busy.add(lead);
-  const runId = () => runs.latest(taskId)!.id;
-  const idle = (id: string) => { busy.delete(id); ctx.globalBus.emit({ type: "session:idle", sessionId: id }); };
-  const start = (owners: string[] = [worker], fresh = 0, canRecruit = false) =>
-    runs.start(lead, taskId, "Test the parser.", owners, fresh, canRecruit);
-  // The coordinator's own turn ends.
-  const release = () => idle(lead);
-  const act = (args: Action) => runs.project.act(lead, { taskId, ...args } as ProjectAction);
-  const dispatch = (key: string, next = "Run", revision = 1, extra = {}) =>
-    act({ action: "dispatch", key, revision, next, ...extra });
-  const conclude = (summary: string, coverage: "complete" | "gap" = "gap") => act({ action: "conclude", coverage, summary });
-  const assign = (key: string, ownerId: string = worker) => ctx.teamOutcomeStore!.change(lead, { action: "assign", taskId, ownerId,
-    key, revision: 0, title: "Check parser", kind: "tested", build: "v1", method: "parser-test", next: "Run" });
-  // Each Bridge turn runs the handler as a delivered turn; returning false means it did not finish.
-  const script = (handler: (turn: Turn, gate: Gate) => unknown) => {
-    m.runIdleTeamTurn = async (id, _prompt, mid, gate) => {
-      await gate.probe();
-      gate.check();
-      busy.add(id);
-      gate.claim();
-      try {
-        return await handler({ id, attempt: mid.slice(`team:${runId()}:`.length), run: runs.get(runId())! }, gate) !== false;
-      } finally { idle(id); }
-    };
+  onTestFinished(() => runs.shutdown());
+  const tools = getBridgeToolDefinitions(ctx);
+  const call = (name: string, sessionId: string, args: Record<string, unknown>, extra: object = { [NATIVE_INVOCATION]: true }) =>
+    tools.find(t => t.name === name)!.handler(args, { sessionId, ...extra }) as Promise<any>;
+  const team = (sessionId: string, action: string, fields: object = {}, extra?: object) =>
+    call("task_outcomes", sessionId, { taskId, action, ...fields }, extra);
+  const prove = (owner: string, key: string) => call("verify_complete", owner, { summary: "Checked the parser",
+    evidence: [{ kind: "tested", claim: "Quoted fields parse", result: "pass", ref: "npm test" }], outcome: { taskId, key } });
+  const idle = (...ids: string[]) => {
+    for (const id of ids) {
+      busy.delete(id);
+      ctx.globalBus.emit({ type: "session:idle", sessionId: id });
+    }
   };
-  const done = new Promise<void>(resolve => {
-    const unsubscribe = ctx.globalBus.subscribe(event => {
-      if (event.taskId === taskId && runs.latest(taskId)?.report) { unsubscribe(); resolve(); }
-    });
-  });
-  const ids = () => runs.get(runId())!.attempts.map(a => a.id);
-  return { runs, ctx, db, taskId, lead, worker, m, runId, busy, idle, start, release, act, dispatch, conclude, assign, script, done, ids };
+  const turns = (id: string) => sent.filter(s => s.id === id);
+  const brief = (key: string) => ctx.teamStore!.get(taskId, key);
+  const run = () => runs.latest(taskId);
+  // Started, with one brief assigned to the worker in the start turn.
+  const started = async () => {
+    await team(lead, "start", { goal: "Parse quoted CSV fields." });
+    await team(lead, "assign", { key: "parse", ownerId: worker, title: "Quoted fields parse", next: "Add a test" });
+    await vi.waitFor(() => expect(turns(worker)).toHaveLength(1));
+  };
+  return { app, ctx, db, taskId, lead, worker, busy, sent, runs, team, call, prove, idle, turns, brief, run, started };
 }
 
-it("starts one run only from the native coordinator's own turn, with its goal, on its task and eligible chats", async () => {
-  const { runs, ctx, taskId, lead, worker, start, m } = fixture();
-  const other = ctx.taskStore.createTask("Other");
-  const tool = teamOutcomeTool(ctx);
-  const judge = m.askDecision = vi.fn(async () => []);
-  const form = m.requestElicitation = vi.fn(async () => ({ action: "accept" as const, content: {} }));
-  const args = { action: "start", taskId, goal: "Run the plan we discussed: test quoting and commas.", owners: [worker] };
-  for (const caller of [{ sessionId: worker, [NATIVE_INVOCATION]: true }, { sessionId: lead },
-    { sessionId: lead, [NATIVE_INVOCATION]: true, agentId: "delegated" }]) {
-    await tool.handler(args, caller);
-    expect(runs.latest(taskId)).toBeUndefined();
-  }
-  await expect(runs.start(lead, other.id, "Test", [worker], 0)).rejects.toThrow();
-  await expect(runs.start(lead, taskId, " ", [worker], 0)).rejects.toThrow(/goal/);
-  await expect(runs.start(lead, taskId, "Test", [worker, worker], 0)).rejects.toThrow();
-  await expect(runs.start(lead, taskId, "Test", [worker], -1)).rejects.toThrow();
-  ctx.taskStore.linkSession(other.id, worker);
-  await expect(start()).rejects.toThrow();
-  ctx.taskStore.unlinkSession(other.id, worker);
-  m.getSessionContinuationState = () => ({ held: false, runningAgentCount: 0, runningCommandCount: 1 });
-  await expect(start()).rejects.toThrow(/active work/);
-  m.getSessionContinuationState = () => ({ held: false, runningAgentCount: 0, runningCommandCount: 0 });
-  ctx.taskStore.updateTask(taskId, { deferred: true });
-  await expect(start()).rejects.toThrow(/Task or coordinator changed/);
-  ctx.taskStore.updateTask(taskId, { deferred: false });
-  expect(runs.latest(taskId)).toBeUndefined();
-  const send = m.runIdleTeamTurn = vi.fn(async () => false);
-  expect(await tool.handler(args, { sessionId: lead, [NATIVE_INVOCATION]: true })).toMatchObject({ started: true, participants: [worker] });
-  const run = runs.latest(taskId)!;
-  expect(run.goal).toBe(args.goal);
-  await expect(start()).rejects.toThrow(/already active/);
-  runs.stop(taskId, run.id);
-  expect(send).not.toHaveBeenCalled();
-  expect(judge).not.toHaveBeenCalled();
-  expect(form).not.toHaveBeenCalled();
-  expect(ctx.taskHistoryStore!.countEntries(other.id)).toBe(0);
-});
-
-it.each(["pending question", "unknown", "held", "busy", "queue", "off", "handoff", "unlink", "defer", "archive", "user stop", "snapshot"])('checks %s before sending a turn', async condition => {
-  const send = vi.fn(async () => null);
-  const { runs, ctx, db, taskId, m, runId, lead, start, release, busy, done } = fixture();
-  m.runIdleTeamTurn = async (id, _prompt, _mid, gate) => {
-    switch (condition) {
-      case "pending question": m.getPendingUserInputCount = () => 1; break;
-      case "unknown": m.getRuntimeWake = async () => "unknown"; break;
-      case "held": m.getSessionContinuationState = () => ({ held: true, runningAgentCount: 0, runningCommandCount: 0 }); break;
-      case "busy": m.isSessionBusy = () => true; break;
-      case "queue": ctx.sessionWatchStore!.arm(id, "child", "session_watch"); break;
-      case "off": ctx.teamOutcomeStore!.configure(taskId, null, 1); break;
-      case "handoff":
-        ctx.taskStore.linkSession(taskId, "replacement");
-        ctx.teamOutcomeStore!.configure(taskId, "replacement", 1);
-        ctx.teamOutcomeStore!.configure(taskId, id, 2); break;
-      case "unlink": ctx.taskStore.unlinkSession(taskId, id); break;
-      case "defer": ctx.taskStore.updateTask(taskId, { deferred: true }); break;
-      case "archive": ctx.taskStore.updateTask(taskId, { status: "archived" }); break;
-      case "user stop": runs.stopForSession(id); break;
-      case "snapshot":
-        db.exec("BEGIN IMMEDIATE");
-        isolateStagingRuntimeState(db);
-        db.exec("COMMIT");
-        ctx.isStaging = true;
-        createTeamRunService(db, ctx);
-        break;
-    }
-    await gate.probe();
-    gate.check();
-    busy.add(id);
-    gate.claim();
-    await send();
-    return true;
-  };
-  await start();
-  release();
-  if (["pending question", "unknown", "held", "busy", "queue"].includes(condition)) {
-    // A chat that is only temporarily unavailable pauses the run instead of ending it.
-    await vi.waitFor(() => expect(runs.get(runId())?.waiting).toBe(lead));
-    expect(runs.get(runId())?.report).toBeUndefined();
-    runs.stop(taskId, runId());
-  }
-  await done;
-  expect(send).not.toHaveBeenCalled();
-  expect(runs.get(runId())?.attempts).toEqual([]);
-  if (condition === "pending question") expect(m.getPendingUserInputCount(lead)).toBe(1);
-  expect(ctx.taskHistoryStore!.countEntries(taskId)).toBe(1);
-});
-
-it("launches jobs the coordinator dispatches in its starting turn without waiting for it or a plan turn", async () => {
-  const { lead, worker, start, release, dispatch, conclude, assign, script, done, busy, ids, runs, runId } = fixture();
-  assign("parser");
-  script(async ({ id }) => { if (id === lead) await conclude("Checked"); });
-  await start();
-  await dispatch("parser", "Test quoting");
-  await vi.waitFor(() => expect(ids()).toContain("job:parser-1"));
-  expect(busy.has(lead)).toBe(true);
-  expect(runs.get(runId())?.attempts.find(a => a.ownerId === worker)?.note).toBe("Test quoting");
-  release();
-  await done;
-  expect(ids()).toEqual(["job:parser-1", "review-1"]);
-  expect(runs.get(runId())?.report?.summary).toBe("Checked");
-});
-
-it("plans only when nothing is dispatched, and stops on repeated empty handoffs", async () => {
-  const { runs, start, release, script, runId, done, ids } = fixture();
-  script(() => true);
-  await start();
-  release();
-  await done;
-  expect(runs.get(runId())?.report?.status).toBe("attention");
-  expect(ids()).toEqual(["plan-1", "review-1"]);
-});
-
-it.each(["stopped", "withdrawn", "revised", "missing"])('keeps a gap after %s proof', async condition => {
-  const { runs, ctx, taskId, lead, worker, start, release, act, dispatch, conclude, assign, script, runId, done } = fixture();
-  assign("parser");
-  script(async ({ id, attempt }) => {
-    if (attempt === "plan-1" || (attempt === "review-1" && condition === "missing")) await dispatch("parser");
-    else if (id === lead) {
-      await expect(act({ action: "release", ownerId: worker })).rejects.toThrow();
-      if (condition !== "missing") await expect(dispatch("parser")).rejects.toThrow();
-      await expect(conclude("All checked", "complete")).rejects.toThrow();
-      await conclude("Missing parser test");
-    }
-    if (id !== worker) return;
-    // Stop in a worker chat ends only that job.
-    if (condition === "stopped") runs.stopForSession(worker);
-    if (condition === "withdrawn") runs.stop(taskId, runId(), "parser");
-    if (condition === "revised") ctx.teamOutcomeStore!.change(lead, { action: "assign", taskId, ownerId: worker, key: "parser",
-      revision: 1, title: "Check parser", kind: "tested", build: "v2", method: "parser-test", next: "Run" });
-    return condition !== "stopped";
-  });
-  await start();
-  release();
-  await done;
-  const run = runs.get(runId())!;
-  expect(run.report).toMatchObject({ status: "attention", summary: "Missing parser test" });
-  expect(run.items[0].state).toBe("gap");
-  expect(teamUsage(run)).toEqual(condition === "missing" ? { workers: 2, turns: 5 } : { workers: 1, turns: 3 });
-});
-
-it("reviews a finished job while a slow one is still running", async () => {
-  vi.stubEnv("BRIDGE_TEAM_REVIEW_COALESCE_MS", "0");
-  const { ctx, taskId, worker, start, release, dispatch, conclude, assign, script, runs, runId, done, ids } = fixture();
-  const slow = randomUUID();
-  ctx.taskStore.linkSession(taskId, slow);
-  assign("fast");
-  assign("slow", slow);
-  let finishSlow!: () => void;
-  const slowDone = new Promise<void>(resolve => { finishSlow = resolve; });
-  const order: string[] = [];
-  script(async ({ attempt }) => {
-    order.push(`start ${attempt}`);
-    if (attempt === "plan-1") for (const key of ["fast", "slow"]) await dispatch(key);
-    else if (attempt === "job:slow-1") await slowDone;
-    else if (attempt === "review-1") {
-      await expect(conclude("Early")).rejects.toThrow(/running/);
-      finishSlow();
-    } else if (attempt === "review-2") await conclude("Both returned");
-    order.push(`end ${attempt}`);
-  });
-  await start([worker, slow]);
-  release();
-  await done;
-  expect(order.indexOf("start review-1")).toBeLessThan(order.indexOf("end job:slow-1"));
-  expect(runs.get(runId())?.report?.summary).toBe("Both returned");
-  expect(ids().sort()).toEqual(["job:fast-1", "job:slow-1", "plan-1", "review-1", "review-2"]);
-  vi.unstubAllEnvs();
-});
-
-it("lets a worker ask the lead by blocking and resumes it on the lead's answer", async () => {
-  const { ctx, taskId, worker, start, release, dispatch, conclude, assign, script, done, ids } = fixture();
-  assign("parser");
-  const briefs: string[] = [];
-  script(async ({ id, attempt }) => {
-    const o = ctx.teamOutcomeStore!.find(taskId, "parser")!;
-    if (attempt === "plan-1") await dispatch("parser", "Test quoting");
-    else if (id === worker && o.revision === 1) {
-      ctx.teamOutcomeStore!.change(worker, { action: "block", taskId, key: "parser", revision: 1,
-        blocker: "Single or double quotes?", alternatives: "single, double", next: "Default to double" });
-    } else if (id === worker) briefs.push(`${o.revision}:${"next" in o ? o.next : ""}`);
-    else if (attempt === "review-1") await dispatch("parser", "Use double quotes.");
-    else await conclude("Answered");
-  });
-  await start();
-  release();
-  await done;
-  expect(briefs).toEqual(["2:Use double quotes."]);
-  expect(ids()).toEqual(["plan-1", "job:parser-1", "review-1", "job:parser-2", "review-2"]);
-});
-
-it("keeps pending sends within free runtime slots and sends each job once", async () => {
-  const { ctx, taskId, m, lead, start, release, dispatch, conclude, assign, script, done, ids } = fixture();
-  const owners: string[] = Array.from({ length: 6 }, () => randomUUID());
-  owners.forEach((ownerId, i) => {
-    ctx.taskStore.linkSession(taskId, ownerId);
-    assign(`job-${i}`, ownerId);
-  });
-  const activity = m.getRuntimeActivity();
-  activity.capacity.contexts.limit = 2;
-  m.getRuntimeActivity = () => activity;
-  const held: Array<() => void> = [];
-  let peak = 0;
-  m.getRuntimeWake = async id => {
-    if (owners.includes(id)) {
-      await new Promise<void>(resolve => { peak = Math.max(peak, held.push(resolve)); });
-    }
-    return "idle";
-  };
-  script(async ({ id }) => {
-    if (id === lead) await conclude("Checked").catch(() => undefined);
-  });
-  await start(owners);
-  for (let i = 0; i < owners.length; i++) await dispatch(`job-${i}`);
-  await vi.waitFor(() => expect(held).toHaveLength(2));
-  await new Promise(resolve => setTimeout(resolve, 20));
-  expect(held).toHaveLength(2);
-  release();
-  const pump = setInterval(() => held.splice(0).forEach(resolve => resolve()), 1);
-  try { await done; } finally { clearInterval(pump); }
-  expect(peak).toBeLessThanOrEqual(2);
-  expect(ids().filter(id => id.startsWith("job:")).sort()).toEqual(owners.map((_, i) => `job:job-${i}-1`));
-});
-
-it("lets a dispatched Autopilot worker use desktop, web, browser and sync subagents but not sends or handoffs", async () => {
-  const { lead, worker, start, release, dispatch, conclude, assign, script, done } = fixture();
-  assign("play");
-  const refusals: Array<string | undefined> = [];
-  const modes: Array<string | undefined> = [];
-  script(async ({ id, attempt }, gate) => {
-    modes.push(gate.mode);
-    if (attempt === "plan-1") await dispatch("play", "Find Play");
-    else if (id === worker) {
-      refusals.push(gate.refusal("cua-list_windows", {}), gate.refusal("task", { mode: "sync" }),
-        gate.refusal("web_fetch", {}), gate.refusal("browser_exec", {}),
-        gate.refusal("session_send", {}), gate.refusal("task", { mode: "background" }), gate.refusal("browser_session_handoff", {}),
-        gate.refusal("task_outcomes", { action: "accept", key: "play" }));
-    } else if (id === lead) await conclude("Checked");
-  });
-  await start();
-  release();
-  await done;
-  expect(refusals.slice(0, 4)).toEqual([undefined, undefined, undefined, undefined]);
-  expect(refusals[4]).toMatch(/Not allowed/);
-  expect(refusals[5]).toMatch(/sync subagents/);
-  expect(refusals[6]).toMatch(/Not allowed/);
-  expect(refusals[7]).toMatch(/assigned brief/);
-  expect(modes).toEqual(["interactive", "autopilot", "interactive"]);
-});
-
-it("recruits new chats before start returns and archives them when the run ends, but not chats the user chose", async () => {
-  const { runs, ctx, m, worker, lead, start, release, conclude, script, runId, done } = fixture();
-  const fresh = randomUUID();
-  m.createTaskSession = vi.fn(async () => ({ sessionId: fresh })) as unknown as typeof m.createTaskSession;
-  script(async ({ attempt }) => { if (attempt !== "plan-1") await conclude("Nothing assigned"); });
-  expect((await start([worker], 1, true)).participants).toEqual([worker, fresh]);
-  release();
-  await done;
-  expect(runs.get(runId())?.recruited).toEqual([fresh]);
-  expect(ctx.sessionMetaStore.isArchived(fresh)).toBe(true);
-  expect(ctx.sessionMetaStore.isArchived(worker)).toBe(false);
-  expect(ctx.sessionMetaStore.isArchived(lead)).toBe(false);
-});
-
-async function cutOffDuringWork() {
+it("starts one run per task, only from the coordinator chat's own native turn", async () => {
   const f = fixture();
-  f.assign("parser");
-  let cut!: () => void;
-  const cutOff = new Promise<void>(resolve => { cut = resolve; });
-  f.script(({ id }) => {
-    if (id !== f.worker) return;
-    cut();
-    return new Promise<boolean>(() => {});
-  });
-  await f.start();
-  await f.dispatch("parser", "Test quoting");
-  await cutOff;
-  // The old process is gone: its shutdown must leave the run for the next boot.
-  f.runs.shutdown();
-  // Graceful shutdown aborts every chat; that must not count as the user taking over.
-  f.runs.stopForSession(f.lead);
-  expect(f.runs.get(f.runId())?.report).toBeUndefined();
-  f.busy.clear();
-  return f;
-}
-
-it("reopens a cut-off job after a restart and tells the lead, numbering past older attempt ids", async () => {
-  const { ctx, db, taskId, m, lead, worker, busy, runId, done } = await cutOffDuringWork();
-  db.prepare("UPDATE team_runs SET data=replace(data,'\"job:parser-1\"','\"job:parser-2\"') WHERE id=?").run(runId());
-  ctx.interruptedRunStore!.markAccepted(lead, "normal");
-  const next = ctx.teamRuns = createTeamRunService(db, ctx);
-  m.runIdleTeamTurn = async (id, _prompt, _mid, gate) => {
-    gate.check(); busy.add(id); gate.claim();
-    if (id === lead) {
-      await next.project.act(lead, { action: "conclude", taskId, coverage: "gap", summary: "Parser check interrupted" })
-        .catch(() => undefined);
-    }
-    busy.delete(id);
-    ctx.globalBus.emit({ type: "session:idle", sessionId: id });
-    return true;
-  };
-  next.resumeAfterRestart();
-  await done;
-  const run = next.get(runId())!;
-  const resent = run.attempts.find(a => a.id === "job:parser-3");
-  expect(resent).toMatchObject({ ownerId: worker, status: "returned", note: expect.stringMatching(/restart/) });
-  expect(run.attempts.find(a => a.id === "job:parser-2")?.status).toBe("unknown");
-  expect(run.attempts.find(a => a.ownerId === undefined)).toMatchObject({ role: "review", note: expect.stringMatching(/restarted/) });
-  expect(run.report).toMatchObject({ status: "attention", summary: "Parser check interrupted" });
-  expect(ctx.interruptedRunStore!.list()).toEqual([]);
-  expect(ctx.taskHistoryStore!.countEntries(taskId)).toBe(2);
+  const goal = { goal: "Parse quoted CSV fields." };
+  for (const [id, extra] of [[f.worker, { [NATIVE_INVOCATION]: true }], [f.lead, {}],
+    [f.lead, { [NATIVE_INVOCATION]: true, agentId: "helper" }]] as const) {
+    expect(await f.team(id, "start", goal, extra)).toMatchObject(failure);
+  }
+  expect(f.run()).toBeUndefined();
+  expect(await f.team(f.lead, "start", goal)).toMatchObject({ started: true });
+  expect(await f.team(f.lead, "start", goal)).toMatchObject(failure);
 });
 
-it("leaves a run for the user when the Bridge restarts again soon after resuming it", async () => {
-  const { ctx, db, m, runId, done } = await cutOffDuringWork();
-  db.prepare("UPDATE team_runs SET data=json_set(data,'$.resumedAt',?) WHERE id=?").run(Date.now(), runId());
-  const send = m.runIdleTeamTurn = vi.fn(async () => true);
-  createTeamRunService(db, ctx).resumeAfterRestart();
-  await done;
-  expect(send).not.toHaveBeenCalled();
-  expect(createTeamRunService(db, ctx).get(runId())?.report?.status).toBe("interrupted");
+it("sends work assigned in the start turn at once and brings proof back for review and conclusion", async () => {
+  const f = fixture();
+  await f.started();
+  const recruit = (await f.team(f.lead, "assign", { key: "docs", title: "Quoting is documented", next: "Write it up" })).brief.ownerId;
+  await vi.waitFor(() => expect(f.turns(recruit)).toHaveLength(1));
+  expect(f.sent.map(s => s.mode)).toEqual(["autopilot", "autopilot"]);
+  expect(await f.team(f.lead, "conclude", { summary: "Done", coverage: "gap" })).toMatchObject(failure);
+  expect(await f.prove(f.lead, "parse")).toMatchObject(failure);
+  const { reportId } = await f.prove(f.worker, "parse");
+  expect(await f.team(f.worker, "accept", { key: "parse" })).toMatchObject(failure);
+  f.idle(f.worker, recruit, f.lead);
+  await vi.waitFor(() => expect(f.turns(f.lead)).toHaveLength(1));
+  expect(f.turns(f.lead)[0].prompt).toContain(reportId);
+  expect(f.brief("parse")).toMatchObject({ state: "submitted", reportId });
+  expect(f.brief("docs")).toMatchObject({ state: "returned" });
+  expect(await f.team(f.lead, "accept", { key: "docs" })).toMatchObject(failure);
+  await f.team(f.lead, "accept", { key: "parse" });
+  expect(await f.team(f.lead, "conclude", { summary: "Quoting works.", coverage: "complete" })).toMatchObject(failure);
+  await f.team(f.lead, "withdraw", { key: "docs" });
+  expect(await f.team(f.lead, "conclude", { summary: "Quoting works.", coverage: "complete" })).toMatchObject({ concluded: true });
+  expect(f.run()?.report).toMatchObject({ status: "complete", summary: "Quoting works." });
+  expect(f.ctx.sessionMetaStore.isArchived(recruit)).toBe(true);
+  expect(f.ctx.sessionMetaStore.isArchived(f.worker)).toBe(false);
+  expect(f.ctx.taskHistoryStore!.listEntries(f.taskId).map(e => e.text)).toContain("Team run complete. 1/1 briefs accepted. Quoting works.");
+});
+
+it("returns a blocked brief to the coordinator and resumes it with the answer", async () => {
+  const f = fixture();
+  await f.started();
+  expect(await f.team(f.lead, "block", { key: "parse", question: "Which dialect?" })).toMatchObject(failure);
+  await f.team(f.worker, "block", { key: "parse", question: "Which dialect?" });
+  f.idle(f.worker, f.lead);
+  await vi.waitFor(() => expect(f.turns(f.lead)).toHaveLength(1));
+  expect(f.turns(f.lead)[0].prompt).toContain("Which dialect?");
+  await f.team(f.lead, "assign", { key: "parse", next: "Use RFC 4180." });
+  await vi.waitFor(() => expect(f.turns(f.worker)).toHaveLength(2));
+  expect(f.turns(f.worker)[1].prompt).toContain("Use RFC 4180.");
+});
+
+it("hands a job that ended without proof to the coordinator, checks in once, then waits without resending", async () => {
+  const f = fixture();
+  await f.started();
+  f.idle(f.worker, f.lead);
+  await vi.waitFor(() => expect(f.turns(f.lead)).toHaveLength(1));
+  expect(f.brief("parse")?.state).toBe("returned");
+  f.idle(f.lead);
+  await vi.waitFor(() => expect(f.turns(f.lead)).toHaveLength(2));
+  f.idle(f.lead);
+  await vi.waitFor(() => expect(f.run()?.waiting).toBe(f.lead));
+  expect(f.turns(f.worker)).toHaveLength(1);
+  expect(f.turns(f.lead)).toHaveLength(2);
+  expect(f.run()?.report).toBeUndefined();
+});
+
+it.each(["coordinator Stop", "card Stop", "coordination off", "closed task"])(
+  "keeps running through task edits and a worker's Stop; ends on %s", async (end) => {
+    const f = fixture();
+    await f.started();
+    f.ctx.taskStore.updateTask(f.taskId, { instructions: "Keep commits small.", cwd: process.cwd(), deferred: true });
+    f.ctx.sessionMetaStore.setArchived(f.worker, true);
+    await request(f.app).post(`/api/sessions/${f.worker}/abort`).expect(200);
+    f.idle(f.worker);
+    await vi.waitFor(() => expect(f.brief("parse")?.state).toBe("returned"));
+    await f.ctx.sessionManager.abortSession(f.lead);
+    expect(f.run()?.report).toBeUndefined();
+    if (end === "coordinator Stop") await request(f.app).post(`/api/sessions/${f.lead}/abort`).expect(200);
+    if (end === "card Stop") await request(f.app).post(`/api/tasks/${f.taskId}/team/stop`).expect(200);
+    if (end === "coordination off") await request(f.app).put(`/api/tasks/${f.taskId}/team`).send({ coordinatorId: null }).expect(200);
+    if (end === "closed task") f.ctx.taskStore.updateTask(f.taskId, { status: "archived" });
+    await vi.waitFor(() => expect(f.run()?.report?.status).toBe("stopped"));
+  });
+
+it("reopens working briefs after a restart and sends each once, ahead of the chats' own recovery", async () => {
+  const f = fixture();
+  await f.started();
+  const { deferredPromptStore, interruptedRunStore, globalBus } = f.ctx;
+  f.runs.shutdown();
+  interruptedRunStore!.markAccepted(f.lead, "normal");
+  interruptedRunStore!.markAccepted(f.worker, "normal");
+  queueRestartRecoveryPrompts({ deferredPromptStore: deferredPromptStore!, globalBus }, [
+    { sessionId: f.worker, promptAccepted: true, attentionMode: "normal" }]);
+  f.busy.clear();
+  f.sent.length = 0;
+  const boot = createTeamRunService(f.db, f.ctx);
+  onTestFinished(() => boot.shutdown());
+  boot.resumeAfterRestart();
+  expect(queueBootRecoveryPrompts({ deferredPromptStore: deferredPromptStore!, globalBus }, interruptedRunStore!).resumed).toEqual([]);
+  expect(deferredPromptStore!.listForSession(f.worker).filter(p => p.status === "pending")).toEqual([]);
+  await vi.waitFor(() => expect(f.turns(f.worker)).toHaveLength(1));
+  expect(f.turns(f.worker)[0].prompt).toContain("Interrupted by a Bridge restart");
+  globalBus.emit({ type: "task:changed", taskId: f.taskId });
+  await new Promise(resolve => setImmediate(resolve));
+  expect(f.sent.map(s => s.id)).toEqual([f.worker]);
+  f.ctx.isStaging = true;
+  createTeamRunService(f.db, f.ctx).shutdown();
+  expect(f.run()?.report?.status).toBe("interrupted");
+});
+
+it("loads briefs and runs saved by the earlier design and edits them in place", async () => {
+  const f = fixture();
+  const legacy = (key: string, revision: number, progress: object) => f.db.prepare(`INSERT INTO team_outcomes
+    (taskId,key,revision,ownerId,title,build,method,kind,progressJson) VALUES(?,?,?,?,?,?,?,?,?)`)
+    .run(f.taskId, key, revision, f.worker, `Check ${key}`, "v1", "npm test", "tested", JSON.stringify(progress));
+  legacy("done", 1, { state: "open", next: "Run" });
+  legacy("done", 2, { state: "accepted", receipt: { reportId: "report-1", evidenceIndex: 0 }, reviewerId: f.lead });
+  legacy("todo", 1, { state: "revised", next: "Retry the check" });
+  legacy("ask", 1, { state: "blocked", blocker: "Need access", alternatives: "None", next: "Wait" });
+  f.db.prepare("INSERT INTO team_runs(id,taskId,coordinatorId,active,data) VALUES(?,?,?,1,?)").run("old", f.taskId, f.lead,
+    JSON.stringify({ id: "old", taskId: f.taskId, coordinatorId: f.lead, mode: "project", goal: "Old goal", startedAt: 1, items: [], attempts: [] }));
+  const view = (await request(f.app).get(`/api/tasks/${f.taskId}/team`).expect(200)).body;
+  expect(view.briefs).toMatchObject([{ key: "ask", state: "blocked", question: "Need access" },
+    { key: "done", state: "accepted", reportId: "report-1" }, { key: "todo", state: "returned", next: "Retry the check" }]);
+  expect(view.run).toMatchObject({ id: "old", goal: "Old goal" });
+  f.runs.resumeAfterRestart();
+  expect(f.run()?.report?.status).toBe("interrupted");
+  await f.team(f.lead, "start", { goal: "Finish the checks." });
+  await f.team(f.lead, "assign", { key: "todo", next: "Run it again" });
+  await vi.waitFor(() => expect(f.sent.map(s => s.id)).toEqual([f.worker]));
+  expect(f.db.prepare("SELECT COUNT(*) AS n FROM team_outcomes WHERE key='todo'").get()).toEqual({ n: 1 });
+  expect(f.brief("done")?.state).toBe("accepted");
 });

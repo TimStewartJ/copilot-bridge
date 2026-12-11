@@ -88,7 +88,7 @@ export interface AppContext {
   /** Evidence reports recorded by verify_complete. */
   completionReportStore?: CompletionReportStore;
   teamRuns?: import("./team-run-service.js").TeamRunService;
-  teamOutcomeStore?: import("./team-outcome-store.js").TeamOutcomeStore;
+  teamStore?: import("./team-store.js").TeamStore;
   /** HTML pages chats published on tasks. */
   taskPageStore?: TaskPageStore;
   sessionTitles: SessionTitlesStore;

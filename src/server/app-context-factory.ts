@@ -17,7 +17,7 @@ import { createTaskStartersStore } from "./task-starters-store.js";
 import { createUnattendedRunStore } from "./unattended-run-store.js";
 import { createTaskHistoryStore } from "./task-history-store.js";
 import { createCompletionReportStore } from "./completion-report-store.js";
-import { createTeamOutcomeStore } from "./team-outcome-store.js";
+import { createTeamStore } from "./team-store.js";
 import { createTeamRunService } from "./team-run-service.js";
 import { createTaskPageStore } from "./task-page-store.js";
 import { createSettingsStore } from "./settings-store.js";
@@ -206,7 +206,7 @@ export function createAppContext(options: CreateAppContextOptions): CreatedAppCo
     unattendedRunStore,
     taskHistoryStore,
     completionReportStore,
-    teamOutcomeStore: createTeamOutcomeStore(db, completionReportStore),
+    teamStore: createTeamStore(db, completionReportStore),
     taskPageStore,
     sessionTitles,
     bridgeSessionStateStore,

@@ -4,9 +4,8 @@ import { defineSessionBridgeTool, registerBridgeToolDefinitions } from "../agent
 import type { BridgeToolDefinition, BridgeToolsMcpServer } from "../agent-tools-mcp/server.js";
 import { MAX_TASK_HISTORY_TEXT_LENGTH } from "../task-history-store.js";
 import type { TaskChangeActor } from "../task-store.js";
-import type { OutcomeSubmission } from "../../shared/team-outcomes.js";
-import { TeamConflict } from "../team-outcome-store.js";
-import { submissionSchema } from "./team-outcome-tool.js";
+import { TeamConflict } from "../team-store.js";
+import { outcomeSchema } from "./team-outcome-tool.js";
 import {
   COMPLETION_LIMITS,
   COMPLETION_TOOL_NAME,
@@ -24,7 +23,7 @@ import {
 } from "../../shared/workflow-vocabulary.js";
 
 type VerifyCompleteArgs = {
-  outcome?: OutcomeSubmission;
+  outcome?: { taskId: string; key: string };
   summary: string;
   playbook?: string;
   evidence: CompletionEvidence[];
@@ -83,7 +82,7 @@ export function createCompletionToolDefinitions(ctx: AppContext): BridgeToolDefi
         properties: {
           summary: { type: "string", minLength: 1, maxLength: COMPLETION_LIMITS.summary, description: "What was done, in one or two sentences." },
           playbook: { type: "string", description: "Playbook the work followed. Defaults to the chat's active playbook." },
-          outcome: submissionSchema,
+          outcome: outcomeSchema,
           evidence: {
             type: "array",
             minItems: 1,
@@ -124,8 +123,6 @@ export function createCompletionToolDefinitions(ctx: AppContext): BridgeToolDefi
         const input = readCompletionInput(args);
         if (!input.ok) return toolFailure(input.error);
         const sessionId = invocation.sessionId;
-        const refusal = ctx.teamRuns?.project.refusal(sessionId, COMPLETION_TOOL_NAME, args);
-        if (refusal) return toolFailure(refusal);
         const catalog = ctx.skillCatalog;
 
         let playbookName: string | undefined;
@@ -175,9 +172,9 @@ export function createCompletionToolDefinitions(ctx: AppContext): BridgeToolDefi
         };
         let saved: ReturnType<typeof record>;
         if (args.outcome) {
-          if (!ctx.teamOutcomeStore) return toolFailure("Team outcomes are unavailable.");
+          if (!ctx.teamRuns) return toolFailure("Team runs are unavailable.");
           try {
-            saved = ctx.teamOutcomeStore.submit(sessionId, args.outcome, record);
+            saved = ctx.teamRuns.submit(sessionId, args.outcome, record);
           } catch (err) {
             if (err instanceof TeamConflict) return toolFailure(`${err.message} Nothing recorded.`);
             throw err;
@@ -187,13 +184,11 @@ export function createCompletionToolDefinitions(ctx: AppContext): BridgeToolDefi
         }
         const { report, historyEntryId } = saved;
         if (taskId && (args.outcome || historyEntryId !== undefined)) ctx.globalBus.emit({ type: "task:changed", taskId });
-        const teams = ctx.teamOutcomeStore?.context(sessionId);
 
         const word = status === "verified" ? "verified" : status === "partial" ? "partly verified" : "not verified (a check failed)";
         return {
           success: true,
           reportId: report.id,
-          ...(teams?.length ? { teams, reminder: "This report does not accept outcomes. Check remaining work with task_outcomes before returning." } : {}),
           status,
           ...(playbookName ? { playbook: playbookName } : {}),
           ...(playbookLabel ? { playbookLabel } : {}),

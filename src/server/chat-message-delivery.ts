@@ -53,7 +53,7 @@ export interface ChatMessageDelivery {
 
 export type ChatMessageDeliveryContext = Pick<AppContext,
   "sessionManager" | "sessionMetaStore" | "globalBus" | "deferredPromptStore" | "deferredPromptRunner"
-> & Partial<Pick<AppContext, "chatMessageIdStore" | "unsentMessageStore" | "eventBusRegistry" | "teamRuns" | "annex">>;
+> & Partial<Pick<AppContext, "chatMessageIdStore" | "unsentMessageStore" | "eventBusRegistry" | "annex">>;
 
 /** The earlier outcome for this message id, or undefined if new; throws if the id was reused. */
 function findPreviousDelivery(
@@ -177,8 +177,6 @@ export async function sendChatMessage(
         };
       }
     }
-    // Existing receipts above stay valid. A new outbox row would block the team's next turn.
-    if (peer) manager.assertPeerRecipient?.(sessionId);
     if (isAnnexSession(sessionId) && !ctx.annex?.live(sessionId)) {
       throw new Error("Worker offline. Reconnect before sending.");
     }
@@ -241,7 +239,7 @@ export async function sendChatMessage(
     } catch (error) {
       if (
         queuePolicy === "on_failure" && store && canKeep
-        && !(peer && (error instanceof PeerRejectedError || manager.isTeamReserved?.(sessionId)))
+        && !(peer && error instanceof PeerRejectedError)
         && (busyAtSend || manager.isSessionBusy(sessionId) || isBackendUnavailableError(error))
       ) {
         try {

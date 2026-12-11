@@ -314,7 +314,6 @@ export interface AgentSession {
   readonly sessionId: string;
 
   send(args: AgentSendArgs): Promise<unknown>;
-  sendConditionally?(args: AgentSendArgs, gate: { probe(): Promise<void>; claim(): void }): Promise<unknown>;
   /** Dispatches from this live peer. Claim the recipient run immediately before admission. */
   sendPeerMessage?(target: AgentSession, message: string, claimSend: () => void): Promise<void>;
   /** Sends and resolves on `session.idle`; pass null to wait without a timeout. */

@@ -158,12 +158,8 @@ describe("deferred-prompt-runner", () => {
         sm.hasPersistedPeerMessage.mockResolvedValue(true);
         await vi.advanceTimersByTimeAsync(DEFER_WATCHDOG_INTERVAL_MS);
         expect(store.get(id)?.status).toBe("completed");
-        const stopped = queueChatMessageDelivery(store, "session-1", "Check", undefined, peerDelivery(sender, "update"));
-        Object.assign(sm, { isTeamReserved: () => true });
-        await vi.advanceTimersByTimeAsync(DEFER_WATCHDOG_INTERVAL_MS);
-        expect(store.get(stopped)).toMatchObject({ attempts: 0, status: "pending" });
+        const stopped = store.beginPeerSend("session-1", { peer: peerDelivery(sender, "update"), content: "Check" }, "alive");
         store.cancelPendingPeers("session-1");
-        Object.assign(sm, { isTeamReserved: () => false });
         sm.ownsPeerRuntime = () => false;
         await vi.advanceTimersByTimeAsync(DEFER_WATCHDOG_INTERVAL_MS);
         expect(store.get(stopped)?.status).toBe("cancelled");

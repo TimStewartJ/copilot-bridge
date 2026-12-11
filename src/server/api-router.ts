@@ -108,7 +108,7 @@ import {
 } from "../shared/copilot-context.js";
 import { isPlaybookName, NO_PLAYBOOK } from "../shared/workflow-vocabulary.js";
 import { InvalidTaskHistoryEntryError } from "./task-history-store.js";
-import { TeamConflict } from "./team-outcome-store.js";
+import { TeamConflict } from "./team-store.js";
 import { MODEL_PRESET_SLOTS } from "../shared/model-presets.js";
 import { demuxOggOpus, isOggOpus, OggOpusError, oggOpusDurationSeconds } from "../shared/ogg-opus.js";
 import { decodeSendMode, INVALID_SEND_MODE, isCustomAutopilot, isSendMode } from "../shared/send-mode.js";
@@ -2813,6 +2813,7 @@ export function createApiRouter(
     const sessionId = req.params.id;
     try {
       ctx.managementJobStore?.suppressPreviewResultDeliveries(sessionId);
+      ctx.teamRuns?.stopForSession(sessionId);
       const aborted = await ctx.sessionManager.abortSession(sessionId);
       if (aborted) {
         res.json({ status: "aborted" });
@@ -3574,51 +3575,27 @@ export function createApiRouter(
     res.json({ ok: true });
   });
 
-  function teamView(taskId: string) {
-    return { ...ctx.teamOutcomeStore!.view(taskId), run: ctx.teamRuns?.latest(taskId) };
-  }
-
-  router.get("/tasks/:id/team-runs/:runId", (req, res) => {
-    const run = ctx.teamRuns?.get(req.params.runId);
-    if (!run || run.taskId !== req.params.id) return res.sendStatus(404);
-    res.json(run);
-  });
-
-  router.post("/tasks/:id/team-runs/:runId/stop", (req, res) => {
-    if (!ctx.teamRuns) return res.sendStatus(503);
-    const key = req.body?.key;
-    if (key !== undefined && typeof key !== "string") return res.sendStatus(400);
-    try {
-      ctx.teamRuns.stop(req.params.id, req.params.runId, key);
-      res.json(teamView(req.params.id));
-    } catch (err) {
-      if (err instanceof TeamConflict) return res.status(409).json({ error: err.message });
-      throw err;
-    }
-  });
-
-  router.get("/tasks/:id/team-outcomes", (req, res) => {
+  router.get("/tasks/:id/team", (req, res) => {
     if (!ctx.taskStore.getTask(req.params.id)) return res.status(404).json({ error: "Task not found" });
-    if (!ctx.teamOutcomeStore) return res.status(503).json({ error: "Team outcomes are unavailable" });
-    res.json(teamView(req.params.id));
+    res.json({ ...ctx.teamStore!.view(req.params.id), run: ctx.teamRuns?.latest(req.params.id) });
   });
 
-  router.put("/tasks/:id/team-outcomes", (req, res) => {
-    const taskId = req.params.id;
-    if (!ctx.taskStore.getTask(taskId)) return res.status(404).json({ error: "Task not found" });
-    if (!ctx.teamOutcomeStore) return res.status(503).json({ error: "Team outcomes are unavailable" });
-    const { coordinatorId, version } = req.body ?? {};
-    if ((coordinatorId !== null && typeof coordinatorId !== "string") || !Number.isSafeInteger(version)) {
-      return res.status(400).json({ error: "Supply a coordinator chat ID or null and the current version." });
-    }
+  router.put("/tasks/:id/team", (req, res) => {
+    const coordinatorId: unknown = req.body?.coordinatorId;
+    if (coordinatorId !== null && typeof coordinatorId !== "string") return res.status(400).json({ error: "Supply a chat ID or null." });
     try {
-      ctx.teamOutcomeStore.configure(taskId, coordinatorId, version);
+      ctx.teamStore!.setCoordinator(req.params.id, coordinatorId);
     } catch (err) {
       if (err instanceof TeamConflict) return res.status(409).json({ error: err.message });
       throw err;
     }
-    ctx.globalBus.emit({ type: "task:changed", taskId });
-    res.json(teamView(taskId));
+    ctx.globalBus.emit({ type: "task:changed", taskId: req.params.id });
+    res.json({ ok: true });
+  });
+
+  router.post("/tasks/:id/team/stop", (req, res) => {
+    ctx.teamRuns?.stop(req.params.id);
+    res.json({ ok: true });
   });
 
   router.get("/tasks/:id/completion-reports", (req, res) => {

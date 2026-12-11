@@ -58,7 +58,7 @@ vi.mock("./TaskPageSection", () => ({
   useTaskPageQuery: () => ({ isPending: false, data: null }),
 }));
 const taskTeam = vi.hoisted(() => vi.fn());
-vi.mock("../hooks/queries/useTaskTeam", () => ({ useTaskTeam: taskTeam }));
+vi.mock("../hooks/queries/useTaskTeam", () => ({ useTaskTeam: taskTeam, useStopTeam: () => ({ mutate: vi.fn(), isPending: false }) }));
 
 vi.mock("../hooks/queries/useTaskStarters", () => ({
   useTaskStartersQuery: () => ({ isPending: false }),
@@ -260,7 +260,7 @@ function createWorkspace(overrides: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
-  taskTeam.mockReturnValue({ data: { version: 0, coordinatorId: null, availableIds: [], outcomes: [] } });
+  taskTeam.mockReturnValue({ data: { coordinatorId: null, availableIds: [], briefs: [] } });
   taskPanelSummaryRowMock.mockClear();
   taskNotesSectionMock.mockClear();
   queryClientMock.fetchQuery.mockReset();
@@ -298,24 +298,21 @@ async function renderTaskPanelHtml(task: Task, workspaceOverrides: Record<string
 }
 
 describe("TaskPanel", () => {
-  it("shows proof awaiting review only on a participating task, even for a busy owner", async () => {
+  it("shows the team card once a coordinator is chosen, with each brief's state and owner", async () => {
     const linkedSessions = [createSession({ summary: "Release checks", runState: "busy" })];
     const empty = await renderTaskPanelHtml(createTask());
     expect(empty).toContain("Start team");
-    expect(empty).not.toMatch(/Run team|Launch project run/);
-    expect(empty).not.toContain("Team outcomes");
-    taskTeam.mockReturnValue({ data: { version: 1, coordinatorId: "session-1", availableIds: ["session-1"], outcomes: [
-      { key: "pair", ownerId: "session-1", title: "Both screens agree", state: "submitted" },
-      { key: "preview", ownerId: "session-1", title: "Check the preview", state: "blocked" },
+    expect(empty).not.toContain("Open coordinator");
+    taskTeam.mockReturnValue({ data: { coordinatorId: "session-1", availableIds: ["session-1"], briefs: [
+      { key: "pair", ownerId: "session-1", title: "Both screens agree", next: "Compare them", state: "submitted" },
+      { key: "preview", ownerId: "session-1", title: "Check the preview", next: "Open it", state: "blocked", question: "Which theme?" },
     ] } });
     const panel = await renderTaskPanelHtml(createTask(), { linkedSessions });
     expect(panel).toContain("Open coordinator");
-    expect(panel).not.toMatch(/Run team|Launch project run/);
     expect(panel).not.toContain("Start team");
-    expect(panel).toContain("1 to review");
-    expect(panel).toContain("1 blocked");
-    expect(panel).toMatch(/<button[^>]*aria-expanded="false"[^>]*aria-controls="[^"]+"[^>]*>Details/);
-    expect(panel).not.toContain("Both screens agree");
+    expect(panel).toContain("Not started · 0/2 accepted");
+    expect(panel).toContain("Needs review");
+    expect(panel).toContain("Both screens agree");
     expect(panel).toContain("Release checks");
   });
 

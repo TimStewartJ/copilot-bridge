@@ -1,7 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { configureTaskTeam, fetchTaskTeam } from "../../api";
+import { configureTaskTeam, fetchTaskTeam, stopTeamRun } from "../../api";
 import { queryKeys } from "../../queryClient";
-import type { TeamConfig } from "../../../shared/team-outcomes";
 
 export function useTaskTeam(taskId: string) {
   return useQuery({ enabled: !!taskId, queryKey: queryKeys.taskTeam(taskId), queryFn: ({ signal }) => fetchTaskTeam(taskId, signal) });
@@ -9,10 +8,13 @@ export function useTaskTeam(taskId: string) {
 
 export function useConfigureTeam(taskId: string) {
   const cache = useQueryClient();
-  const key = queryKeys.taskTeam(taskId);
   return useMutation({
-    mutationFn: (config: TeamConfig) => configureTaskTeam(taskId, config),
-    onSuccess: data => { cache.setQueryData(key, data); },
-    onSettled: () => cache.invalidateQueries({ queryKey: key }),
+    mutationFn: (coordinatorId: string | null) => configureTaskTeam(taskId, coordinatorId),
+    onSettled: () => cache.invalidateQueries({ queryKey: queryKeys.taskTeam(taskId) }),
   });
+}
+
+export function useStopTeam(taskId: string) {
+  const cache = useQueryClient();
+  return useMutation({ mutationFn: () => stopTeamRun(taskId), onSettled: () => cache.invalidateQueries({ queryKey: queryKeys.taskTeam(taskId) }) });
 }

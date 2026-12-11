@@ -449,7 +449,6 @@ describe("Session routes (mocked)", () => {
       sender: { kind: "agent", sessionId: senderSessionId, name: "Review" },
     });
     ctx.sessionManager.getBackendUnavailableReason = () => undefined;
-    ctx.sessionManager.isTeamReserved = id => id === senderSessionId;
     expect((await request(app).post(peerUrl).send(body).expect(202)).body).toEqual(res.body);
     for (const change of [{ kind: "request" }, { watch: true }]) {
       await request(app).post(peerUrl).send({ ...body, ...change }).expect(409);

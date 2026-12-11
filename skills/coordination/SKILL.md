@@ -9,15 +9,15 @@ metadata:
 
 # Coordination
 
-Selecting this playbook grants no role or permission. Without an authorized team run, plan or review only; do not start or resume chats. If you own a brief, follow that brief and submit its required proof with `verify_complete.outcome`. Leave coordination to the lead.
+Selecting this playbook grants no role or permission. Only the task's coordinator runs a team. If you own a brief, do that brief and prove it with `verify_complete` and `outcome: {taskId, key}`.
 
 ## Steps
 
 1. State the finish line, limits and how to check the whole result. Clarify what is missing. For a plan-only request, propose the split and stop.
-2. Map independent deliverables to owners, dependencies and proof. Reuse current briefs in `task_outcomes`; specify the build or artifact, method and evidence kind. Without a team, keep this a proposal.
-3. Only the designated coordinator may start a run, when the user asks: `task_outcomes start` with the full goal, scope and limits written out. There is no fixed worker, time or iteration cap. Keep the original scope and approvals. While the run is active, `dispatch` missing work or corrections in any of your turns and `continue` for another lead pass. Add workers only when authorized. End your turn when nothing needs you; Bridge returns as jobs finish. No extra reports or generic sends.
-4. Inspect each required outcome's current revision and matching owner receipt before acceptance. Check how the pieces work together against the original goal. Missing, stale or mismatched proof is a gap, even if every turn finished.
+2. Split the work into independent briefs with an owner, a required result and how it is checked. Avoid two owners editing the same files. Without a run, keep this a proposal.
+3. When the user asks, `task_outcomes start` with their full goal, then `assign` briefs. Bridge sends each open brief when its owner is free and returns to you as work comes back. End your turn when nothing needs you.
+4. Check each submitted report before you `accept` it; assign again with corrections otherwise. Answer a blocked brief by assigning it with the answer. Assign or withdraw returned briefs. Check how the pieces work together against the goal.
 
 ## Final report
 
-Continue safe work until the goal is proven or only real blockers remain. Give one result with proof, gaps and any decision needed. In a team run, use `task_outcomes conclude` and reply in the coordinator chat. For a standalone final `verify_complete` report, use `reviewed` with references for the outcomes and whole-goal check. List unchecked requirements in `unverified`. A reviewed plan is not proof of execution.
+Continue until the goal is proven or only real blockers remain. Then `task_outcomes conclude` (complete only when every brief is accepted, otherwise gap) and reply in the coordinator chat with the result, proof and gaps. Outside a run, report with `verify_complete` using `reviewed` evidence and list unchecked requirements in `unverified`. A reviewed plan is not proof of execution.

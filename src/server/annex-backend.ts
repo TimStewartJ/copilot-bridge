@@ -156,7 +156,6 @@ export class AnnexBackend implements AgentBackend {
       return {
         ...remote, sessionId: id, excludedTools: opened.excluded,
         on(listener) { listeners.add(listener); return () => listeners.delete(listener); },
-        async sendConditionally(args, gate) { await gate.probe(); gate.claim(); return remote.send(args); },
         async sendAndWait() { throw new Error("Use a normal chat turn on this worker."); },
         async truncateHistory() { throw new Error("Undo is unavailable for mirrored history."); },
       };

@@ -581,10 +581,7 @@ export interface SessionManagerDeps {
   resolveCuaDriver?: () => CuaDriverStatus;
   unattendedRunStore?: Pick<UnattendedRunStore, "noteTurn" | "clear">;
   taskHistoryStore?: TaskHistoryStore;
-  teamOutcomeStore?: import("./team-outcome-store.js").TeamOutcomeStore;
-  stopTeamRun?(sessionId: string): void;
-  teamReservesChat?(sessionId: string): boolean;
-  teamRunLeads?(): string[];
+  teamStore?: Pick<import("./team-store.js").TeamStore, "context">;
   sessionMetaStore?: SessionMetaStore;
   interruptedRunStore?: Pick<InterruptedRunStore, "markAccepted" | "clear">;
   chatGeneration?(sessionId: string): number | null;
@@ -746,10 +743,7 @@ export function createSessionManager(ctx: AppContext, opts: CreateSessionManager
     ...(ctx.cuaDriver ? { resolveCuaDriver: () => ctx.cuaDriver!.getStatus() } : {}),
     unattendedRunStore: ctx.unattendedRunStore,
     taskHistoryStore: ctx.taskHistoryStore,
-    teamOutcomeStore: ctx.teamOutcomeStore,
-    stopTeamRun: id => ctx.teamRuns?.stopForSession(id),
-    teamReservesChat: id => ctx.teamRuns?.reservesChat(id) ?? false,
-    teamRunLeads: () => ctx.teamRuns?.activeLeads() ?? [],
+    teamStore: ctx.teamStore,
     sessionMetaStore: ctx.sessionMetaStore,
     interruptedRunStore: ctx.interruptedRunStore,
     deferredPromptStore: ctx.deferredPromptStore,
@@ -887,7 +881,7 @@ export class SessionManager {
     const manager = new SessionManager({ ...this.deps, annex: undefined, copilotHome: home,
       remote: { localServers, uploads: this.deps.copilotHome }, cliSessionCatalog: undefined,
       browserLifecycle: undefined, browserSessionStore: undefined, interruptedRunStore: undefined,
-      resolveCuaDriver: undefined, teamRunLeads: undefined, sessionWorkspaceStore: undefined,
+      resolveCuaDriver: undefined, sessionWorkspaceStore: undefined,
       createBackend: () => { throw new Error("Only the paired worker can start its runtime."); },
     });
     if (backend) manager.installBackend(backend);
@@ -941,7 +935,6 @@ export class SessionManager {
   private readonly disposableWorkerSessions = new Set<AgentSession>();
   private readonly deletingSessions = new Set<string>();
   private shuttingDown = false;
-  private readonly teamTurns = new Map<string, (name: string, args: unknown) => string | undefined>();
   private readonly sessionHolds = new SessionHolds();
   private sessionObjects = new Map<string, AgentSession>();
   private readonly appliedPromptFingerprints = new AppliedPromptFingerprints({
@@ -1106,9 +1099,7 @@ export class SessionManager {
     });
     this.runStateController = new SessionRunStateController({
       globalBus: deps.globalBus,
-      cancelPendingInteractions: (sessionId) => {
-        if (!this.teamTurns.has(sessionId)) this.cancelPendingInteractions(sessionId);
-      },
+      cancelPendingInteractions: (sessionId) => this.cancelPendingInteractions(sessionId),
       onRunIdle: (sessionId, at) => {
         this.touchSessionTree(sessionId, at);
         // The run state clears after the runtime's idle event, so check the budget after that.
@@ -1124,7 +1115,7 @@ export class SessionManager {
       },
       chatGeneration: deps.chatGeneration,
       persistAcceptedRun: (sessionId, attentionMode) => {
-        if (!this.teamTurns.has(sessionId) && this.isAutomationTurnCurrent(sessionId)) {
+        if (this.isAutomationTurnCurrent(sessionId)) {
           this.deps.interruptedRunStore?.markAccepted(sessionId, attentionMode);
         }
       },
@@ -2711,7 +2702,6 @@ export class SessionManager {
 
   /** Auto-answers overdue questions like CLI autopilot; never rejects, retried next tick. */
   private async autoAnswerOverdueInteractions(sessionId: string): Promise<void> {
-    if (this.teamTurns.has(sessionId)) return;
     const session = this.sessionObjects.get(sessionId);
     const bus = this.deps.eventBusRegistry.getBus(sessionId);
     if (!session || !bus || bus.complete) return;
@@ -3003,15 +2993,6 @@ export class SessionManager {
       delete cfg.workingDirectory;
       cfg.systemMessage.content += "\nYou are on a Bridge Annex device. Shell commands and file paths refer to this device. Task folders and the parent's browser and desktop are not shared. Use installed worker tools only.";
     }
-    if (opts.sessionId && !profile && this.deps.teamOutcomeStore) {
-      const id = opts.sessionId;
-      const hooks = cfg.hooks;
-      cfg.hooks = { ...hooks, onPreToolUse: async (input, invocation) => {
-        const reason = this.teamTurns.get(id)?.(input.toolName, input.toolArgs);
-        if (reason) return { permissionDecision: "deny", permissionDecisionReason: reason };
-        return hooks?.onPreToolUse?.(input, invocation);
-      } };
-    }
     return profile ? profile.apply(cfg) : cfg;
   }
 
@@ -3033,9 +3014,7 @@ export class SessionManager {
     if (!this.shouldUseNativeBridgeTools()) return undefined;
     const definitions = this.eligibleNativeBridgeToolDefinitions();
     if (definitions.length === 0) return undefined;
-    return createNativeBridgeTools(definitions, {
-      deferRarelyUsed: true, refusal: (id, name, args) => this.teamTurns.get(id)?.(name, args),
-    });
+    return createNativeBridgeTools(definitions, { deferRarelyUsed: true });
   }
 
   private loadModelMetadata(
@@ -3704,7 +3683,7 @@ export class SessionManager {
   getActiveRuns(): InterruptedRun[] {
     const records = this.runStateController.getRunRecords();
     return [...this.activeRunControllers]
-      .filter(([id, controller]) => !controller.isCompleted() && !this.teamTurns.has(id))
+      .filter(([, controller]) => !controller.isCompleted())
       .map(([sessionId, controller]) => {
         const record = records.get(sessionId);
         return {
@@ -5426,9 +5405,8 @@ export class SessionManager {
     deadline: Deadline = createDeadline(ABORT_REQUEST_TIMEOUT_MS),
     options: { forImageBudget?: boolean } = {},
   ): Promise<boolean> {
-    // Anyone else's stop means an image-budget pause must not continue the turn.
-    if (!options.forImageBudget) this.deps.stopTeamRun?.(sessionId);
     if (!this.shuttingDown && !options.forImageBudget) this.deps.deferredPromptStore?.cancelPendingPeers(sessionId);
+    // Anyone else's stop means an image-budget pause must not continue the turn.
     const cancelledPause = !options.forImageBudget && this.imageBudget.cancelPause(sessionId);
     this.sessionRunner.cancelCustomAutopilot(sessionId);
     if (this.sessionRunner.cancelProviderRetry(sessionId)) return true;
@@ -5523,39 +5501,6 @@ export class SessionManager {
     return deduplicateAttachmentFilename(dir, name);
   }
 
-  /** One conditional turn. No steering, queued delivery, provider retry or restart marker. */
-  async runIdleTeamTurn(id: string, prompt: string, messageId: string, gate: {
-    displayPrompt: string;
-    mode?: "interactive" | "autopilot";
-    probe(): Promise<void>;
-    check(): void;
-    claim(): void;
-    refusal(name: string, args: unknown): string | undefined;
-  }) {
-    await gate.probe();
-    gate.check();
-    if (this.teamTurns.has(id) || this.deletingSessions.has(id) || this.deps.resolveSessionProfile?.(id)
-      || !this.deps.teamOutcomeStore || !this.shouldUseNativeBridgeTools()) {
-      throw new Error("Session cannot accept a guarded team turn.");
-    }
-    this.teamTurns.set(id, gate.refusal);
-    try {
-      let released!: (done: boolean) => void;
-      const completion = new Promise<boolean>(resolve => { released = resolve; });
-      const controller = this.sessionRunner.startWorkRun(id, prompt, undefined, {
-        clientMessageId: messageId, promptSource: "automation-team", attentionMode: "quiet", mode: gate.mode ?? "interactive",
-        displayPrompt: gate.displayPrompt,
-        conditional: { probe: gate.probe, claim: gate.claim, released: done => {
-          this.teamTurns.delete(id);
-          released(done);
-        } },
-      });
-      return await completion && (await controller.promptDelivery).status === "accepted";
-    } finally {
-      if (this.teamTurns.get(id) === gate.refusal) this.teamTurns.delete(id);
-    }
-  }
-
   // Fire and forget — starts work and emits events to the session's EventBus
   startWork(sessionId: string, prompt: string, attachments?: StartWorkAttachment[], options?: StartWorkOptions): void {
     if (this.deletingSessions.has(sessionId)) {
@@ -5565,24 +5510,8 @@ export class SessionManager {
     this.noteUserPrompt(sessionId, options);
   }
 
-  /** Includes idle participants between turns and guarded turns still settling after Stop. */
-  isTeamReserved(sessionId: string): boolean {
-    return this.teamTurns.has(sessionId) || this.deps.teamReservesChat?.(sessionId) === true;
-  }
-
-  assertPeerRecipient(sessionId: string): void {
-    if (this.isTeamReserved(sessionId)) {
-      throw new PeerRejectedError("Not sent: this chat is reserved for a team run. Check progress with read_session without waiting.");
-    }
-  }
-
-  private admitOutsideTurn(sessionId: string, peer?: PeerDelivery) {
-    if (peer) this.assertPeerRecipient(sessionId);
-  }
-
   /** Fills in what the profile wants for a turn that didn't say (Helm: effort for typed turns). */
   private withTurnDefaults(sessionId: string, options?: StartWorkOptions): StartWorkOptions | undefined {
-    this.admitOutsideTurn(sessionId, options?.peer);
     if (options?.reasoningEffort) return options;
     const reasoningEffort = this.deps.resolveSessionProfile?.(sessionId)?.defaultTurnReasoningEffort?.();
     return reasoningEffort ? { ...options, reasoningEffort } : options;
@@ -5688,7 +5617,6 @@ export class SessionManager {
     if (!store) throw new Error("Peer delivery requires a durable outbox");
     const message = encodePeerMessage(dispatch.peer, dispatch.content);
     if (this.deps.remote) {
-      this.assertPeerRecipient(target.sessionId);
       claimSend();
       store.beginPeerSend(target.sessionId, dispatch, `${this.peerRuntimePrefix}:${this.backendGeneration}`);
       await target.send({ prompt: message, source: "automation-annex-peer" });
@@ -5717,7 +5645,6 @@ export class SessionManager {
         if (this.getBackend() !== backend || this.sessionObjects.get(senderId) !== sender
           || this.deletingSessions.has(senderId) || this.deletingSessions.has(target.sessionId)
           || this.imageBudget.isPausing(target.sessionId)) throw new Error("Peer session is no longer ready");
-        this.assertPeerRecipient(target.sessionId);
         claimSend();
         retained = store.beginPeerSend(target.sessionId, dispatch, `${this.peerRuntimePrefix}:${this.backendGeneration}`);
       }).catch((error: unknown) => {
@@ -5757,7 +5684,6 @@ export class SessionManager {
       // A command waiting for a password keeps waiting; only the user answers it.
       pendingShellAuths: [],
     };
-    this.admitOutsideTurn(sessionId, options.peer);
     await this.sessionRunner.steerSession(sessionId, prompt, attachments, clientMessageId, options);
     if (!options.peer) this.noteUserPrompt(sessionId, sender?.kind === "trigger" ? { origin: "defer" } : undefined);
     // After the send, so the runtime has the message when ask_user returns to the agent.
@@ -6573,7 +6499,6 @@ export class SessionManager {
   /** Sessions a restart waits for: runs, resumes, holds, running agents and recent commands. */
   getLifecycleBlockingSessionIds(): string[] {
     const blocking = this.getProtectedSessionTreeIds();
-    for (const id of this.deps.teamRunLeads?.() ?? []) blocking.add(id);
     return [...blocking];
   }
 

@@ -16,7 +16,6 @@ import { timeAgo } from "../time";
 import { ChevronDown, ChevronRight, Archive, ArchiveRestore, ClipboardList, Compass, Check, CheckCheck, Link, Unlink, Loader2, Trash2, Zap, EyeOff, Pencil, GitFork, Plus, ShipWheel, Square, SquareCheckBig, RotateCw, Bot, Terminal, HardDrive, TriangleAlert } from "lucide-react";
 import { helmPinLabel, useHelmPins } from "../helm/helm-pins";
 import { DS } from "../design/tokens";
-import { teamChatLabel } from "./task-sections/team-chat-label";
 import { Button, StatusIcon } from "../design/primitives";
 import TaskPickerDialog from "./TaskPickerDialog";
 import ContextMenu, { CtxCopyId, CtxItem, CtxDivider } from "./ContextMenu";
@@ -206,7 +205,6 @@ interface SessionListProps {
   // Task unlinking (compact/task-context variant)
   taskContext?: Task;
   coordinatorId?: string;
-  teamRun?: import("../../shared/team-run").TeamRun;
   onChooseCoordinator?: (id: string) => void;
   onUnlinkFromTask?: (sessionId: string, taskId: string) => void;
   // Session deletion
@@ -260,7 +258,6 @@ export default function SessionList({
   onLinkToTask,
   taskContext,
   coordinatorId,
-  teamRun,
   onChooseCoordinator,
   onUnlinkFromTask,
   onDeleteSession,
@@ -507,7 +504,6 @@ export default function SessionList({
       if (!session.archived) anchorRef.current = id;
     };
 
-    const shortName = !isArch ? teamChatLabel(teamRun, session, true) : undefined;
     return (
       <div key={id} className={`group relative min-w-0${isExiting ? " animate-session-exit" : ""}`}>
         <button
@@ -560,12 +556,11 @@ export default function SessionList({
                 <Zap size={10} className="text-text-faint" aria-hidden="true" />
               </span>
             )}
-            {shortName && id === coordinatorId && <Compass size={14} aria-hidden className="mr-1 shrink-0 text-accent" />}
             <span className="truncate">
               {session.annexName && <span className="text-text-faint" title="Annex device">{session.annexName} · </span>}
-              {shortName || session.summary || id.slice(0, 8)}
+              {session.summary || id.slice(0, 8)}
             </span>
-            {!shortName && !isArch && id === coordinatorId && <span className="ml-2 inline-flex shrink-0 items-center gap-1 text-xs font-medium text-accent">
+            {!isArch && id === coordinatorId && <span className="ml-2 inline-flex shrink-0 items-center gap-1 text-xs font-medium text-accent">
               <Compass size={14} aria-hidden /> Coordinator
             </span>}
             {helmPins.ids.has(id) && (

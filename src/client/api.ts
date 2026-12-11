@@ -1817,23 +1817,19 @@ export async function fetchTaskGitStatus(
   return apiFetch<TaskGitStatus>(`/api/tasks/${id}/git-status${suffix}`, undefined, options);
 }
 
-export function stopTeamRun(taskId: string, id: string, key?: string) {
-  return apiFetch<import("../shared/team-outcomes").TeamView>(`/api/tasks/${encodeURIComponent(taskId)}/team-runs/${encodeURIComponent(id)}/stop`, { key });
-}
-
-export function olderTeamRun(taskId: string, id: string) {
-  return apiFetch<import("../shared/team-run").TeamRun>(`/api/tasks/${encodeURIComponent(taskId)}/team-runs/${encodeURIComponent(id)}`);
+export function stopTeamRun(taskId: string) {
+  return apiFetch<{ ok: true }>(`/api/tasks/${encodeURIComponent(taskId)}/team/stop`, {});
 }
 
 export function fetchTaskTeam(taskId: string, signal: AbortSignal) {
-  return apiFetch<import("../shared/team-outcomes").TeamView>(`/api/tasks/${encodeURIComponent(taskId)}/team-outcomes`, undefined, { signal });
+  return apiFetch<import("../shared/team").TeamView>(`/api/tasks/${encodeURIComponent(taskId)}/team`, undefined, { signal });
 }
 
-export async function configureTaskTeam(taskId: string, config: import("../shared/team-outcomes").TeamConfig) {
-  const res = await fetch(`${API_BASE}/api/tasks/${encodeURIComponent(taskId)}/team-outcomes`, {
-    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(config),
+export async function configureTaskTeam(taskId: string, coordinatorId: string | null) {
+  const res = await fetch(`${API_BASE}/api/tasks/${encodeURIComponent(taskId)}/team`, {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ coordinatorId }),
   });
-  return parseApiResponse<import("../shared/team-outcomes").TeamView>(res);
+  return parseApiResponse<{ ok: true }>(res);
 }
 
 export async function fetchTaskStarters(taskId: string, options?: { signal?: AbortSignal }): Promise<TaskStartersResponse> {

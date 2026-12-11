@@ -105,7 +105,7 @@ function createSdkInvocationExtra(invocation: ToolInvocation): Record<string, un
 
 export function createNativeBridgeTools(
   definitions: readonly BridgeToolDefinition[],
-  options: { deferRarelyUsed?: boolean; refusal?(sessionId: string, name: string, args: unknown): string | undefined } = {},
+  options: { deferRarelyUsed?: boolean } = {},
 ): BridgeNativeTool[] {
   return definitions.map((definition): BridgeNativeTool => ({
     name: definition.name,
@@ -114,10 +114,8 @@ export function createNativeBridgeTools(
     defer: options.deferRarelyUsed && DEFERRED_BRIDGE_TOOL_NAMES.has(definition.name) ? "auto" : "never",
     ...(IDEMPOTENT_BRIDGE_TOOL_NAMES.has(definition.name) ? { idempotent: true } : {}),
     skipPermission: true,
-    handler: async (args, invocation) => {
-      const reason = options.refusal?.(invocation.sessionId, definition.name, args);
-      if (reason) return { resultType: "failure", textResultForLlm: reason };
-      return convertBridgeToolResultToSdk(await definition.handler(normalizeArgs(args), createSdkInvocationExtra(invocation)));
-    },
+    handler: async (args, invocation) => convertBridgeToolResultToSdk(
+      await definition.handler(normalizeArgs(args), createSdkInvocationExtra(invocation)),
+    ),
   }));
 }
