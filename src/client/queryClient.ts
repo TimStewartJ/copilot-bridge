@@ -53,6 +53,7 @@ export const queryKeys = {
   taskChecklistItems: (id: string) => ["task", id, "checklist-items"] as const,
   taskGitStatus: (id: string) => ["task", id, "git-status"] as const,
   taskStarters: (id: string) => ["task", id, "starters"] as const,
+  taskTeam: (id: string) => ["task", id, "team-outcomes"] as const,
   taskMomentumEvents: (id: string) => ["task", id, "momentum-events"] as const,
   taskHistory: (id: string) => ["task", id, "history"] as const,
   taskPage: (id: string) => ["task", id, "page"] as const,

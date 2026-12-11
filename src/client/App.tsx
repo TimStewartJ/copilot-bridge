@@ -105,6 +105,8 @@ import useTaskIndicators, {
 import { homeMarkFor, isHelmReplyUnread, type HelmReplyState } from "./lib/home-mark";
 import TaskRail from "./components/TaskRail";
 import TaskPanel, { TaskPanelRouteSkeleton } from "./components/TaskPanel";
+import { CoordinatorBar, CoordinatorWelcome, coordinatorFor } from "./components/task-sections/Coordinator";
+import { useTaskTeam } from "./hooks/queries/useTaskTeam";
 import TaskDashboard, { TaskDashboardRouteSkeleton } from "./components/TaskDashboard";
 import TaskList from "./components/TaskList";
 import ConfirmTaskDeleteDialog, { useTaskDeletionProgress } from "./components/ConfirmTaskDeleteDialog";
@@ -2243,6 +2245,7 @@ function AppShell() {
               path="tasks/:taskId/sessions/:sessionId"
               element={
                 <SessionRoute
+                  task={selectedTask}
                   onStartSuggestedChat={handleStartSuggestedChat}
                   sessions={sessions}
                   onMessageSent={handleMessageSent}
@@ -2638,6 +2641,7 @@ function MobileTaskListView({
 
 // Thin wrapper to extract sessionId from URL and pass hasPlan + draft props
 function SessionRoute({
+  task,
   sessions,
   onMessageSent,
   onRenderedReadThrough,
@@ -2670,6 +2674,7 @@ function SessionRoute({
   launchDefaultsLoading,
   onStartSuggestedChat,
 }: {
+  task?: Task | null;
   sessions: Session[];
   onMessageSent: () => void;
   onRenderedReadThrough: (sessionId: string, readThroughActivityAt: string) => void;
@@ -2739,6 +2744,9 @@ function SessionRoute({
   const busySignal = sessionId ? sessionBusySignals[sessionId] ?? 0 : 0;
   const historySignal = sessionId ? sessionHistorySignals[sessionId] ?? 0 : 0;
   const activeSession = sessions.find((s) => s.sessionId === sessionId);
+  const { data: team } = useTaskTeam(taskId && sessionId ? taskId : "");
+  const leads = task && team && task.id === taskId && !activeSession?.archived && !!sessionId
+    && coordinatorFor(team, task.status === "active") === sessionId;
   const hasPlan = activeSession?.hasPlan;
   // Tied to the chat it was opened from: leaving that chat closes it instead of retargeting it.
   const [modelDialogSessionId, setModelDialogSessionId] = useState<string | null>(null);
@@ -3163,6 +3171,8 @@ function SessionRoute({
           onClose={closeModelDialog}
         />
       )}
+      {leads && <CoordinatorBar key={`${taskId}:${sessionId}`} task={task} team={team}
+        onTeam={() => navigate(`/tasks/${taskId}#team-outcomes`)} />}
       <ChatView
         // No key: a remount on draft-to-real switch would drop the pending first send.
         composerKey={composerKey}
@@ -3193,7 +3203,8 @@ function SessionRoute({
         onDraftClear={handleDraftClear}
         onCreateAndSend={isDraft ? onCreateAndSend : undefined}
         onRestoreDraft={handleRestoreDraft}
-        emptyState={draftEmptyState}
+        emptyState={leads && !team.outcomes.some(o => o.state !== "withdrawn")
+          ? <CoordinatorWelcome team={team} onTeam={() => navigate(`/tasks/${taskId}#team-outcomes`, { state: { showTeamDetails: true } })} /> : draftEmptyState}
         defaultSendMode={isDraft ? launchMode : DEFAULT_SEND_MODE}
         voiceJob={voiceJob}
         onSubmitVoiceCapture={handleSubmitVoiceCapture}

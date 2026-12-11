@@ -572,6 +572,10 @@ export interface SessionManagerDeps {
   resolveCuaDriver?: () => CuaDriverStatus;
   unattendedRunStore?: Pick<UnattendedRunStore, "noteTurn" | "clear">;
   taskHistoryStore?: TaskHistoryStore;
+  teamOutcomeStore?: import("./team-outcome-store.js").TeamOutcomeStore;
+  stopTeamRun?(sessionId: string): void;
+  handoffRefusal?(sessionId: string): string | undefined;
+  teamRunLeads?(): string[];
   sessionMetaStore?: SessionMetaStore;
   interruptedRunStore?: Pick<InterruptedRunStore, "markAccepted" | "clear">;
   /** Records the browser message id each sent chat message was given by the runtime. */
@@ -727,6 +731,10 @@ export function createSessionManager(ctx: AppContext, opts: CreateSessionManager
     ...(ctx.cuaDriver ? { resolveCuaDriver: () => ctx.cuaDriver!.getStatus() } : {}),
     unattendedRunStore: ctx.unattendedRunStore,
     taskHistoryStore: ctx.taskHistoryStore,
+    teamOutcomeStore: ctx.teamOutcomeStore,
+    stopTeamRun: id => ctx.teamRuns?.stopForSession(id),
+    handoffRefusal: id => ctx.teamRuns?.handoffRefusal(id),
+    teamRunLeads: () => ctx.teamRuns?.activeLeads() ?? [],
     sessionMetaStore: ctx.sessionMetaStore,
     interruptedRunStore: ctx.interruptedRunStore,
     chatMessageIdStore: ctx.chatMessageIdStore,
@@ -854,6 +862,7 @@ export class SessionManager {
   private readonly disposableWorkerSessions = new Set<AgentSession>();
   private readonly deletingSessions = new Set<string>();
   private shuttingDown = false;
+  private readonly teamTurns = new Map<string, (name: string, args: unknown) => string | undefined>();
   private readonly sessionHolds = new SessionHolds();
   private sessionObjects = new Map<string, AgentSession>();
   private readonly appliedPromptFingerprints = new AppliedPromptFingerprints({
@@ -1018,7 +1027,9 @@ export class SessionManager {
     });
     this.runStateController = new SessionRunStateController({
       globalBus: deps.globalBus,
-      cancelPendingInteractions: (sessionId) => this.cancelPendingInteractions(sessionId),
+      cancelPendingInteractions: (sessionId) => {
+        if (!this.teamTurns.has(sessionId)) this.cancelPendingInteractions(sessionId);
+      },
       onRunIdle: (sessionId, at) => {
         this.touchSessionTree(sessionId, at);
         // The run state clears after the runtime's idle event, so check the budget after that.
@@ -1033,7 +1044,7 @@ export class SessionManager {
         this.deps.sessionMetaStore?.clearTerminalOverlay(sessionId);
       },
       persistAcceptedRun: (sessionId, attentionMode) => {
-        this.deps.interruptedRunStore?.markAccepted(sessionId, attentionMode);
+        if (!this.teamTurns.has(sessionId)) this.deps.interruptedRunStore?.markAccepted(sessionId, attentionMode);
       },
       clearAcceptedRun: (sessionId) => {
         if (this.deps.interruptedRunStore?.clear(sessionId)) this.deps.onPostponedResumeSuperseded?.(sessionId);
@@ -2613,6 +2624,7 @@ export class SessionManager {
 
   /** Auto-answers overdue questions like CLI autopilot; never rejects, retried next tick. */
   private async autoAnswerOverdueInteractions(sessionId: string): Promise<void> {
+    if (this.teamTurns.has(sessionId)) return;
     const session = this.sessionObjects.get(sessionId);
     const bus = this.deps.eventBusRegistry.getBus(sessionId);
     if (!session || !bus || bus.complete) return;
@@ -2897,6 +2909,15 @@ export class SessionManager {
         isNeutralWorkspaceCwd: (cwd) => this.workspaceController.isNeutralWorkspaceCwd(cwd),
       },
     });
+    if (opts.sessionId && !profile && this.deps.teamOutcomeStore) {
+      const id = opts.sessionId;
+      const hooks = cfg.hooks;
+      cfg.hooks = { ...hooks, onPreToolUse: async (input, invocation) => {
+        const reason = this.deps.handoffRefusal?.(id) ?? this.teamTurns.get(id)?.(input.toolName, input.toolArgs);
+        if (reason) return { permissionDecision: "deny", permissionDecisionReason: reason };
+        return hooks?.onPreToolUse(input, invocation);
+      } };
+    }
     return profile ? profile.apply(cfg) : cfg;
   }
 
@@ -2918,7 +2939,9 @@ export class SessionManager {
     if (!this.shouldUseNativeBridgeTools()) return undefined;
     const definitions = this.eligibleNativeBridgeToolDefinitions();
     if (definitions.length === 0) return undefined;
-    return createNativeBridgeTools(definitions, { deferRarelyUsed: true });
+    return createNativeBridgeTools(definitions, {
+      deferRarelyUsed: true, refusal: (id, name, args) => this.deps.handoffRefusal?.(id) ?? this.teamTurns.get(id)?.(name, args),
+    });
   }
 
   private loadModelMetadata(
@@ -3581,7 +3604,7 @@ export class SessionManager {
   getActiveRuns(): InterruptedRun[] {
     const records = this.runStateController.getRunRecords();
     return [...this.activeRunControllers]
-      .filter(([, controller]) => !controller.isCompleted())
+      .filter(([id, controller]) => !controller.isCompleted() && !this.teamTurns.has(id))
       .map(([sessionId]) => {
         const record = records.get(sessionId);
         return {
@@ -5268,6 +5291,7 @@ export class SessionManager {
     options: { forImageBudget?: boolean } = {},
   ): Promise<boolean> {
     // Anyone else's stop means an image-budget pause must not continue the turn.
+    if (!options.forImageBudget) this.deps.stopTeamRun?.(sessionId);
     const cancelledPause = !options.forImageBudget && this.imageBudget.cancelPause(sessionId);
     this.sessionRunner.cancelCustomAutopilot(sessionId);
     if (this.sessionRunner.cancelProviderRetry(sessionId)) return true;
@@ -5360,6 +5384,38 @@ export class SessionManager {
     return deduplicateAttachmentFilename(dir, name);
   }
 
+  /** One conditional turn. No steering, queued delivery, provider retry or restart marker. */
+  async runIdleTeamTurn(id: string, prompt: string, messageId: string, gate: {
+    displayPrompt: string;
+    probe(): Promise<void>;
+    check(): void;
+    claim(): void;
+    refusal(name: string, args: unknown): string | undefined;
+  }) {
+    await gate.probe();
+    gate.check();
+    if (this.teamTurns.has(id) || this.deletingSessions.has(id) || this.deps.resolveSessionProfile?.(id)
+      || !this.deps.teamOutcomeStore || !this.shouldUseNativeBridgeTools()) {
+      throw new Error("Session cannot accept a guarded team turn.");
+    }
+    this.teamTurns.set(id, gate.refusal);
+    try {
+      let released!: (done: boolean) => void;
+      const completion = new Promise<boolean>(resolve => { released = resolve; });
+      const controller = this.sessionRunner.startWorkRun(id, prompt, undefined, {
+        clientMessageId: messageId, promptSource: "automation-team", attentionMode: "quiet", mode: "interactive",
+        displayPrompt: gate.displayPrompt,
+        conditional: { probe: gate.probe, claim: gate.claim, released: done => {
+          this.teamTurns.delete(id);
+          released(done);
+        } },
+      });
+      return await completion && (await controller.promptDelivery).status === "accepted";
+    } finally {
+      if (this.teamTurns.get(id) === gate.refusal) this.teamTurns.delete(id);
+    }
+  }
+
   // Fire and forget — starts work and emits events to the session's EventBus
   startWork(sessionId: string, prompt: string, attachments?: StartWorkAttachment[], options?: StartWorkOptions): void {
     if (this.deletingSessions.has(sessionId)) {
@@ -5371,6 +5427,7 @@ export class SessionManager {
 
   /** Fills in what the profile wants for a turn that didn't say (Helm: effort for typed turns). */
   private withTurnDefaults(sessionId: string, options?: StartWorkOptions): StartWorkOptions | undefined {
+    this.deps.stopTeamRun?.(sessionId);
     if (options?.reasoningEffort) return options;
     const reasoningEffort = this.deps.resolveSessionProfile?.(sessionId)?.defaultTurnReasoningEffort?.();
     return reasoningEffort ? { ...options, reasoningEffort } : options;
@@ -5488,6 +5545,7 @@ export class SessionManager {
       // A command waiting for a password keeps waiting; only the user answers it.
       pendingShellAuths: [],
     };
+    this.deps.stopTeamRun?.(sessionId);
     await this.sessionRunner.steerSession(sessionId, prompt, attachments, clientMessageId);
     this.noteUserPrompt(sessionId, options.sender?.kind === "trigger" ? { origin: "defer" } : undefined);
     // After the send, so the runtime has the message when ask_user returns to the agent.
@@ -5830,6 +5888,7 @@ export class SessionManager {
       (this.deps.skillCatalog?.current() ?? [])
         .filter((skill) => skill.kind === "playbook" && (!!profile || skill.id !== HELM_PLAYBOOK))
         .map((skill) => ({ id: skill.id, ...(skill.label ? { label: skill.label } : {}), description: skill.description })),
+      sessionId,
     );
     // Helm's chat only needs to know its playbook; the rest it reads through its tools.
     const sections = profile ? all.filter((section) => section.name === "playbook") : all;
@@ -6290,12 +6349,14 @@ export class SessionManager {
 
   /** Work to settle before restart cutover; getActiveSessions() leaves out creation on purpose. */
   getLifecycleBlockingSessionCount(): number {
-    return this.getProtectedSessionTreeIds().size + this.inFlightSessionCreations.size;
+    return this.getLifecycleBlockingSessionIds().length + this.inFlightSessionCreations.size;
   }
 
   /** Sessions a restart waits for: runs, resumes, holds, running agents and recent commands. */
   getLifecycleBlockingSessionIds(): string[] {
-    return [...this.getProtectedSessionTreeIds()];
+    const blocking = this.getProtectedSessionTreeIds();
+    for (const id of this.deps.teamRunLeads?.() ?? []) blocking.add(id);
+    return [...blocking];
   }
 
   /** Evict all cached session objects so the next turn forces a re-resume with fresh config */

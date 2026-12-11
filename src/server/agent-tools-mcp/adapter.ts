@@ -3,7 +3,10 @@ import { validateToolArguments } from "./validate-args.js";
 import { isRecord } from "../../shared/is-record.js";
 import type { BridgeToolDefinition, BridgeToolHandlerResult } from "./server.js";
 
+export const NATIVE_INVOCATION = Symbol("native Bridge tool");
+
 export interface BridgeToolInvocation {
+  native?: boolean;
   /** Session that issued the call; `undefined`, never an empty string, when there is none. */
   sessionId: string | undefined;
   /** SDK sub-agent instance; a delegated call shares its parent chat's sessionId. */
@@ -54,6 +57,7 @@ function bridgeInvocationFromMcp(
   const fields = isRecord(extra) ? extra : {};
   const { requestId, agentId, signal } = fields;
   return {
+    ...(NATIVE_INVOCATION in fields ? { native: true } : {}),
     sessionId: normalizeInvocationSessionId(fields.sessionId),
     agentId: typeof agentId === "string" ? agentId : undefined,
     toolCallId: requestId === undefined || requestId === null ? "" : String(requestId),

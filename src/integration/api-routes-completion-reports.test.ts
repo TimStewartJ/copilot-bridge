@@ -4,6 +4,23 @@ import { createTestApp, request } from "../test-support/api-routes.js";
 const sessionId = "22222222-2222-4222-8222-222222222222";
 
 describe("completion report routes", () => {
+  it("opts in a linked coordinator explicitly and refuses concurrent setup edits", async () => {
+    const { app, ctx } = createTestApp();
+    const { id } = ctx.taskStore.createTask("Review");
+    const url = `/api/tasks/${id}/team-outcomes`;
+    const enable = { coordinatorId: sessionId, version: 0 };
+    await request(app).put(url).send({}).expect(400);
+    await request(app).put(url).send(enable).expect(409);
+    ctx.taskStore.linkSession(id, sessionId);
+    expect((await request(app).get(url).expect(200)).body.coordinatorId).toBeNull();
+    await request(app).put(url).send(enable).expect(200);
+    await request(app).put(url).send({ coordinatorId: null, version: 0 }).expect(409);
+    const snapshot = (await request(app).get(url).expect(200)).body;
+    expect(snapshot).toMatchObject({ coordinatorId: sessionId, outcomes: [] });
+    await request(app).put(url).send({ coordinatorId: null, version: snapshot.version }).expect(200);
+    expect(ctx.teamOutcomeStore?.context(sessionId)).toEqual([]);
+  });
+
   it("keeps review decisions across reads, retries and later reports without altering the evidence", async () => {
     const { app, ctx } = createTestApp();
     vi.spyOn(ctx.sessionManager, "listSessionsFromDisk").mockResolvedValue([{ sessionId, summary: "Weekend run" }]);

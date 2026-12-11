@@ -26,6 +26,7 @@ const CONTRACT_PLAYBOOKS: Record<string, PlaybookFamily> = {
   sweep: "ongoing",
   "buy-or-book": "errand",
   "schedule-it": "errand",
+  coordination: "meta",
   pickup: "meta",
   pause: "meta",
   "unattended-run": "meta",

@@ -10,6 +10,9 @@ import { useTaskArchivedSessionsQuery } from "../hooks/queries/useTaskArchivedSe
 
 interface TaskSessionListProps {
   task: Task;
+  coordinatorId?: string;
+  teamRun?: import("../../shared/team-run").TeamRun;
+  onChooseCoordinator?: (id: string) => void;
   linkedSessions: Session[];
   activeSessionId: string | null;
   onSelectSession: (sessionId: string) => void;
@@ -35,6 +38,9 @@ interface TaskSessionListProps {
 
 export default function TaskSessionList({
   task,
+  coordinatorId,
+  teamRun,
+  onChooseCoordinator,
   linkedSessions,
   activeSessionId,
   onSelectSession,
@@ -111,6 +117,9 @@ export default function TaskSessionList({
       archivingIds={archivingIds}
       exitingIds={exitingIds}
       taskContext={task}
+      coordinatorId={coordinatorId}
+      teamRun={coordinatorId === teamRun?.coordinatorId ? teamRun : undefined}
+      onChooseCoordinator={onChooseCoordinator}
       onUnlinkFromTask={
         onUnlinkFromTask
           ?? (async (sessionId, taskId) => {

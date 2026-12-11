@@ -52,7 +52,7 @@ type SessionSetWorkspaceArgs = { sessionId?: string; cwd?: string; taskId?: stri
 type SessionArchiveArgs = { sessionIds: string[]; archived?: boolean };
 
 /** A chat's title as the user sees it, or undefined when it cannot be read. */
-async function chatTitle(ctx: AppContext, sessionId: string): Promise<string | undefined> {
+export async function chatTitle(ctx: AppContext, sessionId: string): Promise<string | undefined> {
   const override = ctx.sessionTitles?.getTitle(sessionId);
   if (override) return override;
   try {

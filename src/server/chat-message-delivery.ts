@@ -31,6 +31,7 @@ function assertSameMinimums(first: SendMode | undefined, next: SendMode | undefi
 }
 
 export interface ChatMessageDeliveryOptions {
+  directChat?: boolean;
   attachments?: StartWorkAttachment[];
   mode?: SendMode;
   clientMessageId?: string;
@@ -51,7 +52,7 @@ export interface ChatMessageDelivery {
 
 export type ChatMessageDeliveryContext = Pick<AppContext,
   "sessionManager" | "sessionMetaStore" | "globalBus" | "deferredPromptStore" | "deferredPromptRunner"
-> & Partial<Pick<AppContext, "chatMessageIdStore" | "unsentMessageStore" | "eventBusRegistry">>;
+> & Partial<Pick<AppContext, "chatMessageIdStore" | "unsentMessageStore" | "eventBusRegistry" | "teamRuns">>;
 
 /** The earlier outcome for this message id, or undefined if new; throws if the id was reused. */
 function findPreviousDelivery(
@@ -198,7 +199,11 @@ export async function sendChatMessage(
         }
         return { delivery: isCommand ? "command" : "steered" };
       }
+      const coordinatorMessage = options.directChat && options.sender.kind === "user" && clientMessageId
+        && (mode ?? DEFAULT_SEND_MODE) === "interactive" && !parseSlashCommandPrompt(prompt)
+        ? ctx.teamRuns?.directMessage(sessionId, clientMessageId, prompt) : undefined;
       const launchOptions = mode || clientMessageId ? {
+        ...(coordinatorMessage ? { coordinatorMessage } : {}),
         ...(mode ? { mode } : {}),
         ...(clientMessageId ? { clientMessageId } : {}),
         ...(keepUndelivered ? { keepUndelivered: true } : {}),

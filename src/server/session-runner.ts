@@ -332,6 +332,8 @@ export interface CompletionAttentionOptions {
 }
 
 export interface StartWorkOptions {
+  coordinatorMessage?: { bind(current: () => boolean): void; accepted(): void; released(done: boolean): void };
+  conditional?: { probe(): Promise<void>; claim(): void; released(done: boolean): void };
   attentionMode?: SessionAttentionMode;
   /** Unattended turn: Home offers a review of it until the user next writes in the chat. */
   origin?: "defer" | "schedule";
@@ -925,7 +927,10 @@ export class SessionRunner {
         attentionMode: options.attentionMode === "quiet" ? "quiet" : "normal",
       },
       new CustomAutopilotRun(minimums),
+      options.conditional?.released ?? options.coordinatorMessage?.released,
     );
+    options.coordinatorMessage?.bind(() => !runController.isCompleted()
+      && this.deps.activeRunControllers.get(sessionId) === runController);
     if (keptMessageId) this.keepMessageUntilDelivered(sessionId, bus, runController, keptMessageId, projectedUserMessageId);
     return runController;
   }
@@ -1127,6 +1132,7 @@ export class SessionRunner {
       attentionMode?: "normal" | "quiet";
     },
     meter = new CustomAutopilotRun(),
+    released?: (done: boolean) => void,
   ): SessionRunController {
     const now = Date.now();
     const runController = this.createRunController(sessionId, bus);
@@ -1145,6 +1151,7 @@ export class SessionRunner {
       if (this.deps.activeRunControllers.get(sessionId) === runController) {
         this.deps.activeRunControllers.delete(sessionId);
       }
+      released?.(bus.getTerminalState().terminalType === "done");
       this.setSessionRunState(sessionId, "idle", {
       });
       // Before any pending eviction: a turn the runtime started meanwhile is next.
@@ -1220,7 +1227,7 @@ export class SessionRunner {
         if (stopped()) return;
         // Built per attempt from the original prompt: a stale-session retry resends it whole.
         const turnContext = this.deps.prepareTurnContext?.(sessionId);
-        activeRunController.markSendStarted();
+        if (!options.conditional) activeRunController.markSendStarted();
         const keptMessageId = options.keepUndelivered ? options.clientMessageId : undefined;
         if (keptMessageId) this.updateKeptMessage(sessionId, (store) => store.markSending(sessionId, keptMessageId));
         const turnPrompt = turnContext?.block ? `${turnContext.block}\n\n${sendPrompt}` : sendPrompt;
@@ -1229,12 +1236,22 @@ export class SessionRunner {
         try {
           meter.begin();
           if (meter.mode) bus.setCustomAutopilotProgress(meter.progress());
-          messageId = await session.send({
+          const args = {
             prompt: turnPrompt,
             ...(turnDisplayPrompt ? { displayPrompt: turnDisplayPrompt } : {}),
             ...(options.promptSource ? { source: options.promptSource } : {}),
             ...(sdkAttachments?.length ? { attachments: sdkAttachments } : {}),
-          });
+          };
+          const conditional = options.conditional;
+          if (conditional) {
+            if (!session.sendConditionally) throw new Error("Runtime lacks guarded delivery.");
+            messageId = await session.sendConditionally(args, { probe: conditional.probe, claim: () => {
+              if (stopped() || this.deps.activeRunControllers.get(sessionId) !== activeRunController
+                || this.deps.sessionObjects.get(sessionId) !== session) throw new Error("Session turn changed.");
+              conditional.claim();
+              activeRunController.markSendStarted();
+            } });
+          } else messageId = await session.send(args);
         } catch (error) {
           // The runtime didn't take it: a retry may resend it, or the run ends with it not sent.
           if (keptMessageId) this.updateKeptMessage(sessionId, (store) => store.markSendFailed(sessionId, keptMessageId));
@@ -1242,8 +1259,11 @@ export class SessionRunner {
         }
         turnContext?.commit();
         this.claimSentUserMessage(sessionId, bus, projectedEntryId, messageId, options.clientMessageId);
+        if (typeof messageId === "string" && messageId) options.coordinatorMessage?.accepted();
       },
-      retryExecute: async (session, claimSend) => {
+      conditional: Boolean(options.conditional),
+      retryExecute: options.conditional ? undefined : async (session, claimSend) => {
+        options.coordinatorMessage?.released(false);
         if (options.reasoningEffort) {
           await this.deps.applyTurnReasoningEffort?.(sessionId, session, options.reasoningEffort);
         }
@@ -1271,6 +1291,7 @@ export class SessionRunner {
       startLog: string;
       execute?: (session: AgentSession) => Promise<void>;
       retryExecute?: (session: AgentSession, claimSend: () => boolean) => Promise<void>;
+      conditional?: boolean;
       attentionMode?: SessionAttentionMode;
       completionAttention?: boolean | CompletionAttentionOptions;
       /** The run follows a turn the runtime started: no prompt to prepare or send. */
@@ -1341,7 +1362,8 @@ export class SessionRunner {
           s = await this.deps.resumeSessionWithTimeout(
             backend,
             sessionId,
-            this.deps.resumeRuntimeSession(backend, sessionId, resumeConfig),
+            this.deps.resumeRuntimeSession(backend, sessionId, opts.conditional
+              ? { ...resumeConfig, continuePendingWork: false } : resumeConfig),
             "resumeSession timed out after 60s",
           );
           s = await this.deps.cacheResumedSession(sessionId, s, resumeConfig);
@@ -2810,6 +2832,7 @@ export class SessionRunner {
     };
 
     retryStaleCachedSession = async (reason, source) => {
+      if (opts.conditional) throw new Error("Conditional delivery cannot replay a stale session.");
       if (!usedCache || runController.isCompleted()) return;
       if (staleCacheRecoveryPromise) return staleCacheRecoveryPromise;
 

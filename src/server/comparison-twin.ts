@@ -19,7 +19,7 @@ const OUTWARD_TOOLS: ReadonlySet<string> = new Set([
   "staging_deploy", "staging_cleanup", "self_restart", "self_update",
   "session_send", "session_start", "session_archive", "session_rename", "session_set_workspace",
   "trigger_create", "trigger_update", "trigger_run", "trigger_cancel", "trigger_delete",
-  "task_create", "task_update", "task_update_momentum", "task_history_add",
+  "task_create", "task_update", "task_update_momentum", "task_history_add", "task_outcomes",
   "task_link_pr", "task_unlink_pr", "task_link_work_item", "task_unlink_work_item", "task_page_publish",
   "task_group_create", "task_group_update", "task_group_delete",
   "checklist_add", "checklist_update", "checklist_remove", "action_add", "action_update", "action_remove",

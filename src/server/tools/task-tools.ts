@@ -7,6 +7,7 @@ import {
   resolveWorkItemUnlink,
 } from "../task-link-identity.js";
 import type { AppContext } from "../app-context.js";
+import { teamOutcomeTool } from "./team-outcome-tool.js";
 import type { Task, TaskStore } from "../task-store.js";
 import { toolEditActor, type TaskEditActor } from "../task-edit-telemetry.js";
 import type { ProvidersConfig } from "../providers/types.js";
@@ -115,6 +116,7 @@ type TaskCreateArgs = { title: string; kind?: "task" | "ongoing"; tags?: string[
 
 export function createTaskToolDefinitions(ctx: AppContext): BridgeToolDefinition[] {
   return [
+  teamOutcomeTool(ctx),
   defineBridgeTool("task_link_work_item", {
     description: "Link a work item to a task by its ID",
     parameters: { type: "object", properties: { taskId: { type: "string", description: "The task ID" }, workItemId: { type: ["string", "number"], description: "The work item ID. GitHub accepts \"owner/repo#123\" or an issue/PR URL." }, provider: { type: "string", enum: ["ado", "github", "linear"], description: "The provider (ado, github, or linear for Linear). Inferred from the reference or the configured provider when omitted." } }, required: ["taskId", "workItemId"] },

@@ -118,7 +118,13 @@ export function createCompletionReportStore(db: DatabaseSync) {
     return result.changes > 0;
   }
 
-  return { add, listForSession, listForTask, listOpenReviewFindings, acknowledgeReviewFinding };
+  const byId = db.prepare("SELECT * FROM completion_reports WHERE id = ?");
+  function get(id: string) {
+    const row = byId.get(id) as CompletionReportRow | undefined;
+    return row ? hydrate(row) : undefined;
+  }
+
+  return { add, get, listForSession, listForTask, listOpenReviewFindings, acknowledgeReviewFinding };
 }
 
 export type CompletionReportStore = ReturnType<typeof createCompletionReportStore>;

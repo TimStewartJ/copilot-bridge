@@ -308,6 +308,7 @@ export interface AgentSession {
   readonly sessionId: string;
 
   send(args: AgentSendArgs): Promise<unknown>;
+  sendConditionally?(args: AgentSendArgs, gate: { probe(): Promise<void>; claim(): void }): Promise<unknown>;
   /** Sends and resolves on `session.idle`; pass null to wait without a timeout. */
   sendAndWait(args: AgentSendArgs, timeoutMs?: number | null): Promise<unknown>;
   abort(): Promise<unknown>;

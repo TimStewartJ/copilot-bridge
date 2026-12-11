@@ -9,6 +9,7 @@ import { escapePromptLiteral, formatLinkedPullRequest, formatRelatedDocManifestE
 import { notesLengthLabel, sliceTaskNotes, TASK_NOTES_BRIEF_LENGTH, taskNotesRevision, type TaskNotesSource } from "./task-note-pages.js";
 import { formatTaskMomentumContext } from "./session-task-momentum.js";
 import { NO_PLAYBOOK, type PlaybookSource } from "../shared/workflow-vocabulary.js";
+import { TEAM_ROLE_GUIDANCE } from "../shared/team-outcomes.js";
 
 /** Sent with user messages to keep the prompt cache; every section always sent so removals show. */
 export type BridgeContextSectionName = "task_state" | "task_notes" | "knowledge_base" | "playbook";
@@ -25,6 +26,7 @@ export interface BridgeContextDeps {
   docsIndex?: Pick<DocsIndex, "findDocsByTagNames">;
   docsStore?: Pick<DocsStore, "readPage">;
   taskHistoryStore?: Pick<TaskHistoryStore, "listEntries" | "countEntries">;
+  teamOutcomeStore?: Pick<import("./team-outcome-store.js").TeamOutcomeStore, "context">;
 }
 
 export const BRIDGE_CONTEXT_HISTORY_ENTRIES = 3;
@@ -45,7 +47,7 @@ function section(name: BridgeContextSectionName, lines: string[], empty: string)
   return { name, content, hash: createHash("sha256").update(content).digest("hex") };
 }
 
-function buildTaskState(deps: BridgeContextDeps, task: Task | null | undefined): BridgeContextSection {
+function buildTaskState(deps: BridgeContextDeps, task: Task | null | undefined, sessionId?: string): BridgeContextSection {
   if (!task) return section("task_state", [], "This chat is not linked to a Bridge task.");
   const lines: string[] = [`Task: "${task.title}" (taskId: ${task.id}, status: ${task.status}, kind: ${task.kind})`];
   if (task.title === PLACEHOLDER_TASK_TITLE) lines.push(PLACEHOLDER_TITLE_GUIDANCE);
@@ -57,6 +59,10 @@ function buildTaskState(deps: BridgeContextDeps, task: Task | null | undefined):
   }
   const momentum = formatTaskMomentumContext(task);
   if (momentum) lines.push(momentum);
+  const teams = sessionId ? deps.teamOutcomeStore?.context(sessionId) : undefined;
+  for (const team of teams ?? []) {
+    lines.push(`Team outcomes: ${JSON.stringify(team)}. ${TEAM_ROLE_GUIDANCE[team.role]}`);
+  }
   const checklist = deps.checklistStore?.listChecklistItems(task.id) ?? [];
   if (checklist.length > 0) {
     const open = checklist.filter((item) => !item.done);
@@ -185,9 +191,10 @@ export function buildBridgeContextSections(
   groupNotes?: { groupName: string; notes: string } | null,
   playbook?: PlaybookContext,
   playbookChoices: readonly PlaybookChoice[] = [],
+  sessionId?: string,
 ): BridgeContextSection[] {
   return [
-    buildTaskState(deps, task),
+    buildTaskState(deps, task, sessionId),
     buildTaskNotes(task, groupNotes),
     buildKnowledgeBase(deps, task),
     buildPlaybook(playbook, playbookChoices),

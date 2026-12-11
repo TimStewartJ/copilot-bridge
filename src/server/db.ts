@@ -356,6 +356,36 @@ function initSchema(db: DatabaseSync): void {
     );
 
     -- Task ↔ Session links
+    CREATE TABLE IF NOT EXISTS task_teams (
+      taskId TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+      coordinatorId TEXT,
+      version INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS team_runs (
+      id TEXT PRIMARY KEY,
+      taskId TEXT NOT NULL REFERENCES task_teams(taskId) ON DELETE CASCADE,
+      coordinatorId TEXT NOT NULL,
+      active INTEGER NOT NULL,
+      data TEXT NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS team_run_active_task ON team_runs(taskId) WHERE active=1;
+    CREATE UNIQUE INDEX IF NOT EXISTS team_run_active_lead ON team_runs(coordinatorId) WHERE active=1;
+    CREATE INDEX IF NOT EXISTS team_run_task ON team_runs(taskId);
+
+    CREATE TABLE IF NOT EXISTS team_outcomes (
+      taskId TEXT NOT NULL REFERENCES task_teams(taskId) ON DELETE CASCADE,
+      key TEXT NOT NULL,
+      revision INTEGER NOT NULL,
+      ownerId TEXT NOT NULL,
+      title TEXT NOT NULL,
+      build TEXT NOT NULL,
+      method TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      progressJson TEXT NOT NULL,
+      PRIMARY KEY (taskId, key, revision)
+    );
+
     CREATE TABLE IF NOT EXISTS task_sessions (
       taskId TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
       sessionId TEXT NOT NULL,

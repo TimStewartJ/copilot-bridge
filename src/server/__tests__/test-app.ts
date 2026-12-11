@@ -13,6 +13,7 @@ import { createTaskStore } from "../task-store.js";
 import { recordTaskEdit, type RecordTaskEdit } from "../task-edit-telemetry.js";
 import { createTaskHistoryStore } from "../task-history-store.js";
 import { createCompletionReportStore } from "../completion-report-store.js";
+import { createTeamOutcomeStore } from "../team-outcome-store.js";
 import { createTaskGroupStore } from "../task-group-store.js";
 import { createSettingsStore } from "../settings-store.js";
 import { createSessionMetaStore } from "../session-meta-store.js";
@@ -96,10 +97,12 @@ export function createTestApp(overrides?: Partial<AppContext>, routerOptions: Ap
   const calendarStore = createCalendarStore(db, globalBus);
   const telemetryStore = createTelemetryStore(db);
 
+  const completionReportStore = createCompletionReportStore(db);
   const baseContext: Omit<AppContext, "voiceJobManager"> = {
     taskStore,
     taskHistoryStore: createTaskHistoryStore(db),
-    completionReportStore: createCompletionReportStore(db),
+    completionReportStore,
+    teamOutcomeStore: createTeamOutcomeStore(db, completionReportStore),
     taskPageStore: createTaskPageStore(db),
     taskGroupStore,
     settingsStore: createSettingsStore(db),

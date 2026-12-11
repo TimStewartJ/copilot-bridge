@@ -12,9 +12,10 @@ import {
 } from "../api";
 import { queryClient, queryKeys } from "../queryClient";
 import { timeAgo } from "../time";
-import { ChevronDown, ChevronRight, Archive, ArchiveRestore, ClipboardList, Check, CheckCheck, Link, Unlink, Loader2, Trash2, Zap, EyeOff, Pencil, GitFork, Plus, ShipWheel, Square, SquareCheckBig, RotateCw, Bot, Terminal, HardDrive, TriangleAlert } from "lucide-react";
+import { ChevronDown, ChevronRight, Archive, ArchiveRestore, ClipboardList, Compass, Check, CheckCheck, Link, Unlink, Loader2, Trash2, Zap, EyeOff, Pencil, GitFork, Plus, ShipWheel, Square, SquareCheckBig, RotateCw, Bot, Terminal, HardDrive, TriangleAlert } from "lucide-react";
 import { helmPinLabel, setHelmPin, useHelmPins } from "../helm/helm-pins";
 import { DS } from "../design/tokens";
+import { teamChatLabel } from "./task-sections/team-chat-label";
 import { Button, StatusIcon } from "../design/primitives";
 import TaskPickerDialog from "./TaskPickerDialog";
 import ContextMenu, { CtxCopyId, CtxItem, CtxDivider } from "./ContextMenu";
@@ -203,6 +204,9 @@ interface SessionListProps {
   onLinkToTask?: (sessionId: string, taskId: string) => void;
   // Task unlinking (compact/task-context variant)
   taskContext?: Task;
+  coordinatorId?: string;
+  teamRun?: import("../../shared/team-run").TeamRun;
+  onChooseCoordinator?: (id: string) => void;
   onUnlinkFromTask?: (sessionId: string, taskId: string) => void;
   // Session deletion
   onDeleteSession?: (sessionId: string) => void;
@@ -254,6 +258,9 @@ export default function SessionList({
   tasks,
   onLinkToTask,
   taskContext,
+  coordinatorId,
+  teamRun,
+  onChooseCoordinator,
   onUnlinkFromTask,
   onDeleteSession,
   onForkSession,
@@ -328,7 +335,7 @@ export default function SessionList({
   const archivedSessions = sessions.filter((sess) => sess.archived);
   // Select mode draws every active session so a bulk action never hits rows the user cannot see.
   const collapsedActiveSessions = activeLimit !== undefined && !selectMode && activeSessions.length > activeLimit
-    ? activeSessions.filter((sess, index) => index < activeLimit || sess.sessionId === activeSessionId)
+    ? activeSessions.filter((sess, index) => index < activeLimit || sess.sessionId === activeSessionId || sess.sessionId === coordinatorId)
     : activeSessions;
   const collapsedHiddenCount = activeSessions.length - collapsedActiveSessions.length;
   const canToggleActiveLimit = collapsedHiddenCount > 0;
@@ -491,6 +498,7 @@ export default function SessionList({
       if (!session.archived) anchorRef.current = id;
     };
 
+    const shortName = !isArch ? teamChatLabel(teamRun, session, true) : undefined;
     return (
       <div key={id} className={`group relative min-w-0${isExiting ? " animate-session-exit" : ""}`}>
         <button
@@ -543,9 +551,13 @@ export default function SessionList({
                 <Zap size={10} className="text-text-faint" aria-hidden="true" />
               </span>
             )}
+            {shortName && id === coordinatorId && <Compass size={14} aria-hidden className="mr-1 shrink-0 text-accent" />}
             <span className="truncate">
-              {session.summary || id.slice(0, 8)}
+              {shortName || session.summary || id.slice(0, 8)}
             </span>
+            {!shortName && !isArch && id === coordinatorId && <span className="ml-2 inline-flex shrink-0 items-center gap-1 text-xs font-medium text-accent">
+              <Compass size={14} aria-hidden /> Coordinator
+            </span>}
             {helmPins.ids.has(id) && (
               <span className="ml-1.5 shrink-0 text-text-secondary" title="Pinned to Helm multi-view">
                 <ShipWheel size={13} aria-label="Pinned to Helm multi-view" />
@@ -935,6 +947,12 @@ export default function SessionList({
                 }}
               />
             </>
+          )}
+          {taskContext && onChooseCoordinator && ctxSession && !ctxSession.archived && ctxSession.sessionId !== coordinatorId && (
+            <CtxItem icon={<Compass size={14} />} label="Use this chat as coordinator" onClick={() => {
+              closeMenu();
+              onChooseCoordinator(ctxSession.sessionId);
+            }} />
           )}
           {/* Task-linked sessions: unlink from current task */}
           {canUnlinkFromTaskFromMenu && (

@@ -17,6 +17,8 @@ import { createTaskStartersStore } from "./task-starters-store.js";
 import { createUnattendedRunStore } from "./unattended-run-store.js";
 import { createTaskHistoryStore } from "./task-history-store.js";
 import { createCompletionReportStore } from "./completion-report-store.js";
+import { createTeamOutcomeStore } from "./team-outcome-store.js";
+import { createTeamRunService } from "./team-run-service.js";
 import { createTaskPageStore } from "./task-page-store.js";
 import { createSettingsStore } from "./settings-store.js";
 import { createSessionTitlesStore } from "./session-titles.js";
@@ -203,6 +205,7 @@ export function createAppContext(options: CreateAppContextOptions): CreatedAppCo
     unattendedRunStore,
     taskHistoryStore,
     completionReportStore,
+    teamOutcomeStore: createTeamOutcomeStore(db, completionReportStore),
     taskPageStore,
     sessionTitles,
     bridgeSessionStateStore,
@@ -265,6 +268,7 @@ export function createAppContext(options: CreateAppContextOptions): CreatedAppCo
     runtimePaths,
   });
   ctx.sessionManager = sessionManager;
+  ctx.teamRuns = createTeamRunService(db, ctx);
   ctx.modelComparisons = createModelComparisonService({
     store: modelComparisonStore,
     getSettings: () => settingsStore.getSettings(),

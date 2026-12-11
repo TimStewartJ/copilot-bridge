@@ -9,6 +9,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { BridgeToolDefinition, BridgeToolHandlerResult } from "./agent-tools-mcp/server.js";
 import { normalizeToolResult } from "./agent-tools-mcp/server.js";
 import { isRecord } from "../shared/is-record.js";
+import { NATIVE_INVOCATION } from "./agent-tools-mcp/adapter.js";
 import { sniffImageMimeFromBase64 } from "./image-mime.js";
 
 export type BridgeNativeTool = Tool<Record<string, unknown>> & {
@@ -96,6 +97,7 @@ export function convertBridgeToolResultToSdk(result: BridgeToolHandlerResult): T
 function createSdkInvocationExtra(invocation: ToolInvocation): Record<string, unknown> {
   return {
     ...invocation,
+    [NATIVE_INVOCATION]: true,
     requestId: invocation.toolCallId,
     sessionId: invocation.sessionId,
   };
@@ -103,7 +105,7 @@ function createSdkInvocationExtra(invocation: ToolInvocation): Record<string, un
 
 export function createNativeBridgeTools(
   definitions: readonly BridgeToolDefinition[],
-  options: { deferRarelyUsed?: boolean } = {},
+  options: { deferRarelyUsed?: boolean; refusal?(sessionId: string, name: string, args: unknown): string | undefined } = {},
 ): BridgeNativeTool[] {
   return definitions.map((definition): BridgeNativeTool => ({
     name: definition.name,
@@ -112,8 +114,10 @@ export function createNativeBridgeTools(
     defer: options.deferRarelyUsed && DEFERRED_BRIDGE_TOOL_NAMES.has(definition.name) ? "auto" : "never",
     ...(IDEMPOTENT_BRIDGE_TOOL_NAMES.has(definition.name) ? { idempotent: true } : {}),
     skipPermission: true,
-    handler: async (args, invocation) => convertBridgeToolResultToSdk(
-      await definition.handler(normalizeArgs(args), createSdkInvocationExtra(invocation)),
-    ),
+    handler: async (args, invocation) => {
+      const reason = options.refusal?.(invocation.sessionId, definition.name, args);
+      if (reason) return { resultType: "failure", textResultForLlm: reason };
+      return convertBridgeToolResultToSdk(await definition.handler(normalizeArgs(args), createSdkInvocationExtra(invocation)));
+    },
   }));
 }
