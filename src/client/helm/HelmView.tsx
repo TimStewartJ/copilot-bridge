@@ -1,6 +1,6 @@
 // Helm: open conversations side by side (auto grid on a desktop, overview and swipe on a phone).
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type TouchEvent } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   Archive,
@@ -8,7 +8,9 @@ import {
   AudioLines,
   Bookmark,
   Brain,
+  GripVertical,
   History,
+  Layers,
   LayoutGrid,
   Loader2,
   Maximize2,
@@ -24,7 +26,8 @@ import {
   X,
 } from "lucide-react";
 import type { Attachment, Session } from "../api";
-import { sendChatMessage } from "../api";
+import { fetchMessagesFast, sendChatMessage } from "../api";
+import { formatSearchExcerpt } from "../lib/search-text";
 import ChatView from "../components/ChatView";
 import SessionModelSummary from "../components/SessionModelSummary";
 import { sendMaterializedFirstPrompt } from "../first-send-session-cleanup";
@@ -39,6 +42,7 @@ import type { Draft } from "../useDrafts";
 import { useHandsFree } from "../voice/HandsFreeProvider";
 import { useChatHandsFree } from "../voice/useChatHandsFree";
 import { useIsMobile } from "../useIsMobile";
+import { useToast } from "../useToast";
 import { DEFAULT_SEND_MODE } from "../../shared/send-mode.js";
 import {
   closeHelmConversation,
@@ -521,6 +525,43 @@ function HelmTile({
   );
 }
 
+function OverflowReply({ pane, historySignal }: { pane: HelmPane; historySignal: number }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [visible, setVisible] = useState(typeof IntersectionObserver === "undefined");
+  const preview = pane.kind === "helm" && !historySignal ? pane.preview?.trim() : undefined;
+  const needsHistory = !preview && (pane.kind === "chat" || (pane.kind === "helm" && pane.turnCount > 0));
+  useEffect(() => {
+    if (!needsHistory || !ref.current || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(([entry]) => setVisible(!!entry?.isIntersecting));
+    observer.observe(ref.current);
+    return () => observer.disconnect();
+  }, [needsHistory]);
+  const reply = useQuery({
+    queryKey: ["helm", "overflow-reply", pane.sessionId, pane.lastReplyAt ?? pane.lastActiveAt, pane.replying, historySignal],
+    enabled: needsHistory && visible,
+    staleTime: 60_000,
+    queryFn: async () => {
+      const { messages, hasMore } = await fetchMessagesFast(pane.sessionId, { limit: 16 });
+      for (const entry of messages.reverse()) {
+        if (entry.type === "completion" || ((!entry.type || entry.type === "message") && entry.role === "assistant")) {
+          const text = entry.content.trim();
+          if (text) return text.slice(0, 300);
+        }
+      }
+      return hasMore ? "No recent reply" : "";
+    },
+  });
+  const text = preview || (needsHistory ? reply.data : undefined);
+  const fallback = pane.kind === "missing" ? paneSource(pane)
+    : needsHistory && reply.isError ? "Preview unavailable"
+    : pane.replying ? "Replying…"
+    : needsHistory && reply.isPending ? "Loading reply…" : "No reply yet";
+  return <span ref={ref} className={cx(DS.text.rowLabel, "ml-4 mt-1 line-clamp-2 break-words")}>
+    {text ? formatSearchExcerpt(text) : fallback}
+  </span>;
+}
+
+const OVERFLOW_DRAG_TYPE = "application/x-helm-overflow";
 const SWIPE_MIN_PX = 70;
 
 /** A pane's own page parameters (message links, overlays); a newly chosen pane drops them. */
@@ -600,11 +641,44 @@ export default function HelmView(props: HelmViewProps) {
     setFocusedId(sessionId);
   }, [location.pathname, navigate]);
 
-  const requestFocus = useCallback((sessionId: string) => {
+  // A manual arrangement lasts until the set of conversations changes, not just their activity.
+  const [arrangement, setArrangement] = useState<{
+    members: ReadonlySet<string>; slots: string[];
+  } | null>(null);
+  const layout = arrangement?.members.size === open.length && open.every((pane) => arrangement.members.has(pane.sessionId))
+    ? arrangement : null;
+  if (arrangement && !layout) setArrangement(null);
+  const { grid, overflow, automaticTarget } = useMemo(() => splitHelmGrid(open, {
+    focusedId: activeId, pins, isUnread: unread, slots: layout?.slots,
+  }), [activeId, open, pins, unread, layout]);
+  const [drag, setDrag] = useState<{ source: string; target?: string } | null>(null);
+  // A refresh can remove the row before it receives dragend.
+  if (drag && (phone || zoomedId || waitingForTarget || !overflow.some((pane) => pane.sessionId === drag.source))) {
+    setDrag(null);
+  }
+  const automaticPane = useRef<HTMLElement>(null);
+  const { showToast } = useToast();
+  const requestFocus = useCallback((sessionId: string, drop?: { pane: HelmPane; element: HTMLElement }) => {
+    if (overflow.some((pane) => pane.sessionId === sessionId)) {
+      const target = drop?.pane ?? automaticTarget;
+      const element = drop?.element ?? automaticPane.current;
+      const draft = element?.querySelector<HTMLElement>("[data-draft-in-flight]");
+      if (draft) {
+        // Unmounting the composer would discard local image variants or pending capture.
+        showToast({ tone: "info", title: draft.dataset.draftInFlight === "image"
+          ? "Unsent image in this pane. Drag to another pane."
+          : "Finish attaching or recording, or drag to another pane." });
+        return;
+      }
+      setArrangement({
+        members: new Set(byId.keys()),
+        slots: grid.map((pane) => pane === target ? sessionId : pane.sessionId),
+      });
+    }
     selectPane(sessionId);
     setZoomedId((zoomed) => (zoomed ? sessionId : zoomed));
     setPendingFocus({ id: sessionId });
-  }, [selectPane]);
+  }, [automaticTarget, byId, grid, overflow, selectPane, showToast]);
 
   const togglePin = (pane: HelmPane) => {
     setActionError(null);
@@ -807,7 +881,6 @@ export default function HelmView(props: HelmViewProps) {
     />
   ), [handleResume, handleSuggestion, newWorkDisabled, pendingId, pendingSuggestion, state?.recent, state?.resumable]);
 
-  const { grid, overflow } = useMemo(() => splitHelmGrid(open, { focusedId: activeId, pins, isUnread: unread }), [activeId, open, pins, unread]);
   const zoomed = zoomedId && grid.some((conversation) => conversation.sessionId === zoomedId) ? zoomedId : null;
   const phoneOverview = phone && open.length > 1 && !phoneZoomedId;
 
@@ -837,7 +910,6 @@ export default function HelmView(props: HelmViewProps) {
       const target = digit ? open[Number(digit) - 1] : undefined;
       if (!target) return;
       event.preventDefault();
-      if (zoomedId && zoomedId !== target.sessionId) setZoomedId(target.sessionId);
       requestFocus(target.sessionId);
     };
     window.addEventListener("keydown", onKey);
@@ -1191,7 +1263,7 @@ export default function HelmView(props: HelmViewProps) {
         </Link>
       </header>
       {errorBar}
-      <div className={cx("grid min-h-0 flex-1 gap-px bg-border", zoomed ? "grid-cols-1" : helmGridClass(grid.length, briefCollapsed))}>
+      <div className={cx("group/helm-grid grid min-h-0 flex-1 gap-px bg-border", zoomed ? "grid-cols-1" : helmGridClass(open.length, briefCollapsed))}>
           {/* One array: the draft keeps its key and slot when its send opens a Helm. */}
           {open.length === 0 ? [
             <section key="draft" aria-label="New Helm" className="relative flex min-h-0 min-w-0 flex-col bg-surface-canvas">
@@ -1205,6 +1277,26 @@ export default function HelmView(props: HelmViewProps) {
             return (
               <section
                 key={paneKey(conversation)}
+                ref={conversation === automaticTarget ? automaticPane : undefined}
+                onDragOverCapture={(event) => {
+                  if (!drag || !event.dataTransfer.types.includes(OVERFLOW_DRAG_TYPE)) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  event.dataTransfer.dropEffect = "move";
+                  if (drag.target !== conversation.sessionId) setDrag({ ...drag, target: conversation.sessionId });
+                }}
+                onDragLeave={(event) => {
+                  if (drag?.target !== conversation.sessionId) return;
+                  if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+                  setDrag({ source: drag.source });
+                }}
+                onDropCapture={(event) => {
+                  if (!drag || !event.dataTransfer.types.includes(OVERFLOW_DRAG_TYPE)) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setDrag(null);
+                  requestFocus(drag.source, { pane: conversation, element: event.currentTarget });
+                }}
                 inert={props.exitingIds.has(conversation.sessionId)}
                 aria-label={paneTitle(conversation)}
                 onPointerDownCapture={() => selectPane(conversation.sessionId)}
@@ -1212,6 +1304,10 @@ export default function HelmView(props: HelmViewProps) {
                 className={cx(
                   "@container/helm-pane relative flex min-h-0 min-w-0 flex-col bg-surface-canvas",
                   hidden && "hidden",
+                  (drag ? drag.target === conversation.sessionId : conversation === automaticTarget) && cx(
+                    "after:pointer-events-none after:absolute after:inset-0 after:z-20 after:-outline-offset-3 after:outline-accent",
+                    drag ? "after:outline-3" : "group-has-[.helm-overflow-row:is(:hover,:focus-visible)]/helm-grid:after:outline-3",
+                  ),
                 )}
               >
                 {grid.length > 1 && (
@@ -1236,25 +1332,46 @@ export default function HelmView(props: HelmViewProps) {
               </section>
             );
           })}
+          {!zoomed && automaticTarget && (
+            <section aria-label="Overflow" className={cx(DS.surface.pane, "@container/helm-pane flex min-h-0 min-w-0 flex-col")}>
+              <header className={cx(DS.collection.header, "h-9 shrink-0 gap-2 px-3")}>
+                <Layers size={15} aria-hidden="true" className="text-text-secondary" />
+                <h2 className={DS.text.sectionTitle}>Overflow</h2>
+                <span className={DS.text.meta}>{overflow.length}</span>
+              </header>
+              <ul className={cx(DS.surface.divided, "min-h-0 flex-1 overflow-y-auto overscroll-contain p-1")}>
+                {overflow.map((pane) => {
+                  const status = statusOf(pane);
+                  return <li key={pane.sessionId}>
+                    <button
+                      type="button"
+                      title={`${paneTitle(pane)} · ${paneSource(pane)} · Drag to any pane`}
+                      aria-description={`Replaces ${paneTitle(automaticTarget)}`}
+                      draggable
+                      onDragStart={(event) => {
+                        event.dataTransfer.setData(OVERFLOW_DRAG_TYPE, "1");
+                        event.dataTransfer.effectAllowed = "move";
+                        setDrag({ source: pane.sessionId });
+                      }}
+                      onDragEnd={() => setDrag(null)}
+                      onClick={() => requestFocus(pane.sessionId)}
+                      className={cx(DS.row.stacked, "helm-overflow-row cursor-grab active:cursor-grabbing focus-visible:bg-surface-selected focus-visible:ring-inset", drag?.source === pane.sessionId && DS.row.selected)}
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <IdentitySwatch color={colors.get(pane.sessionId)} size="md" />
+                        <span className={cx("min-w-0 flex-1 truncate text-text-primary", status === "unread" ? "font-semibold" : "font-medium")}>{paneTitle(pane)}</span>
+                        {pins.has(pane.sessionId) && <Pin size={13} fill="currentColor" aria-label="Pinned" className="shrink-0 text-text-secondary" />}
+                        <HelmStatus status={status} />
+                        <GripVertical size={14} aria-hidden="true" className="shrink-0 text-text-faint" />
+                      </span>
+                      <OverflowReply pane={pane} historySignal={props.sessionHistorySignals[pane.sessionId] ?? 0} />
+                    </button>
+                  </li>;
+                })}
+              </ul>
+            </section>
+          )}
       </div>
-      {overflow.length > 0 && !zoomed && (
-        <div className="flex shrink-0 items-center gap-2 overflow-x-auto border-t border-border bg-bg-secondary px-3 py-1.5">
-          <span className={DS.text.meta}>{overflow.length} more</span>
-          {overflow.map((conversation) => (
-            <button
-              key={conversation.sessionId}
-              type="button"
-              onClick={() => requestFocus(conversation.sessionId)}
-              className={cx(DS.button.base, DS.button.size.sm, DS.button.variant.secondary, "max-w-56")}
-            >
-              <IdentitySwatch color={colors.get(conversation.sessionId)} size="md" />
-              {pins.has(conversation.sessionId) && <Pin size={13} fill="currentColor" aria-label="Pinned" />}
-              <span className="truncate">{paneTitle(conversation)}</span>
-              <HelmStatus status={statusOf(conversation)} wordless />
-            </button>
-          ))}
-        </div>
-      )}
       {historyPanel}
     </div>
   );

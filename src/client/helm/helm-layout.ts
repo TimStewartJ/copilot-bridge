@@ -3,7 +3,7 @@ import type { HelmBriefMode } from "../../shared/helm-settings";
 import { IDENTITY_COLORS, type IdentityColor } from "../design/identity";
 import type { HelmConversation } from "./helm-api";
 
-/** Most Helms shown side by side; the rest wait in a strip beneath the grid. */
+/** When the chats outnumber the slots, the last slot holds the overflow list. */
 export const HELM_GRID_MAX = 6;
 
 const HELM_BRIEF_FOLD_AT = 4;
@@ -55,24 +55,31 @@ export function helmColors(open: readonly Pick<HelmConversation, "sessionId">[])
 /** Focus and pins reserve places before automatic panes compete on activity. */
 export function splitHelmGrid<T extends PaneActivity>(
   open: readonly T[],
-  options: { focusedId: string | null; pins?: ReadonlySet<string>; isUnread: (conversation: T) => boolean; max?: number },
-): { grid: T[]; overflow: T[] } {
-  const max = options.max ?? HELM_GRID_MAX;
-  if (open.length <= max) return { grid: [...open], overflow: [] };
+  options: { focusedId: string | null; pins: ReadonlySet<string>; isUnread: (conversation: T) => boolean; slots?: readonly string[] },
+): { grid: T[]; overflow: T[]; automaticTarget?: T } {
+  if (open.length <= HELM_GRID_MAX) return { grid: [...open], overflow: [] };
   const rank = (conversation: T): number => {
     if (conversation.sessionId === options.focusedId) return -1;
-    if (options.pins?.has(conversation.sessionId)) return 0;
+    if (options.pins.has(conversation.sessionId)) return 0;
     const status = helmPaneStatus(conversation, options.isUnread(conversation));
     return status === "waiting" ? 1 : status === "idle" ? 3 : 2;
   };
-  const chosen = new Set([...open]
-    .sort((a, b) => rank(a) - rank(b) || (options.pins?.has(a.sessionId) ? 0 : Date.parse(b.lastActiveAt) - Date.parse(a.lastActiveAt)))
-    .slice(0, max)
+  const slots = options.slots;
+  const chosen = slots ? new Set(slots) : new Set([...open]
+    .sort((a, b) => rank(a) - rank(b) || (options.pins.has(a.sessionId) ? 0 : Date.parse(b.lastActiveAt) - Date.parse(a.lastActiveAt)))
+    .slice(0, HELM_GRID_MAX - 1)
     .map((conversation) => conversation.sessionId));
-  return {
-    grid: open.filter((conversation) => chosen.has(conversation.sessionId)),
-    overflow: open.filter((conversation) => !chosen.has(conversation.sessionId)),
+  const grid = open.filter((conversation) => chosen.has(conversation.sessionId));
+  if (slots) grid.sort((a, b) => slots.indexOf(a.sessionId) - slots.indexOf(b.sessionId));
+  const overflow = open.filter((conversation) => !chosen.has(conversation.sessionId))
+    .sort((a, b) => Number(!!b.waiting) - Number(!!a.waiting));
+  // Prefer an unpinned, unfocused, idle pane; on a tie use the slot beside the list.
+  const replaceable = (pane: T) => {
+    const status = helmPaneStatus(pane, options.isUnread(pane));
+    return (options.pins.has(pane.sessionId) ? 0 : 6) + (pane.sessionId === options.focusedId ? 0 : 3)
+      + (status === "idle" ? 2 : status === "waiting" ? 0 : 1);
   };
+  return { grid, overflow, automaticTarget: grid.reduce((a, b) => replaceable(a) > replaceable(b) ? a : b) };
 }
 
 /** Grid classes for a count of panes; odd counts give the first pane a double-height slot. */

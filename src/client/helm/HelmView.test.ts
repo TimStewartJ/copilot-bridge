@@ -395,6 +395,47 @@ describe("HelmView", () => {
     expect(api.deleteHelmConversation).not.toHaveBeenCalled();
   });
 
+  it("swaps only the chosen slot even when every pane is pinned and activity changes", async () => {
+    const open = Array.from("ABCDEFG", (id) => conversation({ sessionId: id, title: id, preview: `Reply ${id}`, waiting: id === "G" }));
+    state.helm = helmState({ open });
+    const pins = open.map(({ sessionId }) => sessionId);
+    state.pins = new Set(pins);
+    queryClient.setQueryData(helmPinsQueryKey, pins);
+    const show = () => harness.render(createElement(QueryClientProvider, { client: queryClient },
+      createElement(MemoryRouter, { initialEntries: ["/helm"] }, createElement(HelmView, props))));
+    const panes = () => findAllByTag(harness.dom.container, "SECTION");
+    const labels = () => panes().map((pane) => getReactProps(pane)?.["aria-label"]);
+    await show();
+    const list = panes()[5];
+    expect(labels()).toEqual(["A", "B", "C", "D", "E", "Overflow"]);
+    const row = findAllByTag(list, "BUTTON")[0];
+    expect(row.textContent).toContain("Reply G");
+    const target = panes()[1];
+    const drop = async () => {
+      const types: string[] = [];
+      const dataTransfer = { types, setData: (type: string) => types.push(type) };
+      await harness.act(() => getReactProps(row)!.onDragStart({ dataTransfer }));
+      await harness.act(() => getReactProps(target)!.onDropCapture({ currentTarget: target, dataTransfer, preventDefault: vi.fn(), stopPropagation: vi.fn() }));
+    };
+    // The DOM shim has no selectors; simulate the outgoing composer's pending upload.
+    target.querySelector = vi.fn().mockReturnValueOnce({ dataset: { draftInFlight: "busy" } }).mockReturnValue(null);
+    await drop();
+    expect(labels()[1]).toBe("B");
+    await drop();
+    state.helm = helmState({ open: open.map((pane) => ({ ...pane, waiting: pane.sessionId === "B" })) });
+    await show();
+    expect(labels()).toEqual(["A", "G", "C", "D", "E", "Overflow"]);
+    expect(list.textContent).toContain("Reply B");
+    expect(state.chatViews.G!.urlOwner).toBe(true);
+    expect(state.chatViewMounts).toBe(6);
+    panes()[4].querySelector = () => null;
+    const next = findButton(list, (_, text) => text.includes("Reply B"));
+    expect(next["aria-description"]).toBe("Replaces E");
+    await harness.act(() => next.onClick());
+    expect(labels()).toEqual(["A", "G", "C", "D", "B", "Overflow"]);
+    expect([...state.pins]).toEqual(pins);
+  });
+
   it("restores existing task pins and keeps automatic and recent Helm toggles independent of session ownership", async () => {
     const { API_BASE } = await import("../api");
     const saved = new Map<string, string>();

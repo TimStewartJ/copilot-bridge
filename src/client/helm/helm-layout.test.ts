@@ -34,14 +34,17 @@ describe("helm layout", () => {
   it("keeps the focused Helm and the ones wanting the user in the grid, in opened order", () => {
     const open = ["a", "b", "c", "d", "e", "f", "g", "h"].map((id, index) => helm(id, { lastActiveAt: `2026-09-18T0${index}:00:00.000Z` }));
     open[0] = { ...open[0]!, waiting: true };
-    const { grid, overflow } = splitHelmGrid(open, { focusedId: "b", isUnread: (conversation) => conversation.sessionId === "c", max: 4 });
-    expect(grid.map((conversation) => conversation.sessionId)).toEqual(["a", "b", "c", "h"]);
-    expect(overflow.map((conversation) => conversation.sessionId)).toEqual(["d", "e", "f", "g"]);
-    const pins = new Set(["d", "e"]);
-    const withPins = (max: number) => splitHelmGrid(open, { focusedId: "b", pins, isUnread: () => false, max });
-    expect(withPins(4).grid.map(({ sessionId }) => sessionId)).toEqual(["a", "b", "d", "e"]);
-    open[4]!.replying = true;
-    expect(withPins(2).grid.map(({ sessionId }) => sessionId)).toEqual(["b", "d"]);
+    const options = { focusedId: "b", pins: new Set(["d"]), isUnread: (entry: HelmConversation) => entry.sessionId === "c" };
+    expect(splitHelmGrid(open.slice(0, 6), options).grid).toEqual(open.slice(0, 6));
+    const { grid, overflow, automaticTarget } = splitHelmGrid(open, options);
+    expect(grid.map(({ sessionId }) => sessionId)).toEqual(["a", "b", "c", "d", "h"]);
+    expect(overflow.map(({ sessionId }) => sessionId)).toEqual(["e", "f", "g"]);
+    expect(automaticTarget?.sessionId).toBe("h");
+    const pins = new Set(["d", "e", "f", "g", "h"]);
+    open[7]!.replying = true;
+    const crowded = splitHelmGrid(open, { ...options, pins });
+    expect(crowded.grid.map(({ sessionId }) => sessionId)).toEqual(["b", "d", "e", "f", "g"]);
+    expect(crowded.automaticTarget?.sessionId).toBe("b");
   });
 
   it("gives open Helms different colours, and opening another does not recolour the rest", () => {
