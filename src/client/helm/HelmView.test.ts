@@ -2,6 +2,7 @@ import { createElement, useEffect, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { HELM_DRAFT_COMPOSER_KEY } from "../lib/composer-key";
+import { createKeyEventDom } from "../test-modal-dialog-dom";
 import { createReactDomHarness, findAllByTag, getReactProps, waitUntilAct, type ReactDomHarness } from "../test-react-harness";
 import type { HelmConversation, HelmState } from "./helm-api";
 import type { Session } from "../api";
@@ -590,6 +591,48 @@ describe("HelmView", () => {
     expect(state.chatViews[SESSION_B]).toMatchObject({ composerKey: SESSION_B, draft: null, urlOwner: true });
     expect(state.chatViews[SESSION_A]!.draft).toEqual(SENT_DRAFT);
     expect(api.sendChatMessage).not.toHaveBeenCalled();
+  });
+
+  it("reopens the right card and dismisses it without leaving zoom or resetting the composer", async () => {
+    await harness.cleanup();
+    const keys = createKeyEventDom();
+    harness = await createReactDomHarness({ installDom: keys.installDom });
+    const card = { section: "Watching", title: "Ferry service", details: ["Seasonal timetable"], sources: ["https://example.com/ferry"] };
+    const first = conversation({ card: { ...card, title: "Train service" } });
+    const next = conversation({ sessionId: SESSION_B, title: "Last departure", card });
+    state.helm = helmState({ current: first, open: [first, next] });
+    props.getDraft.mockReturnValue(SENT_DRAFT);
+    await render();
+    const root = harness.dom.container;
+    const pane = findAllByTag(root, "SECTION").find((el) => getReactProps(el)?.["aria-label"] === next.title)!;
+    await harness.act(() => findButton(pane, (p) => p["aria-label"] === "Zoom").onClick());
+    const view = findButton(pane, (p) => p["aria-label"] === `View original card: ${card.title}`);
+    const dialog = () => findAllByTag(root, "DIV").find((el) => getReactProps(el)?.role === "dialog");
+    const mounts = state.chatViewMounts;
+    expect(state.chatViews[SESSION_B]!.composerAccessory).toBeNull();
+    await harness.act(() => view.onClick());
+    expect(dialog()?.textContent).toContain(card.title);
+    expect(dialog()?.textContent).toContain(card.details[0]);
+    expect(findAllByTag(dialog(), "DETAILS")[0]?.textContent).toContain(card.sources[0]);
+    await harness.act(() => keys.dispatchKeyDown("Escape"));
+    expect(dialog()).toBeUndefined();
+    expect(findButton(pane, (p) => p["aria-label"] === "Back to the grid (Esc)")).toBeDefined();
+    await harness.act(() => keys.dispatchKeyDown("Escape"));
+    expect(findButton(pane, (p) => p["aria-label"] === "Zoom")).toBeDefined();
+    expect(state.chatViewMounts).toBe(mounts);
+    expect(state.chatViews[SESSION_B]!.draft).toEqual(SENT_DRAFT);
+    expect(api.sendChatMessage).not.toHaveBeenCalled();
+  });
+
+  it("keeps one phone composer mounted when a card is opened and dismissed", async () => {
+    device.phone = true;
+    const card = { section: "Watching", title: "Tides", details: [], sources: [] };
+    state.helm = helmState({ current: conversation({ card }) });
+    await render();
+    const click = (label: string) => harness.act(() => findButton(harness.dom.container, (p) => p["aria-label"] === label).onClick());
+    await click(`View original card: ${card.title}`);
+    await click("Close card");
+    expect(state.chatViewMounts).toBe(1);
   });
 
   it("on a phone, lists open Helms as tiles and shows one chat when a Helm is picked", async () => {

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import { MessageSquarePlus, Paperclip } from "lucide-react";
+import { MessageSquarePlus, Newspaper } from "lucide-react";
 import type { HelmCard } from "../../shared/helm-card";
 import { Button, Details, StatusIcon } from "../design/primitives";
 import { DS, cx } from "../design/tokens";
@@ -36,18 +36,19 @@ export function AskHelm({ card }: { card: HelmCard }) {
 }
 
 export function AttachedHelmCard({ card, fresh }: { card: HelmCard; fresh: boolean }) {
-  const label = <span className="inline-flex items-center gap-1.5 whitespace-nowrap"><Paperclip size={14} aria-hidden="true" />Attached card</span>;
-  const sources = card.sources.map((source, index) => <p key={index} className={cx(DS.text.meta, "py-1")}>{source}</p>);
   const body = <div className="space-y-2 whitespace-pre-wrap [overflow-wrap:anywhere]">
-    <div className={cx(DS.text.sectionLabel, "flex flex-wrap items-center gap-x-3 gap-y-1")}>{fresh && label}{card.section}</div>
+    <div className={cx(DS.text.sectionLabel, "flex flex-wrap items-center gap-x-3 gap-y-1")}>
+      {fresh && <span className="inline-flex items-center gap-1.5"><Newspaper size={14} aria-hidden="true" />Attached card</span>}
+      {card.section}
+    </div>
     <h3 className={DS.text.objectTitle}>{card.title}</h3>
     {card.details.map((text, index) => <p key={index} className={DS.text.prose}>{text}</p>)}
-    {fresh ? <Details label="Sources" className="[&>summary]:min-h-10 md:[&>summary]:min-h-7">{sources}</Details> : sources}
+    {card.sources.length > 0 && <Details label="Sources" className="[&>summary]:min-h-10 md:[&>summary]:min-h-7">
+      {card.sources.map((source, index) => <p key={index} className={cx(DS.text.meta, "py-1")}>{source}</p>)}
+    </Details>}
   </div>;
-  if (fresh) return <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+  if (!fresh) return body;
+  return <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
     <div className={cx(DS.layout.readingColumn, "my-auto py-4")}><div className={cx(DS.surface.group, "p-4")}>{body}</div></div>
-  </div>;
-  return <div className={cx(DS.layout.readingColumn, "max-h-[40%] overflow-y-auto")}>
-    <Details label={label} detail={card.title} className="[&>summary]:min-h-10 md:[&>summary]:min-h-7">{body}</Details>
   </div>;
 }
