@@ -42,9 +42,10 @@ type TeamArgs = Start | TeamChange | import("../team-project.js").ProjectAction 
 
 export function teamOutcomeTool(ctx: AppContext) {
   return defineSessionBridgeTool<TeamArgs>("task_outcomes", {
-    description: "For opted-in tasks. List current assignments and linked chats; list with key reads the full report. " +
-      "Coordinator: assign or revise (invalidates only this key), withdraw, or accept an exact report after checking its evidence. " +
-      "Owner: progress, block, or submit proof with verify_complete.outcome. A direct instruction to proceed in the coordinator can start one metered project: list, then start with requestId and suitable owners or newChats. Yield immediately. Only guarded lead turns may dispatch or correct a job, continue with a specific next pass, release an idle worker from this run, or conclude. Keep working on that goal without a fixed worker, time or pass limit. Never start on setup, plans, examples, automation or a strict spending limit. Without requestId ask for a fresh, specific request in normal chat with a project folder.",
+    description: "Team briefs for opted-in tasks. list shows briefs and chats; list with key shows the report. " +
+      "Owner: progress, block (a question for the lead), or submit proof via verify_complete.outcome. " +
+      "Coordinator: assign, revise, withdraw, or accept a report you checked. On a direct user request to proceed: list, start with requestId and owners or newChats, then yield; if requestUnavailable is returned, tell the user why. " +
+      "dispatch, continue, release and conclude work only in Bridge's lead turns. Never start on setup, plans, examples or a strict spending limit.",
     parameters: {
       type: "object", additionalProperties: false,
       properties: {

@@ -25,7 +25,7 @@ it("replaces only the participating chat's task-state guidance on handoff and of
   const [lead, ...unchanged] = context("editor");
   expect(unchanged).toEqual(rest);
   expect(lead.content).toContain(TEAM_ROLE_GUIDANCE.coordinator);
-  expect(lead.content).toContain("coordination via playbook_select");
+  expect(lead.content).toContain("coordination playbook");
   expect(context("maps")[0].content).not.toContain("playbook_select");
   expect(lead.content).toContain('"key":"times"');
   expect(lead.content).toContain('"key":"maps"');

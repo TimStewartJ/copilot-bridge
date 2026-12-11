@@ -415,3 +415,28 @@ it("keeps a run going when the user messages its chats; Stop in a worker ends on
   await done;
   expect(runs.get(token)?.report).toMatchObject({ status: "attention", summary: "Worker stopped" });
 });
+it("lets a worker ask the lead by blocking and resumes it on the lead's answer", async () => {
+  const { runs, ctx, taskId, m, lead, worker, busy, start, release, token, done } = fixture();
+  ctx.teamOutcomeStore!.change(lead, { action: "assign", taskId, ownerId: worker, revision: 0, key: "parser",
+    title: "Check parsing", kind: "tested", build: "v1", method: "parser test", next: "Test quoting" });
+  const briefs: string[] = [];
+  m.runIdleTeamTurn = async (id, _prompt, _mid, gate) => {
+    gate.check(); busy.add(id); gate.claim();
+    const a = runs.get(token)!.attempts.at(-1)!;
+    const o = ctx.teamOutcomeStore!.find(taskId, "parser")!;
+    if (a.role === "plan") runs.project.act(lead, { action: "dispatch", taskId, key: "parser", revision: 1, next: "Test quoting" });
+    else if (id === worker && o.revision === 1) {
+      ctx.teamOutcomeStore!.change(worker, { action: "block", taskId, key: "parser", revision: 1,
+        blocker: "Single or double quotes?", alternatives: "single, double", next: "Default to double" });
+    } else if (id === worker) briefs.push(`${o.revision}:${"next" in o ? o.next : ""}`);
+    else if (a.id === "review-1") runs.project.act(lead, { action: "dispatch", taskId, key: "parser", revision: 1, next: "Use double quotes." });
+    else runs.project.act(lead, { action: "conclude", taskId, coverage: "gap", summary: "Answered" });
+    busy.delete(id);
+    return true;
+  };
+  await start();
+  release();
+  await done;
+  expect(briefs).toEqual(["2:Use double quotes."]);
+  expect(runs.get(token)?.attempts.map(a => a.id)).toEqual(["request", "plan-1", "job:parser-1", "review-1", "job:parser-2", "review-2"]);
+});

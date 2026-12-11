@@ -31,15 +31,23 @@ function matches(item: RunItem, o?: TeamOutcome) {
 }
 
 function promptFor(r: TeamRun, a: RunAttempt) {
-  const common = `Project team · ${a.role} · task ${r.taskId}. Work only on this authorized goal via task_outcomes. There is no team time, worker, turn or correction cap; respect the user's limits and avoid wasted calls. Standing rules and approval gates still apply. Scope is a limit, not a permission grant. Ask only for genuine gates or blockers. Sync subagents (task) may fan out work inside this turn. No other chats, automatic wakes, publishing or new permissions. Do not repeat side effects.\nGoal: ${r.goal}\nLimits: ${r.scope}`;
+  const common = `Team ${a.role} · task ${r.taskId}\nGoal: ${r.goal}\nLimits: ${r.scope}\nStanding rules and approval gates apply; the goal grants no new permissions. Don't repeat side effects.`;
   if (a.role === "worker") {
     const i = r.items.find(i => i.key === a.key)!;
-    return `${common}\nOnly brief ${i.key}, revision ${i.revision}: ${i.title}. ${i.reason}\nRead task_outcomes list with this key. Inspect current artifacts before editing. Do only missing authorized work, run the required check, then call verify_complete with the actual evidence/ref and outcome {taskId,key,revision,build,method,evidenceIndex,performed:true}. A checkpoint alone is not proof. If blocked, record blocker, alternatives and unblock with task_outcomes block. You are in Autopilot: choose reasonable defaults instead of asking. Return to the lead via these tools only, then call task_complete.`;
+    return `${common}\nOnly brief ${i.key}, revision ${i.revision}: ${i.title}. ${i.reason}
+Check current artifacts, do only the missing work, run the required check, then verify_complete with outcome {taskId,key,revision,build,method,evidenceIndex,performed:true}. A checkpoint is not proof.
+Decide routine choices yourself; ask_user is auto-answered and never approval. If a choice would change the result or needs approval, task_outcomes block with the question, the options and your default, then finish. End with task_complete.`;
   }
-  const lead = `${common}\nUse task_outcomes list. Reuse briefs. Assign missing jobs within the original goal with an exact artifact, check method and evidence kind. One unfinished job per selected worker; avoid overlapping files. Dispatch each key with revision and a safe next step, then yield. Use continue with a specific next step for another lead pass if needed. ${r.canRecruit ? "You may include newChats in continue for extra workers in this workspace." : "Use only the approved roster."} Worker IDs: ${JSON.stringify(r.participants)}.`;
-  if (a.role === "plan") return `${lead}\nPlan and dispatch independent work. Bridge returns here after each batch.`;
+  const lead = `${common}\nWorkers: ${JSON.stringify(r.participants)}. ${r.canRecruit ? "continue with newChats adds workers." : "The roster is fixed."}
+Give each worker one open job with an exact artifact, check method and evidence kind; avoid overlapping files. Dispatch with key, revision and next, then yield.`;
+  if (a.role === "plan") return `${lead}\nPlan and dispatch independent jobs. Bridge returns after each batch.`;
   const pending = r.items.filter(i => i.state !== "accepted").map(({ key, revision, state, reason }) => ({ key, revision, state, reason }));
-  return `${lead}\n${a.note ?? "Review outstanding work."} Inspect each submitted report by key. Check it independently before accepting its reportId and revision. If insufficient, dispatch with that reportId to require new proof. For retry, inspect artifacts and the owner's checkpoint (read_session, no wait); dispatch only missing work. To hand unfinished work to another ready worker, include ownerId. Release an idle owner only if no longer needed. Don't repeat side effects, bypass a gate or retry an uncertain delivery.\nKeep moving until the combined result meets the whole goal. Verify integration; assign follow-on jobs for remaining requirements. Never treat a checkpoint or a batch of passes as completion. If no safe next step exists, identify the blocker and what would unblock it. When finished call conclude (complete or gap) with accepted results, checks, actions and gaps; reply with that result here. Pending: ${JSON.stringify(pending)}`;
+  return `${lead}\n${a.note ?? "Review outstanding work."}
+- Submitted: inspect by key and check it yourself; accept its reportId, or dispatch with that reportId for new proof.
+- Blocked: usually a worker's question. Dispatch with your answer in next. Ask the user only what only they can decide.
+- Retry: check artifacts and read_session (no wait); dispatch only missing work. ownerId hands it to another worker; release frees an idle one.
+Keep going until the combined result meets the goal; continue requests another pass. Then conclude (complete or gap) and reply here with results, checks and gaps.
+Pending: ${JSON.stringify(pending)}`;
 }
 
 type Ledger = {
@@ -190,9 +198,10 @@ export function createProjectTeam(db: DatabaseSync, ctx: AppContext, ledger: Led
       const inspected = a.role === "review" && item.state === "submitted" && o.state === "submitted"
         && args.reportId === o.receipt.reportId && turn.frame.inspected.has(args.reportId);
       const retry = item.state === "retry" && (o.state === "open" || o.state === "revised") && !args.reportId;
-      if (!matches(item, o) || (!retry && !inspected)) throw new TeamConflict("No safe correction. Inspect any submitted receipt by key first.");
+      const answer = a.role === "review" && item.state === "blocked" && o.state === "blocked" && !args.reportId;
+      if (!matches(item, o) || (!retry && !inspected && !answer)) throw new TeamConflict("No safe correction. Inspect any submitted receipt by key first.");
       assertReady(db, ctx, r, o.ownerId);
-      if (inspected || owner !== o.ownerId) {
+      if (inspected || answer || owner !== o.ownerId) {
         if (owner !== o.ownerId) assertReady(db, ctx, r, owner);
         const revised = ctx.teamOutcomeStore!.reopen(o, owner, args.next);
         r.items[index] = pin(revised, "open", args.next);

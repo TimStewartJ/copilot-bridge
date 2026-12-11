@@ -1,10 +1,10 @@
 import { useState } from "react";
-import { ArrowUpRight, Compass, Info } from "lucide-react";
+import { ArrowUpRight, Compass } from "lucide-react";
 import type { Task } from "../../api";
-import { Button, cx, DS, IconButton } from "../../design";
+import { Button, cx, DS } from "../../design";
 import Dialog from "../../design/Dialog";
 import { RunReport, RunStatus, RunSummary } from "./TeamRun";
-import { TEAM_ROLE_GUIDANCE, type TeamView } from "../../../shared/team-outcomes";
+import type { TeamView } from "../../../shared/team-outcomes";
 
 export function coordinatorFor(team: TeamView | undefined, active: boolean) {
   return active && team?.coordinatorId && team.availableIds.includes(team.coordinatorId) ? team.coordinatorId : undefined;
@@ -43,7 +43,6 @@ export function TeamProgress({ counts }: { counts: Counts }) {
 }
 
 export function CoordinatorBar({ task, team, onTeam }: { task: Task; team: TeamView; onTeam: () => void }) {
-  const [explain, setExplain] = useState(false);
   const [viewRun, setViewRun] = useState(false);
   const counts = teamCounts(team);
   return <section aria-label="Task coordinator" className="shrink-0 border-b border-surface-edge bg-surface-pane px-3 py-2">
@@ -61,7 +60,6 @@ export function CoordinatorBar({ task, team, onTeam }: { task: Task; team: TeamV
         </span>
         <span className={cx(DS.text.attention, "flex items-center gap-1")}>Team <ArrowUpRight size={14} aria-hidden /></span>
       </button>
-      <IconButton label="Coordinator role and prompt" onClick={() => setExplain(true)}><Info size={16} /></IconButton>
     </div>
     {team.run && <div className="mx-auto max-w-4xl border-t border-surface-edge pt-1">
       <RunStatus run={team.run} onOpen={() => setViewRun(true)} />
@@ -69,17 +67,6 @@ export function CoordinatorBar({ task, team, onTeam }: { task: Task; team: TeamV
         <RunReport key={team.run.id} run={team.run} />
       </Dialog>}
     </div>}
-    {explain && <Dialog title="Coordinator role" description={task.title} pending={false} onClose={() => setExplain(false)}>
-      <div className="space-y-3">
-        <p className={DS.text.prose}>Ask for a plan or tell the team to start.</p>
-        <p className={DS.text.prose}>No worker, time, turn or spending cap.</p>
-        <p className={DS.text.prose}>Stop prevents new work. Running calls can finish and incur charges.</p>
-        <p className={DS.text.prose}>Changed task context arrives on the next turn, not mid-run.</p>
-        <div className={DS.text.sectionLabel}>Guidance sent with the outcome summary</div>
-        <blockquote className={cx(DS.rail, DS.text.prose)}>{TEAM_ROLE_GUIDANCE.coordinator}</blockquote>
-        <Button onClick={() => setExplain(false)}>Done</Button>
-      </div>
-    </Dialog>}
   </section>;
 }
 

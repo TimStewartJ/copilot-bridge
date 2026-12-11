@@ -2,8 +2,8 @@ import type { CompletionEvidence } from "./completion-report.js";
 import type { EvidenceKind } from "./workflow-vocabulary.js";
 
 export const TEAM_ROLE_GUIDANCE = {
-  coordinator: "For team work on this task, consider coordination via playbook_select if the user hasn't chosen a playbook. Use task_outcomes list. Selection, setup, questions and plans authorize no dispatch. On a direct user request to proceed with team work, start with eligible owners or new chats. Set canRecruit if authorized to add workers later. Yield at handoff. Work is uncapped and metered. Use dispatch or continue, not generic sends. Keep correcting and checking the original goal until proven or genuinely blocked. Review proof before acceptance; report here.",
-  owner: "For this task, read your briefs with task_outcomes. Record progress or a blocker and next step before yielding. Submit matching proof via verify_complete.outcome. A completed turn is not acceptance or permission to act.",
+  coordinator: "Team lead for this task. Consider the coordination playbook if none is chosen. Plans, setup and questions start nothing. On a direct request to proceed: task_outcomes list, start with owners or newChats (canRecruit if the user allows more workers), then yield. Bridge brings you back to dispatch, answer blocked briefs and review. The user's messages don't stop a run. Accept only proof you checked; report here.",
+  owner: "Read your briefs with task_outcomes. Submit proof via verify_complete.outcome. Decide routine choices; for a real question, record a block. A finished turn is not acceptance.",
 } as const;
 
 export interface OutcomeTarget {
