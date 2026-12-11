@@ -1,6 +1,7 @@
 // Task suggested chats; panel refresh and helm_publish both validate and replace the open set.
 import { userNameLine } from "../shared/user-name.js";
 import type { AppContext } from "./app-context.js";
+import { recordTaskEdit, type TaskEditActor } from "./task-edit-telemetry.js";
 import type { BridgeNativeTool } from "./bridge-native-tools.js";
 import { toolFailure } from "./tool-results.js";
 import { SessionCapacityError } from "./session-capacity.js";
@@ -36,7 +37,7 @@ export class TaskStartersError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }
 
-type StartersContext = Pick<AppContext, "taskStore" | "settingsStore" | "sessionTitles"> & {
+type StartersContext = Pick<AppContext, "taskStore" | "settingsStore" | "sessionTitles" | "telemetryStore"> & {
   sessionManager: Pick<AppContext["sessionManager"], "createDisposableWorkerSession" | "isSessionBusy" | "readMessagesFromDisk">;
   globalBus?: AppContext["globalBus"];
   bridgeSessionStateStore?: Pick<AppContext["bridgeSessionStateStore"], "getState">;
@@ -266,8 +267,9 @@ export class TaskStartersService {
     };
   }
 
-  close(taskId: string, starterId: string, how: "used" | "dismissed"): void {
+  close(taskId: string, starterId: string, how: "used" | "dismissed", actor: TaskEditActor = { source: "system" }): void {
     if (!this.store().close(taskId, starterId, how)) throw new TaskStartersError("That suggestion is gone", 404);
+    recordTaskEdit(this.ctx, actor, { taskId, itemId: starterId, operation: `starter.${how}` });
   }
 
   /** Refreshes one task; a call while one runs joins it. Resolves when done. */
@@ -341,7 +343,9 @@ export class TaskStartersService {
         saved = null;
         return;
       }
+      const changed = starters.length > 0 || this.store().list(taskId).length > 0;
       this.store().replace(taskId, starters, trigger === "auto" ? "auto" : "refresh");
+      if (changed) recordTaskEdit(this.ctx, { source: "agent", sessionId: worker.session.sessionId }, { operation: "starters.replace", taskId });
       this.ctx.globalBus?.emit({ type: "task:changed", taskId, reason: "starters" });
       saved = starters.length;
     };

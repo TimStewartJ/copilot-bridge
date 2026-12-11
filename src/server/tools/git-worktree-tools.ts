@@ -1,5 +1,6 @@
 import { join, relative } from "node:path";
 import type { AppContext } from "../app-context.js";
+import { toolEditActor } from "../task-edit-telemetry.js";
 import {
   defineSessionBridgeTool,
   registerBridgeToolDefinitions,
@@ -133,7 +134,7 @@ export function createGitWorktreeToolDefinitions(ctx: AppContext): BridgeToolDef
           });
         }
         for (const { task, update } of taskUpdates) {
-          ctx.taskStore.updateTask(task.id, { cwd: update.to });
+          ctx.taskStore.updateTask(task.id, { cwd: update.to }, toolEditActor(invocation));
         }
 
         const invokingSessionReleased = sessionUpdates.has(invocation.sessionId);

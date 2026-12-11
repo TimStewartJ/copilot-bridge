@@ -59,8 +59,15 @@ describe("Task routes", () => {
   it("GET /api/tasks/:id/momentum-events lists UI and agent changes newest first", async () => {
     const task = ctx.taskStore.createTask("History");
     ctx.taskStore.updateTask(task.id, { nextAction: "Agent step" }, { source: "agent", sessionId: "sched-session", scheduleId: "sched-9", scheduleName: "Hourly scout" });
-    const patched = await request(app).patch(`/api/tasks/${task.id}`).send({ waitingOn: "A reply" });
+    const patched = await request(app).patch(`/api/tasks/${task.id}`).set("X-Bridge-Client", "web").send({ waitingOn: "A reply" });
     expect(patched.status).toBe(200);
+    await request(app).patch(`/api/tasks/${task.id}`).send({ waitingOn: "A reply" }).expect(200);
+    await request(app).patch(`/api/tasks/${task.id}`).set("X-Bridge-Client", "script").send({ notes: "Private note" }).expect(200);
+    expect(ctx.telemetryStore!.querySpans({ name: "task.edit", source: "server" }).map(span => span.metadata)).toEqual([
+      { actor: "unknown", operation: "task.update", taskId: task.id, fields: ["notes"] },
+      { actor: "human", operation: "task.update", taskId: task.id, fields: ["waitingOn"] },
+      { actor: "agent", operation: "task.update", taskId: task.id, fields: ["nextAction"] },
+    ]);
 
     const res = await request(app).get(`/api/tasks/${task.id}/momentum-events?limit=5`);
     expect(res.status).toBe(200);

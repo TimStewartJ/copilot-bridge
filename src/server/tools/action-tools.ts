@@ -1,4 +1,5 @@
 import type { AppContext } from "../app-context.js";
+import { toolEditActor } from "../task-edit-telemetry.js";
 import { ChecklistNotFoundError, ChecklistValidationError, type ChecklistItemUpdate } from "../checklist-store.js";
 import { toolFailure } from "../tool-results.js";
 import { ensureChecklistItem, ensureTask } from "./helpers.js";
@@ -6,6 +7,7 @@ import {
   defineBridgeTool,
   registerBridgeToolDefinitions,
   type BridgeToolDefinition,
+  type BridgeToolInvocation,
   type BridgeToolsMcpServer,
 } from "../agent-tools-mcp/index.js";
 
@@ -31,7 +33,7 @@ function actionMutation<T>(run: () => T) {
 export function createActionHandlers(ctx: AppContext) {
   const store = ctx.checklistStore;
   return {
-    add(args: ChecklistAddArgs & { key?: string; sourceUrl?: string }) {
+    add(args: ChecklistAddArgs & { key?: string; sourceUrl?: string }, invocation: BridgeToolInvocation) {
       let taskId: string | null = null;
       if (args.taskId != null) {
         const task = ensureTask(ctx, args.taskId);
@@ -43,14 +45,14 @@ export function createActionHandlers(ctx: AppContext) {
       return actionMutation(() => ({
         success: true,
         action: store.createChecklistItem(taskId, args.text, args.deadline, {
-          key: args.key, sourceUrl: args.sourceUrl, actor: "agent",
+          key: args.key, sourceUrl: args.sourceUrl, actor: toolEditActor(invocation),
         }),
       }));
     },
     list({ taskId }: { taskId?: string | null }) {
       return { actions: store.listChecklistItems(taskId ?? null) };
     },
-    update({ actionId, text, done, deadline }: ChecklistItemUpdate & { actionId: string }) {
+    update({ actionId, text, done, deadline }: ChecklistItemUpdate & { actionId: string }, invocation: BridgeToolInvocation) {
       const item = ensureChecklistItem(ctx, actionId);
       if (!item.ok) return toolFailure(item.error);
       const updates: ChecklistItemUpdate = {};
@@ -58,11 +60,11 @@ export function createActionHandlers(ctx: AppContext) {
       if (done !== undefined) updates.done = done;
       if (deadline !== undefined) updates.deadline = deadline;
       if (Object.keys(updates).length === 0) return toolFailure("Provide at least one of: text, done, deadline");
-      return actionMutation(() => ({ success: true, action: store.updateChecklistItem(actionId, updates, "agent") }));
+      return actionMutation(() => ({ success: true, action: store.updateChecklistItem(actionId, updates, toolEditActor(invocation)) }));
     },
-    remove({ actionId }: { actionId: string }) {
+    remove({ actionId }: { actionId: string }, invocation: BridgeToolInvocation) {
       return actionMutation(() => {
-        store.deleteChecklistItem(actionId);
+        store.deleteChecklistItem(actionId, toolEditActor(invocation));
         return { success: true };
       });
     },

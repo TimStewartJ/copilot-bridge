@@ -8,6 +8,7 @@ import { stat as statAsync, readFile, rm } from "node:fs/promises";
 import { join, basename } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import type { AppContext } from "./app-context.js";
+import { requestEditActor } from "./task-edit-telemetry.js";
 import { registerHomeRoutes } from "./home.js";
 import { registerCalendarRoutes } from "./calendar-router.js";
 import { registerTaskPageRoutes } from "./task-page-routes.js";
@@ -3438,7 +3439,7 @@ export function createApiRouter(
         nextAction: req.body?.nextAction,
         waitingOn: req.body?.waitingOn,
         nextTouchAt: req.body?.nextTouchAt,
-      }, { source: "user" });
+      }, requestEditActor(req.headers));
       // Instructions are part of the system prompt, which cached chats only rebuild on resume.
       if ((task.instructions ?? "") !== previousInstructions) {
         ctx.sessionManager.invalidateTaskSessionConfig(task.id, "task instructions changed");
@@ -3768,10 +3769,10 @@ export function createApiRouter(
     } catch (error) { sendStartersError(res, error); }
   });
   router.post("/tasks/:id/starters/:starterId/use", (req, res) => {
-    try { taskStarters.close(req.params.id, req.params.starterId, "used"); res.json({ ok: true }); } catch (error) { sendStartersError(res, error); }
+    try { taskStarters.close(req.params.id, req.params.starterId, "used", requestEditActor(req.headers)); res.json({ ok: true }); } catch (error) { sendStartersError(res, error); }
   });
   router.delete("/tasks/:id/starters/:starterId", (req, res) => {
-    try { taskStarters.close(req.params.id, req.params.starterId, "dismissed"); res.status(204).end(); } catch (error) { sendStartersError(res, error); }
+    try { taskStarters.close(req.params.id, req.params.starterId, "dismissed", requestEditActor(req.headers)); res.status(204).end(); } catch (error) { sendStartersError(res, error); }
   });
 
   // ── Checklist routes ─────────────────────────────────────────────
@@ -3796,7 +3797,7 @@ export function createApiRouter(
   router.post("/tasks/:taskId/checklist-items", (req, res) => {
     try {
       const { text, deadline } = normalizeChecklistItemCreate(req.body);
-      const checklistItem = ctx.checklistStore.createChecklistItem(req.params.taskId, text, deadline);
+      const checklistItem = ctx.checklistStore.createChecklistItem(req.params.taskId, text, deadline, { actor: requestEditActor(req.headers) });
       res.json({ checklistItem });
     } catch (err) {
       sendChecklistError(res, err);
@@ -3806,7 +3807,7 @@ export function createApiRouter(
   router.post("/checklist-items", (req, res) => {
     try {
       const { text, deadline } = normalizeChecklistItemCreate(req.body);
-      const checklistItem = ctx.checklistStore.createChecklistItem(null, text, deadline);
+      const checklistItem = ctx.checklistStore.createChecklistItem(null, text, deadline, { actor: requestEditActor(req.headers) });
       res.json({ checklistItem });
     } catch (err) {
       sendChecklistError(res, err);
@@ -3816,7 +3817,7 @@ export function createApiRouter(
   router.patch("/checklist-items/:id", (req, res) => {
     try {
       const updates = normalizeChecklistItemUpdate(req.body);
-      const checklistItem = ctx.checklistStore.updateChecklistItem(req.params.id, updates);
+      const checklistItem = ctx.checklistStore.updateChecklistItem(req.params.id, updates, requestEditActor(req.headers));
       res.json({ checklistItem });
     } catch (err) {
       sendChecklistError(res, err);
@@ -3825,7 +3826,7 @@ export function createApiRouter(
 
   router.delete("/checklist-items/:id", (req, res) => {
     try {
-      ctx.checklistStore.deleteChecklistItem(req.params.id);
+      ctx.checklistStore.deleteChecklistItem(req.params.id, requestEditActor(req.headers));
       res.json({ ok: true });
     } catch (err) {
       sendChecklistError(res, err);
@@ -3835,7 +3836,7 @@ export function createApiRouter(
   router.put("/tasks/:taskId/checklist-items/reorder", (req, res) => {
     const { checklistItemIds } = req.body;
     if (!Array.isArray(checklistItemIds)) return res.status(400).json({ error: "checklistItemIds array is required" });
-    const checklistItems = ctx.checklistStore.reorderChecklistItems(req.params.taskId, checklistItemIds);
+    const checklistItems = ctx.checklistStore.reorderChecklistItems(req.params.taskId, checklistItemIds, requestEditActor(req.headers));
     res.json({ checklistItems });
   });
 
@@ -3874,7 +3875,7 @@ export function createApiRouter(
         text: body.text,
         ...("deadline" in body ? { deadline: body.deadline } : {}),
       });
-      const action = ctx.checklistStore.createChecklistItem(taskId, text, deadline, { key: body.key, sourceUrl: body.sourceUrl, actor: "user" });
+      const action = ctx.checklistStore.createChecklistItem(taskId, text, deadline, { key: body.key, sourceUrl: body.sourceUrl, actor: requestEditActor(req.headers) });
       res.status(201).json({ action });
     } catch (error) {
       sendChecklistError(res, error);
@@ -3886,6 +3887,7 @@ export function createApiRouter(
       const action = ctx.checklistStore.updateChecklistItem(
         req.params.id,
         normalizeChecklistItemUpdate(req.body),
+        requestEditActor(req.headers),
       );
       res.json({ action });
     } catch (error) {
@@ -3895,7 +3897,7 @@ export function createApiRouter(
 
   router.delete("/actions/:id", (req, res) => {
     try {
-      ctx.checklistStore.deleteChecklistItem(req.params.id);
+      ctx.checklistStore.deleteChecklistItem(req.params.id, requestEditActor(req.headers));
       res.json({ ok: true });
     } catch (error) {
       sendChecklistError(res, error);
@@ -3907,7 +3909,7 @@ export function createApiRouter(
       if (!isRecord(req.body) || typeof req.body.taskId !== "string" || !Array.isArray(req.body.actionIds)) {
         throw new ChecklistValidationError("taskId and actionIds are required");
       }
-      const actions = ctx.checklistStore.reorderChecklistItems(req.body.taskId, req.body.actionIds);
+      const actions = ctx.checklistStore.reorderChecklistItems(req.body.taskId, req.body.actionIds, requestEditActor(req.headers));
       res.json({ actions });
     } catch (error) {
       sendChecklistError(res, error);

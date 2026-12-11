@@ -447,6 +447,32 @@ describe("session manager task tools", () => {
     expect(doneWhenEvent.scheduleName).toBeUndefined();
   });
 
+  it("distinguishes a Helm chat from a delegated agent sharing its session", async () => {
+    const { ctx } = createTestApp();
+    const taskId = ctx.taskStore.createTask("Travel").id;
+    const chat = createInvocation("task_update");
+    ctx.helmStore!.create(chat.sessionId);
+    const update = getTool(ctx, "task_update");
+    await update.handler({ taskId, notes: "Private travel plans" }, chat);
+    const delegated = { ...chat, agentId: "worker" };
+    await update.handler({ taskId, tags: ["personal"] }, delegated);
+    await update.handler({ taskId, tags: ["personal"] }, delegated);
+    expect(ctx.telemetryStore!.querySpans({ name: "task.edit", sessionId: chat.sessionId }).map(span => span.metadata)).toEqual([
+      { actor: "agent", taskId, operation: "task.update", fields: ["tags"] },
+      { actor: "helm", taskId, operation: "task.update", fields: ["notes"] },
+    ]);
+  });
+
+  it("a telemetry write failure cannot roll back a task edit or report it as failed", async () => {
+    const { ctx, db } = createTestApp();
+    const taskId = ctx.taskStore.createTask("Checklist").id;
+    db.exec(`CREATE TRIGGER reject_edit BEFORE INSERT ON telemetry_spans
+      WHEN NEW.name = 'task.edit' BEGIN SELECT RAISE(ABORT, 'unavailable'); END`);
+    const result = await getTool(ctx, "task_update").handler({ taskId, notes: "Saved" }, createInvocation("task_update"));
+    expect(result).toMatchObject({ success: true });
+    expect(ctx.taskStore.getTask(taskId)?.notes).toBe("Saved");
+  });
+
   it("task_update_momentum sets and clears nullable momentum fields", async () => {
     const { ctx } = createTestApp();
     const task = ctx.taskStore.createTask("Momentum host");

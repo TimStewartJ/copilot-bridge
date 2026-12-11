@@ -10,6 +10,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { createEventBusRegistry } from "../event-bus.js";
 import { createTaskStore } from "../task-store.js";
+import { recordTaskEdit, type RecordTaskEdit } from "../task-edit-telemetry.js";
 import { createTaskHistoryStore } from "../task-history-store.js";
 import { createCompletionReportStore } from "../completion-report-store.js";
 import { createTaskGroupStore } from "../task-group-store.js";
@@ -88,9 +89,10 @@ export function createTestApp(overrides?: Partial<AppContext>, routerOptions: Ap
   );
   const transcriptionService = createMockTranscriptionService();
   const sessionManager = createMockSessionManager();
-  const taskStore = overrides?.taskStore ?? createTaskStore(db, globalBus, { runtimePaths });
+  const recordEdit: RecordTaskEdit = (actor, edit) => recordTaskEdit(ctx, actor, edit);
+  const taskStore = overrides?.taskStore ?? createTaskStore(db, globalBus, { runtimePaths, recordEdit });
   const taskGroupStore = createTaskGroupStore(db, globalBus);
-  const checklistStore = createChecklistStore(db, globalBus);
+  const checklistStore = createChecklistStore(db, globalBus, recordEdit);
   const calendarStore = createCalendarStore(db, globalBus);
   const telemetryStore = createTelemetryStore(db);
 
@@ -110,7 +112,7 @@ export function createTestApp(overrides?: Partial<AppContext>, routerOptions: Ap
     chatGradeStore: createChatGradeStore(db),
     checklistStore,
     calendarStore,
-    tagStore: createTagStore(db),
+    tagStore: createTagStore(db, recordEdit),
     mcpServerStore: createMcpServerStore(db),
     copilotModelPriceStore: createCopilotModelPriceStore(db),
     copilotUsageStore: createCopilotUsageStore(db),

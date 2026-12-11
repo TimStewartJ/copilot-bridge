@@ -7,7 +7,8 @@ import {
   resolveWorkItemUnlink,
 } from "../task-link-identity.js";
 import type { AppContext } from "../app-context.js";
-import type { Task, TaskChangeActor, TaskStore } from "../task-store.js";
+import type { Task, TaskStore } from "../task-store.js";
+import { toolEditActor, type TaskEditActor } from "../task-edit-telemetry.js";
 import type { ProvidersConfig } from "../providers/types.js";
 import type { TagStore } from "../tag-store.js";
 import { describeMomentumStamp, type MomentumFieldStamp } from "../../shared/momentum-age.js";
@@ -22,6 +23,7 @@ import {
   defineBridgeTool,
   registerBridgeToolDefinitions,
   type BridgeToolDefinition,
+  type BridgeToolInvocation,
   type BridgeToolsMcpServer,
 } from "../agent-tools-mcp/index.js";
 
@@ -51,11 +53,10 @@ type TaskUpdate = Parameters<TaskStore["updateTask"]>[1];
 
 const TASK_INFO_SESSION_ID_PREVIEW_LIMIT = 10;
 
-function agentTaskChangeActor(ctx: AppContext, sessionId: string | undefined): TaskChangeActor {
-  const meta = sessionId ? ctx.sessionMetaStore?.getMeta(sessionId) : undefined;
+function agentTaskChangeActor(ctx: AppContext, invocation: BridgeToolInvocation): TaskEditActor {
+  const meta = invocation.sessionId ? ctx.sessionMetaStore?.getMeta(invocation.sessionId) : undefined;
   return {
-    source: "agent",
-    ...(sessionId ? { sessionId } : {}),
+    ...toolEditActor(invocation),
     ...(meta?.scheduleId ? { scheduleId: meta.scheduleId } : {}),
     ...(meta?.scheduleName ? { scheduleName: meta.scheduleName } : {}),
   };
@@ -243,7 +244,7 @@ export function createTaskToolDefinitions(ctx: AppContext): BridgeToolDefinition
       let updatedTask = task.value;
       if (Object.keys(updates).length > 0) {
         try {
-          updatedTask = ctx.taskStore.updateTask(task.value.id, updates, agentTaskChangeActor(ctx, invocation?.sessionId));
+          updatedTask = ctx.taskStore.updateTask(task.value.id, updates, agentTaskChangeActor(ctx, invocation));
         } catch (error) {
           if (error instanceof InvalidTaskUpdateError) return toolFailure(error.message);
           throw error;
@@ -259,7 +260,7 @@ export function createTaskToolDefinitions(ctx: AppContext): BridgeToolDefinition
           if (existing) return existing.id;
           return tagStore.createTag(name).id;
         });
-        tagStore.setEntityTags("task", task.value.id, tagIds);
+        tagStore.setEntityTags("task", task.value.id, tagIds, toolEditActor(invocation));
       }
       const fields = [...Object.keys(updates), ...(hasTags ? ["tags"] : [])].join(", ");
       const notesSize = updates.notes === undefined ? "" : `. Notes are now ${notesLengthLabel(updatedTask.notes)}${updatedTask.notes.length > TASK_NOTES_MAX_LENGTH ? "; edits may only shorten them until they fit" : ""}.`;
@@ -393,7 +394,7 @@ export function createTaskToolDefinitions(ctx: AppContext): BridgeToolDefinition
 
       let updatedTask = task.value;
       try {
-        updatedTask = ctx.taskStore.updateTask(task.value.id, updates, agentTaskChangeActor(ctx, invocation?.sessionId));
+        updatedTask = ctx.taskStore.updateTask(task.value.id, updates, agentTaskChangeActor(ctx, invocation));
       } catch (error) {
         if (error instanceof InvalidTaskUpdateError) return toolFailure(error.message);
         throw error;
@@ -481,7 +482,7 @@ export function createTaskToolDefinitions(ctx: AppContext): BridgeToolDefinition
       if (!task.ok) return toolFailure(task.error);
       if (!ctx.taskHistoryStore) return toolFailure("Task history is not available");
       try {
-        const entry = ctx.taskHistoryStore.addEntry(task.value.id, args.text, agentTaskChangeActor(ctx, invocation?.sessionId));
+        const entry = ctx.taskHistoryStore.addEntry(task.value.id, args.text, agentTaskChangeActor(ctx, invocation));
         ctx.globalBus.emit({ type: "task:changed", taskId: task.value.id });
         return { success: true, id: entry.id, at: entry.at };
       } catch (error) {

@@ -9,6 +9,7 @@ import type { RuntimePaths } from "./runtime-paths.js";
 
 import type { ProviderName } from "./providers/types.js";
 import { runTransaction } from "./db-transaction.js";
+import type { RecordTaskEdit, TaskEditActor } from "./task-edit-telemetry.js";
 import { normalizeWorkItemIdValue } from "./work-item-id.js";
 
 export class InvalidTaskUpdateError extends Error {}
@@ -169,6 +170,8 @@ export const TASK_UPDATE_FIELDS = [
   "nextTouchAt",
   "completionAction",
 ] as const;
+
+const TASK_EDIT_FIELDS = [...TASK_UPDATE_FIELDS.filter(field => field !== "completionAction"), "completedAt"] as const;
 
 type TaskUpdate = {
   title?: string;
@@ -462,6 +465,7 @@ export function createTaskStore(
   bus: GlobalBus,
   opts: {
     runtimePaths?: RuntimePaths;
+    recordEdit?: RecordTaskEdit;
   } = {},
 ) {
   function defaultTaskCwd(): string | undefined {
@@ -482,7 +486,20 @@ export function createTaskStore(
     }>;
 
     return {
-      id,
+      ...taskFields(row),
+      workItems: workItems.map((w) => ({ id: w.id, provider: w.provider as ProviderName })),
+      pullRequests: prs.map((p) => ({
+        repoId: p.repoId,
+        repoName: p.repoName ?? undefined,
+        prId: p.prId,
+        provider: p.provider as ProviderName,
+      })),
+    };
+  }
+
+  function taskFields(row: TaskRow) {
+    return {
+      id: row.id,
       title: row.title,
       kind: normalizeTaskKind(row.kind),
       muted: row.muted === 1,
@@ -502,13 +519,6 @@ export function createTaskStore(
       createdAt: row.createdAt,
       completedAt: normalizeOptionalTimestamp(row.completedAt),
       updatedAt: row.updatedAt,
-      workItems: workItems.map((w) => ({ id: w.id, provider: w.provider as ProviderName })),
-      pullRequests: prs.map((p) => ({
-        repoId: p.repoId,
-        repoName: p.repoName ?? undefined,
-        prId: p.prId,
-        provider: p.provider as ProviderName,
-      })),
     };
   }
 
@@ -652,7 +662,7 @@ export function createTaskStore(
     return task;
   }
 
-  function updateTask(id: string, updates: TaskUpdate, actor: TaskChangeActor = { source: "system" }): Task {
+  function updateTask(id: string, updates: TaskUpdate, actor: TaskEditActor = { source: "system" }): Task {
     const row = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id) as TaskRow | undefined;
     if (!row) throw new Error(`Task ${id} not found`);
     for (const field of ["notes", "instructions"] as const) {
@@ -805,6 +815,11 @@ export function createTaskStore(
     });
 
     const task = getTask(id)!;
+    if (opts.recordEdit) {
+      const before = taskFields(row);
+      const changed = TASK_EDIT_FIELDS.filter(field => before[field] !== task[field]);
+      if (changed.length) opts.recordEdit(actor, { operation: "task.update", taskId: id, fields: changed });
+    }
     emitChange(id);
     return task;
   }

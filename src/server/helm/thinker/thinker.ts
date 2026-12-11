@@ -5,6 +5,7 @@ import { expireHelmSession } from "../retention.js";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { AppContext } from "../../app-context.js";
+import { recordTaskEdit, toolEditActor, type TaskEditActor } from "../../task-edit-telemetry.js";
 import { defineBridgeTool, type BridgeToolInvocation } from "../../agent-tools-mcp/adapter.js";
 import type { BridgeToolDefinition } from "../../agent-tools-mcp/server.js";
 import type { AgentModelInfo } from "../../agent-backend/types.js";
@@ -649,6 +650,7 @@ export class HelmThinker {
     const fromSources = mergeSourceIds(active.carriedSources, active.sources?.usedServerIds ?? []);
     let changes: HelmMemoryChange[] = [];
     let targetBriefId = run.id;
+    const replacedStarters: string[] = [];
     const published = this.store.transaction(() => {
       changes = this.applyMemory(result.memory, fromSources, { sourceIds: this.sourceIdsByName(active), rewrite: run.rebuild });
       let ok = false;
@@ -674,7 +676,9 @@ export class HelmThinker {
       }
       if (ok) {
         for (const plan of result.starters) {
-          if (this.ctx.taskStore.getTask(plan.taskId)) this.ctx.taskStartersStore?.replaceWithin(plan.taskId, plan.chats, "helm");
+          if (this.ctx.taskStore.getTask(plan.taskId) && this.ctx.taskStartersStore?.replaceWithin(plan.taskId, plan.chats, "helm")) {
+            replacedStarters.push(plan.taskId);
+          }
         }
         this.store.setRunSources(run.id, this.runSourceStatuses(active.sources), fromSources);
         // Event looks inspect targeted threads, so only full runs advance mailbox coverage.
@@ -684,7 +688,10 @@ export class HelmThinker {
       return ok;
     });
     if (!published) return toolFailure("This run already published its brief.");
-    for (const plan of result.starters) this.ctx.globalBus.emit({ type: "task:changed", taskId: plan.taskId, reason: "starters" });
+    for (const taskId of replacedStarters) {
+      recordTaskEdit(this.ctx, toolEditActor(invocation), { operation: "starters.replace", taskId });
+      this.ctx.globalBus.emit({ type: "task:changed", taskId, reason: "starters" });
+    }
     const handled = result.mode !== "quiet" && settings.autonomy === "routine" ? this.applyHandled(targetBriefId, result.handled) : 0;
     return { success: true, mode: result.mode, items: result.brief.items.length, handled, memoryChanges: changes.length, starters: result.starters.length };
   }
@@ -1126,7 +1133,7 @@ export class HelmThinker {
   }
 
   /** Carries out an action the user clicked, or sends their own words to an item's conversation. */
-  async act(runId: string, itemId: string, input: { actionId?: unknown; text?: unknown }): Promise<{ ok: true; outcome: string; sessionId?: string }> {
+  async act(runId: string, itemId: string, input: { actionId?: unknown; text?: unknown }, actor?: TaskEditActor): Promise<{ ok: true; outcome: string; sessionId?: string }> {
     const { run, brief } = this.briefFor(runId);
     if (this.store.latestBriefRun()?.id !== run.id) throw new HelmError("Helm has written a newer brief. Refresh to act on it.", 409);
     const item = brief.items.find((candidate) => candidate.id === itemId);
@@ -1137,7 +1144,7 @@ export class HelmThinker {
     if (!this.store.claimItem(run.id, itemId)) throw new HelmError("This has already been done", 409);
     let result: { outcome: string; sessionId?: string };
     try {
-      result = await this.carryOut(run.id, itemId, item, proposal, input);
+      result = await this.carryOut(run.id, itemId, item, proposal, input, actor);
     } catch (error) {
       this.store.setItemState(run.id, itemId, "open", null);
       throw error;
@@ -1147,7 +1154,7 @@ export class HelmThinker {
     return { ok: true, ...result };
   }
 
-  private async carryOut(runId: string, itemId: string, item: HelmBriefItem | undefined, proposal: HelmProposal | undefined, input: { actionId?: unknown; text?: unknown }): Promise<{ outcome: string; sessionId?: string }> {
+  private async carryOut(runId: string, itemId: string, item: HelmBriefItem | undefined, proposal: HelmProposal | undefined, input: { actionId?: unknown; text?: unknown }, actor?: TaskEditActor): Promise<{ outcome: string; sessionId?: string }> {
     let outcome: string;
     if (typeof input.text === "string") {
       const words = input.text.trim();
@@ -1206,7 +1213,7 @@ export class HelmThinker {
         await source.send(what.sessionId, what.message, `helm-${runId}-${itemId}-${action.id}`);
         outcome = `Sent: ${action.label}`;
       } else if (what.type === "tick") {
-        await source.tick(what.actionId);
+        await source.tick(what.actionId, actor);
         outcome = "Ticked off";
       } else {
         throw new HelmError("This action is carried out in the app", 400);

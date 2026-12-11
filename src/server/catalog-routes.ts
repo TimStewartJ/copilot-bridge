@@ -1,5 +1,6 @@
 import type { Router } from "express";
 import type { AppContext } from "./app-context.js";
+import { requestEditActor } from "./task-edit-telemetry.js";
 import type { McpServerConfig } from "./mcp-config.js";
 import { isRecord } from "../shared/is-record.js";
 import { TaskGroupValidationError } from "./task-group-store.js";
@@ -373,7 +374,7 @@ export function registerCatalogRoutes(router: Router, ctx: AppContext, getCopilo
     const { tagIds } = req.body;
     if (!Array.isArray(tagIds)) return res.status(400).json({ error: "tagIds array is required" });
     try {
-      ctx.tagStore.setEntityTags("task", req.params.id, tagIds);
+      ctx.tagStore.setEntityTags("task", req.params.id, tagIds, requestEditActor(req.headers));
       const tags = ctx.tagStore.getEntityTags("task", req.params.id);
       console.log("[tags] Task tags changed — evicting cached sessions");
       void ctx.sessionManager.evictAllCachedSessions();

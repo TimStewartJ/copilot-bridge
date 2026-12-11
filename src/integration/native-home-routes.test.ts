@@ -19,7 +19,9 @@ describe("native Home API and retained Bridge routes", () => {
     expect(home.status).toBe(200);
     expect(home.body.resume[0]).toMatchObject({ id: task.id, nextAction: "Read and decide" });
     expect(home.body.actions.items[0].id).toBe(item.id);
-    const changed = await request(app).patch(`/api/actions/${item.id}`).send({ done: true });
+    const changed = await request(app).patch(`/api/actions/${item.id}`).set("Sec-Fetch-Site", "same-origin").send({ done: true });
+    expect(ctx.telemetryStore!.querySpans({ name: "task.edit", source: "server" })[0].metadata)
+      .toEqual({ actor: "human", operation: "action.update", taskId: null, itemId: item.id, fields: ["done"] });
     expect(changed.status).toBe(200);
     expect(ctx.checklistStore.getChecklistItem(item.id)?.done).toBe(true);
     expect(ctx.taskStore.getTask(task.id)?.notes).toBe("Preserved context");

@@ -41,9 +41,9 @@ export function createTaskStartersStore(db: DatabaseSync, now: () => Date = () =
       runInOwnOrOuterTransaction(db, () => this.replaceWithin(taskId, starters, source));
       return this.list(taskId);
     },
-    replaceWithin(taskId: string, starters: readonly TaskStarterDraft[], source: TaskStarterSource): void {
+    replaceWithin(taskId: string, starters: readonly TaskStarterDraft[], source: TaskStarterSource): boolean {
       const at = now();
-      db.prepare("DELETE FROM task_starters WHERE taskId = ? AND usedAt IS NULL AND dismissedAt IS NULL").run(taskId);
+      const removed = db.prepare("DELETE FROM task_starters WHERE taskId = ? AND usedAt IS NULL AND dismissedAt IS NULL").run(taskId);
       db.prepare("DELETE FROM task_starters WHERE taskId = ? AND createdAt < ?").run(taskId, new Date(at.getTime() - KEEP_CLOSED_MS).toISOString());
       const insert = db.prepare(`
         INSERT INTO task_starters (id, taskId, position, label, prompt, playbook, source, createdAt)
@@ -52,6 +52,7 @@ export function createTaskStartersStore(db: DatabaseSync, now: () => Date = () =
       starters.forEach((starter, position) => {
         insert.run(randomUUID(), taskId, position, starter.label, starter.prompt, starter.playbook ?? null, source, at.toISOString());
       });
+      return !!removed.changes || starters.length > 0;
     },
     /** Records that a refresh started; returns its id for finishRefresh. */
     startRefresh(taskId: string, trigger: TaskStarterRefreshTrigger): number {

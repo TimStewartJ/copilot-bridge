@@ -18,8 +18,8 @@ export function createChecklistToolDefinitions(ctx: AppContext): BridgeToolDefin
   defineBridgeTool("checklist_add", {
     description: "Compatibility alias for action_add. Prefer action_add for new work.",
     parameters: { type: "object", properties: { taskId: { type: ["string", "null"], description: "The task ID. Omit to create a global (unparented) checklist item." }, text: { type: "string", description: "The checklist item text" }, deadline: { type: "string", description: "Optional deadline date in YYYY-MM-DD format" } }, required: ["text"] },
-    handler: ({ taskId, text, deadline }: ChecklistAddArgs) => {
-      const result = actions.add({ taskId, text, deadline });
+    handler: ({ taskId, text, deadline }: ChecklistAddArgs, invocation) => {
+      const result = actions.add({ taskId, text, deadline }, invocation);
       if (!("action" in result)) return result;
       const item = result.action;
       return { success: true, message: `Checklist item added: "${item.text}"${item.deadline ? ` (due ${item.deadline})` : ""}`, checklistItemId: item.id };
@@ -41,8 +41,8 @@ export function createChecklistToolDefinitions(ctx: AppContext): BridgeToolDefin
   defineBridgeTool("checklist_update", {
     description: "Compatibility alias for action_update. Prefer action_update for new work.",
     parameters: { type: "object", properties: { checklistItemId: { type: "string", description: "The checklist item ID" }, text: { type: "string", description: "New text" }, done: { type: "boolean", description: "Mark done (true) or not done (false)" }, deadline: { type: ["string", "null"], description: "Deadline date in YYYY-MM-DD format, or null to clear" } }, required: ["checklistItemId"] },
-    handler: ({ checklistItemId, text, done, deadline }: ChecklistItemUpdate & { checklistItemId: string }) => {
-      const result = actions.update({ actionId: checklistItemId, text, done, deadline });
+    handler: ({ checklistItemId, text, done, deadline }: ChecklistItemUpdate & { checklistItemId: string }, invocation) => {
+      const result = actions.update({ actionId: checklistItemId, text, done, deadline }, invocation);
       return "action" in result
         ? { success: true, message: `Checklist item ${done ? "completed" : "updated"}: "${result.action.text}"` }
         : result;
@@ -51,8 +51,8 @@ export function createChecklistToolDefinitions(ctx: AppContext): BridgeToolDefin
   defineBridgeTool("checklist_remove", {
     description: "Compatibility alias for action_remove. Prefer action_remove for new work.",
     parameters: { type: "object", properties: { checklistItemId: { type: "string", description: "The checklist item ID" } }, required: ["checklistItemId"] },
-    handler: ({ checklistItemId }: { checklistItemId: string }) => {
-      const result = actions.remove({ actionId: checklistItemId });
+    handler: ({ checklistItemId }: { checklistItemId: string }, invocation) => {
+      const result = actions.remove({ actionId: checklistItemId }, invocation);
       return "success" in result ? { success: true, message: "Checklist item removed" } : result;
     },
   }),

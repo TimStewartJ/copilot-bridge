@@ -1,6 +1,7 @@
 // REST routes for Helm's brief, memory and looks, under /api/helm.
 import express from "express";
 import { HelmError } from "../helm-service.js";
+import { requestEditActor } from "../../task-edit-telemetry.js";
 import type { HelmThinker } from "./thinker.js";
 
 function sendError(res: express.Response, error: unknown): void {
@@ -75,7 +76,7 @@ export function createHelmThinkerRouter(thinker: HelmThinker): express.Router {
   });
 
   router.post("/brief/:runId/items/:itemId/act", async (req, res) => {
-    try { res.json(await thinker.act(req.params.runId, req.params.itemId, body(req))); }
+    try { res.json(await thinker.act(req.params.runId, req.params.itemId, body(req), requestEditActor(req.headers))); }
     catch (error) { sendError(res, error); }
   });
 

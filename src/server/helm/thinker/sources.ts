@@ -1,5 +1,6 @@
 // Bridges Helm reads: this one, and peers only at the user's configured URL, never via a redirect.
 import type { AppContext } from "../../app-context.js";
+import type { TaskEditActor } from "../../task-edit-telemetry.js";
 import type { HomeInput, HomeSection, HomeSnapshot } from "../../../shared/home.js";
 import type { TaskOverview } from "../../../shared/task-overview.js";
 import type { HelmPeer } from "../../../shared/helm-thinker.js";
@@ -39,7 +40,7 @@ export interface HelmSource {
   answer(sessionId: string, requestId: string, answer: string, wasFreeform: boolean): Promise<void>;
   /** clientMessageId makes a retried send land once. */
   send(sessionId: string, message: string, clientMessageId: string): Promise<void>;
-  tick(actionId: string): Promise<void>;
+  tick(actionId: string, actor?: TaskEditActor): Promise<void>;
 }
 
 export class HelmSourceError extends Error {}
@@ -104,9 +105,9 @@ export function createLocalSource(ctx: AppContext, readSessions: () => Promise<u
     async send(sessionId, message, clientMessageId) {
       await sendChatMessage(ctx, sessionId, message, { queue: "on_failure", clientMessageId, sender: { kind: "helm" } });
     },
-    async tick(actionId) {
+    async tick(actionId, actor) {
       if (!ctx.checklistStore) throw new HelmSourceError("Checklists are not available on this Bridge.");
-      ctx.checklistStore.updateChecklistItem(actionId, { done: true });
+      ctx.checklistStore.updateChecklistItem(actionId, { done: true }, actor);
     },
   };
 }

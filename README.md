@@ -1135,6 +1135,31 @@ The launcher is responsible for checkpointing, building, health checks, and reco
 
 ## Logs
 
+To see who edited a task, query `data/bridge.db` read-only:
+
+```sql
+SELECT createdAt, sessionId, metadata
+FROM telemetry_spans
+WHERE source = 'server' AND name = 'task.edit'
+  AND json_extract(metadata, '$.taskId') = :taskId
+ORDER BY id DESC;
+```
+
+`metadata.actor` describes the write path, not verified identity:
+
+- `helm`: a Helm chat or look. Delegated calls count as `agent` if the runtime
+  identifies the subagent; otherwise they inherit the session's label.
+- `agent`: other tool calls and suggested-chat workers.
+- `human`: a request marked as the Bridge web client or a same-origin browser
+  request. Browser automation can look like a human.
+- `unknown`: other HTTP requests. `system`: internal writes.
+
+`operation`, `fields` and `itemId` identify direct edits to task fields, tag
+assignments, checklist actions and suggested chats without storing edited values.
+Remove the task filter to include global checklist actions. This is best-effort
+telemetry under the usual seven-day retention, not a history of task creation,
+deletion, links, cascades from deleting groups or tags, or earlier edits.
+
 ```bash
 tail -n 30 data/bridge.log
 tail -n 30 data/bridge-error.log

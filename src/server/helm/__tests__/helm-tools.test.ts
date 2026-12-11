@@ -12,6 +12,7 @@ import { createSearchIndex } from "../../search-index.js";
 import { createSessionMetaStore } from "../../session-meta-store.js";
 import { createSessionTitlesStore } from "../../session-titles.js";
 import { createTaskStore } from "../../task-store.js";
+import { createTaskStartersStore } from "../../task-starters-store.js";
 import { createTestBus, makeTestDir, setupTestDb } from "../../__tests__/helpers.js";
 import {
   boundToolResult,
@@ -140,7 +141,8 @@ describe("Helm tools", () => {
     const { ctx, db } = createTestApp({ isStaging: true });
     const definitions = [...createTaskToolDefinitions(ctx), ...createActionToolDefinitions(ctx)];
     ctx.bridgeToolsMcpServer = { getToolDefinitions: () => definitions } as AppContext["bridgeToolsMcpServer"];
-    const store = createHelmThinkerStore(db);
+    const store = ctx.helmThinkerStore = createHelmThinkerStore(db);
+    ctx.taskStartersStore = createTaskStartersStore(db);
     const thinker = new HelmThinker({ ctx, store, facade: createFacade(), runtime: createRuntime().runtime, readSessions: async () => [], emitReadStateChanged() {} });
     const taskId = ctx.taskStore.createTask("Release").id;
     const nextTouchAt = "2030-01-02T00:00:00.000Z";
@@ -175,11 +177,24 @@ describe("Helm tools", () => {
       await call("task_update_momentum", { ...change, waitingOn: null });
       expect(ctx.taskStore.getTask(taskId)).toMatchObject({ instructions: "Do not release", deferred: false, nextTouchAt, nextAction: add.text, waitingOn: "Review", notes: "Build passed. Keep review." });
       expect(ctx.checklistStore.listChecklistItems(taskId)).toMatchObject([{ id: item.id, done: true, deadline: "2030-01-01" }, { text: add.text, done: false }]);
+      const spans = ctx.telemetryStore!.querySpans({ name: "task.edit", source: "server", sessionId });
+      expect(spans.map(span => span.metadata)).toEqual([
+        { actor: "helm", taskId, operation: "action.add", itemId: ctx.checklistStore.listChecklistItems(taskId)[1].id },
+        { actor: "helm", taskId, operation: "action.update", itemId: item.id, fields: ["done"] },
+        { actor: "helm", taskId, operation: "task.update", fields: ["nextAction", "waitingOn"] },
+        { actor: "helm", taskId, operation: "task.update", fields: ["notes"] },
+      ]);
     } finally {
-      await call("helm_publish", trigger === "event" ? { mode: "quiet" } : { summary: "Ready for review", items: [] });
+      await call("helm_publish", trigger === "event" ? { mode: "quiet" } : {
+        summary: "Ready for review", items: [], starters: [{ bridge: "local", taskId, chats: [{ label: "Review", prompt: "Review this build" }] }],
+      });
       ctx.globalBus.emit({ type: "session:idle", sessionId });
       await vi.waitFor(() => expect(thinker.getRunning()).toBeNull());
       await thinker.dispose();
+    }
+    if (trigger === "schedule") {
+      expect(ctx.telemetryStore!.querySpans({ name: "task.edit", sessionId })[0].metadata)
+        .toEqual({ actor: "helm", operation: "starters.replace", taskId });
     }
   });
 

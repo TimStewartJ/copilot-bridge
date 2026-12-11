@@ -3,6 +3,7 @@ import type { McpServerConfig } from "./mcp-config.js";
 import { createMcpServerStore } from "./mcp-server-store.js";
 import { normalizeTagNameKey } from "./tag-name.js";
 import { runTransaction } from "./db-transaction.js";
+import type { RecordTaskEdit, TaskEditActor } from "./task-edit-telemetry.js";
 
 // ── Types ─────────────────────────────────────────────────────────
 
@@ -56,7 +57,7 @@ type TagRow = {
   updatedAt: string;
 };
 
-export function createTagStore(db: DatabaseSync) {
+export function createTagStore(db: DatabaseSync, recordEdit?: RecordTaskEdit) {
   const mcpServerStore = createMcpServerStore(db);
 
   function hydrate(row: TagRow): Tag {
@@ -165,13 +166,15 @@ export function createTagStore(db: DatabaseSync) {
 
   // ── Entity tag management ─────────────────────────────────────────
 
-  function setEntityTags(entityType: "task" | "task_group", entityId: string, tagIds: string[]): void {
+  function setEntityTags(entityType: "task" | "task_group", entityId: string, tagIds: string[], actor?: TaskEditActor): void {
     // Validate all tagIds exist
     for (const tagId of tagIds) {
       const tag = getTag(tagId);
       if (!tag) throw new Error(`Tag ${tagId} not found`);
     }
 
+    const previous = actor && entityType === "task" && db.prepare("SELECT id FROM tasks WHERE id = ?").get(entityId)
+      ? new Set(getEntityTags(entityType, entityId).map(tag => tag.id)) : undefined;
     // One transaction: a failure between delete and re-insert would strip the entity's tags.
     runTransaction(db, () => {
       db.prepare("DELETE FROM entity_tags WHERE entityType = ? AND entityId = ?").run(entityType, entityId);
@@ -181,6 +184,9 @@ export function createTagStore(db: DatabaseSync) {
         stmt.run(entityType, entityId, tagId);
       }
     });
+    if (actor && previous && (previous.size !== tagIds.length || tagIds.some(id => !previous.has(id)))) {
+      recordEdit?.(actor, { operation: "task.update", taskId: entityId, fields: ["tags"] });
+    }
   }
 
   function getEntityTags(entityType: "task" | "task_group", entityId: string): Tag[] {

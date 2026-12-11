@@ -4,7 +4,7 @@ import type { DatabaseSync } from "./db.js";
 import type { GlobalBus } from "./global-bus.js";
 import { isRecord } from "../shared/is-record.js";
 import { runImmediateTransaction, runTransaction } from "./db-transaction.js";
-type ChecklistActor = "user" | "agent" | "system";
+import type { RecordTaskEdit, TaskEditActor } from "./task-edit-telemetry.js";
 
 // ── Types ─────────────────────────────────────────────────────────
 
@@ -129,7 +129,7 @@ type ChecklistItemRow = {
 };
 type ChecklistItemWithTaskRow = ChecklistItemRow & { taskTitle: string | null };
 
-export function createChecklistStore(db: DatabaseSync, bus: GlobalBus) {
+export function createChecklistStore(db: DatabaseSync, bus: GlobalBus, recordEdit?: RecordTaskEdit) {
   function hydrate(row: ChecklistItemRow): ChecklistItem {
     const details = db.prepare("SELECT * FROM checklist_item_details WHERE itemId = ?").get(row.id);
     return {
@@ -166,7 +166,7 @@ export function createChecklistStore(db: DatabaseSync, bus: GlobalBus) {
   }
 
   function createChecklistItem(taskId: string | null, text: string, deadline?: string | null, options: {
-    key?: unknown; sourceUrl?: unknown; actor?: ChecklistActor;
+    key?: unknown; sourceUrl?: unknown; actor?: TaskEditActor;
   } = {}): ChecklistItem {
     const input = normalizeChecklistItemCreate(deadline === undefined ? { text } : { text, deadline });
     if (options.key !== undefined && (typeof options.key !== "string" || !options.key.trim() || options.key.length > 512)) {
@@ -204,20 +204,20 @@ export function createChecklistStore(db: DatabaseSync, bus: GlobalBus) {
         VALUES (?, ?, ?, ?, (SELECT title FROM tasks WHERE id=?))`).run(id, stableKey, sourceUrl, taskId, taskId);
       return { item: getChecklistItem(id)!, created: true };
     });
-    if (result.created) emitChange(taskId);
+    if (result.created) {
+      recordEdit?.(options.actor ?? { source: "system" }, { operation: "action.add", taskId, itemId: result.item.id });
+      emitChange(taskId);
+    }
     return result.item;
   }
 
-  function updateChecklistItemInTransaction(id: string, updates: ChecklistItemUpdate): { item: ChecklistItem; changed: boolean } {
+  function updateChecklistItemInTransaction(id: string, updates: ChecklistItemUpdate) {
     const normalizedUpdates = normalizeChecklistItemUpdate(updates);
     const checklistItem = getChecklistItem(id);
     if (!checklistItem) throw new ChecklistNotFoundError(`Checklist item ${id} not found`);
-    const changed = (normalizedUpdates.text !== undefined && normalizedUpdates.text !== checklistItem.text)
-      || (normalizedUpdates.done !== undefined && normalizedUpdates.done !== checklistItem.done)
-      || ("deadline" in normalizedUpdates && (normalizedUpdates.deadline ?? undefined) !== checklistItem.deadline);
-    if (!changed) {
-      return { item: checklistItem, changed: false };
-    }
+    const changed = (["text", "done", "deadline"] as const).filter(field =>
+      field in normalizedUpdates && (normalizedUpdates[field] ?? undefined) !== checklistItem[field]);
+    if (!changed.length) return { item: checklistItem, changed };
 
     const fields: string[] = [];
     const values: Array<string | number | null> = [];
@@ -245,30 +245,37 @@ export function createChecklistStore(db: DatabaseSync, bus: GlobalBus) {
     }
 
     const updated = getChecklistItem(id)!;
-    return { item: updated, changed: true };
+    return { item: updated, changed };
   }
-  function updateChecklistItem(id: string, updates: ChecklistItemUpdate, _actor: ChecklistActor = "user"): ChecklistItem {
-    const result = runImmediateTransaction(db, () => updateChecklistItemInTransaction(id, updates));
-    if (result.changed) emitChange(result.item.taskId);
-    return result.item;
+  function updateChecklistItem(id: string, updates: ChecklistItemUpdate, actor: TaskEditActor = { source: "system" }): ChecklistItem {
+    const { item, changed } = runImmediateTransaction(db, () => updateChecklistItemInTransaction(id, updates));
+    if (changed.length) {
+      recordEdit?.(actor, { operation: "action.update", taskId: item.taskId, itemId: id, fields: changed });
+      emitChange(item.taskId);
+    }
+    return item;
   }
 
-  function deleteChecklistItem(id: string): void {
+  function deleteChecklistItem(id: string, actor: TaskEditActor = { source: "system" }): void {
     const checklistItem = getChecklistItem(id);
     if (!checklistItem) throw new ChecklistNotFoundError(`Checklist item ${id} not found`);
     runTransaction(db, () => {
       db.prepare("DELETE FROM checklist_items WHERE id = ?").run(id);
     });
+    recordEdit?.(actor, { operation: "action.remove", taskId: checklistItem.taskId, itemId: id });
     emitChange(checklistItem.taskId);
   }
 
-  function reorderChecklistItems(taskId: string, checklistItemIds: string[]): ChecklistItem[] {
-    runTransaction(db, () => {
-      const stmt = db.prepare('UPDATE checklist_items SET "order" = ? WHERE id = ? AND taskId = ?');
-      for (let i = 0; i < checklistItemIds.length; i++) {
-        stmt.run(i, checklistItemIds[i], taskId);
+  function reorderChecklistItems(taskId: string, checklistItemIds: string[], actor: TaskEditActor = { source: "system" }): ChecklistItem[] {
+    const changed = runTransaction(db, () => {
+      const stmt = db.prepare('UPDATE checklist_items SET "order" = ? WHERE id = ? AND taskId = ? AND "order" != ?');
+      let moved = false;
+      for (const [id, i] of new Map(checklistItemIds.map((id, i) => [id, i]))) {
+        if (stmt.run(i, id, taskId, i).changes) moved = true;
       }
+      return moved;
     });
+    if (changed) recordEdit?.(actor, { operation: "action.reorder", taskId });
     emitChange(taskId);
     return listChecklistItems(taskId);
   }
