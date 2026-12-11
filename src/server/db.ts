@@ -9,6 +9,7 @@ import { parseTriggerResultPrompt, triggerDeliverySourceId } from "./triggers/me
 import { initializeDashboardRetirementSchema } from "./dashboard-retirement-schema.js";
 import { initializeSessionUserMessagesSchema } from "./session-user-messages-schema.js";
 import { migrateHelmWatchersToTriggersOnce, migrateToTriggersOnce } from "./triggers/migration.js";
+import { initializeHelmTriggerRetirement } from "./helm/trigger-retirement.js";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DB_FILENAME = "bridge.db";
 
@@ -1439,6 +1440,7 @@ function initSchema(db: DatabaseSync): void {
   settleArchivedTaskConversationsOnce(db);
   migrateToTriggersOnce(db);
   migrateHelmWatchersToTriggersOnce(db);
+  initializeHelmTriggerRetirement(db);
 
   // Docs FTS5 virtual table (separate from main schema — FTS5 needs special handling)
   initializeDocsFts(db);

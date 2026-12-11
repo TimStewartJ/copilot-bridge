@@ -48,14 +48,22 @@ export interface ParsedTriggerResult {
   continues: boolean;
 }
 
+export const TRIGGER_DELIVERY_PREFIXES = ["trigger:", "once_", "interval_"] as const;
+
 /** The outbox source id of messages a trigger queued. */
 export function triggerDeliverySourceId(triggerId: string): string {
-  return `trigger:${triggerId}`;
+  return TRIGGER_DELIVERY_PREFIXES[0] + triggerId;
 }
 
 /** Source ids a trigger's messages may carry, including those queued while it was a defer. */
 export function triggerDeliverySourceIds(triggerId: string): string[] {
-  return [triggerDeliverySourceId(triggerId), `once_${triggerId}`, `interval_${triggerId}`];
+  return TRIGGER_DELIVERY_PREFIXES.map(prefix => prefix + triggerId);
+}
+
+export function triggerIdFromDeliverySource(sourceId: string | undefined): string | undefined {
+  if (!sourceId) return undefined;
+  const prefix = TRIGGER_DELIVERY_PREFIXES.find(value => sourceId.startsWith(value));
+  return prefix ? sourceId.slice(prefix.length) || undefined : undefined;
 }
 
 export function createTriggerResultDelivery(

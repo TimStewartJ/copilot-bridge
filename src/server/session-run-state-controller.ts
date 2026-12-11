@@ -24,6 +24,7 @@ export interface SessionRunRecord {
 }
 
 export interface SessionRunController {
+  chatGeneration?: number | null;
   completion: Promise<void>;
   promptDelivery: Promise<PromptDeliveryResult>;
   isCompleted(): boolean;
@@ -70,6 +71,7 @@ export interface SessionRunStateControllerDeps {
   globalBus: GlobalBus;
   cancelPendingInteractions(sessionId: string): void;
   onRunIdle?(sessionId: string, at: number): void;
+  chatGeneration?(sessionId: string): number | null;
   promptDeliveryAbortedMessage: string;
   promptDeliveryShutdownMessage: string;
   persistTerminalOverlay(sessionId: string, overlay: SyntheticTerminalOverlay): void;
@@ -174,6 +176,7 @@ export class SessionRunStateController {
     return {
       completion,
       promptDelivery,
+      chatGeneration: this.deps.chatGeneration?.(sessionId),
       isCompleted: () => completed,
       onPromptUndelivered: (handler) => {
         if (!promptDeliverySettled) undeliveredHandlers.push(handler);

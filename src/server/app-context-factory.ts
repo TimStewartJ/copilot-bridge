@@ -516,6 +516,7 @@ export function createAppContext(options: CreateAppContextOptions): CreatedAppCo
     chatRunner: ctx.triggerChatRunner,
     taskRunner: ctx.triggerTaskRunner,
     outboxRunner: ctx.deferredPromptRunner,
+    isAutomationTurnCurrent: (id) => sessionManager.isAutomationTurnCurrent(id),
   });
   return { ctx, db };
 }

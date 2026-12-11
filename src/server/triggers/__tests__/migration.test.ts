@@ -1,13 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { setupTestDb } from "../../__tests__/helpers.js";
+import { makeTestDir, setupTestDb } from "../../__tests__/helpers.js";
+import { openDatabase } from "../../db.js";
+import { createDeferredPromptStore } from "../../deferred-prompt-store.js";
 import { migrateHelmWatchersToTriggersOnce, migrateToTriggersOnce } from "../migration.js";
 import { createTriggerStore } from "../store.js";
 
 const NOW = new Date("2026-11-16T12:00:00.000Z");
 const at = "2026-11-10T00:00:00.000Z";
 
-function seedLegacyRows() {
-  const db = setupTestDb();
+function seedLegacyRows(db = setupTestDb()) {
   // openDatabase already ran the migration on the empty database; this one starts over.
   db.prepare("DELETE FROM settings WHERE key = 'migration:triggers'").run();
   db.prepare(`INSERT INTO defer_loops (id, sessionId, name, prompt, intervalSeconds, nextRunAt, status, runCount, maxRuns,
@@ -37,6 +38,39 @@ function seedLegacyRows() {
 }
 
 describe("migrateToTriggersOnce", () => {
+  it("retires legacy closed and archived Helm work before lease recovery, on every boot", () => {
+    const dir = makeTestDir("legacy-helm");
+    const db = seedLegacyRows(openDatabase(dir));
+    // Seed the old state without repairing it until the next open.
+    db.exec("DROP TRIGGER helm_chat_inserted_retired");
+    const outbox = createDeferredPromptStore(db);
+    for (const sourceId of ["once_missing", "interval_missing", "trigger:missing"]) {
+      outbox.enqueueDelivery({ id: sourceId, sessionId: "chat-1", sourceId, prompt: "Result" }, at);
+    }
+    db.exec(`
+      UPDATE deferred_prompts SET status = 'running', claimToken = 'old', leaseExpiresAt = runAt WHERE id = 'once_missing';
+      INSERT INTO interrupted_run_markers (sessionId, attentionMode, acceptedAt) VALUES ('chat-1', 'normal', '${at}');
+      INSERT INTO bridge_session_state (sessionId, archived, createdAt, updatedAt) VALUES ('chat-2', 1, '${at}', '${at}');
+      INSERT INTO helm_conversations (sessionId, isOpen, createdAt, lastActiveAt)
+        VALUES ('chat-1', 0, '${at}', '${at}'), ('chat-2', 1, '${at}', '${at}');
+    `);
+    db.close();
+    for (let boot = 0; boot < 2; boot++) {
+      const reopened = openDatabase(dir);
+      try {
+        const triggers = createTriggerStore(reopened);
+        expect(triggers.get("loop-1")).toMatchObject({ status: "cancelled", runCount: 4, checkpoint: { seen: 3 } });
+        expect(triggers.get("once-1")?.status).toBe("cancelled");
+        expect(triggers.get("sched-cron")?.status).toBe("active");
+        const messages = createDeferredPromptStore(reopened);
+        expect(messages.reclaimExpiredRunning()).toEqual([]);
+        expect(messages.listDue("2099-01-01")).toEqual([]);
+        expect(messages.reactivate("interval_missing")).toBe(false);
+        expect(reopened.prepare("SELECT sessionId FROM interrupted_run_markers").all()).toEqual([]);
+      } finally { reopened.close(); }
+    }
+  });
+
   it("moves live defers, every schedule and its runs to triggers with their ids, and retires the old rows", () => {
     const db = seedLegacyRows();
     expect(migrateToTriggersOnce(db, NOW)).toEqual({ loops: 1, oneShots: 1, schedules: 3, runs: 1 });

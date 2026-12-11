@@ -1,12 +1,8 @@
 // Client views of triggers: one per trigger, worker runs from telemetry, and queued chat messages.
 
 import type { DeferCheckpoint } from "../defer-checkpoint.js";
-import {
-  BACKGROUND_COMMAND_DELIVERY_ID_PREFIX,
-  CHAT_MESSAGE_DELIVERY_ID_PREFIX,
-  MANAGEMENT_JOB_DELIVERY_ID_PREFIX,
-  type DeferredPromptStore,
-} from "../deferred-prompt-store.js";
+import type { DeferredPromptStore } from "../deferred-prompt-store.js";
+import { triggerIdFromDeliverySource } from "./messages.js";
 import type { TelemetrySpan, TelemetryStore } from "../telemetry-store.js";
 import type { ModelPresetSlot } from "../../shared/model-presets.js";
 import type { TriggerDecisionSpec, TriggerDecisionResult } from "../../shared/trigger-decision.js";
@@ -212,22 +208,6 @@ export function listTriggerWorkerRuns(
         : run;
     })
     .slice(0, limit);
-}
-
-/** The trigger an outbox source id belongs to, or undefined for other senders. */
-export function triggerIdFromDeliverySource(sourceId: string | undefined): string | undefined {
-  if (!sourceId) return undefined;
-  if (
-    sourceId.startsWith(MANAGEMENT_JOB_DELIVERY_ID_PREFIX)
-    || sourceId.startsWith(CHAT_MESSAGE_DELIVERY_ID_PREFIX)
-    || sourceId.startsWith("peer:") || sourceId.startsWith("session-watch:")
-    || sourceId.startsWith(BACKGROUND_COMMAND_DELIVERY_ID_PREFIX)
-  ) {
-    return undefined;
-  }
-  // agent-text-audit: data (outbox source ids the Bridge writes)
-  const match = /^(?:trigger:|once_|interval_)(.+)$/.exec(sourceId);
-  return match?.[1];
 }
 
 /** Messages a chat's triggers queued for it, newest first. */

@@ -395,6 +395,11 @@ export class HelmService implements HelmToolRuntime {
     return this.handsFree.has(sessionId) || this.ctx.sessionManager.isSessionBusy(sessionId);
   }
 
+  private close(sessionId: string): void {
+    this.store.close(sessionId);
+    this.ctx.triggerService?.emitChatSummary(sessionId);
+  }
+
   /** Closes conversations that have sat idle, so Helm opens fresh. */
   private retireStale(): boolean {
     let closed = false;
@@ -402,7 +407,7 @@ export class HelmService implements HelmToolRuntime {
       if (!record.isOpen && !record.isCurrent) continue;
       if (this.isInUse(record.sessionId)) continue;
       if (this.now() - Date.parse(record.lastActiveAt) > HELM_POLICY.freshAfterMs) {
-        this.store.close(record.sessionId);
+        this.close(record.sessionId);
         closed = true;
       }
     }
@@ -474,7 +479,7 @@ export class HelmService implements HelmToolRuntime {
   /** The phone app's reset: closes its conversation so the next message starts anew. */
   async startFresh(): Promise<HelmStateView> {
     const current = this.store.getCurrent();
-    if (current) this.store.close(current.sessionId);
+    if (current) this.close(current.sessionId);
     if (current?.turnCount === 0 && !current.kept && !this.isInUse(current.sessionId)) {
       await this.expireConversation(current, true);
     }
@@ -495,7 +500,7 @@ export class HelmService implements HelmToolRuntime {
   /** Takes a conversation off the screen; it stays in history and is never deleted here. */
   async closeConversation(sessionId: string): Promise<HelmStateView> {
     if (!this.store.get(sessionId)) throw new HelmError("Helm conversation not found", 404);
-    this.store.close(sessionId);
+    this.close(sessionId);
     this.announce();
     return this.getState();
   }
@@ -514,6 +519,7 @@ export class HelmService implements HelmToolRuntime {
     if (!this.store.get(sessionId)) throw new HelmError("Helm conversation not found", 404);
     if (this.handsFree.has(sessionId)) throw new HelmError("Leave hands-free before deleting this conversation", 409);
     if (this.ctx.sessionManager.isSessionBusy(sessionId)) throw new HelmError("Helm is still replying in this conversation", 409);
+    this.close(sessionId);
     try {
       await this.deleteSession(sessionId);
     } finally {

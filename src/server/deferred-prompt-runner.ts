@@ -12,7 +12,7 @@ import {
   type ChatWorkOptions,
 } from "./chat-work-runner.js";
 import { chatMessageDeliveryClientId, isChatMessageDeliveryId } from "./chat-message-outbox.js";
-import { parseTriggerMessagePrompt } from "./triggers/messages.js";
+import { LEGACY_DEFER_RESULT_PROMPT_PREFIX, parseTriggerMessagePrompt, triggerIdFromDeliverySource } from "./triggers/messages.js";
 import { parsePeerDelivery } from "./peer-message.js";
 
 function queuedPeer(item: DeferredPrompt) {
@@ -142,6 +142,10 @@ export function createDeferredPromptRunner(
             store.release(item.id, claimToken, { retryAt: new Date().toISOString() });
             return;
           }
+          const automation = item.purpose === "defer" || !!triggerIdFromDeliverySource(item.sourceId)
+            || (!item.sourceId && item.prompt.startsWith(LEGACY_DEFER_RESULT_PROMPT_PREFIX));
+          const generation = automation ? store.chatGeneration(item.sessionId) : undefined;
+          if (automation && (generation === null || store.get(item.id)?.claimToken !== claimToken)) return;
           const clientMessageId = chatMessageDeliveryClientId(item.id);
           const trigger = clientMessageId ? undefined : parseTriggerMessagePrompt(item.prompt);
           if (
@@ -158,12 +162,15 @@ export function createDeferredPromptRunner(
           await sessionManager.startWorkAndWaitForDelivery(item.sessionId, item.prompt, undefined, {
             completionAttention: true,
             origin: "defer",
+            // A cold resume can span both retirement and reopening.
+            ...(automation ? { canDeliver: () => store.chatGeneration(item.sessionId) === generation } : {}),
             ...(clientMessageId ? { clientMessageId } : { promptSource: "automation-defer" }),
           });
           // False means it was cancelled or reactivated meanwhile; that state wins.
           store.complete(item.id, { claimToken });
         },
         failed: (item, claimToken, error) => {
+          if (store.get(item.id)?.claimToken !== claimToken) return;
           if (item.attempts >= MAX_ATTEMPTS) {
             giveUp(item, error, claimToken);
             return;

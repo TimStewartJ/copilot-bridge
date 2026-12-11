@@ -233,7 +233,13 @@ describe("HelmService conversations", () => {
     helm.recordTurn(spoken.sessionId);
     const empty = await helm.createConversation();
     persist(empty.sessionId, "session.resume");
+    const trigger = ctx.triggerStore!.create({
+      sessionId: empty.sessionId, prompt: "Update", when: { kind: "every", seconds: 600 },
+      action: { kind: "chat", via: "message" }, nextRunAt: empty.lastActiveAt,
+    });
     const state = await helm.startFresh();
+    expect(ctx.triggerStore!.get(trigger.id)?.status).toBe("cancelled");
+    expect(ctx.triggerStore!.reactivate(trigger.id, empty.lastActiveAt)).toBe(false);
     expect(state.current).toBeNull();
     expect(state.open.map((conversation) => conversation.sessionId)).toEqual([spoken.sessionId]);
     expect(deleted).toEqual([]);
@@ -350,19 +356,16 @@ describe("HelmService retention", () => {
     const working = await helm.createConversation();
     helm.recordTurn(working.sessionId);
     busy.add(working.sessionId);
-    // Archiving cancels triggers and drops pending deliveries.
-    const deferring = await helm.createConversation();
-    helm.recordTurn(deferring.sessionId);
+    const trigger = ctx.triggerStore!.create({
+      sessionId: old.sessionId, prompt: "Update", when: { kind: "every", seconds: 600 },
+      action: { kind: "chat", via: "worker" }, nextRunAt: old.lastActiveAt,
+    });
     const awaitingResult = await helm.createConversation();
     helm.recordTurn(awaitingResult.sessionId);
-    Object.assign(ctx, {
-      deferredPromptStore: {
-        listForSession: () => [],
-        listDeliveriesForSession: (sessionId: string) => (sessionId === awaitingResult.sessionId ? [{ status: "pending" }] : []),
-      },
-      triggerStore: { hasActiveForSession: (sessionId: string) => sessionId === deferring.sessionId },
+    ctx.deferredPromptStore!.enqueueDelivery({
+      sessionId: awaitingResult.sessionId, id: "chat-message:1", sourceId: "chat-message:1", prompt: "Hello",
     });
-    for (const sessionId of [old, keeper, working, deferring, awaitingResult].map((entry) => entry.sessionId)) await helm.closeConversation(sessionId);
+    for (const entry of [keeper, working, awaitingResult]) await helm.closeConversation(entry.sessionId);
     const stillOpen = await helm.createConversation();
     helm.recordTurn(stillOpen.sessionId);
     const current = await helm.createConversation();
@@ -377,7 +380,11 @@ describe("HelmService retention", () => {
     expect(deleted).toEqual([]);
     expect(ctx.sessionMetaStore.listArchivedSessionIds()).toEqual([old.sessionId]);
     expect(store.list().map((record) => record.sessionId).sort())
-      .toEqual([keeper.sessionId, working.sessionId, deferring.sessionId, awaitingResult.sessionId, stillOpen.sessionId, current.sessionId].sort());
+      .toEqual([keeper.sessionId, working.sessionId, awaitingResult.sessionId, stillOpen.sessionId, current.sessionId].sort());
+    expect(ctx.triggerStore!.reactivate(trigger.id, old.lastActiveAt)).toBe(false);
+    ctx.sessionMetaStore.setArchived(old.sessionId, false);
+    expect(ctx.triggerStore!.get(trigger.id)?.status).toBe("cancelled");
+    expect(ctx.triggerStore!.reactivate(trigger.id, old.lastActiveAt)).toBe(true);
     expect((await helm.getConversation(keeper.sessionId))?.expiresAt).toBeUndefined();
     expect((await helm.getConversation(working.sessionId))?.expiresAt).toEqual(expect.any(String));
   });

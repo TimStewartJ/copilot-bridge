@@ -26,6 +26,9 @@ import { createUnsentMessageStore } from "../unsent-message-store.js";
 import type { AgentSession } from "../agent-backend/index.js";
 import type { TelemetryStore } from "../telemetry-store.js";
 import type { RuntimePaths } from "../runtime-paths.js";
+import { createDeferredPromptRunner } from "../deferred-prompt-runner.js";
+import { createHelmStore } from "../helm/helm-store.js";
+import { prepareChatTriggerGeneration } from "../helm/trigger-retirement.js";
 import { setupTestDb, createTestBus, makeAgentSessionStub, makeTestDir, makeTestRuntimePaths } from "./helpers.js";
 
 // Captured before any test fakes timers: real file I/O only finishes on the real event loop.
@@ -62,6 +65,7 @@ describe("SessionManager run state", () => {
       sessionTitles: createSessionTitlesStore(db),
       deferredPromptStore: createDeferredPromptStore(db),
       sessionMetaStore,
+      chatGeneration: prepareChatTriggerGeneration(db),
       chatMessageIdStore,
       unsentMessageStore,
       taskStore: {
@@ -4153,6 +4157,39 @@ describe("SessionManager run state", () => {
     await vi.waitFor(() => expect(manager.isSessionBusy(source.sessionId)).toBe(false));
     expect(dispatch).not.toHaveBeenCalled();
     expect(target.send).not.toHaveBeenCalled();
+  });
+
+  it("revokes an outbox send waiting on the runtime even if the Helm chat reopens", async () => {
+    const { manager, db, globalBus } = createManager();
+    const sessionId = "session-1";
+    const helm = createHelmStore(db);
+    helm.create(sessionId);
+    const outbox = createDeferredPromptStore(db);
+    const message = outbox.enqueueDelivery({ id: "reply", sessionId, sourceId: "interval_check", prompt: "Result" });
+    const send = vi.fn();
+    let finish!: () => void;
+    const preparing = new Promise<void>(resolve => { finish = resolve; });
+    const setSendMode = vi.fn(() => preparing);
+    manager.backend = { resumeSession: async () => makeAgentSessionStub({ setSendMode, send }) };
+    manager.getDeferDeliveryReadiness = () => ({ ready: true });
+    manager.readSessionsFromDisk = async () => [{ sessionId }];
+    manager.hasPersistedUserMessage = async () => false;
+    const runner = createDeferredPromptRunner(outbox, manager, globalBus);
+    runner.start();
+    try {
+      await vi.waitFor(() => expect(setSendMode).toHaveBeenCalled());
+      helm.close(sessionId);
+      helm.open(sessionId);
+      expect(manager.isAutomationTurnCurrent(sessionId)).toBe(false);
+      finish();
+      await vi.waitFor(() => expect(manager.isSessionBusy(sessionId)).toBe(false));
+      expect(send).not.toHaveBeenCalled();
+      expect(outbox.get(message.id)?.status).toBe("cancelled");
+      expect(manager.isAutomationTurnCurrent(sessionId)).toBe(true);
+    } finally {
+      finish();
+      runner.shutdown();
+    }
   });
 
   it("sends nothing and keeps the resumed session ready after a stop during initial resume", async () => {

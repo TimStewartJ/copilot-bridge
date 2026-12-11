@@ -85,6 +85,7 @@ export interface TriggerServiceDeps {
   chatRunner?: { poke(): void };
   taskRunner?: { poke(): void };
   outboxRunner?: { poke(): void };
+  isAutomationTurnCurrent?(sessionId: string): boolean;
 }
 
 /** Accepts a trigger id, or the once_/interval_ id a trigger had while it was a defer. */
@@ -163,6 +164,16 @@ function defaultExpiry(when: TriggerWhen, lane: TriggerLane, maxRuns: number | u
 export function createTriggerService(deps: TriggerServiceDeps) {
   const { store, globalBus } = deps;
 
+  function retiredOwner(sessionId?: string): TriggerResult | undefined {
+    if (!sessionId) return undefined;
+    if (store.chatGeneration(sessionId) === null) {
+      return { ok: false, status: 409, error: "Reopen the Helm chat before starting a trigger." };
+    }
+    if (deps.isAutomationTurnCurrent?.(sessionId) === false) {
+      return { ok: false, status: 409, error: "The Helm chat closed during this turn. Start the trigger in a new turn." };
+    }
+  }
+
   function emitChatSummary(sessionId: string): void {
     globalBus.emit({ type: "session:trigger-summary", sessionId, triggerSummary: store.getSummaryForSession(sessionId) });
   }
@@ -228,6 +239,8 @@ export function createTriggerService(deps: TriggerServiceDeps) {
       action = then === "worker"
         ? { kind: "chat", via: "worker", ...(decision.spec ? { decision: decision.spec } : {}) }
         : { kind: "chat", via: "message" };
+      const denied = retiredOwner(sessionId);
+      if (denied) return denied;
       owner = { sessionId };
     } else if (then === "helm") {
       if (sessionId || taskId) return bad("Helm triggers do not belong to a specific chat or task.");
@@ -303,6 +316,8 @@ export function createTriggerService(deps: TriggerServiceDeps) {
     if (!existing) return { ok: false, status: 404, error: `Trigger ${id} not found.` };
     if (existing.status === "running") return { ok: false, status: 409, error: "The trigger is running now. Try again when this run ends." };
 
+    const denied = input.active === true && retiredOwner(existing.sessionId);
+    if (denied) return denied;
     const patch: TriggerUpdate = {};
     if (input.name !== undefined) {
       const name = optionalString(input.name, "name");
@@ -445,6 +460,8 @@ export function createTriggerService(deps: TriggerServiceDeps) {
   function reactivate(id: string, now = new Date()): TriggerResult & { deliveryRetried?: boolean } {
     const existing = get(id);
     if (!existing) return { ok: false, status: 404, error: `Trigger ${id} not found.` };
+    const denied = retiredOwner(existing.sessionId);
+    if (denied) return denied;
     if (isTerminalTriggerStatus(existing.status) || existing.status === "paused") {
       const result = resume(existing, now);
       if (result.ok) changed(result.trigger);
@@ -467,6 +484,8 @@ export function createTriggerService(deps: TriggerServiceDeps) {
     const existing = get(id);
     if (!existing) return { ok: false, status: 404, error: `Trigger ${id} not found.` };
     if (existing.status === "running") return { ok: false, status: 409, error: "The trigger is running now." };
+    const denied = retiredOwner(existing.sessionId);
+    if (denied) return denied;
     if (existing.status !== "active") return { ok: false, status: 409, error: `A ${existing.status} trigger cannot run. Resume it first.` };
     if (!store.requestRunNow(existing.id, now.toISOString())) return { ok: false, status: 409, error: "The trigger could not be started." };
     const updated = store.get(existing.id)!;

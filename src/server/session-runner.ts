@@ -348,6 +348,8 @@ export interface StartWorkOptions {
   /** Native peer input. It belongs to the sender, never to the user. */
   peer?: PeerDelivery;
   peerClaim?: PeerDispatch["claim"];
+  /** Rechecked before a cold resume and before handing the prompt to the runtime. */
+  canDeliver?: () => boolean;
   attentionMode?: SessionAttentionMode;
   /** Unattended turn: Home offers a review of it until the user next writes in the chat. */
   origin?: "defer" | "schedule";
@@ -1244,17 +1246,26 @@ export class SessionRunner {
     // A run given minimums later stops as a plain run would, so a Stop can't skip a pending resend.
     const startedCustom = meter.mode !== undefined;
     let commandResult: AgentSlashCommandResult | undefined;
+    const deliveryRevoked = () => {
+      if (options.canDeliver?.() !== false) return false;
+      if (!activeRunController.isCompleted()) {
+        if (projectedEntryId && activeRunController.isBeforeSend()) bus.discardPendingPrompt(projectedEntryId);
+        activeRunController.completeAborted("");
+      }
+      return true;
+    };
 
     await this.runSessionOperation(sessionId, bus, activeRunController, {
       resumeContext: "message",
       peer: options.peer,
+      deliveryRevoked,
       attentionMode: options.attentionMode ?? "normal",
       completionAttention: options.completionAttention,
       idleSpanName: "session.sendToIdle",
       startLog: `[sdk] [${sid}] Sending ${mode} prompt (${prompt.length} chars${attachCount ? `, ${attachCount} attachment${attachCount > 1 ? "s" : ""}` : ""})...`,
       execute: async (session) => {
         // A Stop can land during any await below; nothing may reach the session after it.
-        const stopped = () => activeRunController.isCompleted() || (startedCustom && meter.cancelled);
+        const stopped = () => activeRunController.isCompleted() || (startedCustom && meter.cancelled) || deliveryRevoked();
         if (stopped()) return;
         if (parsedCommand) {
           commandResult = await invokeSlashCommand(session, parsedCommand);
@@ -1332,7 +1343,7 @@ export class SessionRunner {
         }
         if (activeRunController.isCompleted()) return;
         await setSessionModeForSend(session, this.agentModes.get(sessionId) ?? mode);
-        if (!claimSend()) return;
+        if (deliveryRevoked() || !claimSend()) return;
         const turnContext = this.deps.prepareTurnContext?.(sessionId);
         await session.send({
           prompt: turnContext?.block ? `${turnContext.block}\n\n${PROVIDER_RETRY_PROMPT}` : PROVIDER_RETRY_PROMPT,
@@ -1351,6 +1362,7 @@ export class SessionRunner {
     opts: {
       resumeContext: string;
       peer?: PeerDelivery;
+      deliveryRevoked?: () => boolean;
       idleSpanName: string;
       startLog: string;
       execute?: (session: AgentSession) => Promise<void>;
@@ -1419,10 +1431,11 @@ export class SessionRunner {
         const resumeLease = await this.deps.beginSessionResume(
           sessionId,
           resumeConfig,
-          () => runController.isCompleted(),
+          () => runController.isCompleted() || opts.deliveryRevoked?.() === true,
         );
         if (!resumeLease) return null;
         try {
+          if (opts.deliveryRevoked?.()) return null;
           s = await this.deps.resumeSessionWithTimeout(
             backend,
             sessionId,
@@ -1447,7 +1460,7 @@ export class SessionRunner {
 
     let session = await resumeSession();
     // Stopped before sending: keep the session; dropping it leaves a never-saved chat unresumable.
-    if (!session || runController.isCompleted()) return;
+    if (!session || runController.isCompleted() || opts.deliveryRevoked?.()) return;
     /** A turn the runtime starts after this run is followed with this run's attention mode. */
     const rememberAttentionMode = (activeSession: unknown): boolean => {
       const feed = this.sessionFeeds.get(sessionId);

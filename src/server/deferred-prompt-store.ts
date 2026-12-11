@@ -3,6 +3,7 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "./db.js";
 import { directPeerId, type PeerDispatch } from "./peer-message.js";
+import { prepareChatTriggerGeneration } from "./helm/trigger-retirement.js";
 import { parseTriggerResultPrompt, type TriggerDelivery } from "./triggers/messages.js";
 
 // ── Types ─────────────────────────────────────────────────────────
@@ -508,6 +509,7 @@ export function createDeferredPromptStore(db: DatabaseSync) {
     listDue,
     getNextWakeAt,
     listPendingDeliveryCountsBySession,
+    chatGeneration: prepareChatTriggerGeneration(db),
     hasActiveForSession,
     claimDue,
     complete,

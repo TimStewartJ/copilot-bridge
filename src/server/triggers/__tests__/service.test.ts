@@ -4,6 +4,8 @@ import { createDeferredPromptStore } from "../../deferred-prompt-store.js";
 import type { DatabaseSync } from "../../db.js";
 import { createGlobalBus, type StatusEvent } from "../../global-bus.js";
 import { createTaskStore } from "../../task-store.js";
+import { createHelmStore } from "../../helm/helm-store.js";
+import { createSessionMetaStore } from "../../session-meta-store.js";
 import { createTriggerMessageDelivery, createTriggerResultDelivery } from "../messages.js";
 import { createTriggerService } from "../service.js";
 import { createTriggerStore } from "../store.js";
@@ -34,6 +36,57 @@ function setup() {
 
 const check = { command: ["status-cli"] };
 const decision = { question: "Is a review requested?", notifyMessage: "Review requested." };
+
+describe("Helm trigger ownership", () => {
+  it("retires a kept chat, not its neighbors or schedules it authored, and requires explicit restart", () => {
+    const { service, store, outbox, task } = setup();
+    const helm = createHelmStore(db);
+    const sessionId = "helm-a";
+    helm.create(sessionId);
+    helm.setKept(sessionId, true);
+    const create = (input: Parameters<typeof service.create>[0]) => {
+      const result = service.create({ prompt: "Check", intervalSeconds: 600, ...input }, { sessionId, allowHelm: true }, NOW);
+      if (!result.ok) throw new Error(result.error);
+      return result.trigger.id;
+    };
+    const worker = create({ sessionId, then: "worker" });
+    const message = create({ sessionId, then: "message", check });
+    store.pause(worker);
+    store.requestRunNow(message);
+    const claim = store.claimDue(message, 60_000)!;
+    expect(store.savePendingCheck(message, claim.claimToken, {
+      at: NOW.toISOString(), exitCode: 10, stdout: "Update", stderr: "", fingerprint: "new",
+    })).toBe(true);
+    const result = createTriggerResultDelivery({ triggerId: message, parentSessionId: sessionId }, "Changed");
+    outbox.enqueueDelivery(result);
+    helm.create("helm-b");
+    const controls = [create({ sessionId: "helm-b" }), create({ sessionId: "ordinary" }),
+      create({ taskId: task.id, then: "new_chat" }), create({ then: "helm", check })];
+    expect(store.get(message)?.status).toBe("running");
+    helm.close(sessionId);
+    expect(store.get(worker)?.status).toBe("cancelled");
+    expect(store.get(message)).toMatchObject({ status: "cancelled", runNow: false });
+    expect(outbox.get(result.id)?.status).toBe("cancelled");
+    expect(outbox.enqueueDelivery({ ...result, id: "late" }).status).toBe("cancelled");
+    expect(service.create({ sessionId, prompt: "Late", delaySeconds: 60 })).toMatchObject({ status: 409 });
+    expect(service.update(`interval_${message}`, { active: true })).toMatchObject({ status: 409 });
+    expect(service.reactivate(worker)).toMatchObject({ status: 409 });
+    expect(service.runNow(message)).toMatchObject({ status: 409 });
+    for (const id of controls) expect(store.get(id)?.status).toBe("active");
+
+    helm.open(sessionId);
+    expect(store.hasActiveForSession(sessionId)).toBe(false);
+    expect(service.reactivate(message).ok).toBe(true);
+    expect(store.get(message)?.checkPending).toBeUndefined();
+    expect(store.settleOccurrence(message, claim.claimToken, { delivery: result })).toBeUndefined();
+    const meta = createSessionMetaStore(db);
+    meta.setArchived(sessionId, true);
+    helm.open(sessionId);
+    expect(service.reactivate(message)).toMatchObject({ status: 409 });
+    meta.setArchived(sessionId, false);
+    expect(store.hasActiveForSession(sessionId)).toBe(false);
+  });
+});
 
 describe("trigger service: create", () => {
   it.each([

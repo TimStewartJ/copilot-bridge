@@ -15,6 +15,7 @@ export const RESTART_RECOVERY_CONTINUE_PROMPT = [
 
 export interface InterruptedRun {
   sessionId: string;
+  chatGeneration?: number | null;
   promptAccepted: boolean;
   attentionMode: "normal" | "quiet";
 }
@@ -86,6 +87,10 @@ export function queueBootRecoveryPrompts(
 
   for (const marker of markerStore.list()) {
     const { sessionId } = marker;
+    if (deps.deferredPromptStore.chatGeneration(sessionId) === null) {
+      markerStore.clear(sessionId);
+      continue;
+    }
     if (marker.attentionMode === "quiet") {
       // Defer loops fire again on their own; nothing else would ever clear this marker.
       markerStore.clear(sessionId);
@@ -156,7 +161,11 @@ export function queueRestartRecoveryPrompts(
   interrupted: readonly InterruptedRun[],
 ): number {
   const sessionIds = [...new Set(interrupted
-    .filter((run) => run.promptAccepted && run.attentionMode === "normal")
+    .filter((run) => {
+      if (!run.promptAccepted || run.attentionMode !== "normal") return false;
+      const current = deps.deferredPromptStore.chatGeneration(run.sessionId);
+      return current !== null && (run.chatGeneration === undefined || run.chatGeneration === current);
+    })
     .map((run) => run.sessionId))];
   const runAt = new Date().toISOString();
 

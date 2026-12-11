@@ -584,6 +584,7 @@ export interface SessionManagerDeps {
   teamRunLeads?(): string[];
   sessionMetaStore?: SessionMetaStore;
   interruptedRunStore?: Pick<InterruptedRunStore, "markAccepted" | "clear">;
+  chatGeneration?(sessionId: string): number | null;
   /** Records the browser message id each sent chat message was given by the runtime. */
   deferredPromptStore?: DeferredPromptStore;
   chatMessageIdStore?: Pick<ChatMessageIdStore, "record" | "forgetSession">;
@@ -746,6 +747,7 @@ export function createSessionManager(ctx: AppContext, opts: CreateSessionManager
     sessionMetaStore: ctx.sessionMetaStore,
     interruptedRunStore: ctx.interruptedRunStore,
     deferredPromptStore: ctx.deferredPromptStore,
+    chatGeneration: ctx.triggerStore?.chatGeneration,
     chatMessageIdStore: ctx.chatMessageIdStore,
     unsentMessageStore: ctx.unsentMessageStore,
     onPostponedResumeSuperseded: (sessionId) => {
@@ -1052,8 +1054,11 @@ export class SessionManager {
       clearTerminalOverlay: (sessionId) => {
         this.deps.sessionMetaStore?.clearTerminalOverlay(sessionId);
       },
+      chatGeneration: deps.chatGeneration,
       persistAcceptedRun: (sessionId, attentionMode) => {
-        if (!this.teamTurns.has(sessionId)) this.deps.interruptedRunStore?.markAccepted(sessionId, attentionMode);
+        if (!this.teamTurns.has(sessionId) && this.isAutomationTurnCurrent(sessionId)) {
+          this.deps.interruptedRunStore?.markAccepted(sessionId, attentionMode);
+        }
       },
       clearAcceptedRun: (sessionId) => {
         if (this.deps.interruptedRunStore?.clear(sessionId)) this.deps.onPostponedResumeSuperseded?.(sessionId);
@@ -3610,15 +3615,22 @@ export class SessionManager {
     return needed();
   }
 
+  /** A turn started before retirement cannot arm triggers after the user reopens the chat. */
+  isAutomationTurnCurrent(sessionId: string, generation = this.activeRunControllers.get(sessionId)?.chatGeneration): boolean {
+    const current = this.deps.chatGeneration?.(sessionId);
+    return current !== null && (generation === undefined || generation === current);
+  }
+
   /** Snapshot every in-flight run with the metadata callers need to decide what to resume. */
   getActiveRuns(): InterruptedRun[] {
     const records = this.runStateController.getRunRecords();
     return [...this.activeRunControllers]
       .filter(([id, controller]) => !controller.isCompleted() && !this.teamTurns.has(id))
-      .map(([sessionId]) => {
+      .map(([sessionId, controller]) => {
         const record = records.get(sessionId);
         return {
           sessionId,
+          chatGeneration: controller.chatGeneration,
           promptAccepted: record?.promptAccepted === true,
           attentionMode: record?.attentionMode === "quiet" ? "quiet" : "normal",
         };
@@ -3998,10 +4010,12 @@ export class SessionManager {
         this.recordSpan("backend.autoResume", 0, run.sessionId, { outcome: "skipped", reason: "still_busy" });
         continue;
       }
+      const canDeliver = () => this.isAutomationTurnCurrent(run.sessionId, run.chatGeneration);
+      if (!canDeliver()) continue;
       try {
         this.backendAutoResumeAt.set(run.sessionId, Date.now());
         this.startWork(run.sessionId, BACKEND_RECOVERY_CONTINUE_PROMPT, undefined, {
-          completionAttention: true, promptSource: "automation-recovery",
+          completionAttention: true, promptSource: "automation-recovery", canDeliver,
         });
         resumed += 1;
         console.warn(`[sdk] [${sid}] Re-sent continue prompt after backend recovery`);
