@@ -42,7 +42,7 @@ function fixture(goal = "Start the team now and test the parser.") {
   return { runs, ctx, db, taskId, lead, worker, m, goal, messageId, token, busy, start, release, done };
 }
 
-it("binds a single bounded claim to the native lead, user message, task and eligible chats", async () => {
+it("binds a single claim to the native lead, user message, task and eligible chats", async () => {
   const { runs, ctx, taskId, lead, worker, token, start, release, messageId, goal, m } = fixture();
   const other = ctx.taskStore.createTask("Other");
   const tool = teamOutcomeTool(ctx);
@@ -55,7 +55,8 @@ it("binds a single bounded claim to the native lead, user message, task and elig
   expect(runs.directMessage(worker, randomUUID(), goal)).toBeUndefined();
   await expect(runs.start(lead, other.id, token, [worker], 0)).rejects.toThrow();
   await expect(runs.start(lead, taskId, "stale", [worker], 0)).rejects.toThrow();
-  await expect(runs.start(lead, taskId, token, [worker], 4)).rejects.toThrow();
+  await expect(runs.start(lead, taskId, token, [worker, worker], 0)).rejects.toThrow();
+  await expect(runs.start(lead, taskId, token, [worker], -1)).rejects.toThrow();
   ctx.taskStore.linkSession(other.id, worker);
   await expect(start()).rejects.toThrow();
   ctx.taskStore.unlinkSession(other.id, worker);
@@ -80,7 +81,7 @@ it.each(["plan", "declined", "late stop"])('cannot convert %s into dispatch perm
   expect(runs.latest(taskId)).toBeUndefined();
 });
 
-it.each(["pending question", "unknown", "held", "busy", "queue", "off", "handoff", "unlink", "defer", "archive", "expiry", "user stop", "snapshot"])('checks %s after reservation, before actual send', async condition => {
+it.each(["pending question", "unknown", "held", "busy", "queue", "off", "handoff", "unlink", "defer", "archive", "user stop", "snapshot"])('checks %s after reservation, before actual send', async condition => {
   const send = vi.fn(async () => null);
   const { runs, ctx, db, taskId, m, token, lead, start, release, busy, done } = fixture();
   m.runIdleTeamTurn = async (id, _prompt, _mid, gate) => {
@@ -98,7 +99,6 @@ it.each(["pending question", "unknown", "held", "busy", "queue", "off", "handoff
       case "unlink": ctx.taskStore.unlinkSession(taskId, id); break;
       case "defer": ctx.taskStore.updateTask(taskId, { deferred: true }); break;
       case "archive": ctx.taskStore.updateTask(taskId, { status: "archived" }); break;
-      case "expiry": vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(runs.get(token)!.expiresAt); break;
       case "user stop": runs.stopForSession(id); break;
       case "snapshot":
         db.exec("BEGIN IMMEDIATE");
@@ -114,15 +114,71 @@ it.each(["pending question", "unknown", "held", "busy", "queue", "off", "handoff
     await send();
     return true;
   };
+  await start();
+  release();
+  await done;
+  expect(send).not.toHaveBeenCalled();
+  expect(runs.get(token)?.attempts[1].status).toBe("held");
+  if (condition === "pending question") expect(m.getPendingUserInputCount(lead)).toBe(1);
+  expect(ctx.taskHistoryStore!.countEntries(taskId)).toBe(1);
+});
+
+it("runs a large roster across clock days and available slots, honoring Stop on a later pass", async () => {
+  const { runs, ctx, taskId, lead, m, busy, token, release, done } = fixture();
+  const owners = Array.from({ length: 6 }, () => randomUUID());
+  owners.forEach((ownerId, i) => {
+    ctx.taskStore.linkSession(taskId, ownerId);
+    ctx.teamOutcomeStore!.change(lead, { action: "assign", taskId, ownerId, key: `job-${i}`, revision: 0,
+      next: "Check", kind: "tested", title: "Check parser", build: "v1", method: "parser-test" });
+  });
+  const activity = m.getRuntimeActivity();
+  activity.capacity.contexts.limit = 2;
+  m.getRuntimeActivity = () => activity;
+  const delivered = new Set<string>();
+  let peak = 0, passes = 0;
+  m.runIdleTeamTurn = async (id, _prompt, mid, gate) => {
+    gate.check();
+    busy.add(id);
+    gate.claim();
+    delivered.add(mid);
+    peak = Math.max(peak, busy.size);
+    if (id === lead) {
+      const more = () => runs.project.act(lead, { action: "continue", taskId, next: "Check receipts", newChats: 1 });
+      expect(more).toThrow(/permission/);
+      for (let i = 0; i < owners.length; i++) {
+        runs.project.act(lead, { action: "dispatch", taskId, key: `job-${i}`, revision: 1, next: "Inspect current checks" });
+      }
+      if (++passes === 5) runs.stop(taskId, token);
+    }
+    await Promise.resolve();
+    busy.delete(id);
+    return true;
+  };
+  vi.useFakeTimers({ toFake: ["Date"] });
   try {
-    await start();
+    await runs.start(lead, taskId, token, owners, 0);
+    vi.setSystemTime(Date.now() + 24 * 60 * 60_000);
     release();
     await done;
-    expect(send).not.toHaveBeenCalled();
-    expect(runs.get(token)?.attempts[1].status).toBe("held");
-    if (condition === "pending question") expect(m.getPendingUserInputCount(lead)).toBe(1);
-    expect(ctx.taskHistoryStore!.countEntries(taskId)).toBe(1);
+    const run = runs.get(token)!;
+    expect(run.report?.status).toBe("stopped");
+    expect(peak).toBe(2);
+    expect(teamUsage(run)).toEqual({ turns: 30, workers: 24 });
+    expect(delivered.size).toBe(run.attempts.length - 1);
   } finally { vi.useRealTimers(); }
+});
+
+it("returns to an idle lead after an empty handoff without spinning on an unchanged checkpoint", async () => {
+  const { runs, start, release, busy, m, token, done } = fixture();
+  m.runIdleTeamTurn = async (id, _prompt, _mid, gate) => {
+    gate.check(); busy.add(id); gate.claim(); busy.delete(id);
+    return true;
+  };
+  await start();
+  release();
+  await done;
+  expect(runs.get(token)?.report?.status).toBe("attention");
+  expect(runs.get(token)?.attempts.map(a => a.id)).toEqual(["request", "plan-1", "review-1"]);
 });
 
 it.each(["unknown", "withdrawn", "revised", "missing"])('preserves a gap after %s proof', async condition => {
@@ -138,7 +194,9 @@ it.each(["unknown", "withdrawn", "revised", "missing"])('preserves a gap after %
     const a = runs.get(token)!.attempts.at(-1)!;
     if (a.role === "plan" || (a.id === "review-1" && condition === "missing")) dispatch();
     else if (id === lead) {
-      expect(dispatch).toThrow();
+      expect(() => runs.project.act(lead, { action: "release", taskId, ownerId: worker })).toThrow();
+      if (condition !== "missing") expect(dispatch).toThrow();
+      expect(() => runs.project.act(lead, { action: "conclude", taskId, coverage: "complete", summary: "All checked" })).toThrow();
       runs.project.act(lead, { action: "conclude", taskId, coverage: "gap", summary: "Missing parser test" });
     }
     if (id === worker && condition === "withdrawn") runs.stop(taskId, token, "parser");

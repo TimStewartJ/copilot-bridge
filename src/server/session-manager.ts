@@ -580,6 +580,7 @@ export interface SessionManagerDeps {
   taskHistoryStore?: TaskHistoryStore;
   teamOutcomeStore?: import("./team-outcome-store.js").TeamOutcomeStore;
   stopTeamRun?(sessionId: string): void;
+  teamReservesChat?(sessionId: string): boolean;
   handoffRefusal?(sessionId: string): string | undefined;
   teamRunLeads?(): string[];
   sessionMetaStore?: SessionMetaStore;
@@ -742,6 +743,7 @@ export function createSessionManager(ctx: AppContext, opts: CreateSessionManager
     taskHistoryStore: ctx.taskHistoryStore,
     teamOutcomeStore: ctx.teamOutcomeStore,
     stopTeamRun: id => ctx.teamRuns?.stopForSession(id),
+    teamReservesChat: id => ctx.teamRuns?.reservesChat(id) ?? false,
     handoffRefusal: id => ctx.teamRuns?.handoffRefusal(id),
     teamRunLeads: () => ctx.teamRuns?.activeLeads() ?? [],
     sessionMetaStore: ctx.sessionMetaStore,
@@ -5452,9 +5454,26 @@ export class SessionManager {
     this.noteUserPrompt(sessionId, options);
   }
 
+  /** Includes idle participants between turns and guarded turns still settling after Stop. */
+  isTeamReserved(sessionId: string): boolean {
+    return this.teamTurns.has(sessionId) || this.deps.teamReservesChat?.(sessionId) === true;
+  }
+
+  assertPeerRecipient(sessionId: string): void {
+    if (this.isTeamReserved(sessionId)) {
+      throw new PeerRejectedError("Not sent: this chat is reserved for a team run. Check progress with read_session without waiting.");
+    }
+  }
+
+  private admitOutsideTurn(sessionId: string, peer?: PeerDelivery) {
+    if (peer) this.assertPeerRecipient(sessionId);
+    // Even an ordinary peer steer must invalidate an unused direct-user request.
+    this.deps.stopTeamRun?.(sessionId);
+  }
+
   /** Fills in what the profile wants for a turn that didn't say (Helm: effort for typed turns). */
   private withTurnDefaults(sessionId: string, options?: StartWorkOptions): StartWorkOptions | undefined {
-    this.deps.stopTeamRun?.(sessionId);
+    this.admitOutsideTurn(sessionId, options?.peer);
     if (options?.reasoningEffort) return options;
     const reasoningEffort = this.deps.resolveSessionProfile?.(sessionId)?.defaultTurnReasoningEffort?.();
     return reasoningEffort ? { ...options, reasoningEffort } : options;
@@ -5582,6 +5601,7 @@ export class SessionManager {
         if (this.getBackend() !== backend || this.sessionObjects.get(senderId) !== sender
           || this.deletingSessions.has(senderId) || this.deletingSessions.has(target.sessionId)
           || this.imageBudget.isPausing(target.sessionId)) throw new Error("Peer session is no longer ready");
+        this.assertPeerRecipient(target.sessionId);
         claimSend();
         retained = store.beginPeerSend(target.sessionId, dispatch, `${this.peerRuntimePrefix}:${this.backendGeneration}`);
       }).catch((error: unknown) => {
@@ -5621,7 +5641,7 @@ export class SessionManager {
       // A command waiting for a password keeps waiting; only the user answers it.
       pendingShellAuths: [],
     };
-    this.deps.stopTeamRun?.(sessionId);
+    this.admitOutsideTurn(sessionId, options.peer);
     await this.sessionRunner.steerSession(sessionId, prompt, attachments, clientMessageId, options);
     if (!options.peer) this.noteUserPrompt(sessionId, sender?.kind === "trigger" ? { origin: "defer" } : undefined);
     // After the send, so the runtime has the message when ask_user returns to the agent.

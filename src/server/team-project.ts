@@ -1,6 +1,7 @@
 import { isRecord } from "../shared/is-record.js";
 import type { TeamOutcome } from "../shared/team-outcomes.js";
-import { teamUsage, type RunAttempt, type RunItem, type TeamRun } from "../shared/team-run.js";
+import type { RunAttempt, RunItem, TeamRun } from "../shared/team-run.js";
+import { mapWithConcurrency } from "./map-with-concurrency.js";
 import type { AppContext } from "./app-context.js";
 import type { DatabaseSync } from "./db.js";
 import { TeamConflict } from "./team-outcome-store.js";
@@ -8,7 +9,9 @@ import { assertAuthority, assertParticipant, assertReady, checkRuntime } from ".
 
 type ProjectTurn = { runId: string; attempt: RunAttempt; inspected: Set<string> };
 export type ProjectAction = { taskId: string } & (
-  | { action: "dispatch"; key: string; revision: number; next: string }
+  | { action: "dispatch"; key: string; revision: number; next: string; ownerId?: string; reportId?: string }
+  | { action: "continue"; next: string; newChats?: number }
+  | { action: "release"; ownerId: string }
   | { action: "conclude"; coverage: "complete" | "gap"; summary: string }
 );
 
@@ -24,19 +27,22 @@ function matches(item: RunItem, o?: TeamOutcome) {
 }
 
 function promptFor(r: TeamRun, a: RunAttempt) {
-  const common = `Project team · ${a.role} · task ${r.taskId}. One bounded turn. The user launched this goal; only task_outcomes dispatch is authorized. Standing rules and approval gates still apply. Scope is a limit, not a permission grant. Ask only for genuine gates or blockers. No other chats, delegation, automatic wakes, publishing or new permissions. Do not repeat side effects.\nGoal: ${r.goal}\nLimits: ${r.scope}`;
-  if (a.role === "plan") return `${common}\nUse task_outcomes list. Partition the goal into independent jobs, at most one per selected worker. Avoid overlapping files. Reuse current owners and briefs. Only for missing jobs, assign a new key with an exact target/artifact, check method and evidence kind. For EACH job call task_outcomes action dispatch with key, revision and next (specific safe work). Bridge will dispatch when this turn finishes; return without waiting. Never change or repeat accepted work. Selected worker IDs: ${JSON.stringify(r.participants)}.`;
+  const common = `Project team · ${a.role} · task ${r.taskId}. Work only on this authorized goal via task_outcomes. There is no team time, worker, turn or correction cap; respect the user's limits and avoid wasted calls. Standing rules and approval gates still apply. Scope is a limit, not a permission grant. Ask only for genuine gates or blockers. No other chats, delegation, automatic wakes, publishing or new permissions. Do not repeat side effects.\nGoal: ${r.goal}\nLimits: ${r.scope}`;
   if (a.role === "worker") {
     const i = r.items.find(i => i.key === a.key)!;
     return `${common}\nOnly brief ${i.key}, revision ${i.revision}: ${i.title}. ${i.reason}\nRead task_outcomes list with this key. Inspect current artifacts before editing. Do only missing authorized work, run the required check, then call verify_complete with the actual evidence/ref and outcome {taskId,key,revision,build,method,evidenceIndex,performed:true}. A checkpoint alone is not proof. If blocked, record blocker, alternatives and unblock with task_outcomes block. Return to the lead via these tools only.`;
   }
-  return `${common}\nReview the shared task_outcomes. For each submitted key, list with key to inspect its report. Independently check against the brief before accepting its exact reportId and revision. ${a.id === "review-1" ? "For confirmed unfinished jobs marked retry, inspect current artifacts and the owner's checkpoint (read_session, full ID, no wait). Call dispatch with revision and safe next step to recover once (proof only when work exists). Do not retry uncertain deliveries or repeat side effects. If dispatching, return and await the next review." : "Recovery is exhausted; no more dispatches."} Otherwise call task_outcomes action conclude with coverage (complete or gap) and one concise summary of accepted results, proof, actions and anything missing from the goal. Return that result here as the final chat reply. Current run: ${JSON.stringify(r.items.map(({key, revision, state, reason}) => ({key, revision, state, reason})))}`;
+  const lead = `${common}\nUse task_outcomes list. Reuse briefs. Assign missing jobs within the original goal with an exact artifact, check method and evidence kind. One unfinished job per selected worker; avoid overlapping files. Dispatch each key with revision and a safe next step, then yield. Use continue with a specific next step for another lead pass if needed. ${r.canRecruit ? "You may include newChats in continue for extra workers in this workspace." : "Use only the approved roster."} Worker IDs: ${JSON.stringify(r.participants)}.`;
+  if (a.role === "plan") return `${lead}\nPlan and dispatch independent work. Bridge returns here after each batch.`;
+  const pending = r.items.filter(i => i.state !== "accepted").map(({ key, revision, state, reason }) => ({ key, revision, state, reason }));
+  return `${lead}\n${a.note ?? "Review outstanding work."} Inspect each submitted report by key. Check it independently before accepting its reportId and revision. If insufficient, dispatch with that reportId to require new proof. For retry, inspect artifacts and the owner's checkpoint (read_session, no wait); dispatch only missing work. To hand unfinished work to another ready worker, include ownerId. Release an idle owner only if no longer needed. Don't repeat side effects, bypass a gate or retry an uncertain delivery.\nKeep moving until the combined result meets the whole goal. Verify integration; assign follow-on jobs for remaining requirements. Never treat a checkpoint or a batch of passes as completion. If no safe next step exists, identify the blocker and what would unblock it. When finished call conclude (complete or gap) with accepted results, checks, actions and gaps; reply with that result here. Pending: ${JSON.stringify(pending)}`;
 }
 
 type Ledger = {
   get(id: string): TeamRun | undefined;
   edit(id: string, f: (run: TeamRun) => void): TeamRun;
   notify(taskId: string): void;
+  addWorkers(id: string, count: number): Promise<void>;
 };
 
 export function createProjectTeam(db: DatabaseSync, ctx: AppContext, ledger: Ledger) {
@@ -56,6 +62,14 @@ export function createProjectTeam(db: DatabaseSync, ctx: AppContext, ledger: Led
     assertParticipant(ctx, run, sessionId);
     if (run.attempts.find(a => a.id === frame.attempt.id)?.status !== "sent") throw new TeamConflict("Turn not delivered.");
     return { frame, run };
+  }
+
+  function availableOwner(run: TeamRun, owner: string, except?: string) {
+    return run.participants?.includes(owner) && run.items.every(i => {
+      if (i.ownerId !== owner || i.key === except) return true;
+      const current = outcome(run, i.key);
+      return i.state !== "gap" && matches(i, current) && current?.state === "accepted";
+    });
   }
 
   function refusal(id: string, name: string, raw: unknown) {
@@ -81,10 +95,11 @@ export function createProjectTeam(db: DatabaseSync, ctx: AppContext, ledger: Led
           || (args.action !== "progress" && args.action !== "block"))) return "Report only your assigned brief.";
       } else {
         if (name === "verify_complete" && args.outcome) return "A lead cannot submit team proof.";
-        if (name !== "task_outcomes" || args.action === "list" || args.action === "dispatch" || args.action === "conclude") return;
-        if (role === "plan" && args.action === "assign" && args.revision === 0
-          && !run.items.some(i => i.ownerId === args.ownerId)
-          && typeof args.ownerId === "string" && run.participants!.includes(args.ownerId)) {
+        if (run.conclusion) return "Already concluded. Return the result to the user.";
+        if (name !== "task_outcomes" || args.action === "list" || args.action === "dispatch"
+          || args.action === "continue" || args.action === "release" || args.action === "conclude") return;
+        if (args.action === "assign" && args.revision === 0
+          && typeof args.ownerId === "string" && availableOwner(run, args.ownerId)) {
           assertParticipant(ctx, run, args.ownerId);
           return;
         }
@@ -121,7 +136,28 @@ export function createProjectTeam(db: DatabaseSync, ctx: AppContext, ledger: Led
     if (!turn || turn.run.coordinatorId !== id || turn.run.taskId !== args.taskId) throw new TeamConflict("No active lead turn.");
     const a = turn.frame.attempt;
     ledger.edit(turn.run.id, r => {
+      const attempt = r.attempts.find(i => i.id === a.id)!;
+      if (r.conclusion) throw new TeamConflict("Already concluded.");
+      if (args.action === "release") {
+        if (a.role !== "review" || !availableOwner(r, args.ownerId)) {
+          throw new TeamConflict("Review or transfer unfinished work before releasing a selected worker.");
+        }
+        assertReady(db, ctx, r, args.ownerId);
+        r.participants = r.participants!.filter(owner => owner !== args.ownerId);
+        (attempt.released ??= []).push(args.ownerId);
+        return;
+      }
+      if (args.action === "continue") {
+        const newChats = args.newChats ?? 0;
+        if (attempt.nextPass || !args.next.trim()) throw new TeamConflict("Request one specific next pass, then yield.");
+        if (!Number.isSafeInteger(newChats) || newChats < 0 || (newChats > 0 && !r.canRecruit)) {
+          throw new TeamConflict("Additional chats require permission in the original request.");
+        }
+        attempt.nextPass = { next: args.next.trim(), newChats };
+        return;
+      }
       if (args.action === "conclude") {
+        if (attempt.nextPass || a.role !== "review") throw new TeamConflict("Conclude in the final review.");
         if (!args.summary.trim() || r.items.some(i => i.state === "open")) throw new TeamConflict("Finish dispatches before concluding.");
         for (const item of r.items) reconcile(r, item);
         if (args.coverage === "complete" && (!r.items.length || r.items.some(i => i.state !== "accepted"))) {
@@ -134,23 +170,28 @@ export function createProjectTeam(db: DatabaseSync, ctx: AppContext, ledger: Led
       if (!o || !args.next.trim() || o.revision !== args.revision || o.state === "withdrawn" || o.state === "accepted"
         || !r.participants?.includes(o.ownerId)) throw new TeamConflict("Choose an unfinished brief of a selected worker.");
       assertParticipant(ctx, r, o.ownerId);
-      if (a.role === "plan") {
-        const planned = r.items.find(i => i.ownerId === o.ownerId || i.key === o.key);
-        if (planned && (planned.key !== o.key || planned.state !== "retry" || !matches(planned, o))) {
-          throw new TeamConflict("Already selected a job for that worker.");
-        }
-        const job = pin(o, o.state === "submitted" ? "submitted" : "open", args.next);
-        if (planned) Object.assign(planned, job);
-        else r.items.push(job);
+      const owner = args.ownerId ?? o.ownerId;
+      if (!availableOwner(r, owner, o.key)) throw new TeamConflict("Choose a selected worker with no other unfinished job.");
+      const index = r.items.findIndex(i => i.key === o.key);
+      if (index === -1) {
+        if (owner !== o.ownerId || args.reportId) throw new TeamConflict("Bring the current brief into review first.");
+        r.items.push(pin(o, o.state === "submitted" ? "submitted" : o.state === "blocked" ? "blocked" : "open", args.next));
+        return;
+      }
+      const item = r.items[index];
+      const inspected = a.role === "review" && item.state === "submitted" && o.state === "submitted"
+        && args.reportId === o.receipt.reportId && turn.frame.inspected.has(args.reportId);
+      const retry = item.state === "retry" && (o.state === "open" || o.state === "revised") && !args.reportId;
+      if (!matches(item, o) || (!retry && !inspected)) throw new TeamConflict("No safe correction. Inspect any submitted receipt by key first.");
+      assertReady(db, ctx, r, o.ownerId);
+      if (inspected || owner !== o.ownerId) {
+        if (owner !== o.ownerId) assertReady(db, ctx, r, owner);
+        const revised = ctx.teamOutcomeStore!.reopen(o, owner, args.next);
+        r.items[index] = pin(revised, "open", args.next);
       } else {
-        const item = r.items.find(i => i.key === o.key);
-        if (a.id !== "review-1" || !item || item.state !== "retry" || !matches(item, o) || !("next" in o)) {
-          throw new TeamConflict("No safe recovery for this brief.");
-        }
         item.state = "open";
         item.reason = args.next;
       }
-      delete r.conclusion;
     });
     ledger.notify(args.taskId);
   }
@@ -173,20 +214,21 @@ export function createProjectTeam(db: DatabaseSync, ctx: AppContext, ledger: Led
       i.reason = o.state === "submitted" ? "Awaiting lead review." : undefined;
     } else if (o.state === "blocked") {
       i.state = "blocked"; i.reason = `${o.blocker} Next: ${o.next}`;
+    } else if (i.state === "blocked" && o.state === "open") {
+      i.state = "retry"; i.reason = o.next;
     } else if (i.state === "working") {
       i.state = "retry"; i.reason = "Turn ended without matching proof.";
     }
   }
 
-  async function send(runId: string, role: RunAttempt["role"], round: number, item?: RunItem) {
-    const a: RunAttempt = { role, id: `${item ? `job:${item.key}` : role}-${round}`, status: "reserved",
-      ...(item ? { key: item.key, note: item.reason } : {}) };
+  async function send(runId: string, role: RunAttempt["role"], round: number, item?: RunItem, note?: string) {
+    const a: RunAttempt = { role, id: `${item ? `job:${item.key}` : role}-${round}`, status: "reserved", note,
+      ...(item ? { key: item.key, ownerId: item.ownerId, revision: item.revision, note: item.reason } : {}) };
     const r = ledger.edit(runId, r => {
-      const used = teamUsage(r);
-      if (used.turns >= r.turns || r.attempts.some(x => x.id === a.id)) throw new TeamConflict("Turn unavailable.");
-      if (item && (used.workers >= r.workers || used.turns >= r.turns - 1)) throw new TeamConflict("Worker limit reached.");
+      if (r.attempts.some(x => x.id === a.id)) throw new TeamConflict("Attempt already reserved.");
+      if (item) a.correction = r.attempts.some(x => x.key === item.key);
       r.attempts.push(a);
-      r.phase = role === "worker" ? round === 1 ? "work" : "recovery" : role;
+      r.phase = role === "worker" ? a.correction ? "recovery" : "work" : role;
     });
     const index = r.attempts.length - 1;
     const id = item?.ownerId ?? r.coordinatorId;
@@ -196,7 +238,8 @@ export function createProjectTeam(db: DatabaseSync, ctx: AppContext, ledger: Led
       if (!item) return;
       assertReady(db, ctx, live);
       const o = outcome(live, item.key);
-      if (!o || !matches(item, o) || !("next" in o) || live.items.find(i => i.key === item.key)?.state !== "open") {
+      if (!o || !matches(item, o) || !("next" in o) || o.state === "blocked"
+        || live.items.find(i => i.key === item.key)?.state !== "open") {
         throw new TeamConflict("Brief changed or proof already submitted.");
       }
     };
@@ -205,9 +248,9 @@ export function createProjectTeam(db: DatabaseSync, ctx: AppContext, ledger: Led
     let reason = "Turn not confirmed. No automatic replay.";
     let done = false;
     try {
-      const stage = role === "plan" ? "Assign work" : round === 1 ? "Review evidence" : "Review corrections";
+      const stage = role === "plan" ? "Assign work" : `Review ${round}`;
       done = await ctx.sessionManager.runIdleTeamTurn(id, promptFor(r, a), `team:${runId}:${a.id}`, {
-        displayPrompt: item ? `Team run · ${round === 1 ? "Work" : "Correction"}\n${item.title}: ${item.reason}`
+        displayPrompt: item ? `Team run · ${a.correction ? "Correction" : "Work"}\n${item.title}: ${item.reason}`
           : `Team · ${stage}`,
         probe: async () => {
           await checkRuntime(ctx, id);
@@ -232,34 +275,56 @@ export function createProjectTeam(db: DatabaseSync, ctx: AppContext, ledger: Led
     } finally {
       if (frames.get(id) === frame) frames.delete(id);
     }
-    ledger.edit(runId, live => {
+    const settled = ledger.edit(runId, live => {
       const attempt = live.attempts[index];
       done = done && attempt.status === "sent";
       attempt.status = done ? "returned" : attempt.status === "sent" ? "unknown" : "held";
       if (!item) return;
       const i = live.items.find(i => i.key === item.key)!;
+      if (i.state === "gap") return;
       if (done) reconcile(live, i);
-      else { i.state = "gap"; i.reason = reason; }
+      else if (attempt.status === "held") {
+        i.state = "retry";
+        i.reason = `Not sent. Check readiness first. ${reason}`;
+        reconcile(live, i);
+      } else { i.state = "gap"; i.reason = reason; }
     });
     ledger.notify(r.taskId);
     if (!done && !item) throw new TeamConflict(reason);
+    return settled.attempts[index];
+  }
+
+  function workerSlots() {
+    const { contexts, weightedUnits, cache } = ctx.sessionManager.getRuntimeActivity().capacity;
+    return Math.max(1, Math.floor(Math.min(contexts.limit - contexts.used,
+      weightedUnits.limit - weightedUnits.used, cache.limit - cache.protectedParents)));
   }
 
   async function drive(id: string) {
-    await send(id, "plan", 1);
-    for (const round of [1, 2]) {
-      const r = current(id);
-      if (!r.items.length) break;
-      const jobs = r.items.filter(i => i.state === "open");
-      if (round === 2 && !jobs.length) break;
-      await Promise.all(jobs.map(i => send(id, "worker", round, i)));
-      ledger.edit(id, live => { for (const i of live.items) reconcile(live, i); });
-      await send(id, "review", round);
-      ledger.edit(id, live => { for (const i of live.items) reconcile(live, i); });
+    let lead = await send(id, "plan", 1);
+    let checkpoint: string | undefined;
+    const refresh = () => ledger.edit(id, live => { for (const i of live.items) reconcile(live, i); });
+    for (let round = 1; ; round++) {
+      const run = refresh();
+      if (run.conclusion) {
+        return { complete: run.conclusion.coverage === "complete", summary: run.conclusion.summary };
+      }
+      const jobs = run.items.filter(i => i.state === "open");
+      let next = lead.nextPass?.next;
+      if (!jobs.length && !next) {
+        // An early yield gets a follow-up; unchanged empty handoffs must not spin.
+        const state = JSON.stringify(run.items.map(i => [i.key, i.revision, i.state, i.receipt?.reportId]));
+        if (checkpoint === state) throw new TeamConflict("The lead yielded again without progress or sign-off. Check the coordinator chat.");
+        checkpoint = state;
+        next = "No sign-off yet. Dispatch unfinished work, request a specific next pass or conclude.";
+      } else checkpoint = undefined;
+      if (jobs.length) {
+        await mapWithConcurrency(jobs, workerSlots(), i => send(id, "worker", round, i));
+        refresh();
+      }
+      if (lead.nextPass?.newChats) await ledger.addWorkers(id, lead.nextPass.newChats);
+      lead = await send(id, "review", round, undefined, next);
     }
-    const r = current(id);
-    const complete = r.items.length > 0 && r.items.every(i => i.state === "accepted") && r.conclusion?.coverage === "complete";
-    return { complete, summary: r.conclusion?.summary ?? "No final lead sign-off. Check assignments and proof." };
   }
   return { drive, refusal, act, inspect, assigned, reconcile };
 }

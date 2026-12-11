@@ -39,7 +39,7 @@ export interface SessionWatchServiceDeps {
   store: SessionWatchStore;
   globalBus: GlobalBus;
   sessionManager: Pick<SessionManager,
-    "isSessionBusy" | "getSessionContinuationState" | "getRuntimeWake" | "getSessionCreationState" | "readMessagesFromDisk"
+    "isSessionBusy" | "isTeamReserved" | "getSessionContinuationState" | "getRuntimeWake" | "getSessionCreationState" | "readMessagesFromDisk"
   >;
   deferredPromptRunner?: () => Pick<DeferredPromptRunner, "poke"> | undefined;
   managementJobStore?: Pick<ManagementJobStore, "listActive" | "listDeploysAwaitingActivation">;
@@ -55,7 +55,7 @@ export interface SessionWatchServiceDeps {
 
 export type ArmResult =
   | { ok: true; watch: SessionWatch; joined: boolean; peerId?: string }
-  | { ok: false; reason: "self" | "cycle" | "limit"; message: string };
+  | { ok: false; reason: "self" | "cycle" | "limit" | "team"; message: string };
 
 export type SessionWaitOutcome =
   | { state: "settled"; watch: SessionWatch; result: SessionWatchResult }
@@ -182,6 +182,10 @@ export class SessionWatchService {
   ): ArmResult {
     if (watcherSessionId === targetSessionId) {
       return { ok: false, reason: "self", message: "A chat cannot watch itself." };
+    }
+    const manager = this.deps.sessionManager;
+    if (manager.isTeamReserved?.(targetSessionId) || manager.isTeamReserved?.(watcherSessionId)) {
+      return { ok: false, reason: "team", message: "A team run has reserved this chat. Use read_session without waiting." };
     }
     if (this.wouldCycle(watcherSessionId, targetSessionId)) {
       return {

@@ -3,7 +3,7 @@ import { ArrowUpRight, CircleCheck, CircleDashed, CirclePause, RotateCcw, Square
 import { olderTeamRun, stopTeamRun } from "../../api";
 import { Button, cx, Details, DisclosureRow, DS } from "../../design";
 import { queryKeys } from "../../queryClient";
-import { teamUsage, type TeamRun } from "../../../shared/team-run";
+import { isCorrection, teamUsage, type TeamRun } from "../../../shared/team-run";
 import type { TeamView } from "../../../shared/team-outcomes";
 
 const phases = { plan: "Planning", work: "Workers running", review: "Checking proof", recovery: "Correcting gaps" };
@@ -25,7 +25,12 @@ export function runStateLabel(run: TeamRun) {
 
 function RunUsage({ run }: { run: TeamRun }) {
   const used = teamUsage(run);
-  return <span className={cx(DS.text.rowDetail, "block tabular-nums")}>{used.turns}/{run.turns} turns · {used.workers}/{run.workers} worker starts{!run.report && ` · until ${asTime(run.expiresAt)}`}</span>;
+  const reviews = run.attempts.filter(a => a.role === "review").length;
+  const count = (n: number, label: string, cap?: number) => `${n}${cap ? `/${cap}` : ""} ${label}${n === 1 ? "" : "s"}`;
+  return <span className={cx(DS.text.rowDetail, "block tabular-nums")}>
+    {count(used.turns, "turn", run.turns)} · {count(used.workers, "worker start", run.workers)}
+    {!run.report && run.expiresAt ? ` · until ${asTime(run.expiresAt)}` : reviews > 0 && ` · ${count(reviews, "review")}`}
+  </span>;
 }
 
 export function StopRunButton({ run }: { run: TeamRun }) {
@@ -92,9 +97,12 @@ function Report({ run, shared, inPanel }: { run: TeamRun; shared?: TeamView; inP
       <div className={cx(DS.text.prose, "space-y-1")}>
         {inPanel && <RunUsage run={run} />}
         <p>{run.goal}</p><p>{run.scope}</p>
-        <p>{run.model || "Coordinator model"} · {run.minutes} min · {run.cost === "free" ? "No charges" : "No cost ceiling"}</p>
+        <p>{run.model || "Coordinator model"} · {run.cost === "free" ? "No charges" : "No spending cap"}</p>
+        <p>{run.minutes ? `${run.minutes} min` : "No worker, time or pass limit"}</p>
         {run.attempts.map(a => <div key={a.id}>{a.key ? name(a.key) : a.id === "request" ? "Coordinator request" : a.role === "plan" ? "Lead plan" : "Lead review"}
-          {a.note && ` · ${a.id.endsWith("-2") ? "Correction: " : ""}${a.note}`} · {a.status}</div>)}
+          {a.note && ` · ${isCorrection(a) ? "Correction: " : ""}${a.note}`} · {a.status}
+          {!!a.nextPass?.newChats && ` · Requested ${a.nextPass.newChats} more`}
+          {!!a.released?.length && ` · Released ${a.released.length}`}</div>)}
         {!project && <Details label="Source snapshot">
           <p className={DS.text.literal}>SHA-256: {run.build}</p>
           <p className="whitespace-pre-wrap">{run.material}</p>

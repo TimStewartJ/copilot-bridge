@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { MAX_TEAM_OWNERS, RUN_LIMITS, type TeamRun } from "../shared/team-run.js";
+import type { TeamRun } from "../shared/team-run.js";
 import type { AppContext } from "./app-context.js";
 import type { DatabaseSync } from "./db.js";
 import { runImmediateTransaction } from "./db-transaction.js";
@@ -17,10 +17,10 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
   const byId = db.prepare("SELECT data FROM team_runs WHERE id=?");
   function latest(taskId: string) { return decode(latestRow.get(taskId) as RunRow | undefined); }
   function get(id: string) { return decode(byId.get(id) as RunRow | undefined); }
-  const active = new Map<string, AbortController>();
+  const active = new Set<string>();
   const notify = (taskId: string) => ctx.globalBus.emit({ type: "task:changed", taskId });
 
-  const project = createProjectTeam(db, ctx, { edit, get, notify });
+  const project = createProjectTeam(db, ctx, { edit, get, notify, addWorkers });
 
   function write(run: TeamRun) {
     db.prepare("UPDATE team_runs SET active=?,data=? WHERE id=? AND active=1")
@@ -53,7 +53,6 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
         { source: "system", sessionId: run.coordinatorId });
       return run.taskId;
     });
-    active.get(id)?.abort();
     active.delete(id);
     if (taskId) notify(taskId);
   }
@@ -77,8 +76,7 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
   function fail(id: string, err: unknown) {
     if (!active.has(id)) return;
     if (!(err instanceof TeamConflict)) console.warn("Team run ended", err);
-    const run = get(id);
-    finish(id, run && run.expiresAt <= Date.now() ? "expired" : "attention",
+    finish(id, "attention",
       err instanceof TeamConflict ? err.message : "Turn or runtime unavailable. Check the report before retrying.");
   }
 
@@ -95,8 +93,8 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
     const task = ctx.taskStore.getTask(taskId);
     if (!task || get(id) || !prompt.trim() || prompt.length > 8000) return;
     const startedAt = Date.now();
-    const run: TeamRun = { ...RUN_LIMITS, taskId, id, coordinatorId, version: config.version, startedAt,
-      previousId: latest(taskId)?.id ?? null, expiresAt: startedAt + RUN_LIMITS.minutes * 60_000,
+    const run: TeamRun = { taskId, id, coordinatorId, version: config.version, startedAt,
+      previousId: latest(taskId)?.id ?? null,
       taskCwd: task.cwd, instructions: task.instructions ?? "", goal: prompt,
       scope: "Stay within the user's request and task rules. No additional permissions.",
       material: "", build: "", mode: "project", cost: "postpaid", model: "Task chat models",
@@ -140,7 +138,7 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
     catch (err) { if (err instanceof TeamConflict) return { unavailable: err.message }; throw err; }
   }
 
-  async function start(lead: string, taskId: string, token: string, ids: string[], fresh: number, signal?: AbortSignal) {
+  async function start(lead: string, taskId: string, token: string, ids: string[], fresh: number, canRecruit = false, signal?: AbortSignal) {
     const msg = messages.get(lead);
     const check = () => {
       if (signal?.aborted || !token || !msg || messages.get(lead) !== msg || requestId(lead, taskId) !== token) {
@@ -150,13 +148,14 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
     };
     check();
     if (!msg || msg.claimed) throw new TeamConflict("Already requested. Yield without sending anything.");
-    if (new Set(ids).size !== ids.length || ids.includes(lead) || !Number.isInteger(fresh) || fresh < 0
-      || ids.length + fresh < 1 || ids.length + fresh > MAX_TEAM_OWNERS) {
-      throw new TeamConflict(`Choose one to ${MAX_TEAM_OWNERS} distinct workers.`);
+    if (new Set(ids).size !== ids.length || ids.includes(lead) || !Number.isSafeInteger(fresh) || fresh < 0
+      || ids.length + fresh < 1) {
+      throw new TeamConflict("Select distinct workers or request new chats. Exclude the coordinator.");
     }
     const { run } = msg;
     for (const id of ids) run.workspaces![id] = candidate(msg, id);
     run.participants = [...ids];
+    run.canRecruit = canRecruit;
     msg.newChats = fresh;
     msg.claimed = true;
     await authorizeTeamRequest(ctx, run, fresh, check);
@@ -170,16 +169,13 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
       db.prepare("INSERT INTO team_runs(id,taskId,coordinatorId,active,data) VALUES(?,?,?,1,?)")
         .run(run.id, taskId, lead, JSON.stringify(run));
     });
-    const controller = new AbortController();
-    active.set(run.id, controller);
-    const timer = setTimeout(() => finish(run.id, "expired", "Time limit reached."), run.expiresAt - Date.now());
-    timer.unref();
-    controller.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+    active.add(run.id);
     notify(taskId);
   }
 
-  async function drive(id: string, fresh: number) {
-    const run = edit(id, r => { r.attempts[0].status = "returned"; });
+  async function addWorkers(id: string, fresh: number) {
+    const run = get(id);
+    if (!run || run.report) throw new TeamConflict("Run closed.");
     const ready = () => {
       if (!active.has(id) || get(id)?.report) throw new TeamConflict("Run closed.");
       assertReady(db, ctx, run);
@@ -201,6 +197,11 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
       });
       notify(task.id);
     }
+  }
+
+  async function drive(id: string, fresh: number) {
+    edit(id, r => { r.attempts[0].status = "returned"; });
+    if (fresh) await addWorkers(id, fresh);
     const { complete, summary } = await project.drive(id);
     finish(id, complete ? "complete" : "attention", summary);
   }
@@ -221,19 +222,25 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
     }
   }
 
+  function participantRuns(id: string) {
+    return [...active.keys()].map(get).filter((run): run is TeamRun =>
+      !!run && (run.coordinatorId === id || !!run.participants?.includes(id)));
+  }
+
+  function reservesChat(id: string) {
+    return messages.get(id)?.claimed === true || participantRuns(id).length > 0;
+  }
+
   function stopForSession(id: string) {
     messages.delete(id);
-    for (const key of active.keys()) {
-      const run = get(key);
-      if (run && (run.coordinatorId === id || run.participants?.includes(id))) stop(run.taskId, key);
-    }
+    for (const run of participantRuns(id)) stop(run.taskId, run.id);
   }
 
   ctx.globalBus.subscribe(event => {
     if (!["task:changed", "session:busy", "session:archived", "session:user-input", "session:stalled"].includes(event.type)) return;
     for (const id of active.keys()) {
       const run = get(id);
-      if (!run) { active.get(id)?.abort(); active.delete(id); continue; }
+      if (!run) { active.delete(id); continue; }
       if (event.taskId && event.taskId !== run.taskId || event.sessionId && event.sessionId !== run.coordinatorId) continue;
       try {
         assertAuthority(ctx, run);
@@ -245,7 +252,7 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
     const msg = messages.get(id);
     if (msg?.claimed && get(msg.run.id)) return "Team work reserved. Yield now without additional tools.";
   }
-  return { get, latest, directMessage, requestId, eligibility, start, handoffRefusal, stop, stopForSession, activeLeads, project };
+  return { get, latest, directMessage, requestId, eligibility, start, handoffRefusal, stop, stopForSession, reservesChat, activeLeads, project };
 }
 
 export type TeamRunService = ReturnType<typeof createTeamRunService>;

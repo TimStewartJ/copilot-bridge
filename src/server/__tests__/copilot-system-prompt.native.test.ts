@@ -233,7 +233,7 @@ function assertBridgePrompt(prompt: string, model: string, projectFolder = true)
 }
 
 describe("native Bridge system prompt", () => {
-  it("runs a project with two real owner chats and one proof-only recovery on the free provider", async ({ signal }) => {
+  it("runs a project past multiple checkpoints, corrections and a worker handoff on the free provider", async ({ signal }) => {
     const { proveProjectTeam } = await import("./project-team-fixture.js");
     let reply: (prompt: string) => FixtureAction | string = () => "Ready";
     const f = await fixture(signal, false, p => reply(p));

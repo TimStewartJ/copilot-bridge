@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppContext } from "../app-context.js";
+import { SessionManager } from "../session-manager.js";
 import { normalizeToolResult } from "../agent-tools-mcp/server.js";
 import { convertBridgeToolResultToSdk } from "../bridge-native-tools.js";
 import { createDeferredPromptStore } from "../deferred-prompt-store.js";
@@ -95,6 +96,22 @@ describe("session_send", () => {
     expect(await call({ sessionId: TARGET, message: "Do the next step.", watch: true })).toMatchObject({ watching: true });
     expect(await call({ sessionId: TARGET, message: "And the step after." })).toMatchObject({ watching: true });
     expect(await call({ sessionId: TARGET, message: "Just so you know.", watch: false })).toMatchObject({ watching: false });
+  });
+
+  it("refuses a watched send to a reserved team chat before queueing or arming a watch", async () => {
+    const { call, sessionManager, sessionWatches, deferredPromptStore } = fixture();
+    Object.assign(sessionManager, {
+      isTeamReserved: (id: string) => id === TARGET,
+      assertPeerRecipient: SessionManager.prototype.assertPeerRecipient,
+      isRunAwaitingPrompt: () => true,
+    });
+    const result = await call({ sessionId: TARGET, message: "Check progress", watch: true });
+    expect(result).toMatchObject({ resultType: "failure" });
+    expect(text(result)).toContain("Not sent");
+    expect(text(result)).not.toContain("not confirmed");
+    expect(sessionWatches.hasDelegated(CALLER, TARGET)).toBe(false);
+    expect(sessionWatches.arm(CALLER, TARGET, "session_watch")).toMatchObject({ ok: false });
+    expect(deferredPromptStore.listDeliveriesForSession(TARGET)).toHaveLength(0);
   });
 
   it("a refused follow-up cannot replace a watched result with the next user's reply", async () => {

@@ -94,6 +94,7 @@ export function createDeferredPromptRunner(
               return "waiting";
             }
           }
+          if (peer && sessionManager.isTeamReserved?.(item.sessionId)) return "waiting";
           if (
             !peer && isDelivery(item)
             // An untried message is not on disk yet; a short one ("yes") could match an older copy.

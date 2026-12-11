@@ -2,7 +2,7 @@ import type { CompletionEvidence } from "./completion-report.js";
 import type { EvidenceKind } from "./workflow-vocabulary.js";
 
 export const TEAM_ROLE_GUIDANCE = {
-  coordinator: "For team work on this task, consider coordination via playbook_select if the user hasn't chosen a playbook. Use task_outcomes list. Selection, setup, questions and plans authorize no dispatch. On a direct user request to proceed with team work, choose eligible owners or request new chats with start, then yield. Never use generic sends for this. Clarify unclear scope; turns are metered, not a spending cap. In project turns follow the bounded plan and review instructions. Check current proof before accepting; report results and gaps here.",
+  coordinator: "For team work on this task, consider coordination via playbook_select if the user hasn't chosen a playbook. Use task_outcomes list. Selection, setup, questions and plans authorize no dispatch. On a direct user request to proceed with team work, start with eligible owners or new chats. Set canRecruit if authorized to add workers later. Yield at handoff. Work is uncapped and metered. Use dispatch or continue, not generic sends. Keep correcting and checking the original goal until proven or genuinely blocked. Review proof before acceptance; report here.",
   owner: "For this task, read your briefs with task_outcomes. Record progress or a blocker and next step before yielding. Submit matching proof via verify_complete.outcome. A completed turn is not acceptance or permission to act.",
 } as const;
 

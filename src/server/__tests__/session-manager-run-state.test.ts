@@ -2494,6 +2494,13 @@ describe("SessionManager run state", () => {
     const peer = sender.kind === "agent" || sender.kind === "helm"
       ? peerDelivery({ ...sender, sessionId: source.sessionId }, "request") : undefined;
     const prompt = sender.kind === "user" ? "wait, first explain X" : "/review fixture";
+    const reserved = vi.spyOn(manager, "isTeamReserved").mockReturnValue(true);
+    if (peer) {
+      await expect(manager.steerSession(sessionId, prompt, undefined, undefined, { sender, peer })).rejects.toThrow("Not sent");
+      expect(order).toEqual(["send:from a tool"]);
+      expect(eventBusRegistry.getBus(sessionId)?.getPendingInteractionIndex().pendingElicitations).toHaveLength(2);
+      reserved.mockRestore();
+    }
     await manager.steerSession(sessionId, prompt, undefined, undefined, { sender, peer });
     await flushMicrotasks();
 
@@ -4128,7 +4135,7 @@ describe("SessionManager run state", () => {
     expect(session.disconnect).not.toHaveBeenCalled();
   });
 
-  it("Stop revokes peer admission while the live sender is enrolling", async () => {
+  it.each(["Stop", "team reservation"])("%s revokes peer admission while the live sender is enrolling", async (reason) => {
     const { manager } = createManager();
     const { session: target } = makeSession();
     let release!: () => void;
@@ -4151,7 +4158,11 @@ describe("SessionManager run state", () => {
     const stopped = expect(delivery).rejects.toThrow();
     await started;
     try {
-      await manager.abortSession(target.sessionId);
+      if (reason === "Stop") await manager.abortSession(target.sessionId);
+      else {
+        vi.spyOn(manager, "isTeamReserved").mockReturnValue(true);
+        release();
+      }
       await stopped;
     } finally { release(); }
     await vi.waitFor(() => expect(manager.isSessionBusy(source.sessionId)).toBe(false));

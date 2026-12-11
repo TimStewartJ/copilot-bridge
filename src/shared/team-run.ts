@@ -1,8 +1,5 @@
 import type { OutcomeBrief } from "./team-outcomes.js";
 
-export const RUN_LIMITS = { workers: 8, turns: 12, minutes: 60 } as const;
-export const MAX_TEAM_OWNERS = RUN_LIMITS.workers / 2;
-
 // Older reports can contain a frozen source and line citations instead of project receipts.
 interface RunContext {
   id: string;
@@ -15,9 +12,11 @@ interface RunContext {
   goal: string;
   scope: string;
   material: string;
-  workers: number;
-  turns: number;
-  minutes: number;
+  canRecruit?: boolean;
+  // Present only on historical capped runs.
+  workers?: number;
+  turns?: number;
+  minutes?: number;
 }
 
 export type RunProof = {
@@ -40,6 +39,15 @@ export interface RunAttempt {
   key?: string;
   status: "reserved" | "sent" | "returned" | "held" | "unknown";
   note?: string;
+  ownerId?: string;
+  revision?: number;
+  correction?: boolean;
+  nextPass?: { next: string; newChats: number };
+  released?: string[];
+}
+
+export function isCorrection(a: RunAttempt) {
+  return a.role === "worker" && (a.correction ?? a.id.endsWith("-2"));
 }
 
 export interface TeamRun extends RunContext {
@@ -51,7 +59,7 @@ export interface TeamRun extends RunContext {
   instructions: string;
   build: string;
   startedAt: number;
-  expiresAt: number;
+  expiresAt?: number;
   attempts: RunAttempt[];
   items: RunItem[];
   phase: "plan" | "work" | "review" | "recovery";

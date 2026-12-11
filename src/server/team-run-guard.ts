@@ -6,7 +6,6 @@ import { isNeutralWorkspaceCwd } from "./neutral-workspace.js";
 
 export function assertAuthority(ctx: AppContext, run: TeamRun) {
   const id = run.coordinatorId;
-  if (Date.now() >= run.expiresAt) throw new TeamConflict("Run expired.");
   const task = ctx.taskStore.getTask(run.taskId);
   const config = ctx.teamOutcomeStore?.config(run.taskId);
   if (task?.status !== "active" || task.deferred || task.cwd !== run.taskCwd || (task.instructions ?? "") !== run.instructions

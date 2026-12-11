@@ -1,4 +1,4 @@
-import type { TeamRun } from "../../../shared/team-run";
+import { isCorrection, type TeamRun } from "../../../shared/team-run";
 import type { Session } from "../../api";
 
 // Display only: match this run's exact Bridge-generated prompts, never a title prefix.
@@ -9,10 +9,11 @@ export function teamChatLabel(run: TeamRun | undefined, chat: Session | undefine
   if (chat.sessionId === run.coordinatorId && (flat(chat.summary) === flat(run.goal) || matches("Plan", run.goal) || matches("Review", run.goal))) {
     return "Coordinator";
   }
-  const i = run.items.findIndex(job => job.ownerId === chat.sessionId);
-  const job = run.items[i];
-  if (!job || !run.attempts.some(a => a.key === job.key && a.note &&
-    matches(a.id.endsWith("-2") ? "Correction" : "Work", `${job.title}: ${a.note}`))) return;
-  const role = `Worker ${i + 1}`;
+  const attempts = run.attempts.filter(a => a.key && (!a.ownerId || a.ownerId === chat.sessionId));
+  const job = run.items.find(i => attempts.some(a => a.key === i.key && (a.ownerId ?? i.ownerId) === chat.sessionId
+    && a.note && matches(isCorrection(a) ? "Correction" : "Work", `${i.title}: ${a.note}`)));
+  if (!job) return;
+  const roster = Object.keys(run.workspaces ?? {}).filter(id => id !== run.coordinatorId).indexOf(chat.sessionId);
+  const role = `Worker ${(roster < 0 ? run.items.indexOf(job) : roster) + 1}`;
   return inList ? `${role} · ${job.title}` : role;
 }

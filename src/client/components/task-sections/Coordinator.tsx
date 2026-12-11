@@ -57,7 +57,7 @@ export function CoordinatorBar({ task, team, onTeam }: { task: Task; team: TeamV
             <span className="truncate text-text-secondary">{task.title}</span>
           </span>
           {counts.total > 0 && <TeamProgress counts={counts} />}
-          <span className="block text-xs text-text-muted">{team.run && !team.run.report ? "Stop prevents new work, not in-flight calls." : "Metered turns · No spending cap"}</span>
+          <span className="block text-xs text-text-muted">{team.run && !team.run.report ? "Stop prevents new work, not in-flight calls." : "Metered · No time or spending cap"}</span>
         </span>
         <span className={cx(DS.text.attention, "flex items-center gap-1")}>Team <ArrowUpRight size={14} aria-hidden /></span>
       </button>
@@ -72,6 +72,7 @@ export function CoordinatorBar({ task, team, onTeam }: { task: Task; team: TeamV
     {explain && <Dialog title="Coordinator role" description={task.title} pending={false} onClose={() => setExplain(false)}>
       <div className="space-y-3">
         <p className={DS.text.prose}>Ask for a plan or tell the team to start.</p>
+        <p className={DS.text.prose}>No worker, time, turn or spending cap.</p>
         <p className={DS.text.prose}>Stop prevents new work. Running calls can finish and incur charges.</p>
         <p className={DS.text.prose}>Changed task context arrives on the next turn, not mid-run.</p>
         <div className={DS.text.sectionLabel}>Guidance sent with the outcome summary</div>

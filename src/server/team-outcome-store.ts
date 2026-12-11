@@ -192,7 +192,14 @@ export function createTeamOutcomeStore(db: DatabaseSync, reports: CompletionRepo
     const row = selectOne.get(taskId, key) as OutcomeRow | undefined;
     return row && hydrate(row);
   }
-  return { config, available, find, view, context, configure, change, submit };
+  // Called inside the run edit so the new proof target and its dispatch commit together.
+  function reopen(o: TeamOutcome, ownerId: string, next: string): TeamOutcome {
+    if (!db.isTransaction || o.state === "accepted" || o.state === "withdrawn") throw new TeamConflict("Cannot reopen this brief.");
+    atRevision(o);
+    insert({ ...o, ownerId, revision: o.revision + 1 }, { state: "revised", next: text(next) });
+    return find(o.taskId, o.key)!;
+  }
+  return { config, available, find, view, context, configure, change, submit, reopen };
 }
 
 export type TeamOutcomeStore = ReturnType<typeof createTeamOutcomeStore>;

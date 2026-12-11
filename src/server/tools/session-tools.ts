@@ -6,6 +6,7 @@ import type { CopilotContextTier } from "../../shared/copilot-context.js";
 import { normalizeSessionTitle } from "../../shared/session-title-utils.js";
 import { toolFailure } from "../tool-results.js";
 import type { AppContext } from "../app-context.js";
+import { PeerRejectedError } from "../agent-backend/types.js";
 import { mapWithConcurrency } from "../map-with-concurrency.js";
 import { isCanonicalSessionId } from "../outbound-attachments.js";
 import { SESSION_ARCHIVE_MAX_SESSIONS, sessionArchiveBlocker } from "../session-archive-policy.js";
@@ -186,6 +187,7 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
   defineSessionBridgeTool("session_send", {
     description: "Send a message to an existing persistent Bridge chat, not a sub-agent. "
       + "Use write_agent for follow-ups to helper agents. Pass the exact target chat ID and a self-contained message; this chat's history is not copied. "
+      + "A chat reserved for a team run refuses new messages; read_session without waiting to check progress. "
       + "The target keeps its own task, workspace and model. Sending restores an archived chat. "
       + "An idle chat starts a new turn; an active turn is steered. If Bridge cannot dispatch yet, the message may be saved for later and reported as queued, not delivered. "
       + "If the target is waiting on a question or form, the question is set aside unanswered and the target is told this chat sent the message, not the user; it asks again later if still needed. "
@@ -266,7 +268,7 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
         if (arm) ctx.sessionWatches?.finishPeer(arm, false);
         return toolFailure(error instanceof Error ? error.message : String(error), {
           detail: `Target: [Open the target chat](${link}). `
-            + (attempting ? "Message acceptance was not confirmed. Inspect the target before retrying to avoid duplicate work."
+            + (attempting && !(error instanceof PeerRejectedError) ? "Message acceptance was not confirmed. Inspect the target before retrying to avoid duplicate work."
               : "The message was not sent."),
         });
       }

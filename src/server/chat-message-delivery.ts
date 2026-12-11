@@ -1,6 +1,7 @@
 import { DEFAULT_SEND_MODE, encodeSendMode, type SendMode } from "../shared/send-mode.js";
 import type { PeerDelivery } from "../shared/coordination.js";
 import { directPeerId, encodePeerMessage } from "./peer-message.js";
+import { PeerRejectedError } from "./agent-backend/types.js";
 import type { AppContext } from "./app-context.js";
 import { isBackendUnavailableError } from "./backend-availability.js";
 import { queueChatMessageDelivery } from "./chat-message-outbox.js";
@@ -175,6 +176,8 @@ export async function sendChatMessage(
         };
       }
     }
+    // Existing receipts above stay valid. A new outbox row would block the team's next turn.
+    if (peer) manager.assertPeerRecipient?.(sessionId);
     if (queuePolicy === "before_send") {
       if (peer && manager.isRunAwaitingPrompt?.(sessionId)) return queue("The recipient is starting its turn");
       const unavailable = manager.getBackendUnavailableReason()
@@ -238,6 +241,7 @@ export async function sendChatMessage(
     } catch (error) {
       if (
         queuePolicy === "on_failure" && store && canKeep
+        && !(peer && (error instanceof PeerRejectedError || manager.isTeamReserved?.(sessionId)))
         && (busyAtSend || manager.isSessionBusy(sessionId) || isBackendUnavailableError(error))
       ) {
         try {
