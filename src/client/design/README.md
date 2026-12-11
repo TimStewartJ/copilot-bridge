@@ -212,6 +212,7 @@ hover/selected rows and constrained panes.
 | A user's tag | `TagPill` (`DS.tag`) |
 | A row in a list, a menu, a dialog, a sheet | `DS.row`, `DS.surface.floating`, `.dialog` + `.scrim`, `.sheet` |
 | A short menu or list opened from a button (a sheet from the bottom on a phone) | `Sheet` (`design/Sheet.tsx`), rows from `DS.menu.item` |
+| A right-click or long-press action | `CtxItem` in `ContextMenu`; `CtxCopyId` for copying an ID. Use `tone` for danger, warning or the current choice, not a custom button style. |
 
 When a selector's choices already explain its purpose, `FormRow hideLabel` keeps the label available
 to assistive technology without displaying it or reserving a label column. Single fields still use

@@ -109,12 +109,13 @@ describe("TaskContextMenu copy task id", () => {
     } finally { await harness.cleanup(); }
   });
 
-  it("shows an inline failure and keeps the menu open when the clipboard write rejects", async () => {
+  it("retries an inline copy failure and cancels dismissal when the task menu goes away", async () => {
     vi.useFakeTimers();
     const onClose = vi.fn();
     const harness = await renderTaskContextMenu(onClose);
     try {
-      setClipboard({ writeText: vi.fn().mockRejectedValue(new Error("Clipboard permission denied")) });
+      const writeText = vi.fn().mockRejectedValueOnce(new Error("Clipboard permission denied")).mockResolvedValue(undefined);
+      setClipboard({ writeText });
 
       await harness.act(async () => { clickButton(findButtonByText(harness.dom.container, "Copy Task ID")); });
       await waitUntilAct(harness.act, () => hasButtonWithText(harness.dom.container, "Copy failed"), {
@@ -125,7 +126,14 @@ describe("TaskContextMenu copy task id", () => {
 
       await advanceTimersByTimeAct(harness.act, 2_000);
       expect(onClose).not.toHaveBeenCalled();
-      expect(hasButtonWithText(harness.dom.container, "Copy failed")).toBe(true);
+      const failed = findButtonByText(harness.dom.container, "Copy failed");
+      expect(findAllByTag(failed, "SPAN")[0].getAttribute("role")).toBe("alert");
+      await harness.act(() => clickButton(failed));
+      expect(writeText).toHaveBeenLastCalledWith("task-1");
+      expect(hasButtonWithText(harness.dom.container, "Copied!")).toBe(true);
+      await harness.render(null);
+      await advanceTimersByTimeAct(harness.act, 600);
+      expect(onClose).not.toHaveBeenCalled();
     } finally {
       await harness.cleanup();
     }

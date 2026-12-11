@@ -1,5 +1,7 @@
 import { useEffect, useRef, useCallback, useState, useLayoutEffect, type ReactNode } from "react";
+import { AlertTriangle, Check, Copy } from "lucide-react";
 import { DS, cx } from "../design/tokens";
+import { writeClipboardText } from "../lib/clipboard";
 
 export interface ContextMenuPosition {
   x: number;
@@ -101,37 +103,85 @@ export function CtxItem({
   icon,
   label,
   onClick,
-  className = "",
+  tone,
+  singleLine,
+  feedback,
   disabled,
   title,
 }: {
   icon?: ReactNode;
   label: string;
   onClick: () => void;
-  className?: string;
+  tone?: "danger" | "warning" | "current";
+  singleLine?: boolean;
+  /** Self-reporting actions stay open without latching the tapped highlight. */
+  feedback?: "polite" | "inline" | "alert";
   disabled?: boolean;
   title?: string;
 }) {
   const [tapped, setTapped] = useState(false);
-
-  const handleClick = () => {
-    setTapped(true);
-    // Synchronous, to keep the user gesture that showPicker() needs on mobile.
-    onClick();
-  };
-
   return (
     <button
       type="button"
-      className={cx(DS.menu.item, tapped && DS.menu.selected, disabled && "pointer-events-none opacity-40", className)}
-      onClick={handleClick}
+      className={cx(DS.menu.item, tapped && DS.menu.selected, disabled && "pointer-events-none opacity-40",
+        tone === "current" ? "text-accent font-medium" : tone && DS.tone[tone], singleLine && "whitespace-nowrap")}
+      onClick={() => {
+        if (!feedback) setTapped(true);
+        // Synchronous, to keep the user gesture that showPicker() needs on mobile.
+        onClick();
+      }}
+      aria-live={feedback === "polite" ? "polite" : undefined}
       disabled={disabled}
       title={title}
     >
       {icon}
-      {label}
+      {feedback === "alert" ? <span role="alert" className={DS.tone.danger}>{label}</span> : label}
     </button>
   );
+}
+
+export function CtxCopyId({ id, label, onClose, onError }: {
+  id: string;
+  label: string;
+  onClose: () => void;
+  /** A menu with its own alert takes the detailed error instead of replacing the row label. */
+  onError?: (message: string | null) => void;
+}) {
+  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
+  const pending = useRef<Promise<void> | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useLayoutEffect(() => {
+    setState("idle");
+    return () => {
+      pending.current = null;
+      clearTimeout(timer.current);
+    };
+  }, [id]);
+
+  function copy() {
+    clearTimeout(timer.current);
+    setState("idle");
+    onError?.(null);
+    const write = writeClipboardText(id);
+    pending.current = write;
+    void write.then(() => {
+      if (pending.current !== write) return;
+      setState("copied");
+      timer.current = setTimeout(onClose, 600);
+    }, (error) => {
+      if (pending.current !== write) return;
+      if (onError) onError(`Copy failed: ${error instanceof Error ? error.message : String(error)}`);
+      else setState("failed");
+    });
+  }
+
+  return <CtxItem
+    icon={state === "copied" ? <Check size={14} className={DS.tone.success} />
+      : state === "failed" ? <AlertTriangle size={14} className={DS.tone.danger} /> : <Copy size={14} />}
+    label={state === "copied" ? "Copied!" : state === "failed" ? "Copy failed" : label}
+    feedback={onError ? "polite" : state === "failed" ? "alert" : "inline"}
+    onClick={copy}
+  />;
 }
 
 export function CtxDivider() {

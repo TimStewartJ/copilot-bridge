@@ -1078,6 +1078,7 @@ export default function TaskRail({
               </div>
               <div className="flex gap-1.5 flex-wrap">
                 {GROUP_COLORS.map((c) => (
+                  // design-audit-ignore-next-line: A color swatch in a picker, not an action row.
                   <button
                     key={c}
                     onClick={() => {
@@ -1151,7 +1152,7 @@ export default function TaskRail({
             <CtxItem
               icon={<Trash2 size={14} />}
               label="Delete Group"
-              className="text-error"
+              tone="danger"
               onClick={() => {
                 if (onDeleteGroup) onDeleteGroup(group.id);
                 setGroupCtx(null);

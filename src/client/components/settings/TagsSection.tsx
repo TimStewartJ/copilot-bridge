@@ -255,7 +255,7 @@ function TagCard({
           <CtxItem icon={<ArrowDown size={14} />} label="Move down" disabled={tagIndex === tagCount - 1} onClick={() => { setMenu(null); onMove(tagIndex, 1); }} />
         </>}
         <CtxDivider />
-        <CtxItem icon={<Trash2 size={14} />} label={`Delete ${tag.name}`} className="text-error" onClick={() => { setMenu(null); onDelete(tag); }} />
+        <CtxItem icon={<Trash2 size={14} />} label={`Delete ${tag.name}`} tone="danger" onClick={() => { setMenu(null); onDelete(tag); }} />
       </ContextMenu>}
     </div>
   );

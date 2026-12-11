@@ -532,7 +532,7 @@ export default function DocsSidebar({
               <CtxItem
                 icon={<Trash2 size={15} />}
                 label="Delete page"
-                className="text-error"
+                tone="danger"
                 onClick={() => { closeMenu(); onDelete({ path: menuRow.node.path, title: nodeLabel(menuRow.node), isEntry: false }); }}
               />
             </>

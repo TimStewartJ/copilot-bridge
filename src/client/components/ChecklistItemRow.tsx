@@ -363,7 +363,7 @@ export default function ChecklistItemRow(props: ChecklistItemRowProps) {
               <CtxItem
                 icon={<Trash2 size={14} />}
                 label="Delete"
-                className="text-error"
+                tone="danger"
                 onClick={() => { closeMenu(); handleDelete(); }}
               />
             </>

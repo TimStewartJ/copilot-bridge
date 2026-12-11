@@ -236,6 +236,21 @@ body {
   margin: 0;
 }
 
+/* Explicit row tones and disabled utilities must win even on hover or selection. */
+@layer components {
+  .ds-menu-item {
+    @apply text-text-secondary hover:text-text-primary;
+  }
+  .ds-menu-selected {
+    @apply text-text-primary;
+  }
+  /* An inset outline survives both menu-edge clipping and forced colors. */
+  .ds-menu-item:focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: -2px;
+  }
+}
+
 @keyframes ctx-menu-in {
   from {
     opacity: 0;

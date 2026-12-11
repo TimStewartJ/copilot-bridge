@@ -12,6 +12,7 @@ import {
 import { installSelectAwareDomShim } from "../test-dom-shim";
 import { queryClient, queryKeys } from "../queryClient";
 import { formatSessionModelLabel } from "../lib/session-model";
+import { DS } from "../design/tokens";
 import { TASK_PANEL_DISCLOSURE_STORAGE_KEY } from "../task-panel-disclosure-state";
 import { canKeepCurrentReasoningEffortForModel } from "./SessionList";
 
@@ -340,8 +341,12 @@ describe("SessionList rows", () => {
         await act(() => row.onContextMenu({ ...point, preventDefault: vi.fn() }));
       }
       const copy = buttons().find((b) => b.textContent === "Copy Session ID");
-      const labels = findAllByTag(copy!.parentNode, "BUTTON").map((b) => b.textContent);
-      expect(labels).toEqual([
+      const actions = findAllByTag(copy!.parentNode, "BUTTON");
+      for (const button of actions) {
+        expect(button.getAttribute("class"), button.textContent).toContain(DS.menu.item);
+        expect(button.getAttribute("type"), button.textContent).toBe("button");
+      }
+      expect(actions.map((b) => b.textContent)).toEqual([
         ...session.archived ? [] : ["Select"], "Copy Session ID", action,
         "Change Model...", session.archived ? "Unarchive" : "Archive",
       ]);
@@ -556,27 +561,12 @@ describe("session model menu labels", () => {
 
 describe("SessionList copy session id", () => {
   async function renderSessionMenu() {
-    const harness = await createReactDomHarness();
-    const { default: SessionList } = await import("./SessionList");
-
-    await harness.render(createElement(SessionList, {
-      variant: "global",
-      sessions: [createSession({ sessionId: "session-1", summary: "Clipboard session" })],
-      activeSessionId: null,
-      onSelectSession: vi.fn(),
-      onNewSession: vi.fn(),
-      showNewButton: false,
-    }));
-
-    const row = findAllByTag(harness.dom.container, "BUTTON")
-      .find((candidate) => typeof getReactProps(candidate)?.onContextMenu === "function");
-    if (!row) throw new Error("Session row button not found");
-
-    await harness.act(async () => {
-      getReactProps(row)?.onContextMenu?.({ preventDefault: vi.fn(), clientX: 10, clientY: 10 });
+    const harness = await renderSessionList(["session-1", "session-2"].map(sessionId => createSession({ sessionId, summary: sessionId })));
+    const open = (id: string) => harness.act(() => {
+      getReactProps(findMenuButton(harness.dom.container, id))!.onContextMenu({ preventDefault: vi.fn(), clientX: 10, clientY: 10 });
     });
-
-    return harness;
+    await open("session-1");
+    return { ...harness, open };
   }
 
   function findMenuButton(root: any, text: string): any {
@@ -597,23 +587,59 @@ describe("SessionList copy session id", () => {
     (globalThis.navigator as unknown as { clipboard?: unknown }).clipboard = clipboard;
   }
 
-  it("keeps the menu open with an inline error when the clipboard write rejects", async () => {
+  it("isolates pending copies, dismissals and errors when the menu changes chats", async () => {
+    const { act, dom, open } = await renderSessionMenu();
+    let finish!: () => void;
+    setClipboard({ writeText: vi.fn()
+      .mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValue(new Error("Denied")) });
+    const copy = () => act(() => clickMenuButton(findMenuButton(dom.container, "Copy Session ID")));
+    await copy();
+    await open("session-2");
+    await act(() => finish());
+    await copy();
+    expect(dom.container.textContent).toContain("Copied!");
+    await open("session-1");
+    await advanceTimersByTimeAct(act, 600);
+    await copy();
+    expect(dom.container.textContent).toContain("Copy failed: Denied");
+    await open("session-2");
+    expect(dom.container.textContent).not.toContain("Denied");
+  });
+
+  it("keeps Copy styled like an ordinary menu row through failure and retry", async () => {
     const harness = await renderSessionMenu();
     try {
-      setClipboard({ writeText: vi.fn().mockRejectedValue(new Error("Clipboard permission denied")) });
+      const root = harness.dom.container;
+      const copy = findMenuButton(root, "Copy Session ID");
+      expect(copy.getAttribute("aria-live")).toBe("polite");
 
-      await harness.act(async () => {
-        clickMenuButton(findMenuButton(harness.dom.container, "Copy Session ID"));
-      });
-      await waitUntilAct(harness.act, () => (harness.dom.container.textContent ?? "").includes("Copy failed"), {
+      let finishFirst!: () => void;
+      const writeText = vi.fn()
+        .mockImplementationOnce(() => new Promise<void>((resolve) => { finishFirst = resolve; }))
+        .mockRejectedValueOnce(new Error("Clipboard permission denied"))
+        .mockResolvedValue(undefined);
+      setClipboard({ writeText });
+      const clickCopy = () => harness.act(() => clickMenuButton(copy));
+      await clickCopy();
+      await clickCopy();
+      await waitUntilAct(harness.act, () => (root.textContent ?? "").includes("Copy failed"), {
         label: "session id copy failure",
       });
-
-      expect(harness.dom.container.textContent).toContain("Clipboard permission denied");
-      expect(harness.dom.container.textContent).not.toContain("Copied!");
-
+      await harness.act(() => finishFirst());
+      expect(root.textContent).toContain("Clipboard permission denied");
+      expect(root.textContent).not.toContain("Copied!");
       await advanceTimersByTimeAct(harness.act, 2_000);
-      expect(harness.dom.container.textContent).toContain("Copy Session ID");
+      expect(findMenuButton(root, "Copy Session ID").getAttribute("class")).toBe(DS.menu.item);
+
+      await clickCopy();
+      expect(writeText).toHaveBeenLastCalledWith("session-1");
+      expect(root.textContent).not.toContain("Copy failed");
+      await advanceTimersByTimeAct(harness.act, 599);
+      expect(findMenuButton(root, "Copied!").getAttribute("class")).toBe(DS.menu.item);
+      await advanceTimersByTimeAct(harness.act, 1);
+      expect(root.textContent).not.toContain("Change Model...");
     } finally {
       await harness.cleanup();
     }

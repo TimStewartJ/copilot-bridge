@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useRef } from "react";
+import { useState, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import {
   getSessionActivityTime,
   getSessionRunState,
@@ -11,14 +11,13 @@ import {
   type Task,
 } from "../api";
 import { queryClient, queryKeys } from "../queryClient";
-import { writeClipboardText } from "../lib/clipboard";
 import { timeAgo } from "../time";
-import { ChevronDown, ChevronRight, Archive, ArchiveRestore, ClipboardList, Copy, Check, CheckCheck, Link, Unlink, Loader2, Trash2, Zap, EyeOff, Pencil, GitFork, Plus, ShipWheel, Square, SquareCheckBig, RotateCw, Bot, Terminal, HardDrive, TriangleAlert } from "lucide-react";
+import { ChevronDown, ChevronRight, Archive, ArchiveRestore, ClipboardList, Check, CheckCheck, Link, Unlink, Loader2, Trash2, Zap, EyeOff, Pencil, GitFork, Plus, ShipWheel, Square, SquareCheckBig, RotateCw, Bot, Terminal, HardDrive, TriangleAlert } from "lucide-react";
 import { helmPinLabel, setHelmPin, useHelmPins } from "../helm/helm-pins";
 import { DS } from "../design/tokens";
 import { Button, StatusIcon } from "../design/primitives";
 import TaskPickerDialog from "./TaskPickerDialog";
-import ContextMenu, { CtxItem, CtxDivider } from "./ContextMenu";
+import ContextMenu, { CtxCopyId, CtxItem, CtxDivider } from "./ContextMenu";
 import useLongPressMenu from "../hooks/useLongPressMenu";
 import { LoadingSkeletonRegion, SkeletonRow } from "./shared/Skeleton";
 import { hasSurfacedBackgroundAgents } from "../../shared/session-agents.js";
@@ -287,8 +286,7 @@ export default function SessionList({
     onShowAllActiveChange?.(next);
   };
   const [archivedRenderLimit, setArchivedRenderLimit] = useState(ARCHIVED_SESSION_RENDER_PAGE);
-  const { bind: bindLongPress, menu: ctxMenu, closeMenu: rawCloseMenu, isTarget } = useLongPressMenu<string>();
-  const [copied, setCopied] = useState(false);
+  const { bind: bindLongPress, menu: ctxMenu, closeMenu, isTarget } = useLongPressMenu<string>();
   const [showTaskPicker, setShowTaskPicker] = useState<string | null>(null);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -298,14 +296,7 @@ export default function SessionList({
   const [triggerSheetRestoreFocus, setTriggerSheetRestoreFocus] = useState<HTMLElement | null>(null);
   const sessionButtonRefs = useRef(new Map<string, HTMLButtonElement>());
   const [menuError, setMenuError] = useState<string | null>(null);
-  const copyRequestRef = useRef(0);
-
-  const closeMenu = useCallback(() => {
-    copyRequestRef.current += 1;
-    rawCloseMenu();
-    setCopied(false);
-    setMenuError(null);
-  }, [rawCloseMenu]);
+  useLayoutEffect(() => setMenuError(null), [ctxMenu?.id]);
 
   const ctxSession = ctxMenu ? sessions.find((ss) => ss.sessionId === ctxMenu.id) : null;
   const helmPins = useHelmPins();
@@ -797,35 +788,12 @@ export default function SessionList({
               }}
             />
           )}
-          <button
-            className="w-full px-3 py-1.5 text-left hover:bg-bg-hover flex items-center gap-2 transition-colors"
-            onClick={() => {
-              const sessionId = ctxMenu.id;
-              const requestId = copyRequestRef.current + 1;
-              copyRequestRef.current = requestId;
-              setCopied(false);
-              setMenuError(null);
-              void writeClipboardText(sessionId).then(() => {
-                if (copyRequestRef.current !== requestId) return;
-                setCopied(true);
-                setTimeout(() => {
-                  if (copyRequestRef.current !== requestId) return;
-                  closeMenu();
-                }, 600);
-              }, (error) => {
-                if (copyRequestRef.current !== requestId) return;
-                setMenuError(`Copy failed: ${getErrorMessage(error)}`);
-              });
-            }}
-          >
-            {copied ? <Check size={14} className="text-success" /> : <Copy size={14} />}
-            {copied ? "Copied!" : "Copy Session ID"}
-          </button>
+          <CtxCopyId id={ctxMenu.id} label="Copy Session ID" onClose={closeMenu} onError={setMenuError} />
           {ctxSession && !ctxSession.isOptimistic && (
             <CtxItem
               icon={<ShipWheel size={14} aria-hidden="true" />}
               label={helmPinLabel(pinnedToHelm)}
-              className="whitespace-nowrap"
+              singleLine
               title="Changes multi-view in this browser only"
               onClick={() => {
                 try {
@@ -973,7 +941,7 @@ export default function SessionList({
             <CtxItem
               icon={<Unlink size={14} />}
               label="Unlink from Task"
-              className="text-warning"
+              tone="warning"
               onClick={() => {
                 onUnlinkFromTask(ctxSession.sessionId, taskContext.id);
                 closeMenu();
@@ -987,7 +955,7 @@ export default function SessionList({
               <CtxItem
                 icon={<Trash2 size={14} />}
                 label="Delete"
-                className="text-error"
+                tone="danger"
                 disabled={isSessionActive(ctxSession)}
                 onClick={() => {
                   onDeleteSession(ctxSession.sessionId);

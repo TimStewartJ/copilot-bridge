@@ -1,22 +1,20 @@
-import { useState, useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useState, useMemo, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { getSessionActivityTime, type EnrichedTaskData, type Task, type TaskGroup, type Session, type TaskPatch } from "../../api";
-import { AlertTriangle, Bell, BellOff, Eye, Copy, Check, Play, CheckCircle, Archive, ArchiveRestore, Trash2, FolderOpen, FolderMinus, CalendarDays, X, ArrowUpDown } from "lucide-react";
+import { Bell, BellOff, Eye, Play, CheckCircle, Archive, ArchiveRestore, Trash2, FolderOpen, FolderMinus, CalendarDays, X, ArrowUpDown } from "lucide-react";
 import { queryKeys } from "../../queryClient";
-import { writeClipboardText } from "../../lib/clipboard";
 import { useTaskChecklistItemsQuery } from "../../hooks/queries/useChecklistItems";
 import {
   getTaskCompletionCounts,
   getTaskCompletionState,
   shouldShowTaskArchiveToggle,
 } from "../../task-completion-helpers";
-import ContextMenu, { CtxItem, CtxDivider } from "../ContextMenu";
+import ContextMenu, { CtxCopyId, CtxItem, CtxDivider } from "../ContextMenu";
 import { countTaskUnread } from "../../hooks/useTaskIndicators";
 import { getTaskKindLabel, getTaskKindUpdate, isOngoingTask } from "../../task-kind";
 import TaskDeferralDialog from "../TaskDeferralDialog";
 import { revisitInDays } from "../../lib/task-revisit";
 import { IdentitySwatch } from "../../design/primitives";
-import { DS } from "../../design/tokens";
 
 type TaskMenuUpdates = {
   kind?: TaskPatch["kind"];
@@ -58,22 +56,14 @@ export default function TaskContextMenu({
   isUnread,
   activeSessionId,
   actions,
-  onClose,
+  onClose: closeMenu,
   renderLeadingItems,
 }: TaskContextMenuProps) {
   const { markRead, onUpdateTask, onDeleteTask, onMoveTaskToGroup, onCreateGroup, onStartReorder } = actions;
   const queryClient = useQueryClient();
   const checklistItemsQuery = useTaskChecklistItemsQuery(task.id);
 
-  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
   const [deferralOpen, setDeferralOpen] = useState(false);
-  const copyRequestRef = useRef(0);
-  useEffect(() => () => { copyRequestRef.current += 1; }, []);
-  const closeMenu = useCallback(() => {
-    copyRequestRef.current += 1;
-    setCopyState("idle");
-    onClose();
-  }, [onClose]);
 
   const unreadCount = useMemo(() => {
     if (!isUnread) return 0;
@@ -138,34 +128,7 @@ export default function TaskContextMenu({
         />
       )}
 
-      {/* Copy Task ID */}
-      <button
-        type="button"
-        className={DS.menu.item}
-        onClick={() => {
-          const requestId = copyRequestRef.current + 1;
-          copyRequestRef.current = requestId;
-          setCopyState("idle");
-          void writeClipboardText(task.id).then(() => {
-            if (copyRequestRef.current !== requestId) return;
-            setCopyState("copied");
-            setTimeout(() => {
-              if (copyRequestRef.current !== requestId) return;
-              closeMenu();
-            }, 600);
-          }, () => {
-            if (copyRequestRef.current !== requestId) return;
-            setCopyState("failed");
-          });
-        }}
-      >
-        {copyState === "copied" && <Check size={14} className="text-success" />}
-        {copyState === "failed" && <AlertTriangle size={14} className="text-error" />}
-        {copyState === "idle" && <Copy size={14} />}
-        {copyState === "failed"
-          ? <span className="text-error" role="alert">Copy failed</span>
-          : <span>{copyState === "copied" ? "Copied!" : "Copy Task ID"}</span>}
-      </button>
+      <CtxCopyId id={task.id} label="Copy Task ID" onClose={closeMenu} />
 
       <CtxDivider />
 
@@ -268,7 +231,7 @@ export default function TaskContextMenu({
               key={g.id}
               icon={<IdentitySwatch color={g.color} size="md" />}
               label={g.name}
-              className={task.groupId === g.id ? "text-accent font-medium" : ""}
+              tone={task.groupId === g.id ? "current" : undefined}
               onClick={() => {
                 if (task.groupId !== g.id) onMoveTaskToGroup(task.id, g.id);
                 closeMenu();
@@ -309,7 +272,7 @@ export default function TaskContextMenu({
           <CtxItem
             icon={<Trash2 size={14} />}
             label="Delete"
-            className="text-error"
+            tone="danger"
             onClick={() => { onDeleteTask(task.id); closeMenu(); }}
           />
         </>

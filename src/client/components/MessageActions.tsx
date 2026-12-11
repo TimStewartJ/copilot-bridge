@@ -175,7 +175,7 @@ export function MessageActionsMenu({
             icon={<X size={14} />}
             label="Discard"
             onClick={onDiscardUnsent}
-            className="text-error"
+            tone="danger"
             title="Remove this message from the chat"
           />
         </>
@@ -188,7 +188,7 @@ export function MessageActionsMenu({
             label={undoLoading ? "Undoing..." : "Undo turn from here"}
             onClick={onUndo}
             disabled={undoDisabled || undoLoading}
-            className="text-error"
+            tone="danger"
             title={undoDisabled
               ? "Wait until this session is idle"
               : "Remove this turn and every later turn from chat history"}

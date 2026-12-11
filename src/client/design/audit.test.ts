@@ -81,6 +81,17 @@ describe("design rules", () => {
     expect(found[0]?.lineNumber).toBe(1);
   });
 
+  it("requires shared context actions even in conditional and injected rows", () => {
+    for (const jsx of [
+      'import Menu from "./ContextMenu"; <Menu>{ready && <><button>Copy</button></>}</Menu>',
+      '<ContextMenu><div><Button onClick={save} /></div></ContextMenu>',
+      '<TaskContextMenu renderLeadingItems={() => <div><CustomAction /></div>} />',
+      '<TaskContextMenu renderLeadingItems={customActions} />',
+      'function RemoveTaskPageItem() { return <button /> }',
+    ]) expect(ruleIds(jsx)).toContain("context-menu-row");
+    expect(ruleIds('<ContextMenu><CtxItem icon={<Copy />} /><div><TagPicker /></div></ContextMenu>')).toEqual([]);
+  });
+
   it("rejects nested panels, including aliases and conditional children", () => {
     expect(ruleIds('const Screen = <Panel><Section>{ready && <Panel>Nested</Panel>}</Section></Panel>;')).toEqual(["nested-panel"]);
     expect(ruleIds('import { Panel as Card } from "../design"; const Screen = <Card><Card /></Card>;')).toEqual(["nested-panel"]);

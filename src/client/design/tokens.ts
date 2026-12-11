@@ -311,8 +311,8 @@ export const DS = {
 
   /** Menu actions and search suggestions share a full-width, touch-safe row. */
   menu: {
-    item: `flex min-h-10 w-full min-w-0 items-center gap-2 rounded-md px-3 py-2 text-left text-[13px] text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary disabled:cursor-not-allowed disabled:text-text-faint md:min-h-8 ${FOCUS}`,
-    selected: "bg-bg-hover text-text-primary",
+    item: "ds-menu-item flex min-h-10 w-full min-w-0 items-center gap-2 rounded-md px-3 py-2 text-left text-[13px] transition-colors hover:bg-bg-hover disabled:cursor-not-allowed disabled:text-text-faint md:min-h-8",
+    selected: "bg-bg-hover ds-menu-selected",
     divider: "my-1 border-t border-border-subtle",
   },
 

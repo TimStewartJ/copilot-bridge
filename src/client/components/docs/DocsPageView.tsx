@@ -393,7 +393,7 @@ export default function DocsPageView({ page, schema, hash, onEdit, onDelete }: D
             />
           )}
           <CtxDivider />
-          <CtxItem icon={<Trash2 size={15} />} label={page.isDbItem ? "Delete entry" : "Delete page"} className="text-error" onClick={() => { setMenuPosition(null); onDelete(); }} />
+          <CtxItem icon={<Trash2 size={15} />} label={page.isDbItem ? "Delete entry" : "Delete page"} tone="danger" onClick={() => { setMenuPosition(null); onDelete(); }} />
         </ContextMenu>
       )}
     </div>

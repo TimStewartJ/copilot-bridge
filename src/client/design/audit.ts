@@ -129,6 +129,9 @@ export function findDesignViolations(file: string, content: string): DesignViola
   const rawLines = content.split(/\r?\n/);
   const violations = new Map<string, DesignViolation>();
   const panelNames = new Set(["Panel"]);
+  const menuNames = new Set(["ContextMenu", "TaskContextMenu"]);
+  const rowHelpers = new Set(["CtxCopyId", "RemoveTaskPageItem"]);
+  const menuDetails = new Set(["div", "span", "Fragment", "React.Fragment", "TagPillList", "TagPicker"]);
 
   const report = (ruleId: string, message: string, start: number, snippet: string) => {
     const line = source.getLineAndCharacterOfPosition(start).line;
@@ -164,15 +167,43 @@ export function findDesignViolations(file: string, content: string): DesignViola
   for (const statement of source.statements) {
     if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
     const bindings = statement.importClause?.namedBindings;
-    if (/\/design(?:\/(?:primitives|index))?(?:\.js)?$/.test(statement.moduleSpecifier.text)
-      && bindings && ts.isNamedImports(bindings)) {
-      for (const binding of bindings.elements) {
-        if ((binding.propertyName ?? binding.name).text === "Panel") panelNames.add(binding.name.text);
+    if (statement.importClause?.name && /\/(?:Task)?ContextMenu(?:\.js)?$/.test(statement.moduleSpecifier.text)) {
+      menuNames.add(statement.importClause.name.text);
+    }
+    if (!bindings || !ts.isNamedImports(bindings)) continue;
+    for (const binding of bindings.elements) {
+      const imported = (binding.propertyName ?? binding.name).text;
+      if (statement.moduleSpecifier.text === "lucide-react") menuDetails.add(binding.name.text);
+      if (menuNames.has(imported)) menuNames.add(binding.name.text);
+      if (imported === "Panel" && /\/design(?:\/(?:primitives|index))?(?:\.js)?$/.test(statement.moduleSpecifier.text)) {
+        panelNames.add(binding.name.text);
       }
     }
   }
 
+  // Follow conditional and injected JSX, including rows wrapped in metadata.
+  const checkMenu = (node: ts.Node) => {
+    if (ts.isJsxAttribute(node) && node.name.getText(source) === "renderLeadingItems") {
+      const value = node.initializer;
+      if (!value || !ts.isJsxExpression(value) || !value.expression || !ts.isArrowFunction(value.expression)) {
+        report("context-menu-row", "Keep injected CtxItem rows in inline JSX.", node.getStart(source), node.getText(source));
+      }
+    }
+    if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
+      const element = ts.isJsxElement(node) ? node.openingElement : node;
+      const name = element.tagName.getText(source);
+      if (name === "CtxItem" || name === "CtxDivider" || rowHelpers.has(name)) return;
+      const clickable = element.attributes.properties.some((p) => ts.isJsxAttribute(p) && p.name.getText(source) === "onClick");
+      if (clickable || !menuDetails.has(name)) {
+        report("context-menu-row", "Use CtxItem for a context action or CtxCopyId for an ID.", node.getStart(source), element.getText(source));
+        return;
+      }
+    }
+    ts.forEachChild(node, checkMenu);
+  };
+
   const visit = (node: ts.Node, panelDepth = 0) => {
+    if (ts.isFunctionDeclaration(node) && node.name && rowHelpers.has(node.name.text) && node.body) checkMenu(node.body);
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
       if (node.moduleSpecifier) checkText(`from ${node.moduleSpecifier.getText(source)}`, node.getStart(source));
     }
@@ -196,6 +227,9 @@ export function findDesignViolations(file: string, content: string): DesignViola
         report("nested-panel", "Never put a Panel inside another Panel. Group its content with Section, FieldList, hairlines or a rail.", node.getStart(source), node.getText(source));
       }
       if (isPanel) panelDepth += 1;
+      if (menuNames.has(ts.isPropertyAccessExpression(tag) ? tag.name.text : tag.getText(source))) {
+        ts.forEachChild(node, checkMenu);
+      }
     }
     ts.forEachChild(node, (child) => visit(child, panelDepth));
   };
