@@ -6,7 +6,9 @@ import { runImmediateTransaction } from "./db-transaction.js";
 import { TeamConflict } from "./team-outcome-store.js";
 import { assertAuthority, assertParticipant, assertReady, checkRuntime } from "./team-run-guard.js";
 import { createProjectTeam } from "./team-project.js";
-import { authorizeTeamRequest } from "./team-chat-approval.js";
+import { BOOT_RESUME_COOLDOWN_MS, cancelScheduledRestartResume } from "./restart-resume.js";
+
+const RESTART_NOTE = "The Bridge restarted during this run. Interrupted jobs are marked for retry: inspect artifacts and checkpoints, then dispatch only missing work.";
 
 type Report = NonNullable<TeamRun["report"]>;
 type RunRow = { data: string };
@@ -18,9 +20,10 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
   function latest(taskId: string) { return decode(latestRow.get(taskId) as RunRow | undefined); }
   function get(id: string) { return decode(byId.get(id) as RunRow | undefined); }
   const active = new Set<string>();
+  let stopping = false;
   const notify = (taskId: string) => ctx.globalBus.emit({ type: "task:changed", taskId });
 
-  const project = createProjectTeam(db, ctx, { edit, get, notify, addWorkers });
+  const project = createProjectTeam(db, ctx, { edit, get, notify, addWorkers, stopping: () => stopping });
 
   function write(run: TeamRun) {
     db.prepare("UPDATE team_runs SET active=?,data=? WHERE id=? AND active=1")
@@ -57,9 +60,56 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
     if (taskId) notify(taskId);
   }
 
-  // Never redispatch a reservation, including one copied from production.
-  for (const { id } of db.prepare("SELECT id FROM team_runs WHERE active=1").all()) {
-    finish(String(id), "interrupted", "Server changed. No work was replayed. Review any uncertain attempts.");
+  // A staged preview never resumes runs; production resumes them in resumeAfterRestart.
+  if (ctx.isStaging) {
+    for (const { id } of db.prepare("SELECT id FROM team_runs WHERE active=1").all()) {
+      finish(String(id), "interrupted", "Server changed. No work was replayed. Review any uncertain attempts.");
+    }
+  }
+
+  // Production boot, before chat recovery: the run owns its chats' restart recovery.
+  function resumeAfterRestart() {
+    for (const { id } of db.prepare("SELECT id FROM team_runs WHERE active=1").all() as Array<{ id: string }>) {
+      const run = runImmediateTransaction(db, () => {
+        const run = get(id);
+        if (!run || run.report) return;
+        const now = Date.now();
+        // Same loop guard as chats: work that keeps taking the server down is left for the user.
+        if (run.mode !== "project") return "Server changed. No work was replayed. Review any uncertain attempts.";
+        if (run.resumedAt && now - run.resumedAt < BOOT_RESUME_COOLDOWN_MS) {
+          return "The Bridge restarted again soon after resuming this run. Send the coordinator a message to continue.";
+        }
+        for (const a of run.attempts) {
+          if (a.status === "sent") a.status = a.id === "request" ? "returned" : "unknown";
+          if (a.status === "reserved") a.status = "held";
+        }
+        for (const i of run.items) {
+          if (i.state !== "working") continue;
+          i.state = "retry";
+          i.reason = "Interrupted by a Bridge restart. Check artifacts before continuing.";
+          project.reconcile(run, i);
+        }
+        delete run.waiting;
+        run.resumedAt = now;
+        write(run);
+        return run;
+      });
+      if (!run) continue;
+      if (typeof run === "string") {
+        finish(id, "interrupted", run);
+        continue;
+      }
+      for (const sid of [run.coordinatorId, ...run.participants ?? []]) {
+        ctx.interruptedRunStore?.clear(sid);
+        if (ctx.deferredPromptStore) cancelScheduledRestartResume({ deferredPromptStore: ctx.deferredPromptStore, globalBus: ctx.globalBus }, sid);
+      }
+      ctx.taskHistoryStore?.addEntry(run.taskId, `Team run resumed after a Bridge restart. Report ${run.id}.`,
+        { source: "system", sessionId: run.coordinatorId });
+      active.add(id);
+      notify(run.taskId);
+      void project.drive(id, RESTART_NOTE).then(({ complete, summary }) => finish(id, complete ? "complete" : "attention", summary))
+        .catch(err => fail(id, err));
+    }
   }
 
   function edit(id: string, apply: (run: TeamRun) => void) {
@@ -74,7 +124,8 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
   }
 
   function fail(id: string, err: unknown) {
-    if (!active.has(id)) return;
+    // A shutdown leaves the run active so the next production boot resumes it.
+    if (!active.has(id) || stopping) return;
     if (!(err instanceof TeamConflict)) console.warn("Team run ended", err);
     finish(id, "attention",
       err instanceof TeamConflict ? err.message : "Turn or runtime unavailable. Check the report before retrying.");
@@ -158,7 +209,6 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
     run.canRecruit = canRecruit;
     msg.newChats = fresh;
     msg.claimed = true;
-    await authorizeTeamRequest(ctx, run, fresh, check);
     runImmediateTransaction(db, () => {
       check();
       for (const id of ids) assertReady(db, ctx, run, id);
@@ -233,6 +283,8 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
 
   function stopForSession(id: string) {
     messages.delete(id);
+    // Shutdown aborts every chat; that is a restart, not a user taking over.
+    if (stopping) return;
     for (const run of participantRuns(id)) stop(run.taskId, run.id);
   }
 
@@ -252,7 +304,8 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
     const msg = messages.get(id);
     if (msg?.claimed && get(msg.run.id)) return "Team work reserved. Yield now without additional tools.";
   }
-  return { get, latest, directMessage, requestId, eligibility, start, handoffRefusal, stop, stopForSession, reservesChat, activeLeads, project };
+  function shutdown() { stopping = true; }
+  return { get, latest, resumeAfterRestart, shutdown, directMessage, requestId, eligibility, start, handoffRefusal, stop, stopForSession, reservesChat, activeLeads, project };
 }
 
 export type TeamRunService = ReturnType<typeof createTeamRunService>;

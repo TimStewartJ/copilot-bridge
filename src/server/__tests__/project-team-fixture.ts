@@ -62,8 +62,7 @@ export async function proveProjectTeam(f: {
     const goal = "Start the team now. Add workers as needed. Double integers in double.cjs. Test negative, zero and positive inputs in check.cjs and log passes. No other changes.";
     const plan = "How would you split the work? Plan only.";
     const result = "All four outcomes accepted. I reassigned the unfinished check, returned incomplete proof and reran all three cases together. Doubling -7, 0 and 7 gave -14, 0 and 14. No remaining gaps.";
-    const decision = vi.spyOn(manager, "askDecision").mockResolvedValue([{ name: "intent", kind: "choice", value: "start", tied: false, confidence: 1,
-      probabilities: ["start", "passive", "ask"].map(value => ({ value, probability: value === "start" ? 1 : 0 })) }]);
+    const decision = vi.spyOn(manager, "askDecision");
     const post = (prompt: string, clientMessageId = randomUUID()) => request(app).post("/api/chat")
       .set("Sec-Fetch-Site", "same-origin").send({ sessionId: coordinatorId, prompt, clientMessageId, waitForDelivery: true }).expect(202);
     expect(runs.latest(taskId)).toBeUndefined();
@@ -176,12 +175,18 @@ export async function proveProjectTeam(f: {
     const run = runs.latest(taskId)!;
     const refused = { status: "rejected", reason: { message: expect.stringContaining("Not sent") } };
     expect(incoming).toMatchObject([refused, refused]);
-    expect(decision).toHaveBeenCalledTimes(1);
+    expect(decision).not.toHaveBeenCalled();
     expect(run.goal).toBe(goal);
     expect(run.report?.status, JSON.stringify(run)).toBe("complete");
-    expect(run.attempts.map(a => a.id)).toEqual(["request", "plan-1", "job:impl-1", "job:tests-1", "review-1",
-      "job:impl-2", "job:tests-2", "review-2", "job:tests-3", "job:zero-3", "job:positive-3", "review-3",
-      "job:zero-4", "job:positive-4", "review-4", "review-5"]);
+    // Jobs in one batch reserve as their chats become ready, so only their batch is fixed.
+    const batches: string[][] = [];
+    for (const a of run.attempts) {
+      if (a.role === "worker") batches.at(-1)!.push(a.id);
+      else batches.push([a.id], []);
+    }
+    expect(batches.filter(b => b.length).map(b => b.sort())).toEqual([["request"], ["plan-1"], ["job:impl-1", "job:tests-1"],
+      ["review-1"], ["job:impl-2", "job:tests-2"], ["review-2"], ["job:positive-3", "job:tests-3", "job:zero-3"], ["review-3"],
+      ["job:positive-4", "job:zero-4"], ["review-4"], ["review-5"]]);
     expect(run.attempts.every(a => a.status === "returned")).toBe(true);
     expect((await readFile(join(cwd, "passes.txt"), "utf8")).trim().split(/\r?\n/).sort()).toEqual(["impl", "lead", "negative", "positive", "tests", "zero"]);
     const panel = (await request(app).get(`/api/tasks/${taskId}/team-outcomes`).expect(200)).body;
@@ -224,8 +229,13 @@ export async function proveProjectTeam(f: {
         return result;
       });
       await post(goal);
+      // A pending question pauses the run until the user answers or stops it.
+      if (condition === "question") {
+        await vi.waitFor(() => expect(runs.get(next)?.waiting).toBe(coordinatorId));
+        runs.stop(taskId, next);
+      }
       await vi.waitFor(() => {
-        expect(runs.get(next)?.report?.status).toBe(condition === "stop" ? "stopped" : "attention");
+        expect(runs.get(next)?.report?.status).toBe("stopped");
         expect(manager.getSessionRunState(coordinatorId)).toBe("idle");
       });
       probe.mockRestore();

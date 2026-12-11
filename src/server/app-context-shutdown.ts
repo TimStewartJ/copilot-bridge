@@ -23,6 +23,7 @@ export function shutdownAppContextServices(
   const operation = (async () => {
     // Before the first await: POST /api/shutdown checked that the server is idle in this same tick.
     ctx.sessionManager.stopAdmittingWork();
+    ctx.teamRuns?.shutdown();
     ctx.triggerTaskRunner?.shutdown();
     ctx.sessionOverlayMaintenance?.stop();
     ctx.stagingPreviewDiscovery?.stop();

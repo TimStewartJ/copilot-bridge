@@ -245,6 +245,11 @@ async function main(): Promise<void> {
   // Queue continues for runs a crash cut off; production only, never from a preview's copied DB.
   let resumedSessionIds: string[] = [];
   try {
+    defaultContext.teamRuns?.resumeAfterRestart();
+  } catch (error) {
+    console.error("[team-run] Boot resume failed:", error);
+  }
+  try {
     const { deferredPromptStore, interruptedRunStore } = defaultContext;
     if (deferredPromptStore && interruptedRunStore) {
       const recovery = queueBootRecoveryPrompts({

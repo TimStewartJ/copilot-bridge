@@ -20,7 +20,7 @@ function useStop(run: TeamRun) {
 }
 
 export function runStateLabel(run: TeamRun) {
-  return run.report ? ends[run.report.status] : phases[run.phase];
+  return run.report ? ends[run.report.status] : run.waiting ? "Waiting for a chat" : phases[run.phase];
 }
 
 function RunUsage({ run }: { run: TeamRun }) {

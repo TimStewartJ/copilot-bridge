@@ -8,6 +8,7 @@ import { TeamConflict } from "./team-outcome-store.js";
 import { assertAuthority, assertParticipant, assertReady, checkRuntime } from "./team-run-guard.js";
 
 type ProjectTurn = { runId: string; attempt: RunAttempt; inspected: Set<string> };
+const WAIT_RECHECK_MS = 30_000;
 export type ProjectAction = { taskId: string } & (
   | { action: "dispatch"; key: string; revision: number; next: string; ownerId?: string; reportId?: string }
   | { action: "continue"; next: string; newChats?: number }
@@ -15,11 +16,14 @@ export type ProjectAction = { taskId: string } & (
   | { action: "conclude"; coverage: "complete" | "gap"; summary: string }
 );
 
-// No sends, watches, subagents, scheduled work, extra MCP servers or management tools.
+// No sends, watches, scheduled work, user handoffs or management tools. Subagents wait in-turn.
 const PROJECT_TOOLS = new Set([
   "view", "grep", "glob", "create", "edit", "apply_patch", "powershell", "bash", "read_powershell", "read_bash",
   "sql", "skill", "playbook_select", "task_outcomes", "verify_complete", "ask_user", "task_get_info", "task_history_list",
-  "tool_search_tool", "report_intent",
+  "tool_search_tool", "report_intent", "task_complete",
+  "task", "read_agent", "write_agent", "list_agents", "agent_stop", "agent_dismiss",
+  "web_search", "web_fetch", "browser_web_search", "browser_fetch", "browser_exec", "browser_sign_in",
+  "browser_session_start", "browser_session_exec", "browser_session_get_state", "browser_session_close",
 ]);
 
 function matches(item: RunItem, o?: TeamOutcome) {
@@ -27,10 +31,10 @@ function matches(item: RunItem, o?: TeamOutcome) {
 }
 
 function promptFor(r: TeamRun, a: RunAttempt) {
-  const common = `Project team · ${a.role} · task ${r.taskId}. Work only on this authorized goal via task_outcomes. There is no team time, worker, turn or correction cap; respect the user's limits and avoid wasted calls. Standing rules and approval gates still apply. Scope is a limit, not a permission grant. Ask only for genuine gates or blockers. No other chats, delegation, automatic wakes, publishing or new permissions. Do not repeat side effects.\nGoal: ${r.goal}\nLimits: ${r.scope}`;
+  const common = `Project team · ${a.role} · task ${r.taskId}. Work only on this authorized goal via task_outcomes. There is no team time, worker, turn or correction cap; respect the user's limits and avoid wasted calls. Standing rules and approval gates still apply. Scope is a limit, not a permission grant. Ask only for genuine gates or blockers. Sync subagents (task) may fan out work inside this turn. No other chats, automatic wakes, publishing or new permissions. Do not repeat side effects.\nGoal: ${r.goal}\nLimits: ${r.scope}`;
   if (a.role === "worker") {
     const i = r.items.find(i => i.key === a.key)!;
-    return `${common}\nOnly brief ${i.key}, revision ${i.revision}: ${i.title}. ${i.reason}\nRead task_outcomes list with this key. Inspect current artifacts before editing. Do only missing authorized work, run the required check, then call verify_complete with the actual evidence/ref and outcome {taskId,key,revision,build,method,evidenceIndex,performed:true}. A checkpoint alone is not proof. If blocked, record blocker, alternatives and unblock with task_outcomes block. Return to the lead via these tools only.`;
+    return `${common}\nOnly brief ${i.key}, revision ${i.revision}: ${i.title}. ${i.reason}\nRead task_outcomes list with this key. Inspect current artifacts before editing. Do only missing authorized work, run the required check, then call verify_complete with the actual evidence/ref and outcome {taskId,key,revision,build,method,evidenceIndex,performed:true}. A checkpoint alone is not proof. If blocked, record blocker, alternatives and unblock with task_outcomes block. You are in Autopilot: choose reasonable defaults instead of asking. Return to the lead via these tools only, then call task_complete.`;
   }
   const lead = `${common}\nUse task_outcomes list. Reuse briefs. Assign missing jobs within the original goal with an exact artifact, check method and evidence kind. One unfinished job per selected worker; avoid overlapping files. Dispatch each key with revision and a safe next step, then yield. Use continue with a specific next step for another lead pass if needed. ${r.canRecruit ? "You may include newChats in continue for extra workers in this workspace." : "Use only the approved roster."} Worker IDs: ${JSON.stringify(r.participants)}.`;
   if (a.role === "plan") return `${lead}\nPlan and dispatch independent work. Bridge returns here after each batch.`;
@@ -43,6 +47,7 @@ type Ledger = {
   edit(id: string, f: (run: TeamRun) => void): TeamRun;
   notify(taskId: string): void;
   addWorkers(id: string, count: number): Promise<void>;
+  stopping(): boolean;
 };
 
 export function createProjectTeam(db: DatabaseSync, ctx: AppContext, ledger: Ledger) {
@@ -84,7 +89,10 @@ export function createProjectTeam(db: DatabaseSync, ctx: AppContext, ledger: Led
         assertParticipant(ctx, run, args.session);
         return;
       }
-      if (!PROJECT_TOOLS.has(name) || args.detach === true || args.mode === "async") return "Not allowed in a team turn.";
+      // Desktop apps use the chat's own Cua tools; Bridge still gates foreground use.
+      const project = PROJECT_TOOLS.has(name) || name.startsWith("cua-");
+      if (!project || args.detach === true || args.mode === "async") return "Not allowed in a team turn.";
+      if (name === "task" && args.mode === "background") return "Use sync subagents in a team turn; parallel calls fan out.";
       if (args.taskId !== undefined && args.taskId !== run.taskId) return "Different task.";
       if (role === "worker") {
         const pin = run.items.find(i => i.key === key)!;
@@ -221,7 +229,43 @@ export function createProjectTeam(db: DatabaseSync, ctx: AppContext, ledger: Led
     }
   }
 
+  // Waits until the chat could take a turn now. Stop, handoff or an unlinked chat end the wait.
+  async function ready(runId: string, sid: string) {
+    for (;;) {
+      const run = current(runId);
+      try { assertParticipant(ctx, run, sid); } catch (err) {
+        if (err instanceof TeamConflict) return;
+        throw err;
+      }
+      try {
+        assertReady(db, ctx, run, sid);
+        await checkRuntime(ctx, sid);
+        if (frames.has(sid)) throw new TeamConflict("Another team turn is still settling.");
+        if (run.waiting === sid) ledger.edit(runId, r => { if (r.waiting === sid) delete r.waiting; });
+        return;
+      } catch (err) {
+        if (!(err instanceof TeamConflict)) throw err;
+      }
+      if (run.waiting !== sid) {
+        ledger.edit(runId, r => { r.waiting = sid; });
+        ledger.notify(run.taskId);
+      }
+      await new Promise<void>(resolve => {
+        const done = () => { clearTimeout(timer); off(); setImmediate(resolve); };
+        const timer = setTimeout(done, WAIT_RECHECK_MS);
+        timer.unref?.();
+        // Task events wake only on Stop or a lost role: other waits in this run also notify.
+        const off = ctx.globalBus.subscribe(e => {
+          if (e.sessionId === sid) return done();
+          if (e.type !== "task:changed" || e.taskId !== run.taskId) return;
+          try { current(runId); } catch { done(); }
+        });
+      });
+    }
+  }
+
   async function send(runId: string, role: RunAttempt["role"], round: number, item?: RunItem, note?: string) {
+    await ready(runId, item?.ownerId ?? ledger.get(runId)!.coordinatorId);
     const a: RunAttempt = { role, id: `${item ? `job:${item.key}` : role}-${round}`, status: "reserved", note,
       ...(item ? { key: item.key, ownerId: item.ownerId, revision: item.revision, note: item.reason } : {}) };
     const r = ledger.edit(runId, r => {
@@ -247,9 +291,11 @@ export function createProjectTeam(db: DatabaseSync, ctx: AppContext, ledger: Led
     const frame = { runId, attempt: a, inspected: new Set<string>() };
     let reason = "Turn not confirmed. No automatic replay.";
     let done = false;
+    let unexpected = false;
     try {
       const stage = role === "plan" ? "Assign work" : `Review ${round}`;
       done = await ctx.sessionManager.runIdleTeamTurn(id, promptFor(r, a), `team:${runId}:${a.id}`, {
+        mode: item ? "autopilot" : "interactive",
         displayPrompt: item ? `Team run · ${a.correction ? "Correction" : "Work"}\n${item.title}: ${item.reason}`
           : `Team · ${stage}`,
         probe: async () => {
@@ -271,10 +317,12 @@ export function createProjectTeam(db: DatabaseSync, ctx: AppContext, ledger: Led
       });
     } catch (err) {
       if (err instanceof TeamConflict) reason = err.message;
-      else console.warn("Project turn not delivered", err);
+      else { unexpected = true; console.warn("Project turn not delivered", err); }
     } finally {
       if (frames.get(id) === frame) frames.delete(id);
     }
+    // Keep the attempt as sent: the next boot marks it for review instead of a gap.
+    if (ledger.stopping()) throw new TeamConflict("The Bridge is shutting down.");
     const settled = ledger.edit(runId, live => {
       const attempt = live.attempts[index];
       done = done && attempt.status === "sent";
@@ -290,8 +338,10 @@ export function createProjectTeam(db: DatabaseSync, ctx: AppContext, ledger: Led
       } else { i.state = "gap"; i.reason = reason; }
     });
     ledger.notify(r.taskId);
-    if (!done && !item) throw new TeamConflict(reason);
-    return settled.attempts[index];
+    const result = settled.attempts[index];
+    // A lead turn that was never sent is retried after the next wait; an uncertain one is not.
+    if (!item && (result.status === "unknown" || unexpected)) throw new TeamConflict(reason);
+    return result;
   }
 
   function workerSlots() {
@@ -300,17 +350,32 @@ export function createProjectTeam(db: DatabaseSync, ctx: AppContext, ledger: Led
       weightedUnits.limit - weightedUnits.used, cache.limit - cache.protectedParents)));
   }
 
-  async function drive(id: string) {
-    let lead = await send(id, "plan", 1);
+  async function drive(id: string, restart?: string) {
+    let round = 1;
+    for (const a of restart ? ledger.get(id)!.attempts : []) {
+      const n = Number(a.id.slice(a.id.lastIndexOf("-") + 1));
+      if (Number.isSafeInteger(n)) round = Math.max(round, n + 1);
+    }
+    let lead: RunAttempt | undefined = restart ? undefined : await send(id, "plan", round);
+    let next = restart;
     let checkpoint: string | undefined;
+    let held = 0;
     const refresh = () => ledger.edit(id, live => { for (const i of live.items) reconcile(live, i); });
-    for (let round = 1; ; round++) {
+    for (; ; round++) {
       const run = refresh();
       if (run.conclusion) {
         return { complete: run.conclusion.coverage === "complete", summary: run.conclusion.summary };
       }
+      if (lead?.status === "held") {
+        // The chat looked ready yet refused the turn: do not spin on a refusal that never clears.
+        if (++held > 3) throw new TeamConflict("The coordinator chat keeps refusing team turns. Check the coordinator chat.");
+        round++;
+        lead = await send(id, lead.role, round, undefined, lead.note);
+        continue;
+      }
+      held = 0;
       const jobs = run.items.filter(i => i.state === "open");
-      let next = lead.nextPass?.next;
+      next ??= lead?.nextPass?.next;
       if (!jobs.length && !next) {
         // An early yield gets a follow-up; unchanged empty handoffs must not spin.
         const state = JSON.stringify(run.items.map(i => [i.key, i.revision, i.state, i.receipt?.reportId]));
@@ -322,8 +387,9 @@ export function createProjectTeam(db: DatabaseSync, ctx: AppContext, ledger: Led
         await mapWithConcurrency(jobs, workerSlots(), i => send(id, "worker", round, i));
         refresh();
       }
-      if (lead.nextPass?.newChats) await ledger.addWorkers(id, lead.nextPass.newChats);
+      if (lead?.nextPass?.newChats) await ledger.addWorkers(id, lead.nextPass.newChats);
       lead = await send(id, "review", round, undefined, next);
+      next = undefined;
     }
   }
   return { drive, refusal, act, inspect, assigned, reconcile };

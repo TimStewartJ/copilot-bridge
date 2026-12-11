@@ -63,6 +63,10 @@ export interface TeamRun extends RunContext {
   attempts: RunAttempt[];
   items: RunItem[];
   phase: "plan" | "work" | "review" | "recovery";
+  /** Chat the run is waiting for: busy, asking a question or not ready yet. */
+  waiting?: string;
+  /** Last time the run was resumed after a Bridge restart. */
+  resumedAt?: number;
   report?: {
     at: number;
     status: "complete" | "attention" | "stopped" | "expired" | "interrupted";

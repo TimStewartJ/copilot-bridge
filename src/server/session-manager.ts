@@ -5416,6 +5416,7 @@ export class SessionManager {
   /** One conditional turn. No steering, queued delivery, provider retry or restart marker. */
   async runIdleTeamTurn(id: string, prompt: string, messageId: string, gate: {
     displayPrompt: string;
+    mode?: "interactive" | "autopilot";
     probe(): Promise<void>;
     check(): void;
     claim(): void;
@@ -5432,7 +5433,7 @@ export class SessionManager {
       let released!: (done: boolean) => void;
       const completion = new Promise<boolean>(resolve => { released = resolve; });
       const controller = this.sessionRunner.startWorkRun(id, prompt, undefined, {
-        clientMessageId: messageId, promptSource: "automation-team", attentionMode: "quiet", mode: "interactive",
+        clientMessageId: messageId, promptSource: "automation-team", attentionMode: "quiet", mode: gate.mode ?? "interactive",
         displayPrompt: gate.displayPrompt,
         conditional: { probe: gate.probe, claim: gate.claim, released: done => {
           this.teamTurns.delete(id);

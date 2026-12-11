@@ -7,6 +7,7 @@ import { teamOutcomeTool } from "../tools/team-outcome-tool.js";
 import { NATIVE_INVOCATION } from "../agent-tools-mcp/adapter.js";
 import { isolateStagingRuntimeState } from "../staging-seed-state.js";
 import { teamUsage } from "../../shared/team-run.js";
+import { TeamConflict } from "../team-outcome-store.js";
 
 function fixture(goal = "Start the team now and test the parser.") {
   const { db, ctx } = createTestApp();
@@ -24,8 +25,6 @@ function fixture(goal = "Start the team now and test the parser.") {
     getSessionContinuationState: () => ({ runningAgentCount: 0, runningCommandCount: 0, held: false }),
     canRequestElicitation: () => true,
   });
-  m.askDecision = async () => [];
-  m.requestElicitation = async () => ({ action: "accept", content: { teamPermission: "allow" } });
   const runs = ctx.teamRuns = createTeamRunService(db, ctx);
   const msg = runs.directMessage(lead, messageId, goal)!;
   busy.add(lead);
@@ -70,17 +69,16 @@ it("binds a single claim to the native lead, user message, task and eligible cha
   expect(ctx.taskHistoryStore!.countEntries(other.id)).toBe(0);
 });
 
-it.each(["plan", "declined", "late stop"])('cannot convert %s into dispatch permission', async condition => {
+it("leaves the start decision to the coordinator without any model check or form", async () => {
   const { start, runs, m, taskId, lead } = fixture("How would you test the parser?");
-  if (condition === "plan") m.askDecision = async () => [{ name: "intent", kind: "choice", value: "passive", confidence: 1, tied: false, probabilities: [] }];
-  if (condition === "declined") m.requestElicitation = async () => ({ action: "accept", content: { teamPermission: "automatic" } });
-  const pending = start();
-  if (condition === "late stop") runs.stopForSession(lead);
-  await expect(pending).rejects.toThrow();
+  const judge = m.askDecision = vi.fn(async () => []);
+  const form = m.requestElicitation = vi.fn(async () => ({ action: "accept" as const, content: {} }));
+  runs.stopForSession(lead);
   await expect(start()).rejects.toThrow();
   expect(runs.latest(taskId)).toBeUndefined();
+  expect(judge).not.toHaveBeenCalled();
+  expect(form).not.toHaveBeenCalled();
 });
-
 it.each(["pending question", "unknown", "held", "busy", "queue", "off", "handoff", "unlink", "defer", "archive", "user stop", "snapshot"])('checks %s after reservation, before actual send', async condition => {
   const send = vi.fn(async () => null);
   const { runs, ctx, db, taskId, m, token, lead, start, release, busy, done } = fixture();
@@ -104,6 +102,7 @@ it.each(["pending question", "unknown", "held", "busy", "queue", "off", "handoff
         db.exec("BEGIN IMMEDIATE");
         isolateStagingRuntimeState(db);
         db.exec("COMMIT");
+        ctx.isStaging = true;
         createTeamRunService(db, ctx);
         break;
     }
@@ -116,9 +115,17 @@ it.each(["pending question", "unknown", "held", "busy", "queue", "off", "handoff
   };
   await start();
   release();
+  const waits = ["pending question", "unknown", "held", "busy", "queue"].includes(condition);
+  await vi.waitFor(() => expect(runs.get(token)?.attempts[1]?.status).toBe("held"));
+  if (waits) {
+    // A chat that is only temporarily unavailable pauses the run instead of ending it.
+    await vi.waitFor(() => expect(runs.get(token)?.waiting).toBe(lead));
+    expect(runs.get(token)?.report).toBeUndefined();
+    runs.stop(taskId, token);
+  }
   await done;
   expect(send).not.toHaveBeenCalled();
-  expect(runs.get(token)?.attempts[1].status).toBe("held");
+  expect(runs.get(token)?.attempts.slice(1).map(a => a.status)).toEqual(["held"]);
   if (condition === "pending question") expect(m.getPendingUserInputCount(lead)).toBe(1);
   expect(ctx.taskHistoryStore!.countEntries(taskId)).toBe(1);
 });
@@ -211,4 +218,145 @@ it.each(["unknown", "withdrawn", "revised", "missing"])('preserves a gap after %
   expect(run.report).toMatchObject({ status: "attention", summary: "Missing parser test" });
   expect(run.items[0].state).toBe("gap");
   expect(teamUsage(run)).toEqual(condition === "missing" ? { workers: 2, turns: 6 } : { workers: 1, turns: 4 });
+});
+
+async function cutOffDuringWork() {
+  const f = fixture();
+  const { runs, ctx, taskId, m, lead, worker, busy, start, release } = f;
+  ctx.teamOutcomeStore!.change(lead, { action: "assign", taskId, ownerId: worker, revision: 0, key: "parser",
+    title: "Check parsing", kind: "tested", build: "v1", method: "parser test", next: "Test quoting" });
+  let cut!: () => void;
+  const cutOff = new Promise<void>(resolve => { cut = resolve; });
+  m.runIdleTeamTurn = async (id, _prompt, _mid, gate) => {
+    gate.check(); busy.add(id); gate.claim();
+    if (id === worker) { cut(); return new Promise<boolean>(() => {}); }
+    runs.project.act(lead, { action: "dispatch", taskId, key: "parser", revision: 1, next: "Test quoting" });
+    busy.delete(id);
+    return true;
+  };
+  await start();
+  release();
+  await cutOff;
+  // The old process is gone: its shutdown must leave the run for the next boot.
+  runs.shutdown();
+  // Graceful shutdown aborts every chat; that must not count as the user taking over.
+  runs.stopForSession(f.worker);
+  expect(runs.get(f.token)?.report).toBeUndefined();
+  busy.clear();
+  return f;
+}
+
+it("resumes a run after a restart, sending the cut-off job back to the lead instead of replaying it", async () => {
+  const { ctx, db, taskId, m, lead, worker, busy, token, done } = await cutOffDuringWork();
+  ctx.interruptedRunStore!.markAccepted(lead, "normal");
+  const next = ctx.teamRuns = createTeamRunService(db, ctx);
+  const seen: string[] = [];
+  m.runIdleTeamTurn = async (id, _prompt, _mid, gate) => {
+    gate.check(); busy.add(id); gate.claim();
+    const run = next.get(token)!;
+    seen.push(`${id === lead ? "lead" : "worker"}:${run.items[0].state}`);
+    next.project.act(lead, { action: "conclude", taskId, coverage: "gap", summary: "Parser check interrupted" });
+    busy.delete(id);
+    return true;
+  };
+  next.resumeAfterRestart();
+  await done;
+  const run = next.get(token)!;
+  expect(seen).toEqual(["lead:retry"]);
+  expect(run.attempts.map(a => `${a.id}:${a.status}`))
+    .toEqual(["request:returned", "plan-1:returned", "job:parser-1:unknown", "review-2:returned"]);
+  expect(run.report).toMatchObject({ status: "attention", summary: "Parser check interrupted" });
+  expect(ctx.interruptedRunStore!.list()).toEqual([]);
+  expect(ctx.taskHistoryStore!.countEntries(taskId)).toBe(2);
+});
+
+it("leaves a run for the user when the Bridge restarts again soon after resuming it", async () => {
+  const { ctx, db, m, token, done } = await cutOffDuringWork();
+  db.prepare("UPDATE team_runs SET data=json_set(data,'$.resumedAt',?) WHERE id=?").run(Date.now(), token);
+  const send = m.runIdleTeamTurn = vi.fn(async () => true);
+  createTeamRunService(db, ctx).resumeAfterRestart();
+  await done;
+  expect(send).not.toHaveBeenCalled();
+  expect(createTeamRunService(db, ctx).get(token)?.report?.status).toBe("interrupted");
+});
+
+it("waits for busy workers without starving the event loop, then sends each job once", async () => {
+  const { runs, ctx, taskId, m, lead, worker, busy, release, token, done } = fixture();
+  const second = randomUUID();
+  ctx.taskStore.linkSession(taskId, second);
+  for (const [key, ownerId] of [["a", worker], ["b", second]]) {
+    ctx.teamOutcomeStore!.change(lead, { action: "assign", taskId, ownerId, key, revision: 0, title: "Check parser",
+      kind: "tested", build: "v1", method: "parser-test", next: "Run" });
+  }
+  const sent: string[] = [];
+  m.runIdleTeamTurn = async (id, _prompt, mid, gate) => {
+    gate.check(); busy.add(id); gate.claim();
+    sent.push(mid.slice(`team:${token}:`.length));
+    const a = runs.get(token)!.attempts.at(-1)!;
+    if (a.role === "plan") {
+      for (const key of ["a", "b"]) runs.project.act(lead, { action: "dispatch", taskId, key, revision: 1, next: "Run" });
+      busy.add(worker); busy.add(second);
+    } else if (id === lead) runs.project.act(lead, { action: "conclude", taskId, coverage: "gap", summary: "Checked" });
+    busy.delete(id);
+    return true;
+  };
+  await runs.start(lead, taskId, token, [worker, second], 0);
+  release();
+  await vi.waitFor(() => expect(runs.get(token)?.waiting).toBeDefined());
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(sent).toEqual(["plan-1"]);
+  for (const id of [worker, second]) {
+    busy.delete(id);
+    ctx.globalBus.emit({ type: "session:idle", sessionId: id });
+  }
+  await done;
+  expect(sent.sort()).toEqual(["job:a-1", "job:b-1", "plan-1", "review-1"]);
+  expect(runs.get(token)?.waiting).toBeUndefined();
+});
+
+it("retries a lead turn that was refused before sending under a fresh attempt id", async () => {
+  const { runs, m, lead, taskId, busy, start, release, token, done } = fixture();
+  let calls = 0;
+  m.runIdleTeamTurn = async (id, _prompt, _mid, gate) => {
+    if (calls++ === 0) throw new TeamConflict("Chat unavailable.");
+    gate.check(); busy.add(id); gate.claim();
+    if (runs.get(token)!.attempts.at(-1)!.role === "review") {
+      runs.project.act(lead, { action: "conclude", taskId, coverage: "gap", summary: "Nothing assigned" });
+    }
+    busy.delete(id);
+    return true;
+  };
+  await start();
+  release();
+  await done;
+  expect(runs.get(token)?.attempts.map(a => `${a.id}:${a.status}`))
+    .toEqual(["request:returned", "plan-1:held", "plan-2:returned", "review-3:returned"]);
+});
+it("lets a dispatched Autopilot worker use desktop, web, browser and sync subagents but not sends or handoffs", async () => {
+  const { runs, ctx, taskId, m, lead, worker, busy, start, release, token, done } = fixture();
+  ctx.teamOutcomeStore!.change(lead, { action: "assign", taskId, ownerId: worker, revision: 0, key: "play",
+    title: "Check Play button", kind: "live", build: "v1", method: "desktop check", next: "Find Play" });
+  const refusals: Array<string | undefined> = [];
+  const modes: Array<string | undefined> = [];
+  m.runIdleTeamTurn = async (id, _prompt, _mid, gate) => {
+    gate.check(); busy.add(id); gate.claim();
+    modes.push(gate.mode);
+    if (runs.get(token)!.attempts.at(-1)!.role === "plan") {
+      runs.project.act(lead, { action: "dispatch", taskId, key: "play", revision: 1, next: "Find Play" });
+    } else if (id === worker) {
+      refusals.push(gate.refusal("cua-list_windows", {}), gate.refusal("task", { mode: "sync" }),
+        gate.refusal("web_fetch", {}), gate.refusal("browser_exec", {}),
+        gate.refusal("session_send", {}), gate.refusal("task", { mode: "background" }), gate.refusal("browser_session_handoff", {}));
+    } else runs.project.act(lead, { action: "conclude", taskId, coverage: "gap", summary: "Checked" });
+    busy.delete(id);
+    return true;
+  };
+  await start();
+  release();
+  await done;
+  expect(refusals.slice(0, 4)).toEqual([undefined, undefined, undefined, undefined]);
+  expect(refusals[4]).toMatch(/Not allowed/);
+  expect(refusals[5]).toMatch(/sync subagents/);
+  expect(refusals[6]).toMatch(/Not allowed/);
+  expect(modes).toEqual(["interactive", "autopilot", "interactive"]);
 });
