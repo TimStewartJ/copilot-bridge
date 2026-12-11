@@ -264,7 +264,7 @@ it("resumes a run after a restart, sending the cut-off job back to the lead inst
   const run = next.get(token)!;
   expect(seen).toEqual(["lead:retry"]);
   expect(run.attempts.map(a => `${a.id}:${a.status}`))
-    .toEqual(["request:returned", "plan-1:returned", "job:parser-1:unknown", "review-2:returned"]);
+    .toEqual(["request:returned", "plan-1:returned", "job:parser-1:unknown", "review-1:returned"]);
   expect(run.report).toMatchObject({ status: "attention", summary: "Parser check interrupted" });
   expect(ctx.interruptedRunStore!.list()).toEqual([]);
   expect(ctx.taskHistoryStore!.countEntries(taskId)).toBe(2);
@@ -330,7 +330,7 @@ it("retries a lead turn that was refused before sending under a fresh attempt id
   release();
   await done;
   expect(runs.get(token)?.attempts.map(a => `${a.id}:${a.status}`))
-    .toEqual(["request:returned", "plan-1:held", "plan-2:returned", "review-3:returned"]);
+    .toEqual(["request:returned", "plan-1:held", "plan-2:returned", "review-1:returned"]);
 });
 it("lets a dispatched Autopilot worker use desktop, web, browser and sync subagents but not sends or handoffs", async () => {
   const { runs, ctx, taskId, m, lead, worker, busy, start, release, token, done } = fixture();
@@ -439,4 +439,92 @@ it("lets a worker ask the lead by blocking and resumes it on the lead's answer",
   await done;
   expect(briefs).toEqual(["2:Use double quotes."]);
   expect(runs.get(token)?.attempts.map(a => a.id)).toEqual(["request", "plan-1", "job:parser-1", "review-1", "job:parser-2", "review-2"]);
+});
+it("reviews a finished job while a slow one is still running", async () => {
+  vi.stubEnv("BRIDGE_TEAM_REVIEW_COALESCE_MS", "0");
+  const { runs, ctx, taskId, m, lead, worker, busy, release, token, done } = fixture();
+  const slow = randomUUID();
+  ctx.taskStore.linkSession(taskId, slow);
+  for (const [key, ownerId] of [["fast", worker], ["slow", slow]]) {
+    ctx.teamOutcomeStore!.change(lead, { action: "assign", taskId, ownerId, key, revision: 0, title: "Check parser",
+      kind: "tested", build: "v1", method: "parser-test", next: "Run" });
+  }
+  let finishSlow!: () => void;
+  const slowDone = new Promise<void>(resolve => { finishSlow = resolve; });
+  const order: string[] = [];
+  m.runIdleTeamTurn = async (id, _prompt, mid, gate) => {
+    gate.check(); busy.add(id); gate.claim();
+    const attempt = mid.slice(`team:${token}:`.length);
+    order.push(`start ${attempt}`);
+    if (attempt === "plan-1") {
+      for (const key of ["fast", "slow"]) runs.project.act(lead, { action: "dispatch", taskId, key, revision: 1, next: "Run" });
+    } else if (attempt === "job:slow-1") {
+      await slowDone;
+    } else if (attempt === "review-1") {
+      expect(() => runs.project.act(lead, { action: "conclude", taskId, coverage: "gap", summary: "Early" })).toThrow(/running/);
+      finishSlow();
+    } else if (attempt === "review-2") {
+      runs.project.act(lead, { action: "conclude", taskId, coverage: "gap", summary: "Both returned" });
+    }
+    order.push(`end ${attempt}`);
+    busy.delete(id);
+    return true;
+  };
+  await runs.start(lead, taskId, token, [worker, slow], 0);
+  release();
+  await done;
+  expect(order.indexOf("start review-1")).toBeLessThan(order.indexOf("end job:slow-1"));
+  expect(runs.get(token)?.report?.summary).toBe("Both returned");
+  expect(runs.get(token)?.attempts.map(a => a.id))
+    .toEqual(["request", "plan-1", "job:fast-1", "job:slow-1", "review-1", "review-2"]);
+  vi.unstubAllEnvs();
+});
+it("ends a failed run at once without starting jobs still waiting for their chat", async () => {
+  vi.stubEnv("BRIDGE_TEAM_REVIEW_COALESCE_MS", "0");
+  const { runs, ctx, taskId, m, lead, worker, busy, release, token, done } = fixture();
+  const occupied = randomUUID();
+  ctx.taskStore.linkSession(taskId, occupied);
+  for (const [key, ownerId] of [["a", worker], ["b", occupied]]) {
+    ctx.teamOutcomeStore!.change(lead, { action: "assign", taskId, ownerId, key, revision: 0, title: "Check parser",
+      kind: "tested", build: "v1", method: "parser-test", next: "Run" });
+  }
+  const sent: string[] = [];
+  m.runIdleTeamTurn = async (id, _prompt, mid, gate) => {
+    gate.check(); busy.add(id); gate.claim();
+    const attempt = mid.slice(`team:${token}:`.length);
+    sent.push(attempt);
+    if (attempt === "plan-1") {
+      for (const key of ["a", "b"]) runs.project.act(lead, { action: "dispatch", taskId, key, revision: 1, next: "Run" });
+      busy.add(occupied);
+    }
+    busy.delete(id);
+    return attempt !== "review-1";
+  };
+  await runs.start(lead, taskId, token, [worker, occupied], 0);
+  release();
+  await done;
+  expect(runs.get(token)?.report?.status).toBe("attention");
+  busy.delete(occupied);
+  ctx.globalBus.emit({ type: "session:idle", sessionId: occupied });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(sent).toEqual(["plan-1", "job:a-1", "review-1"]);
+  vi.unstubAllEnvs();
+});
+
+it("numbers a resumed run's attempts past ids from the round-numbered scheme", async () => {
+  const { ctx, db, taskId, m, lead, busy, token, done } = await cutOffDuringWork();
+  db.prepare("UPDATE team_runs SET data=replace(data,'\"job:parser-1\"','\"job:parser-2\"') WHERE id=?").run(token);
+  const next = ctx.teamRuns = createTeamRunService(db, ctx);
+  m.runIdleTeamTurn = async (id, _prompt, _mid, gate) => {
+    gate.check(); busy.add(id); gate.claim();
+    const a = next.get(token)!.attempts.at(-1)!;
+    if (a.id === "review-1") next.project.act(lead, { action: "dispatch", taskId, key: "parser", revision: 1, next: "Rerun" });
+    if (a.id === "review-2") next.project.act(lead, { action: "conclude", taskId, coverage: "gap", summary: "Checked" });
+    busy.delete(id);
+    return true;
+  };
+  next.resumeAfterRestart();
+  await done;
+  expect(next.get(token)?.attempts.map(a => a.id)).toContain("job:parser-3");
+  expect(next.get(token)?.report?.summary).toBe("Checked");
 });

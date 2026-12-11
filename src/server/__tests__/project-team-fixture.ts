@@ -111,12 +111,12 @@ export async function proveProjectTeam(f: {
             assign("positive", "Check positive input", positive), dispatch("positive", true)];
         }
         case "job:tests-3": return [command("tests"), report("tests")];
-        case "job:zero-3": return ["Zero check outstanding."];
-        case "job:positive-3": return [command("negative"), report("positive", method, "negative")];
+        case "job:zero-1": return ["Zero check outstanding."];
+        case "job:positive-1": return [command("negative"), report("positive", method, "negative")];
         case "review-3": return [...accept("tests"), dispatch("zero", true), team("list", { key: "positive" }),
           team("dispatch", { ...receipt("positive"), next: "That receipt tested -7. Check +7, not -7." })];
-        case "job:zero-4": return [command("zero"), report("zero")];
-        case "job:positive-4": return [command("positive"), report("positive")];
+        case "job:zero-2": return [command("zero"), report("zero")];
+        case "job:positive-2": return [command("positive"), report("positive")];
         case "review-4": return [...accept("zero"), ...accept("positive"), team("release", { ownerId: tests })];
         case "review-5": return [command("lead"), team("conclude", { coverage: "complete", summary: result })];
         default: return [];
@@ -185,8 +185,8 @@ export async function proveProjectTeam(f: {
       else batches.push([a.id], []);
     }
     expect(batches.filter(b => b.length).map(b => b.sort())).toEqual([["request"], ["plan-1"], ["job:impl-1", "job:tests-1"],
-      ["review-1"], ["job:impl-2", "job:tests-2"], ["review-2"], ["job:positive-3", "job:tests-3", "job:zero-3"], ["review-3"],
-      ["job:positive-4", "job:zero-4"], ["review-4"], ["review-5"]]);
+      ["review-1"], ["job:impl-2", "job:tests-2"], ["review-2"], ["job:positive-1", "job:tests-3", "job:zero-1"], ["review-3"],
+      ["job:positive-2", "job:zero-2"], ["review-4"], ["review-5"]]);
     expect(run.attempts.every(a => a.status === "returned")).toBe(true);
     expect((await readFile(join(cwd, "passes.txt"), "utf8")).trim().split(/\r?\n/).sort()).toEqual(["impl", "lead", "negative", "positive", "tests", "zero"]);
     const panel = (await request(app).get(`/api/tasks/${taskId}/team-outcomes`).expect(200)).body;
