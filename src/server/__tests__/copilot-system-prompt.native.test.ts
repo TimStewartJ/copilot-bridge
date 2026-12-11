@@ -373,15 +373,16 @@ describe("native Bridge system prompt", () => {
     expect(block).toBeDefined();
     try {
       const session = await backend.createSession(configFor("gpt-5-mini"));
-      await session.sendAndWait({ prompt: `${block}\n\nWhat is next?`, displayPrompt: "What is next?" }, null);
-      const sent = lastUserMessageOf(requests.at(-1));
+      const question = "What is next?";
+      await session.sendAndWait({ prompt: `${block}\n\n${question}`, displayPrompt: question }, null);
+      const sent = lastUserMessageOf(requests.at(-1), question);
       expect(sent).toContain(block);
       expect(sent).toContain("Checklist: 1 open, 1 completed. Use action_list for the full checklist.");
       expect(sent).toContain("Review preview [id: open]");
       expect(sent).not.toContain("Obsolete completed procedure");
       expect(sent).toContain("- Done when: The user reviews the preview.");
       expect(sent).toContain("Keep the approved wording.");
-      expect(sent).toContain("What is next?");
+      expect(sent).toContain(question);
       expect(systemPromptOf(requests.at(-1))).not.toContain("<task_state>");
       await session.release();
 
@@ -389,7 +390,7 @@ describe("native Bridge system prompt", () => {
       expect(eventsFile).toBeDefined();
       const events = (await readFile(eventsFile!, "utf8")).split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
       const userMessage = events.find((event) => event.type === "user.message");
-      expect(userMessage?.data?.content).toBe("What is next?");
+      expect(userMessage?.data?.content).toBe(question);
     } finally { await cleanup(); }
   });
 
