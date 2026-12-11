@@ -89,7 +89,8 @@ describe("buildTriggerUpdate", () => {
     const past = existing({ when: { kind: "at", at: "2026-06-01T08:00:00.000Z" }, whenLabel: "at 2026-06-01T08:00:00.000Z" });
     expect(buildTriggerUpdate(triggerFormState(past, { timezone: "UTC" }), past, NOW)).toEqual({ ok: true, input: {} });
     const checked = existing({
-      check: { command: ["gh", "pr", "checks"], timeoutSeconds: 60, fireOn: "change", fireOnFirstRun: true },
+      then: "worker", taskId: undefined, sessionId: "watch-chat", when: { kind: "every", seconds: 45 },
+      check: { command: ["checker", " padded argument "], timeoutSeconds: 60, fireOn: "change", fireOnFirstRun: true },
       expiresAt: "2026-06-01T00:00:00.000Z",
     });
     expect(buildTriggerUpdate(triggerFormState(checked, { timezone: "UTC" }), checked, NOW)).toEqual({ ok: true, input: {} });

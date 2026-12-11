@@ -4,7 +4,6 @@ import {
   createTrigger,
   fetchServerTimezone,
   updateTrigger,
-  type ModelInfo,
   type TriggerView,
 } from "../api";
 import Dialog from "../design/Dialog";
@@ -32,7 +31,6 @@ import {
   MAX_NEW_TASK_RUNS,
   toDatetimeLocalValue,
   triggerFormState,
-  type TaskTriggerThen,
   type TriggerFormState,
   type TriggerTimingMode,
 } from "../lib/trigger-form";
@@ -40,7 +38,7 @@ import { TRIGGER_THEN_LABEL, triggerLabel } from "../lib/trigger-presentation";
 import { MODEL_PRESET_SLOTS, isModelPresetSlot } from "../../shared/model-presets.js";
 import PlaybookSelect from "./shared/PlaybookSelect";
 import TriggerDetail from "./triggers/TriggerDetail";
-import { describeTriggerTier, SAME_AS_NEW_CHATS, useAvailableModels, type ModelTiers } from "./triggers/trigger-models";
+import { describeTriggerTier, SAME_AS_NEW_CHATS, useAvailableModels } from "./triggers/trigger-models";
 
 const CRON_PRESETS = [
   { label: "Every weekday at 8 AM", cron: "0 8 * * 1-5" },
@@ -77,15 +75,16 @@ export default function TriggerDetailSheet({
   onSaved,
   onSelectSession,
 }: TriggerDetailSheetProps) {
-  const models = useAvailableModels();
-  const tiers = useModelRolesQuery().data?.tiers;
-  if (mode === "view") {
+  if (mode !== "create") {
     if (!trigger) {
       return (
         <Dialog title="Trigger" pending={false} onClose={onClose}>
           <EmptyHint>Loading…</EmptyHint>
         </Dialog>
       );
+    }
+    if (mode === "edit") {
+      return <TriggerEditor key={trigger.id} trigger={trigger} onClose={onSwitchToView} onSaved={onSaved} />;
     }
     return (
       <ViewMode
@@ -97,17 +96,7 @@ export default function TriggerDetailSheet({
       />
     );
   }
-  return (
-    <EditMode
-      trigger={mode === "edit" ? trigger : null}
-      taskId={taskId}
-      models={models}
-      tiers={tiers}
-      // Leaving an edit returns to the trigger; leaving a new one closes the sheet.
-      onClose={mode === "edit" ? onSwitchToView : onClose}
-      onSaved={onSaved}
-    />
-  );
+  return <TriggerEditor trigger={null} taskId={taskId} onClose={onClose} onSaved={onSaved} />;
 }
 
 // ── View ─────────────────────────────────────────────────────────
@@ -151,21 +140,12 @@ const THEN_OPTIONS = [
   { value: "new_task" as const, label: TRIGGER_THEN_LABEL.new_task },
 ];
 
-function EditMode({
-  trigger,
-  taskId,
-  models,
-  tiers,
-  onClose,
-  onSaved,
-}: {
-  trigger: TriggerView | null;
-  taskId: string;
-  models: ModelInfo[];
-  tiers: ModelTiers | undefined;
+type TriggerEditorProps = ({ trigger: TriggerView; taskId?: never } | { trigger: null; taskId: string }) & {
   onClose: () => void;
   onSaved: (trigger: TriggerView) => void;
-}) {
+};
+
+export function TriggerEditor({ trigger, taskId, onClose, onSaved }: TriggerEditorProps) {
   const id = useId();
   const creating = !trigger;
   const serverTimezone = useQuery({
@@ -179,6 +159,8 @@ function EditMode({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const playbooksQuery = usePlaybooksQuery();
+  const models = useAvailableModels();
+  const tiers = useModelRolesQuery().data?.tiers;
 
   useEffect(() => {
     if (creating && serverTimezone) setForm((current) => current.timezone ? current : { ...current, timezone: serverTimezone });
@@ -214,7 +196,8 @@ function EditMode({
     else void persist(() => updateTrigger(trigger.id, built.input));
   }
 
-  const then: TaskTriggerThen = form.then;
+  const then = form.then;
+  const startsChats = then === "new_chat" || then === "new_task";
   // A task-creating trigger must have a run limit or an end, so those sit beside its title.
   const limitRows = (
     <>
@@ -267,7 +250,8 @@ function EditMode({
                 <TextInput type="number" aria-label="Interval" min={1} value={form.everyCount} disabled={pending} className="w-24"
                   onChange={(event) => set("everyCount", event.target.value)} />
                 <Select aria-label="Interval unit" value={form.everyUnit} disabled={pending} className="w-32"
-                  onChange={(event) => set("everyUnit", event.target.value === "minutes" ? "minutes" : "hours")}>
+                  onChange={({ target: { value } }) => set("everyUnit", value === "hours" || value === "seconds" ? value : "minutes")}>
+                  <option value="seconds">seconds</option>
                   <option value="minutes">minutes</option>
                   <option value="hours">hours</option>
                 </Select>
@@ -321,7 +305,7 @@ function EditMode({
                 </div>
               </FormRow>
             )}
-            {form.timing !== "once" && form.checkEnabled && (
+            {then !== "message" && form.timing !== "once" && form.checkEnabled && (
               <FormRow label="Decision model" htmlFor={`${id}-decision`}>
                 <div className="space-y-2">
                   <Switch id={`${id}-decision`} checked={form.decisionEnabled} disabled={pending}
@@ -339,7 +323,7 @@ function EditMode({
                 </div>
               </FormRow>
             )}
-            <FormRow label="AI model" htmlFor={`${id}-model`}>
+            {startsChats && <FormRow label="AI model" htmlFor={`${id}-model`}>
               <Select id={`${id}-model`} value={form.modelTier} disabled={pending}
                 onChange={(event) => set("modelTier", isModelPresetSlot(event.target.value) ? event.target.value : "")}>
                 <option value="">{SAME_AS_NEW_CHATS}</option>
@@ -347,11 +331,11 @@ function EditMode({
                   <option key={slot} value={slot}>{describeTriggerTier(slot, tiers, models).label}</option>
                 ))}
               </Select>
-            </FormRow>
-            <FormRow label="Playbook" htmlFor={`${id}-playbook`}>
+            </FormRow>}
+            {startsChats && <FormRow label="Playbook" htmlFor={`${id}-playbook`}>
               <PlaybookSelect id={`${id}-playbook`} playbooks={playbooksQuery.data ?? []} value={form.playbook} disabled={pending}
                 onValueChange={(value) => set("playbook", value)} emptyLabel="None" />
-            </FormRow>
+            </FormRow>}
             {then === "new_chat" && (
               <FormRow label="Keep chats" htmlFor={`${id}-keep`}>
                 <TextInput id={`${id}-keep`} type="number" min={0} value={form.keepChats} disabled={pending} placeholder="All"

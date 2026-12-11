@@ -1,4 +1,4 @@
-// The task trigger form: its state, how it starts from a trigger, and the request body it builds.
+// Create task triggers and edit existing triggers without changing their owner or action.
 
 import type {
   TriggerCheckFireOn,
@@ -11,8 +11,8 @@ import type {
 import { isModelPresetSlot, type ModelPresetSlot } from "../../shared/model-presets.js";
 
 export type TriggerTimingMode = "once" | "every" | "cron";
-export type TriggerEveryUnit = "minutes" | "hours";
-export type TaskTriggerThen = "new_chat" | "new_task";
+const INTERVAL_SECONDS = { seconds: 1, minutes: 60, hours: 3600 };
+export type TriggerEveryUnit = keyof typeof INTERVAL_SECONDS;
 
 /** A trigger that creates tasks needs a run limit at most this high, or an end date. */
 export const MAX_NEW_TASK_RUNS = 20;
@@ -22,7 +22,7 @@ export const DEFAULT_TRIGGER_CRON = "0 8 * * 1-5";
 export interface TriggerFormState {
   name: string;
   prompt: string;
-  then: TaskTriggerThen;
+  then: TriggerView["then"];
   timing: TriggerTimingMode;
   /** `datetime-local` value, local time. */
   runAt: string;
@@ -57,9 +57,8 @@ export function toDatetimeLocalValue(date: Date): string {
 }
 
 function everyFields(seconds: number): Pick<TriggerFormState, "everyCount" | "everyUnit"> {
-  return seconds % 3600 === 0
-    ? { everyCount: String(seconds / 3600), everyUnit: "hours" }
-    : { everyCount: String(Math.max(1, Math.round(seconds / 60))), everyUnit: "minutes" };
+  const everyUnit = seconds % 3600 === 0 ? "hours" : seconds % 60 === 0 ? "minutes" : "seconds";
+  return { everyCount: String(seconds / INTERVAL_SECONDS[everyUnit]), everyUnit };
 }
 
 export function triggerFormState(trigger: TriggerView | null, defaults: { timezone: string }): TriggerFormState {
@@ -68,7 +67,7 @@ export function triggerFormState(trigger: TriggerView | null, defaults: { timezo
   return {
     name: trigger?.name ?? "",
     prompt: trigger?.prompt ?? "",
-    then: trigger?.then === "new_task" ? "new_task" : "new_chat",
+    then: trigger?.then ?? "new_chat",
     timing: when?.kind === "at" ? "once" : when?.kind ?? "cron",
     runAt: when?.kind === "at" ? toDatetimeLocalValue(new Date(when.at)) : "",
     ...(when?.kind === "every" ? everyFields(when.seconds) : { everyCount: "1", everyUnit: "hours" as const }),
@@ -113,7 +112,7 @@ function buildTiming(form: TriggerFormState, now: Date): TriggerFormResult<Trigg
     case "every": {
       const count = wholeNumber(form.everyCount, 1);
       if (count === undefined) return { ok: false, error: "The interval must be a whole number of 1 or more." };
-      return { ok: true, input: { intervalSeconds: count * (form.everyUnit === "hours" ? 3600 : 60) } };
+      return { ok: true, input: { intervalSeconds: count * INTERVAL_SECONDS[form.everyUnit] } };
     }
     case "cron": {
       const cron = form.cron.trim();
@@ -127,7 +126,9 @@ function buildTiming(form: TriggerFormState, now: Date): TriggerFormResult<Trigg
 /** The check the form describes; one-time triggers cannot have one. */
 function buildCheck(form: TriggerFormState, existing?: TriggerCheckSpec): TriggerFormResult<TriggerCheckSpec | undefined> {
   if (!form.checkEnabled || form.timing === "once") return { ok: true, input: undefined };
-  const command = form.checkCommand.split(/\r?\n/).map((part) => part.trim()).filter(Boolean);
+  const command = existing && form.checkCommand === existing.command.join("\n")
+    ? existing.command
+    : form.checkCommand.split(/\r?\n/).map((part) => part.trim()).filter(Boolean);
   if (command.length === 0) return { ok: false, error: "Enter the check command." };
   const timeoutSeconds = wholeNumber(form.checkTimeoutSeconds, 1);
   if (timeoutSeconds === undefined) return { ok: false, error: "The check timeout must be a whole number of seconds." };
@@ -198,6 +199,7 @@ function buildDecision(form: TriggerFormState, hasCheck: boolean): TriggerFormRe
 }
 
 export function buildTriggerCreate(form: TriggerFormState, taskId: string, now = new Date()): TriggerFormResult<TriggerCreateInput> {
+  if (form.then !== "new_chat" && form.then !== "new_task") return { ok: false, error: "Choose a task trigger action." };
   const commonError = checkCommon(form);
   if (commonError) return { ok: false, error: commonError };
   const timing = buildTiming(form, now);

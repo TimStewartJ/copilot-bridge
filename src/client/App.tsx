@@ -647,7 +647,7 @@ function AppShell() {
         void refetchRestartStatus();
         void refreshHelmPins();
         // Events missed while disconnected: sessions, Home, Helm and what has been read.
-        refetch(activeSessionsKey, queryKeys.dashboard, queryKeys.settings, helmStateQueryKey, helmBriefStatusKey, calendarRootKey);
+        refetch(activeSessionsKey, queryKeys.dashboard, queryKeys.settings, helmStateQueryKey, helmBriefStatusKey, queryKeys.triggersRoot, calendarRootKey);
         fetchReadState().then((state) => applyServerStateRef.current(state)).catch(() => undefined);
         break;
     }

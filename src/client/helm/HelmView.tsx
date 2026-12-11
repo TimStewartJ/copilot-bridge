@@ -22,6 +22,8 @@ import {
   RotateCcw,
   Settings2,
   ShipWheel,
+  Timer,
+  TimerOff,
   Trash2,
   X,
 } from "lucide-react";
@@ -30,6 +32,9 @@ import { fetchMessagesFast, sendChatMessage } from "../api";
 import { formatSearchExcerpt } from "../lib/search-text";
 import ChatView from "../components/ChatView";
 import SessionModelSummary from "../components/SessionModelSummary";
+import TriggerSheet from "../components/TriggerSheet";
+import { useSessionTriggersQuery } from "../hooks/queries/useTriggers";
+import { pluralize } from "../lib/trigger-presentation";
 import { sendMaterializedFirstPrompt } from "../first-send-session-cleanup";
 import { useModelsQuery } from "../hooks/queries/useModels";
 import { isModelHidden, useModelComparisonQuery } from "../hooks/queries/useModelComparison";
@@ -431,8 +436,32 @@ function PinToggle({ pinned, subject, disabled, onClick }: { pinned: boolean; su
   </IconButton>;
 }
 
+function HelmMonitoring({ conversation, expanded, onOpen }: {
+  conversation: Extract<HelmPane, { kind: "helm" }>;
+  expanded: boolean;
+  onOpen(button: HTMLButtonElement): void;
+}) {
+  const { data, error } = useSessionTriggersQuery(conversation.sessionId);
+  const triggers = data?.triggers ?? [];
+  if (!error && !triggers.length) return null;
+  const active = triggers.filter(({ status }) => status === "active" || status === "running").length;
+  const paused = triggers.filter(({ status }) => status === "paused").length;
+  const summary = error ? "Triggers unavailable" : `${pluralize(active, "active trigger")}${paused ? `, ${paused} paused` : ""}`;
+  const label = `Monitoring: ${summary} for ${paneTitle(conversation)}`;
+  return (
+    <Button variant="ghost" size="sm" className="min-w-10 tabular-nums" title={label} aria-label={label}
+      aria-haspopup="dialog" aria-expanded={expanded} onClick={(event) => onOpen(event.currentTarget)}>
+      {error ? <StatusIcon kind="warning" decorative /> : <>
+        {active ? <Timer size={15} aria-hidden="true" /> : paused ? <StatusIcon kind="paused" decorative /> : <TimerOff size={15} aria-hidden="true" />}
+        {active}
+      </>}
+    </Button>
+  );
+}
+
 function HelmPaneHeader({
   conversation,
+  monitoring,
   number,
   color,
   status,
@@ -448,6 +477,7 @@ function HelmPaneHeader({
   onClose,
 }: {
   conversation: HelmPane;
+  monitoring: ReactNode;
   number: number;
   color: string | undefined;
   status: HelmPaneStatus;
@@ -471,6 +501,7 @@ function HelmPaneHeader({
         {title}
       </span>
       <HelmStatus status={status} />
+      {monitoring}
       <PinToggle pinned={pinned} disabled={pinDisabled} onClick={onPin} />
       {conversation.kind === "helm" && conversation.turnCount > 0 && (
         <IconButton label={conversation.kept ? "Stop keeping this Helm" : "Keep this Helm"} aria-pressed={conversation.kept} onClick={() => onKeep(conversation)}>
@@ -889,6 +920,19 @@ export default function HelmView(props: HelmViewProps) {
     return (zoomed ? [zoomed] : grid.map((conversation) => conversation.sessionId));
   }, [grid, open, phone, phoneZoomedId, zoomed]);
   const screenFocusId = phone ? renderedIds[0] ?? null : open.length ? activeId : null;
+  const [triggerTarget, setTriggerTarget] = useState<{ sessionId: string; button: HTMLButtonElement } | null>(null);
+  const targetPane = triggerTarget && renderedIds.includes(triggerTarget.sessionId) ? byId.get(triggerTarget.sessionId) : null;
+  const managing = targetPane?.kind === "helm" && !waitingForTarget ? targetPane : null;
+  if (triggerTarget && !managing) setTriggerTarget(null);
+  const monitoringFor = (conversation: HelmPane) => conversation.kind === "helm" && (
+    <HelmMonitoring key={conversation.sessionId} conversation={conversation} expanded={managing?.sessionId === conversation.sessionId}
+      onOpen={(button) => setTriggerTarget({ sessionId: conversation.sessionId, button })} />
+  );
+  // Outside the grid so the dialog spans the screen, keyed to the opener rather than focus.
+  const triggerSheet = managing && (
+    <TriggerSheet key={`triggers:${managing.sessionId}`} manageAll session={{ sessionId: managing.sessionId, summary: paneTitle(managing) }}
+      restoreFocusTo={triggerTarget?.button} onClose={() => setTriggerTarget(null)} />
+  );
 
   useEffect(() => {
     if (waitingForTarget) clearHelmScreen();
@@ -898,7 +942,7 @@ export default function HelmView(props: HelmViewProps) {
 
   // Desktop keys: Alt+number jumps to a Helm, Esc leaves a zoomed one.
   useEffect(() => {
-    if (phone || historyOpen) return;
+    if (phone || historyOpen || triggerTarget) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
       if (event.key === "Escape" && zoomedId && !event.altKey && !event.metaKey && !event.ctrlKey) {
@@ -914,7 +958,7 @@ export default function HelmView(props: HelmViewProps) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, phone, historyOpen, requestFocus, zoomedId]);
+  }, [open, phone, historyOpen, requestFocus, triggerTarget, zoomedId]);
 
   // On a phone, another Helm's new reply shows as a banner over the one being read.
   const lastReplies = useRef(new Map<string, string | null>());
@@ -950,7 +994,7 @@ export default function HelmView(props: HelmViewProps) {
     const start = swipeStart.current;
     swipeStart.current = null;
     const touch = event.changedTouches[0];
-    if (!start || !touch || !phoneZoomedId) return;
+    if (triggerTarget || !start || !touch || !phoneZoomedId) return;
     const dx = touch.clientX - start.x;
     const dy = touch.clientY - start.y;
     if (Math.abs(dx) < SWIPE_MIN_PX || Math.abs(dy) > Math.abs(dx) / 2) return;
@@ -1119,6 +1163,7 @@ export default function HelmView(props: HelmViewProps) {
             {conversationMeta && <div className="truncate text-xs tabular-nums text-text-muted">{conversationMeta}</div>}
           </div>
           {shown && phoneZoomedId && <HelmStatus status={statusOf(shown)} wordless />}
+          {shown && monitoringFor(shown)}
           <IconButton label="New Helm" title="Open another Helm. This one stays open." disabled={newWorkDisabled || !shown} onClick={() => void handleNewHelm()}>
             {creating ? <StatusIcon kind="working" /> : <Plus size={18} aria-hidden="true" />}
           </IconButton>
@@ -1219,6 +1264,7 @@ export default function HelmView(props: HelmViewProps) {
           </Sheet>
         )}
         {historyPanel}
+        {triggerSheet}
       </div>
     );
   }
@@ -1237,6 +1283,7 @@ export default function HelmView(props: HelmViewProps) {
           <div className="text-sm font-semibold leading-tight text-text-primary">Helm</div>
           <div className="truncate text-[11px] leading-tight text-text-muted" title={subtitle}>{subtitle}</div>
         </div>
+        {single && monitoringFor(single)}
         {single && <PinToggle pinned={pins.has(single.sessionId)} disabled={pinState.disabled} onClick={() => togglePin(single)} />}
         {archiveAction(single)}
         {single?.kind === "helm" && single.turnCount > 0 && (
@@ -1313,6 +1360,7 @@ export default function HelmView(props: HelmViewProps) {
                 {grid.length > 1 && (
                   <HelmPaneHeader
                     conversation={conversation}
+                    monitoring={!hidden && monitoringFor(conversation)}
                     number={numbers.get(conversation.sessionId) ?? 0}
                     color={colors.get(conversation.sessionId)}
                     status={statusOf(conversation)}
@@ -1373,6 +1421,7 @@ export default function HelmView(props: HelmViewProps) {
           )}
       </div>
       {historyPanel}
+      {triggerSheet}
     </div>
   );
 }

@@ -9,6 +9,7 @@ import type { PaneTask } from "./helm-panes";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { queryClient, queryKeys } from "../queryClient";
 import { helmPinsQueryKey } from "./helm-pins";
+import { installDialogDom } from "../test-dialog-harness";
 
 const SESSION_A = "aaaaaaaa-0000-4000-8000-000000000001";
 const SESSION_B = "bbbbbbbb-0000-4000-8000-000000000002";
@@ -98,6 +99,11 @@ vi.mock("../api", async () => ({
 }));
 vi.mock("../hooks/queries/useModelComparison", () => ({ isModelHidden: () => false, useModelComparisonQuery: () => ({}) }));
 vi.mock("../first-send-session-cleanup", () => ({ sendMaterializedFirstPrompt: api.sendMaterializedFirstPrompt }));
+const triggers = vi.hoisted(() => ({ list: vi.fn(), act: vi.fn() }));
+vi.mock("../hooks/queries/useTriggers", () => ({
+  useSessionTriggersQuery: (id: string) => ({ data: triggers.list(id) }),
+  useTriggerActionMutation: () => ({ mutateAsync: triggers.act }),
+}));
 vi.mock("../hooks/queries/useModels", () => ({ useModelsQuery: () => ({ data: [] }) }));
 vi.mock("../hooks/queries/useSessionModel", () => ({
   useSessionModelQuery: () => ({ data: { model: "gpt-5.6-luna" }, isLoading: false, isFetching: false, error: null, refetch: settings.refetchSessionModel }),
@@ -188,6 +194,7 @@ describe("HelmView", () => {
     state.chatViewProps = null;
     state.chatViews = {};
     state.chatViewMounts = 0;
+    triggers.list.mockReset();
     device.phone = false;
     handsFree.active = false;
     handsFree.sessionId = null;
@@ -505,6 +512,58 @@ describe("HelmView", () => {
     expect(state.chatViewProps).toBeNull();
     await harness.act(() => resolve([SESSION_B]));
     await waitUntilAct(harness.act, () => state.chatViewProps?.sessionId === SESSION_B);
+  });
+
+  it("binds monitoring to the opener through focus changes, a last pause and a pane closing", async () => {
+    await harness.cleanup();
+    harness = await createReactDomHarness({ installDom: installDialogDom });
+    const first = conversation({});
+    const second = conversation({ sessionId: SESSION_B, title: "Road conditions" });
+    state.helm = helmState({ open: [first, second] });
+    const base = { then: "worker", prompt: "Check", runCount: 0, when: { kind: "every", seconds: 300 } };
+    const a = { ...base, id: "a", sessionId: SESSION_A, name: "Forecast", status: "active", canPause: true, canResume: false };
+    const b = ["active", "running", "expired"].map((status) => ({
+      ...base, id: `b-${status}`, sessionId: SESSION_B, name: `Road ${status}`, status, canCancel: status === "active",
+    }));
+    triggers.list.mockImplementation((id) => ({ triggers: id === SESSION_A ? [a] : b }));
+    await render();
+    const root = harness.dom.container;
+    const panes = findAllByTag(root, "SECTION");
+    const monitor = (pane: unknown) => findAllByTag(pane, "BUTTON").find((el) => getReactProps(el)?.["aria-label"]?.startsWith("Monitoring:"));
+    const click = (label: string) => harness.act(() => findButton(root, (p, text) => text === label || p["aria-label"] === label).onClick());
+    const open = (pane: unknown) => {
+      const button = monitor(pane)!;
+      const siblings = findAllByTag(button.parentNode, "BUTTON");
+      expect(getReactProps(siblings[siblings.indexOf(button) + 1])?.["aria-label"]).toBe("Pin to Helm multi-view");
+      return harness.act(() => getReactProps(button)!.onClick({ currentTarget: button }));
+    };
+    expect(panes.map((pane) => monitor(pane)?.textContent)).toEqual(["1", "2"]);
+    await open(panes[0]);
+    await harness.act(() => getReactProps(panes[1])!.onFocusCapture());
+    expect(root.textContent).not.toContain("Road active");
+    await click("Pause");
+    expect(triggers.act).toHaveBeenLastCalledWith({ action: "pause", id: "a" });
+    Object.assign(a, { status: "paused", canPause: false, canResume: true });
+    await render();
+    await click("Close triggers");
+    expect(panes.map((pane) => monitor(pane)?.textContent)).toEqual(["0", "2"]);
+    await open(panes[0]);
+    await click("Resume");
+    expect(triggers.act).toHaveBeenLastCalledWith({ action: "resume", id: "a" });
+    state.helm = helmState({ open: [second] });
+    await render();
+    expect(root.textContent).not.toContain("Forecast");
+    expect(root.textContent).not.toContain("Road expired");
+    await open(root);
+    expect(root.textContent).toContain("Road expired");
+    await harness.act(() => findButton(root, (_, text) => text.startsWith("Road active")).onClick());
+    await click("More");
+    await click("Cancel trigger");
+    expect(triggers.act).toHaveBeenLastCalledWith({ action: "cancel", id: "b-active" });
+    b.length = 0;
+    await render();
+    expect(monitor(root)).toBeUndefined();
+    expect(root.textContent).toContain("No triggers.");
   });
 
   it("opens the referenced pane with its own empty composer, not another Helm's draft or starters", async () => {

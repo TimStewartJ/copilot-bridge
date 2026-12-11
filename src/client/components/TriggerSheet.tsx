@@ -8,6 +8,7 @@ import { DS, cx } from "../design/tokens";
 import { useSessionTriggersQuery, useTriggerActionMutation, type TriggerAction } from "../hooks/queries/useTriggers";
 import { isTriggerLive, triggerLabel, triggerStatusLabel } from "../lib/trigger-presentation";
 import { timeAgo } from "../time";
+import { TriggerEditor } from "./TriggerDetailSheet";
 import TriggerDetail from "./triggers/TriggerDetail";
 import { TriggerRow } from "./triggers/TriggerParts";
 
@@ -15,6 +16,7 @@ interface TriggerSheetProps {
   session: Pick<Session, "sessionId" | "summary">;
   onClose: () => void;
   restoreFocusTo?: HTMLElement | null;
+  manageAll?: boolean;
 }
 
 /** Don't query a chat's history until asked, or clip the sheet inside the details scroller. */
@@ -28,23 +30,34 @@ export function TriggerHistoryButton({ sessionId }: { sessionId: string }) {
   </>;
 }
 
-/** A chat's triggers, one row each that opens in place; stopped ones and deliveries fold away. */
-export default function TriggerSheet({ session, onClose, restoreFocusTo }: TriggerSheetProps) {
+/** A chat's triggers, with details and actions under each row. */
+export default function TriggerSheet({ session, onClose, restoreFocusTo, manageAll = false }: TriggerSheetProps) {
   const query = useSessionTriggersQuery(session.sessionId);
   const actionMutation = useTriggerActionMutation();
   const [openId, setOpenId] = useState<string | null>(null);
+  // Diff against the record the user opened, even if a run refreshes the list during editing.
+  const [editing, setEditing] = useState<TriggerView | null>(null);
   const restoreRef = useRef(restoreFocusTo);
   const triggers = query.data?.triggers ?? [];
   const live = triggers.filter((trigger) => isTriggerLive(trigger.status));
   const stopped = triggers.filter((trigger) => !isTriggerLive(trigger.status));
-  const deliveries = query.data?.recentDeliveries ?? [];
   const labels = new Map(triggers.map((trigger) => [trigger.id, triggerLabel(trigger)]));
+  const deliveries = (query.data?.recentDeliveries ?? []).filter((item) => !manageAll || labels.has(item.triggerId));
   // A single live trigger leaves nothing to choose between, so it opens straight away.
   const shownId = openId ?? (live.length === 1 && stopped.length === 0 ? live[0]!.id : null);
 
   useEffect(() => () => {
     if (restoreRef.current?.isConnected) restoreRef.current.focus();
   }, []);
+
+  if (editing && labels.has(editing.id)) {
+    return (
+      <TriggerEditor key={editing.id} trigger={editing} onClose={() => setEditing(null)} onSaved={() => {
+        setEditing(null);
+        void query.refetch();
+      }} />
+    );
+  }
 
   const act = async (action: TriggerAction, id: string) => {
     await actionMutation.mutateAsync({ action, id });
@@ -59,7 +72,8 @@ export default function TriggerSheet({ session, onClose, restoreFocusTo }: Trigg
             <TriggerRow trigger={trigger} expanded={expanded} onOpen={() => setOpenId(expanded ? "" : trigger.id)} />
             {expanded && (
               <div className={cx(DS.motion.reveal, "pb-4 pl-1 pt-3")}>
-                <TriggerDetail inline trigger={trigger} onAction={act} onDeleted={() => setOpenId(null)} />
+                <TriggerDetail inline trigger={trigger} onAction={act} onDeleted={() => setOpenId(null)}
+                  onEdit={manageAll && trigger.status !== "running" ? () => setEditing(trigger) : undefined} />
               </div>
             )}
           </div>
@@ -72,7 +86,8 @@ export default function TriggerSheet({ session, onClose, restoreFocusTo }: Trigg
     <Dialog title="Triggers" description={session.summary || session.sessionId.slice(0, 8)} closeLabel="Close triggers" pending={false} onClose={onClose}>
       <div className="space-y-4">
         {query.error && (
-          <Notice tone="danger" icon={<AlertTriangle size={14} />}>
+          <Notice tone="danger" icon={<AlertTriangle size={14} />} title="Could not refresh triggers"
+            action={<Button size="sm" onClick={() => void query.refetch()}>Retry</Button>}>
             {query.error instanceof Error ? query.error.message : "Failed to load triggers."}
           </Notice>
         )}
@@ -83,12 +98,12 @@ export default function TriggerSheet({ session, onClose, restoreFocusTo }: Trigg
             Loading triggers
           </div>
         ) : triggers.length === 0 && deliveries.length === 0 ? (
-          <EmptyHint>No triggers.</EmptyHint>
+          !query.error && <EmptyHint>No triggers.</EmptyHint>
         ) : (
           <>
-            {live.length > 0 ? renderRows(live) : <EmptyHint>No active triggers.</EmptyHint>}
+            {manageAll ? renderRows(triggers) : live.length > 0 ? renderRows(live) : <EmptyHint>No active triggers.</EmptyHint>}
             <div className="space-y-0.5">
-              {stopped.length > 0 && (
+              {!manageAll && stopped.length > 0 && (
                 <DisclosureRow label="Stopped" meta={stopped.length}>
                   {renderRows(stopped)}
                 </DisclosureRow>

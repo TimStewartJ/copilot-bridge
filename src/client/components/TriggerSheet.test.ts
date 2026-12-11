@@ -84,6 +84,8 @@ describe("TriggerSheet", () => {
         }),
         trigger({ id: "undelivered", name: "Nightly report", canCancel: true, canReactivate: true, failedDelivery: true }),
         trigger({ id: "done", prompt: "Report the release\nwith details", status: "completed", canReactivate: true }),
+        trigger({ id: "foreign", sessionId: "session-2", name: "Other chat", canPause: true }),
+        trigger({ id: "schedule", then: "new_chat", taskId: "task-1", name: "Task schedule", canCancel: true }),
       ],
       recentRuns: [],
       recentDeliveries: [{ id: "delivery-1", triggerId: "undelivered", status: "failed", createdAt: "2026-09-01T22:00:00.000Z", updatedAt: "2026-09-01T22:00:00.000Z", error: "Chat is gone" }],
@@ -107,6 +109,8 @@ describe("TriggerSheet", () => {
       const row = (name: string) => click((button) => (button.textContent ?? "").startsWith(name) && getReactProps(button)?.["aria-expanded"] !== undefined, name);
 
       // Rows say when it runs and how often its check fired; the stopped one is folded away.
+      expect(text()).not.toContain("Other chat");
+      expect(text()).not.toContain("Task schedule");
       expect(text()).toContain("Every 5 min");
       expect(text()).toContain("fired 1 of 3");
       expect(text()).not.toContain("Report the release");

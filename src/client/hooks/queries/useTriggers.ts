@@ -16,11 +16,17 @@ export const TRIGGER_CHATS_PAGE_SIZE = 20;
 
 export type TriggerAction = "run" | "pause" | "resume" | "cancel" | "reactivate" | "delete";
 
-export function useSessionTriggersQuery(sessionId: string | undefined) {
+export function useSessionTriggersQuery(sessionId: string) {
   return useQuery({
-    queryKey: queryKeys.sessionTriggers(sessionId ?? ""),
-    queryFn: ({ signal }) => fetchSessionTriggers(sessionId!, signal),
-    enabled: !!sessionId,
+    queryKey: queryKeys.sessionTriggers(sessionId),
+    queryFn: async ({ signal }) => {
+      const data = await fetchSessionTriggers(sessionId, signal);
+      if (data.sessionId !== sessionId) throw new Error("Triggers for this chat could not be verified.");
+      const triggers = data.triggers.filter((trigger) => trigger.sessionId === sessionId
+        && !trigger.taskId && (trigger.then === "worker" || trigger.then === "message"));
+      return { ...data, triggers };
+    },
+    staleTime: 0,
   });
 }
 

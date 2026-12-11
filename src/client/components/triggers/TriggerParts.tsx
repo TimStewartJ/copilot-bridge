@@ -168,7 +168,9 @@ export function TriggerRow({
 }) {
   const live = isTriggerLive(trigger.status);
   const glyph = triggerGlyph(trigger);
-  const next = trigger.status === "active" && trigger.nextRunAt && !trigger.runNow ? `next ${timeAgo(trigger.nextRunAt)}` : null;
+  const next = trigger.status === "active" && !trigger.runNow ? trigger.nextRunAt : undefined;
+  const now = useNow(!!next, NOW_REFRESH_MS);
+  const state = next && Date.parse(next) <= now ? "Due now" : triggerStateLine(trigger, timeAgo);
   return (
     <div className="flex min-w-0 items-center gap-1">
       <button
@@ -179,12 +181,12 @@ export function TriggerRow({
       >
         <StatusIcon kind={glyph.kind} label={glyph.label} />
         <span className="min-w-0 flex-1">
-          <span className={cx("block truncate", live ? "text-text-primary" : "text-text-secondary")}>{triggerLabel(trigger)}</span>
+          <span className={cx("block", expanded ? "break-words" : "truncate", live ? "text-text-primary" : "text-text-secondary")}>{triggerLabel(trigger)}</span>
           <MetaLine items={[
+            trigger.status === "active" && triggerStatusLabel(trigger.status),
+            next ? <time dateTime={next} title={new Date(next).toLocaleString()}>{state}</time> : state,
             formatTriggerWhen(trigger.when),
             triggerForeignTimezone(trigger.when),
-            trigger.status === "running" ? "running" : next,
-            trigger.status === "paused" && "paused",
             triggerActivityLine(trigger),
           ]} />
         </span>
