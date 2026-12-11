@@ -1,28 +1,29 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ConditionalGetCache, readEtagHeader } from "./conditional-get-cache";
+import { CONDITIONAL_GET_CACHE_LIMIT, ConditionalGetCache, readEtagHeader } from "./conditional-get-cache";
 
 describe("ConditionalGetCache", () => {
   it("requires a known 304 for reuse and forgets an entry when its next 200 has no ETag", () => {
     const cache = new ConditionalGetCache();
     cache.remember("/api/sessions", 'W/"abc"', { sessions: [] });
-    expect(cache.reuseIfNotModified("/api/sessions", 200)).toBeUndefined();
-    expect(cache.reuseIfNotModified("/api/tasks", 304)).toBeUndefined();
-    expect(cache.reuseIfNotModified("/api/sessions", undefined)).toBeUndefined();
+    const request = cache.prepare("/api/sessions")!;
+    expect(request.reuseIfNotModified(200)).toBeUndefined();
+    expect(request.reuseIfNotModified(undefined)).toBeUndefined();
+    expect(cache.prepare("/api/tasks")).toBeUndefined();
 
     cache.remember("/api/sessions", null, { sessions: [] });
-    expect(cache.requestHeaders("/api/sessions")).toEqual({});
+    expect(cache.prepare("/api/sessions")).toBeUndefined();
   });
 
   it("evicts the least recently used entry beyond the limit", () => {
     const cache = new ConditionalGetCache(2);
     cache.remember("/a", "1", "a");
     cache.remember("/b", "2", "b");
-    cache.reuseIfNotModified("/a", 304);
+    cache.prepare("/a")!.reuseIfNotModified(304);
     cache.remember("/c", "3", "c");
     expect(cache.size).toBe(2);
-    expect(cache.requestHeaders("/b")).toEqual({});
-    expect(cache.requestHeaders("/a")).toEqual({ "If-None-Match": "1" });
-    expect(cache.requestHeaders("/c")).toEqual({ "If-None-Match": "3" });
+    expect(cache.prepare("/b")).toBeUndefined();
+    expect(cache.prepare("/a")?.headers).toEqual({ "If-None-Match": "1" });
+    expect(cache.prepare("/c")?.headers).toEqual({ "If-None-Match": "3" });
   });
 
   it("reads ETags defensively from minimal response shapes", () => {
@@ -70,6 +71,37 @@ describe("apiFetch conditional GET", () => {
     const second = await fetchSessions();
     expect(calls[1].headers["If-None-Match"]).toBe('W/"v1"');
     expect(second).toBe(first);
+  });
+
+  it.each(["eviction", "replacement"])("returns the history validated by a late 304 after %s", async (change) => {
+    const { fetchMessagesFast } = await import("./api.js");
+    const read = (id = "chat") => fetchMessagesFast(id, { limit: 50 });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let version = "first";
+    let validator: string | null = null;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url === "/api/telemetry/batch") return Response.json({});
+      validator = new Headers(init?.headers).get("If-None-Match");
+      const etag = `"${version}"`;
+      if (validator === etag) {
+        await gate;
+        return new Response(null, { status: 304, statusText: "Not Modified" });
+      }
+      return Response.json({ messages: [{ role: "user", content: version }] }, { headers: { etag } });
+    });
+
+    const first = await read();
+    const pending = read();
+    expect(validator).toBe('"first"');
+    version = "next";
+    if (change === "replacement") await read();
+    else await Promise.all(Array.from({ length: CONDITIONAL_GET_CACHE_LIMIT }, (_, i) => read(`other-${i}`)));
+    release();
+
+    expect(await pending).toBe(first);
+    expect((await read()).messages).toEqual([{ role: "user", content: "next" }]);
+    expect(validator).toBe(change === "replacement" ? '"next"' : null);
   });
 
   it("still surfaces real errors when no cached body exists", async () => {

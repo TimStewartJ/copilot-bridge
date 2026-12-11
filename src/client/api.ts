@@ -1014,6 +1014,7 @@ async function apiFetch<T>(
 ): Promise<T> {
   const t0 = performance.now();
   const conditionalKey = body ? null : path;
+  const revalidation = conditionalKey ? conditionalGetCache.prepare(conditionalKey) : undefined;
   const opts: RequestInit = body
     ? {
         method: options?.method ?? "POST",
@@ -1022,11 +1023,11 @@ async function apiFetch<T>(
         signal: options?.signal,
       }
     : {
-        headers: conditionalGetCache.requestHeaders(path),
+        headers: revalidation?.headers ?? {},
         signal: options?.signal,
       };
   const res = await fetch(`${API_BASE}${path}`, opts);
-  const notModified = conditionalKey ? conditionalGetCache.reuseIfNotModified(conditionalKey, res.status) : undefined;
+  const notModified = revalidation?.reuseIfNotModified(res.status);
   if (!notModified && !res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }));
     const errorMessage = err && typeof err === "object" && "error" in err && typeof err.error === "string"

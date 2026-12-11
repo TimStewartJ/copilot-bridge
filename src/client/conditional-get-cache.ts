@@ -12,21 +12,22 @@ export class ConditionalGetCache {
 
   constructor(private readonly limit = CONDITIONAL_GET_CACHE_LIMIT) {}
 
-  /** Header to attach to a GET for `key`, if we hold a validator for it. */
-  requestHeaders(key: string): Record<string, string> {
-    const entry = this.entries.get(key);
-    return entry ? { "If-None-Match": entry.etag } : {};
-  }
-
-  /** The cached body on a 304 we can honor; else `undefined`, so the caller parses the body. */
-  reuseIfNotModified(key: string, status: number | undefined): { result: unknown } | undefined {
-    if (status !== 304) return undefined;
+  /** A 304 validates the body paired with the sent ETag, even if the entry is evicted. */
+  prepare(key: string) {
     const entry = this.entries.get(key);
     if (!entry) return undefined;
-    // Refresh recency so hot polls survive eviction.
-    this.entries.delete(key);
-    this.entries.set(key, entry);
-    return { result: entry.result };
+    return {
+      headers: { "If-None-Match": entry.etag },
+      reuseIfNotModified: (status: number | undefined) => {
+        if (status !== 304) return undefined;
+        // Refresh recency without undoing an eviction or overwriting a newer response.
+        if (this.entries.get(key) === entry) {
+          this.entries.delete(key);
+          this.entries.set(key, entry);
+        }
+        return entry;
+      },
+    };
   }
 
   remember(key: string, etag: string | null | undefined, result: unknown): void {
