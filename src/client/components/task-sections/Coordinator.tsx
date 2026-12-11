@@ -3,7 +3,7 @@ import { ArrowUpRight, Compass, Info } from "lucide-react";
 import type { Task } from "../../api";
 import { Button, cx, DS, IconButton } from "../../design";
 import Dialog from "../../design/Dialog";
-import { RunReport, RunStatus } from "./TeamRun";
+import { RunReport, RunStatus, RunSummary } from "./TeamRun";
 import { TEAM_ROLE_GUIDANCE, type TeamView } from "../../../shared/team-outcomes";
 
 export function coordinatorFor(team: TeamView | undefined, active: boolean) {
@@ -87,7 +87,7 @@ export function CoordinatorWelcome({ team, onTeam }: { team: TeamView; onTeam: (
   const run = team.run;
   if (run) return <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-5 text-center">
     <CoordinatorMark counts={teamCounts(team)} />
-    <p className={cx(DS.text.prose, "max-w-md overflow-auto [overflow-wrap:anywhere]")}>{run.report?.summary ?? run.goal}</p>
+    <RunSummary className="max-w-md" text={run.report?.summary ?? run.goal} />
     <Button size="sm" onClick={onTeam}>{run.report ? "View report" : "View run"}</Button>
   </div>;
   return <div className="flex flex-1 flex-col items-center justify-center gap-2 px-5 text-center">

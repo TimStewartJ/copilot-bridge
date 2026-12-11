@@ -28,7 +28,7 @@ function OutcomeRow({ item, sessions, onSelect, team }: Pick<Props, "sessions" |
   const fullName = chatName(chat, item.ownerId);
   const name = teamChatLabel(run, chat) ?? fullName;
   const reviewer = item.state === "accepted" ? sessions.find(s => s.sessionId === item.reviewerId) : undefined;
-  const missing = !chat || chat.archived;
+  const missing = !chat;
   const hint = item.state === "blocked" ? item.blocker : "next" in item ? item.next : undefined;
   const tone = item.state === "submitted" ? DS.text.attention
     : item.state === "revised" || item.state === "blocked" ? DS.tone.warning : DS.text.meta;
@@ -38,7 +38,7 @@ function OutcomeRow({ item, sessions, onSelect, team }: Pick<Props, "sessions" |
     icon={<Icon size={16} className={tone} aria-hidden />} meta={<span className={cx(tone, "text-xs")}>{labels[item.state]}</span>}
     label={<span className="block py-1.5">
       <span className={cx("block font-medium text-text-primary", expanded ? "whitespace-normal [overflow-wrap:anywhere]" : "truncate")}>{item.title}</span>
-      <span className="mt-0.5 block truncate text-xs text-text-muted" title={fullName}>{missing ? "Owner unavailable" : name}</span>
+      <span className="mt-0.5 block truncate text-xs text-text-muted" title={fullName}>{missing ? "Owner unavailable" : chat.archived ? `${name} · Archived` : name}</span>
       {job && chat?.needsUserInput && <span className={cx(DS.text.attention, "block")}>Needs answer</span>}
       {job?.state === "gap" && <span className={cx(DS.tone.warning, "block whitespace-normal [overflow-wrap:anywhere]")}>Run gap: {job.reason}</span>}
       {job?.state === "working" && !chat?.needsUserInput && <span className={cx(DS.text.attention, "block")}>Working</span>}
@@ -92,7 +92,7 @@ export function TeamOutcomes({ team, sessions, onSelect, manage }: Props) {
     counts.review > 0 && `${counts.review} to review`,
     counts.blocked > 0 && `${counts.blocked} blocked`,
     pending.some(o => o.state === "revised") && "Brief changed",
-    pending.some(o => !team.availableIds.includes(o.ownerId)) && "Owner unavailable",
+    pending.some(o => !sessions.some(s => s.sessionId === o.ownerId)) && "Owner unavailable",
     run?.report && run.report.status !== "complete" && runStateLabel(run),
   ].filter(Boolean).join(" · ");
   const progress = counts.total ? `${counts.accepted}/${counts.total} accepted` : "No assignments yet";

@@ -13,6 +13,8 @@ interface RunContext {
   scope: string;
   material: string;
   canRecruit?: boolean;
+  /** Chats this run created; archived when it ends. */
+  recruited?: string[];
   // Present only on historical capped runs.
   workers?: number;
   turns?: number;

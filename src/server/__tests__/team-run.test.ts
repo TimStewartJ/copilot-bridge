@@ -360,3 +360,23 @@ it("lets a dispatched Autopilot worker use desktop, web, browser and sync subage
   expect(refusals[6]).toMatch(/Not allowed/);
   expect(modes).toEqual(["interactive", "autopilot", "interactive"]);
 });
+it("archives the chats a run created when it ends, but not chats the user chose", async () => {
+  const { runs, ctx, taskId, m, lead, worker, busy, release, token, done } = fixture();
+  const fresh = randomUUID();
+  m.createTaskSession = vi.fn(async () => ({ sessionId: fresh })) as unknown as typeof m.createTaskSession;
+  m.runIdleTeamTurn = async (id, _prompt, _mid, gate) => {
+    gate.check(); busy.add(id); gate.claim();
+    if (runs.get(token)!.attempts.at(-1)!.role !== "plan") {
+      runs.project.act(lead, { action: "conclude", taskId, coverage: "gap", summary: "Nothing assigned" });
+    }
+    busy.delete(id);
+    return true;
+  };
+  await runs.start(lead, taskId, token, [worker], 1, true);
+  release();
+  await done;
+  expect(runs.get(token)?.recruited).toEqual([fresh]);
+  expect(ctx.sessionMetaStore.isArchived(fresh)).toBe(true);
+  expect(ctx.sessionMetaStore.isArchived(worker)).toBe(false);
+  expect(ctx.sessionMetaStore.isArchived(lead)).toBe(false);
+});

@@ -1,9 +1,10 @@
+import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, CircleCheck, CircleDashed, CirclePause, RotateCcw, Square, TriangleAlert } from "lucide-react";
 import { olderTeamRun, stopTeamRun } from "../../api";
-import { Button, cx, Details, DisclosureRow, DS } from "../../design";
+import { Button, cx, Details, DisclosureRow, DS, StatRow } from "../../design";
 import { queryKeys } from "../../queryClient";
-import { isCorrection, teamUsage, type TeamRun } from "../../../shared/team-run";
+import { isCorrection, teamUsage, type RunItem, type TeamRun } from "../../../shared/team-run";
 import type { TeamView } from "../../../shared/team-outcomes";
 
 const phases = { plan: "Planning", work: "Workers running", review: "Checking proof", recovery: "Correcting gaps" };
@@ -33,6 +34,39 @@ function RunUsage({ run }: { run: TeamRun }) {
   </span>;
 }
 
+function duration(ms: number) {
+  const minutes = Math.max(1, Math.round(ms / 60_000));
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+/** The run's result at a glance: accepted share, open problems, time and workers. */
+function RunFigures({ run }: { run: TeamRun }) {
+  const count = (state: RunItem["state"]) => run.items.filter(i => i.state === state).length;
+  const accepted = count("accepted"), blocked = count("blocked"), gaps = count("gap"), total = run.items.length;
+  const workers = new Set(run.attempts.flatMap(a => a.role === "worker" ? [a.ownerId ?? a.key] : [])).size;
+  return <div className="space-y-2">
+    {total > 0 && <div role="img" aria-label={`${accepted} of ${total} accepted`} className={DS.meter.track}>
+      <div className={DS.meter.fill} style={{ width: `${(accepted / total) * 100}%` }} />
+    </div>}
+    <StatRow stats={[
+      { label: "Accepted", value: `${accepted}/${total}` },
+      ...(blocked ? [{ label: "Blocked", value: blocked }] : []),
+      ...(gaps ? [{ label: "Gaps", value: gaps }] : []),
+      { label: "Time", value: duration((run.report?.at ?? Date.now()) - run.startedAt) },
+      { label: "Workers", value: workers || run.participants?.length || 0 },
+    ]} />
+  </div>;
+}
+
+export function RunSummary({ text, className }: { text: string; className?: string }) {
+  const [open, setOpen] = useState(false);
+  return <div className={className}>
+    <p className={cx(DS.text.prose, "whitespace-pre-wrap [overflow-wrap:anywhere]", !open && "line-clamp-3")}>{text}</p>
+    {text.length > 180 && <Button size="sm" variant="ghost" className="-ml-2" aria-expanded={open}
+      onClick={() => setOpen(!open)}>{open ? "Less" : "Full summary"}</Button>}
+  </div>;
+}
+
 export function StopRunButton({ run }: { run: TeamRun }) {
   const stop = useStop(run);
   return <div>
@@ -48,8 +82,8 @@ export function RunStatus({ run, onOpen, inPanel }: { run: TeamRun; onOpen?: () 
   const status = <>
     <span aria-hidden className="shrink-0 [&>svg]:size-4">{glyph}</span>
     <span className="min-w-0 space-y-0.5">
-      <span className="block text-sm font-medium">{label}{run.mode === "scripted" ? " · Scripted" : run.mode === "project" ? " · Project chats" : " · Source only"}</span>
-      {!inPanel && <RunUsage run={run} />}
+      <span className="block text-sm font-medium">{label}{run.mode === "scripted" ? " · Scripted" : run.mode === "model" ? " · Source only" : ""}</span>
+      {onOpen && <RunUsage run={run} />}
     </span>
   </>;
   return <div className="space-y-1">
@@ -68,9 +102,10 @@ function Report({ run, shared, inPanel }: { run: TeamRun; shared?: TeamView; inP
   const name = (key: string) => project ? key : `Worker ${key.slice(1)}`;
   const stop = useStop(run);
   const lines = run.material.split(/\r?\n/);
-  return <div className="space-y-2 [overflow-wrap:anywhere]">
+  return <div className="space-y-3 [overflow-wrap:anywhere]">
     <RunStatus run={run} inPanel={inPanel} />
-    <p className="text-sm text-text-primary">{run.report?.summary ?? run.goal}</p>
+    <RunFigures run={run} />
+    <RunSummary text={run.report?.summary ?? run.goal} />
     {run.items.map(i => {
       const Icon = i.state === "accepted" ? CircleCheck : i.state === "blocked" ? CirclePause : i.state === "gap" ? TriangleAlert : i.state === "retry" ? RotateCcw : CircleDashed;
       if (project && shared?.outcomes.some(o => o.key === i.key && o.revision === i.revision

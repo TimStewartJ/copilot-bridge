@@ -6,6 +6,7 @@ import { runImmediateTransaction } from "./db-transaction.js";
 import { TeamConflict } from "./team-outcome-store.js";
 import { assertAuthority, assertParticipant, assertReady, checkRuntime } from "./team-run-guard.js";
 import { createProjectTeam } from "./team-project.js";
+import { setSessionsArchived } from "./session-archive.js";
 import { BOOT_RESUME_COOLDOWN_MS, cancelScheduledRestartResume } from "./restart-resume.js";
 
 const RESTART_NOTE = "The Bridge restarted during this run. Interrupted jobs are marked for retry: inspect artifacts and checkpoints, then dispatch only missing work.";
@@ -30,8 +31,16 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
       .run(run.report ? 0 : 1, JSON.stringify(run), run.id);
   }
 
+  // Chats a run created serve only that run; chats the user chose are left as they are.
+  function archiveRecruits(run: TeamRun) {
+    const m = ctx.sessionManager;
+    const done = (run.recruited ?? []).filter(id => id !== run.coordinatorId
+      && m.getSessionRunState(id) === "idle" && m.getPendingUserInputCount(id) === 0);
+    if (done.length) setSessionsArchived(ctx, done, true);
+  }
+
   function finish(id: string, status: Report["status"], summary: string) {
-    const taskId = runImmediateTransaction(db, () => {
+    const closed = runImmediateTransaction(db, () => {
       const run = get(id);
       if (!run || run.report) return;
       if (status === "complete") assertReady(db, ctx, run);
@@ -54,10 +63,12 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
       const label = run.mode === "scripted" ? "Scripted team run" : "Team run";
       ctx.taskHistoryStore?.addEntry(run.taskId, `${label} ${status}. ${run.items.filter(i => i.state === "accepted").length}/${run.items.length} accepted. Report ${run.id}. ${summary}`,
         { source: "system", sessionId: run.coordinatorId });
-      return run.taskId;
+      return run;
     });
     active.delete(id);
-    if (taskId) notify(taskId);
+    if (!closed) return;
+    archiveRecruits(closed);
+    notify(closed.taskId);
   }
 
   // A staged preview never resumes runs; production resumes them in resumeAfterRestart.
@@ -242,6 +253,7 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
       ctx.taskStore.linkSession(task.id, sessionId);
       edit(id, r => {
         r.participants!.push(sessionId);
+        (r.recruited ??= []).push(sessionId);
         r.workspaces![sessionId] = cwd;
         assertParticipant(ctx, r, sessionId);
       });
