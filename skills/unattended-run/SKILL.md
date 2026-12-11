@@ -33,7 +33,7 @@ You own a bounded run toward one pass/fail condition, every decision along the w
    - Example: `check: { command: ["gh", "run", "view", "4567", "--json", "status,conclusion"] }`. The command is an argument array with the executable first and no shell; `cwd` must be an absolute path.
 10. Do not ask questions mid-run. When a gated action is needed, ask with ask_user and keep doing work that does not depend on the answer, or stop at the escape hatch.
 11. When the condition passes or the escape hatch triggers, verify the exit condition once more on the real system.
-12. Run the `review-unattended` helper, which reviews on a different model family, and keep its Attention section for the reply. Include any confirmed findings that need a new user decision as `reviewed` items with `claim`, `ref`, `result` and `reviewDecision` in the final report.
+12. Run the `review-unattended` helper. Follow its output rules and include any confirmed findings that need a new user decision as `reviewed` items with `claim`, `ref`, `result` and `reviewDecision` in the final report.
 
 ## Gates
 
@@ -47,4 +47,4 @@ The exit condition passed on the real system, or the run stopped at the escape h
 
 ## Reply
 
-Whether the exit condition passed, the starting and final measurements, what is gated and waiting on the user, and the reviewer's Attention section unchanged, pointing to task history and the verify_complete card rather than replaying every iteration.
+Say whether the exit condition passed, give the starting and final measurements, and say what is waiting on the user. Include unresolved review findings directly in the reply, not in a separate section. Point to task history and the verify_complete card rather than replaying every iteration.
