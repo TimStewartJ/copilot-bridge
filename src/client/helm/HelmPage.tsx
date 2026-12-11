@@ -5,6 +5,7 @@ import { useNavigate } from "react-router-dom";
 import { Button, SegmentedControl } from "../design/primitives";
 import { useIsMobile, useMediaQuery } from "../useIsMobile";
 import { useHelmStateQuery } from "./helm-api";
+import { helmPaneIds, useHelmPins } from "./helm-pins";
 import { isHelmBriefVisible, type HelmPagePane } from "./helm-layout";
 import { updateHelmScreen, useHelmScreen } from "./helm-screen";
 
@@ -33,7 +34,7 @@ export default function HelmPage({ pane, brief, talk }: {
   const wide = useMediaQuery(HELM_PAGE_WIDE_QUERY);
   const phone = useIsMobile();
   const navigate = useNavigate();
-  const openCount = useHelmStateQuery().data?.open.length ?? 0;
+  const openCount = helmPaneIds(useHelmStateQuery().data?.open, useHelmPins().ids).size;
   const { briefMode } = useHelmScreen();
   const visible = isHelmBriefVisible({ pane, wide, openCount, mode: briefMode });
   if (wide) {

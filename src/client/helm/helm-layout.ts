@@ -22,10 +22,13 @@ export function isHelmBriefVisible({ pane, wide, openCount, mode }: {
   return pane === "brief" || openCount < HELM_BRIEF_FOLD_AT;
 }
 
-export type HelmPaneStatus = "waiting" | "listening" | "working" | "unread" | "idle";
+export type HelmPaneStatus = "waiting" | "listening" | "working" | "stalled" | "unread" | "idle";
 
-export function helmPaneStatus(conversation: HelmConversation, unread: boolean): HelmPaneStatus {
+export type PaneActivity = Pick<HelmConversation, "sessionId" | "lastActiveAt" | "lastReplyAt" | "waiting" | "handsFree" | "replying"> & { stalled?: boolean };
+
+export function helmPaneStatus(conversation: PaneActivity, unread: boolean): HelmPaneStatus {
   if (conversation.waiting) return "waiting";
+  if (conversation.stalled) return "stalled";
   if (conversation.handsFree) return "listening";
   if (conversation.replying) return "working";
   return unread ? "unread" : "idle";
@@ -49,20 +52,21 @@ export function helmColors(open: readonly Pick<HelmConversation, "sessionId">[])
   return colors;
 }
 
-/** Grid and overflow in opened order: focused first, then ones wanting the user, then recent. */
-export function splitHelmGrid(
-  open: readonly HelmConversation[],
-  options: { focusedId: string | null; isUnread: (conversation: HelmConversation) => boolean; max?: number },
-): { grid: HelmConversation[]; overflow: HelmConversation[] } {
+/** Focus and pins reserve places before automatic panes compete on activity. */
+export function splitHelmGrid<T extends PaneActivity>(
+  open: readonly T[],
+  options: { focusedId: string | null; pins?: ReadonlySet<string>; isUnread: (conversation: T) => boolean; max?: number },
+): { grid: T[]; overflow: T[] } {
   const max = options.max ?? HELM_GRID_MAX;
   if (open.length <= max) return { grid: [...open], overflow: [] };
-  const rank = (conversation: HelmConversation): number => {
-    if (conversation.sessionId === options.focusedId) return 0;
+  const rank = (conversation: T): number => {
+    if (conversation.sessionId === options.focusedId) return -1;
+    if (options.pins?.has(conversation.sessionId)) return 0;
     const status = helmPaneStatus(conversation, options.isUnread(conversation));
     return status === "waiting" ? 1 : status === "idle" ? 3 : 2;
   };
   const chosen = new Set([...open]
-    .sort((a, b) => rank(a) - rank(b) || Date.parse(b.lastActiveAt) - Date.parse(a.lastActiveAt))
+    .sort((a, b) => rank(a) - rank(b) || (options.pins?.has(a.sessionId) ? 0 : Date.parse(b.lastActiveAt) - Date.parse(a.lastActiveAt)))
     .slice(0, max)
     .map((conversation) => conversation.sessionId));
   return {

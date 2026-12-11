@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   AudioLines,
+  Bookmark,
   Brain,
   History,
   LayoutGrid,
@@ -20,12 +21,13 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { Attachment } from "../api";
+import type { Attachment, Session } from "../api";
 import { sendChatMessage } from "../api";
 import ChatView from "../components/ChatView";
 import SessionModelSummary from "../components/SessionModelSummary";
 import { sendMaterializedFirstPrompt } from "../first-send-session-cleanup";
 import { useModelsQuery } from "../hooks/queries/useModels";
+import { isModelHidden, useModelComparisonQuery } from "../hooks/queries/useModelComparison";
 import { useSessionModelQuery } from "../hooks/queries/useSessionModel";
 import type { UseBackgroundVoiceJobsResult, VoiceBackgroundJob } from "../hooks/useBackgroundVoiceJobs";
 import { HELM_DRAFT_COMPOSER_KEY } from "../lib/composer-key";
@@ -52,10 +54,12 @@ import {
 } from "./helm-api";
 import { helmColors, helmGridClass, helmPaneStatus, helmTileGridClass, splitHelmGrid, type HelmPaneStatus } from "./helm-layout";
 import { clearHelmScreen, updateHelmScreen } from "./helm-screen";
+import { paneSource, paneTitle, useHelmPanes, type HelmPane, type PaneTask } from "./helm-panes";
+import { helmPinLabel, setHelmPin, useHelmPins } from "./helm-pins";
 import { HelmBriefToggle } from "./HelmPage";
 import { AttachedHelmCard } from "./AskHelm";
 import { DS, cx } from "../design/tokens";
-import { IconButton, IdentitySwatch, StatusIcon } from "../design/primitives";
+import { Button, IconButton, IdentitySwatch, StatusIcon } from "../design/primitives";
 import Sheet from "../design/Sheet";
 
 
@@ -69,6 +73,9 @@ const SUGGESTIONS = [
 type CreateAndSend = NonNullable<ComponentProps<typeof ChatView>["onCreateAndSend"]>;
 
 export interface HelmViewProps {
+  sessions: Session[];
+  tasks: PaneTask[];
+  externallyInUse: ReadonlySet<string>;
   onMessageSent: () => void;
   getDraft: (composerKey: string) => Draft | null;
   setDraft: (composerKey: string, text: string, attachments?: Attachment[]) => void;
@@ -88,15 +95,16 @@ export interface HelmViewProps {
   /** How far the shown conversation has rendered, so seeing it marks Helm's reply read. */
   onRenderedReadThrough?: (sessionId: string, readThroughActivityAt: string) => void;
   /** Helm replied in this conversation since the user last read it. */
-  isReplyUnread?: (conversation: HelmConversation) => boolean;
+  isReplyUnread?: (conversation: HelmPane) => boolean;
 }
 
 function conversationLabel(conversation: Pick<HelmConversation, "title">): string {
   return conversation.title?.trim() || "Untitled conversation";
 }
 
-function paneTitle(conversation: HelmConversation): string {
-  return conversation.turnCount > 0 ? conversationLabel(conversation) : conversation.card?.title ?? "New Helm";
+function paneDetail(pane: HelmPane): string {
+  if (pane.kind === "helm") return pane.turnCount ? describeConversation(pane) : "";
+  return [paneSource(pane), timeAgo(pane.lastActiveAt)].filter(Boolean).join(" · ");
 }
 
 function describeConversation(conversation: HelmConversation): string {
@@ -111,6 +119,7 @@ const HEADER_BUTTON = cx(DS.button.base, DS.button.size.sm, DS.button.variant.gh
 
 function HistoryPanel({
   state,
+  pins,
   busyId,
   onResume,
   onKeep,
@@ -118,12 +127,14 @@ function HistoryPanel({
   onClose,
 }: {
   state: HelmState;
+  pins: ReadonlySet<string>;
   busyId: string | null;
   onResume(conversation: HelmConversation): void;
   onKeep(conversation: HelmConversation, kept: boolean): void;
   onDelete(conversation: HelmConversation): void;
   onClose(): void;
 }) {
+  const [pinError, setPinError] = useState<string | null>(null);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") onClose();
@@ -147,6 +158,7 @@ function HistoryPanel({
             <X size={14} />
           </button>
         </div>
+        {pinError && <div role="alert" className="px-3 py-2 text-xs text-error">{pinError}</div>}
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5">
           {state.recent.length === 0 ? (
             <div className="px-3 py-6 text-center text-xs text-text-muted">No earlier conversations yet.</div>
@@ -156,10 +168,10 @@ function HistoryPanel({
                 type="button"
                 onClick={() => onResume(conversation)}
                 disabled={busyId !== null}
-                className={cx(DS.row.stacked, "flex-1 disabled:opacity-60")}
+                className={cx(DS.row.stacked, "min-w-0 flex-1 disabled:opacity-60")}
               >
                 <span className="flex items-center gap-1.5">
-                  {conversation.kept && <Pin size={11} aria-hidden="true" className="shrink-0 text-accent" />}
+                  {conversation.kept && <Bookmark size={11} aria-hidden="true" className="shrink-0 text-accent" />}
                   <span className="truncate text-sm text-text-primary">{conversationLabel(conversation)}</span>
                 </span>
                 <span className="mt-0.5 block truncate text-[11px] text-text-faint">{describeConversation(conversation)}</span>
@@ -168,6 +180,14 @@ function HistoryPanel({
                 <Loader2 size={14} className="mx-2 shrink-0 animate-spin text-text-muted" />
               ) : (
                 <>
+                  <PinToggle subject={`${conversationLabel(conversation)} (${conversation.sessionId.slice(0, 8)})`} pinned={pins.has(conversation.sessionId)} onClick={() => {
+                    try {
+                      setHelmPin(conversation.sessionId, !pins.has(conversation.sessionId));
+                      setPinError(null);
+                    } catch (error) {
+                      setPinError(error instanceof Error ? error.message : String(error));
+                    }
+                  }} />
                   <button
                     type="button"
                     onClick={() => onKeep(conversation, !conversation.kept)}
@@ -175,7 +195,7 @@ function HistoryPanel({
                     title={conversation.kept ? "Allow automatic archiving" : "Keep in Helm"}
                     className={cx(DS.button.base, DS.button.icon.sm, DS.button.variant.ghost, "text-text-faint")}
                   >
-                    {conversation.kept ? <PinOff size={13} /> : <Pin size={13} />}
+                    <Bookmark size={13} fill={conversation.kept ? "currentColor" : "none"} />
                   </button>
                   <button
                     type="button"
@@ -268,6 +288,7 @@ const STATUS_TEXT: Record<Exclude<HelmPaneStatus, "idle">, string> = {
   waiting: "Needs you",
   listening: "Listening",
   working: "Working",
+  stalled: "Stalled",
   unread: "New reply",
 };
 
@@ -276,7 +297,7 @@ function HelmStatus({ status, wordless = false }: { status: HelmPaneStatus; word
   if (status === "idle") return null;
   const glyph = status === "listening"
     ? <AudioLines size={13} aria-hidden="true" className="shrink-0 text-text-secondary" />
-    : <StatusIcon kind={status === "waiting" ? "needs-input" : status === "working" ? "working" : "unread"} decorative={!wordless} />;
+    : <StatusIcon kind={status === "waiting" ? "needs-input" : status === "stalled" ? "warning" : status} decorative={!wordless} />;
   return (
     <span title={STATUS_TEXT[status]} className={cx("inline-flex shrink-0 items-center gap-1", status === "waiting" ? DS.text.attention : "text-xs text-text-secondary")}>
       {glyph}
@@ -287,7 +308,8 @@ function HelmStatus({ status, wordless = false }: { status: HelmPaneStatus; word
 
 interface HelmChatPaneProps {
   wiring: HelmViewProps;
-  conversation: HelmConversation | null;
+  conversation: Exclude<HelmPane, { kind: "missing" }> | null;
+  pinned: boolean;
   focused: boolean;
   focusRequest: number;
   emptyState?: ReactNode;
@@ -307,6 +329,7 @@ interface HelmChatPaneProps {
 function HelmChatPane({
   wiring,
   conversation,
+  pinned,
   focused,
   focusRequest,
   emptyState,
@@ -322,11 +345,14 @@ function HelmChatPane({
 }: HelmChatPaneProps) {
   const handsFree = useHandsFree();
   const sessionId = conversation?.sessionId ?? null;
-  const card = conversation?.card;
-  const fresh = conversation?.turnCount === 0;
+  const helm = conversation?.kind === "helm" ? conversation : null;
+  const chat = conversation?.kind === "chat" ? conversation.session : null;
+  const card = helm?.card;
+  const fresh = helm?.turnCount === 0;
   const composerKey = sessionId ?? HELM_DRAFT_COMPOSER_KEY;
   const modelsQuery = useModelsQuery({ enabled: Boolean(sessionId) });
   const sessionModelQuery = useSessionModelQuery(sessionId);
+  const modelHidden = isModelHidden(useModelComparisonQuery(chat?.sessionId).data);
   const chatHandsFree = useChatHandsFree(sessionId, { ensureSessionId, onChange: onHandsFreeChange });
   const { setDraft, clearDraft } = wiring;
   const handleDraftChange = useCallback((text: string, attachments?: Attachment[]) => {
@@ -339,8 +365,13 @@ function HelmChatPane({
       // No `key`: a remount at the draft → conversation handoff would drop a first message.
       composerKey={composerKey}
       sessionId={sessionId}
+      warmOnOpen={!pinned}
+      externallyInUse={!!chat && wiring.externallyInUse.has(chat.sessionId)}
+      backgroundAgents={chat?.backgroundAgents}
+      hasPlan={chat?.hasPlan}
       sessionModelSummary={sessionId ? (
         <SessionModelSummary
+          modelHidden={modelHidden}
           state={sessionModelQuery.data}
           models={modelsQuery.data}
           loading={sessionModelQuery.isLoading || sessionModelQuery.isFetching}
@@ -373,7 +404,7 @@ function HelmChatPane({
       composerTool={chatHandsFree.composerTool ?? undefined}
       // One recorder at a time: only the pane being worked in offers the microphone.
       hideVoiceInput={handsFree.active || !focused}
-      composerPlaceholder={chatHandsFree.here ? "Type to Helm. Replies are read back…" : "Ask Helm…"}
+      composerPlaceholder={chat?.archived ? "Send to restore this chat…" : chat ? undefined : chatHandsFree.here ? "Type to Helm. Replies are read back…" : "Ask Helm…"}
       composerFocusRequest={focusRequest}
       autoFocusComposer={false}
       followTail
@@ -385,7 +416,13 @@ function HelmChatPane({
   );
 }
 
-/** A pane's title bar in the grid: who it is, how it is doing, and zoom, keep and close. */
+function PinToggle({ pinned, subject, onClick }: { pinned: boolean; subject?: string; onClick(): void }) {
+  const action = helmPinLabel(pinned);
+  return <IconButton label={subject ? `${action}: ${subject}` : action} aria-pressed={pinned} onClick={onClick}>
+    <Pin size={14} aria-hidden="true" fill={pinned ? "currentColor" : "none"} />
+  </IconButton>;
+}
+
 function HelmPaneHeader({
   conversation,
   number,
@@ -394,39 +431,43 @@ function HelmPaneHeader({
   zoomed,
   focused,
   closing,
+  pinned,
+  onPin,
   onZoom,
   onKeep,
   onClose,
 }: {
-  conversation: HelmConversation;
+  conversation: HelmPane;
   number: number;
   color: string | undefined;
   status: HelmPaneStatus;
   zoomed: boolean;
   focused: boolean;
   closing: boolean;
+  pinned: boolean;
+  onPin(): void;
   onZoom(): void;
-  onKeep(): void;
-  onClose(): void;
+  onKeep(conversation: HelmConversation): void;
+  onClose(conversation: HelmConversation): void;
 }) {
   const title = paneTitle(conversation);
   return (
     <div className={cx("flex min-h-9 shrink-0 items-center gap-2 border-b border-border pl-3 pr-1 @max-[19rem]/helm-pane:gap-1 @max-[19rem]/helm-pane:pl-2", focused ? DS.surface.selected : "bg-bg-secondary")}>
       <IdentitySwatch color={color} size="md" />
-      <span title={number <= 9 ? `${title} (Alt+${number})` : title} className={cx("min-w-0 truncate text-[13px] text-text-primary", status === "unread" ? "font-semibold" : "font-medium")}>{title}</span>
+      <span title={`${title} · ${paneSource(conversation)}${number <= 9 ? ` (Alt+${number})` : ""}`} className={cx("min-w-0 flex-1 truncate text-[13px] text-text-primary", status === "unread" ? "font-semibold" : "font-medium")}>{title}</span>
       <HelmStatus status={status} />
-      <span className="flex-1" />
-      {conversation.turnCount > 0 && (
-        <IconButton label={conversation.kept ? "Stop keeping this Helm" : "Keep this Helm"} aria-pressed={conversation.kept} onClick={onKeep}>
-          {conversation.kept ? <PinOff size={13} /> : <Pin size={13} />}
+      <PinToggle pinned={pinned} onClick={onPin} />
+      {conversation.kind === "helm" && conversation.turnCount > 0 && (
+        <IconButton label={conversation.kept ? "Stop keeping this Helm" : "Keep this Helm"} aria-pressed={conversation.kept} onClick={() => onKeep(conversation)}>
+          <Bookmark size={13} fill={conversation.kept ? "currentColor" : "none"} />
         </IconButton>
       )}
       <IconButton label={zoomed ? "Back to the grid (Esc)" : "Zoom"} onClick={onZoom}>
         {zoomed ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
       </IconButton>
-      <IconButton label="Close this Helm. It stays in history." disabled={closing} onClick={onClose}>
+      {conversation.kind === "helm" && conversation.open && <IconButton label={pinned ? "Close this Helm. It stays pinned." : "Close this Helm. It stays in history."} disabled={closing} onClick={() => onClose(conversation)}>
         {closing ? <Loader2 size={13} className="animate-spin" /> : <X size={14} />}
-      </IconButton>
+      </IconButton>}
     </div>
   );
 }
@@ -434,11 +475,13 @@ function HelmPaneHeader({
 /** A Helm on the phone's overview: what it is doing and the start of its latest reply. */
 function HelmTile({
   conversation,
+  pinned,
   color,
   status,
   onOpen,
 }: {
-  conversation: HelmConversation;
+  conversation: HelmPane;
+  pinned: boolean;
   color: string | undefined;
   status: HelmPaneStatus;
   onOpen(): void;
@@ -453,9 +496,10 @@ function HelmTile({
       <span className="flex min-w-0 items-center gap-2">
         <IdentitySwatch color={color} size="md" />
         <span className={cx("min-w-0 flex-1 truncate text-sm text-text-primary", status === "unread" ? "font-semibold" : "font-medium")}>{title}</span>
+        {pinned && <Pin size={13} fill="currentColor" aria-label="Pinned" className="shrink-0 text-text-secondary" />}
       </span>
-      <span className={cx(DS.text.prose, "line-clamp-4")}>
-        {conversation.preview ?? (conversation.turnCount > 0 ? describeConversation(conversation) : conversation.card?.section ?? "Ask Helm anything.")}
+      <span className={cx(DS.text.prose, "line-clamp-4 break-words")}>
+        {conversation.kind === "helm" ? conversation.preview ?? (conversation.turnCount > 0 ? describeConversation(conversation) : conversation.card?.section ?? "Ask Helm anything.") : paneSource(conversation)}
       </span>
       <span className="mt-auto flex min-h-5 items-center gap-2">
         <HelmStatus status={status} />
@@ -498,14 +542,15 @@ export default function HelmView(props: HelmViewProps) {
   const [banner, setBanner] = useState<string | null>(null);
 
   const state = helmQuery.data;
-  const open = useMemo(() => state?.open ?? [], [state?.open]);
-  const unread = useCallback((conversation: HelmConversation) => isReplyUnread?.(conversation) ?? false, [isReplyUnread]);
+  const { ids: pins } = useHelmPins();
+  const open = useHelmPanes(state, pins, props.sessions, props.tasks, handsFree.active ? handsFree.sessionId : null);
+  const unread = useCallback((conversation: HelmPane) => isReplyUnread?.(conversation) ?? false, [isReplyUnread]);
   const colors = useMemo(() => helmColors(open), [open]);
   const numbers = useMemo(() => new Map(open.map((conversation, index) => [conversation.sessionId, index + 1])), [open]);
   const byId = useMemo(() => new Map(open.map((conversation) => [conversation.sessionId, conversation])), [open]);
 
   const mostRecentId = useMemo(() => [...open]
-    .sort((a, b) => Date.parse(b.lastActiveAt) - Date.parse(a.lastActiveAt))[0]?.sessionId ?? null, [open]);
+    .sort((a, b) => (Date.parse(b.lastActiveAt) || 0) - (Date.parse(a.lastActiveAt) || 0))[0]?.sessionId ?? null, [open]);
   const activeId = focusedId && byId.has(focusedId) ? focusedId : mostRecentId;
   const phoneParam = searchParams.get("c");
   const phoneZoomedId = phone && open.length > 1 && phoneParam && byId.has(phoneParam) ? phoneParam : null;
@@ -545,6 +590,22 @@ export default function HelmView(props: HelmViewProps) {
     setPendingFocus({ id: sessionId });
   }, [selectPane]);
 
+  const togglePin = (pane: HelmPane) => {
+    const id = pane.sessionId;
+    const adding = !pins.has(id);
+    setActionError(null);
+    setMenuOpen(false);
+    try {
+      setHelmPin(id, adding);
+      if (!adding && !(pane.kind === "helm" && pane.open)) {
+        if (zoomedId === id) setZoomedId(null);
+        if (phoneParam === id || (!phone && activeId === id)) navigate(location.pathname, { replace: true });
+      }
+    } catch (error) {
+      reportError(error);
+    }
+  };
+
   // Keep the chosen pane chosen: a reply elsewhere must not move reading and the microphone.
   useEffect(() => {
     if ((!focusedId || !byId.has(focusedId)) && mostRecentId) setFocusedId(mostRecentId);
@@ -556,17 +617,18 @@ export default function HelmView(props: HelmViewProps) {
   }, [routeError]);
 
   // A link to one Helm (/helm?c=…) focuses it on a desktop; on a phone it is the zoomed one.
+  const linkedPane = phoneParam && byId.has(phoneParam) ? phoneParam : null;
   useEffect(() => {
-    if (phone || !phoneParam || !byId.has(phoneParam)) return;
-    requestFocus(phoneParam);
+    if (phone || !linkedPane) return;
+    requestFocus(linkedPane);
     const next = new URLSearchParams(searchParams);
     next.delete("c");
     navigate({ pathname: location.pathname, search: next.size ? `?${next}` : "" }, { replace: true });
-  }, [byId, location.pathname, navigate, phone, phoneParam, requestFocus, searchParams]);
+  }, [linkedPane, location.pathname, navigate, phone, requestFocus, searchParams]);
 
   /** The fresh composer's conversation, made on demand; concurrent callers share one. */
   const ensureDraftConversation = useCallback(async (): Promise<string> => {
-    if (draftOwnerId && byId.has(draftOwnerId)) return draftOwnerId;
+    if (draftOwnerId && state?.open.some((entry) => entry.sessionId === draftOwnerId)) return draftOwnerId;
     // The server picks Helm's model (Settings › Models), with its tier's effort and context.
     creatingRef.current ??= createHelmConversation().finally(() => {
       creatingRef.current = null;
@@ -576,7 +638,7 @@ export default function HelmView(props: HelmViewProps) {
     setFocusedId(conversation.sessionId);
     setHelmState((previous) => upsertOpen(previous, conversation));
     return conversation.sessionId;
-  }, [byId, draftOwnerId, setHelmState]);
+  }, [state?.open, draftOwnerId, setHelmState]);
 
   const handleNewHelm = useCallback(async () => {
     setActionError(null);
@@ -587,6 +649,11 @@ export default function HelmView(props: HelmViewProps) {
     setCreating(true);
     try {
       const conversation = await createHelmConversation();
+      const draft = !state?.open.length && readDraft(HELM_DRAFT_COMPOSER_KEY);
+      if (draft) {
+        restoreDraft(conversation.sessionId, draft);
+        releaseDraft(HELM_DRAFT_COMPOSER_KEY, draft);
+      }
       setHelmState((previous) => upsertOpen(previous, conversation));
       setZoomedId(null);
       requestFocus(conversation.sessionId);
@@ -596,7 +663,7 @@ export default function HelmView(props: HelmViewProps) {
     } finally {
       setCreating(false);
     }
-  }, [navigate, open.length, phone, requestFocus, setHelmState]);
+  }, [navigate, open.length, phone, readDraft, releaseDraft, restoreDraft, requestFocus, setHelmState, state?.open.length]);
 
   const handleClose = useCallback(async (conversation: HelmConversation) => {
     setActionError(null);
@@ -724,7 +791,7 @@ export default function HelmView(props: HelmViewProps) {
     />
   ), [handleResume, handleSuggestion, newWorkDisabled, pendingId, pendingSuggestion, state?.recent, state?.resumable]);
 
-  const { grid, overflow } = useMemo(() => splitHelmGrid(open, { focusedId: activeId, isUnread: unread }), [activeId, open, unread]);
+  const { grid, overflow } = useMemo(() => splitHelmGrid(open, { focusedId: activeId, pins, isUnread: unread }), [activeId, open, pins, unread]);
   const zoomed = zoomedId && grid.some((conversation) => conversation.sessionId === zoomedId) ? zoomedId : null;
   const phoneOverview = phone && open.length > 1 && !phoneZoomedId;
 
@@ -741,7 +808,7 @@ export default function HelmView(props: HelmViewProps) {
 
   // Desktop keys: Alt+number jumps to a Helm, Esc leaves a zoomed one.
   useEffect(() => {
-    if (phone) return;
+    if (phone || historyOpen) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
       if (event.key === "Escape" && zoomedId && !event.altKey && !event.metaKey && !event.ctrlKey) {
@@ -758,7 +825,7 @@ export default function HelmView(props: HelmViewProps) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, phone, requestFocus, zoomedId]);
+  }, [open, phone, historyOpen, requestFocus, zoomedId]);
 
   // On a phone, another Helm's new reply shows as a banner over the one being read.
   const lastReplies = useRef(new Map<string, string | null>());
@@ -784,6 +851,7 @@ export default function HelmView(props: HelmViewProps) {
 
   const swipeStart = useRef<{ x: number; y: number } | null>(null);
   const onTouchStart = (event: TouchEvent) => {
+    if (historyOpen || menuOpen) return;
     const touch = event.touches[0];
     const target = event.target as HTMLElement | null;
     // Code blocks and tables scroll sideways themselves.
@@ -823,16 +891,21 @@ export default function HelmView(props: HelmViewProps) {
     </div>
   );
 
-  const paneFor = (conversation: HelmConversation | null, options: { focused: boolean; statusLine?: HelmChatPaneProps["statusLine"]; hideStatusLine?: boolean }) => {
+  const paneFor = (conversation: HelmPane | null, options: { focused: boolean; statusLine?: HelmChatPaneProps["statusLine"]; hideStatusLine?: boolean }) => {
+    if (conversation?.kind === "missing") return <div className="m-auto flex flex-col items-center gap-2 p-3">
+      <span role="status" className={DS.text.meta}>{paneTitle(conversation)} · {paneSource(conversation)}</span>
+      {conversation.retry && <Button onClick={conversation.retry}>Retry</Button>}
+    </div>;
     const sessionId = conversation?.sessionId ?? null;
     const draftPane = sessionId === null || sessionId === draftOwnerId;
     return (
       <HelmChatPane
         wiring={props}
         conversation={conversation}
+        pinned={!!sessionId && pins.has(sessionId)}
         focused={options.focused}
         focusRequest={focusRequests[sessionId ?? HELM_DRAFT_COMPOSER_KEY] ?? 0}
-        emptyState={welcome(sessionId)}
+        emptyState={conversation?.kind === "chat" ? undefined : welcome(sessionId)}
         onCreateAndSend={draftPane ? onCreateAndSend : undefined}
         ensureSessionId={sessionId ? undefined : ensureDraftConversation}
         onSubmitVoiceCapture={sessionId ? undefined : handleDraftVoiceCapture}
@@ -845,12 +918,12 @@ export default function HelmView(props: HelmViewProps) {
       />
     );
   };
-  const paneKey = (conversation: HelmConversation | null) => (
+  const paneKey = (conversation: HelmPane | null) => (
     !conversation || conversation.sessionId === draftOwnerId ? "draft" : conversation.sessionId
   );
-  const statusOf = (conversation: HelmConversation) => helmPaneStatus(conversation, unread(conversation));
+  const statusOf = (conversation: HelmPane) => helmPaneStatus(conversation, unread(conversation));
 
-  const openIds = new Set(open.map((conversation) => conversation.sessionId));
+  const openIds = new Set(state?.open.map((conversation) => conversation.sessionId));
   const history = state ? { ...state, recent: state.recent.filter((conversation) => !openIds.has(conversation.sessionId)) } : undefined;
   const historyButton = (
     <button type="button" disabled={sendingSuggestion} onClick={() => setHistoryOpen(true)} aria-label="Recent conversations" title="Recent conversations" className={HEADER_BUTTON}>
@@ -861,12 +934,13 @@ export default function HelmView(props: HelmViewProps) {
   const newButton = (label: string) => (
     <button type="button" onClick={() => void handleNewHelm()} disabled={newWorkDisabled} title="Open another Helm beside these" aria-label={label} className={HEADER_BUTTON}>
       {creating ? <Loader2 size={15} className="animate-spin" /> : <Plus size={15} />}
-      <span className="hidden lg:inline">New Helm</span>
+      <span className="hidden @[37rem]/helm-bar:inline">New Helm</span>
     </button>
   );
   const historyPanel = historyOpen && history && (
     <HistoryPanel
       state={history}
+      pins={pins}
       busyId={pendingId}
       onResume={(conversation) => void handleResume(conversation)}
       onKeep={(conversation, kept) => void handleKeep(conversation, kept)}
@@ -882,7 +956,7 @@ export default function HelmView(props: HelmViewProps) {
         <div className="flex min-h-0 flex-1 flex-col" data-helm-view="overview">
           <header className="flex min-h-11 shrink-0 items-center gap-1 border-b border-border bg-bg-secondary py-1 pl-4 pr-1.5">
             <div className="min-w-0 flex-1">
-              <div className="truncate text-sm font-medium text-text-primary">Helms</div>
+              <div className="truncate text-sm font-medium text-text-primary">{pins.size ? "Multi-view" : "Helms"}</div>
               <div className="truncate text-xs tabular-nums text-text-muted">{open.length} open{working ? ` · ${working} working` : ""}</div>
             </div>
             <IconButton label="New Helm" disabled={newWorkDisabled} onClick={() => void handleNewHelm()}>
@@ -894,6 +968,7 @@ export default function HelmView(props: HelmViewProps) {
           <div className={cx("grid min-h-0 flex-1 content-start gap-2.5 overflow-y-auto p-3", helmTileGridClass(open.length))}>
             {open.map((conversation) => (
               <HelmTile
+                pinned={pins.has(conversation.sessionId)}
                 key={conversation.sessionId}
                 conversation={conversation}
                 color={colors.get(conversation.sessionId)}
@@ -909,19 +984,18 @@ export default function HelmView(props: HelmViewProps) {
 
     const shown = phoneZoomedId ? byId.get(phoneZoomedId) ?? null : open[0] ?? null;
     const bannerConversation = banner ? byId.get(banner) : undefined;
-    const conversationTitle = shown && shown.turnCount > 0 ? conversationLabel(shown) : !shown && helmQuery.isLoading ? "Loading…" : "New Helm";
-    const conversationMeta = shown && shown.turnCount > 0
-      ? `${shown.turnCount} turn${shown.turnCount === 1 ? "" : "s"} · ${timeAgo(shown.lastActiveAt)}`
-      : null;
+    const pinned = !!shown && pins.has(shown.sessionId);
+    const conversationTitle = shown ? paneTitle(shown) : helmQuery.isLoading ? "Loading…" : "New Helm";
+    const conversationMeta = shown ? paneDetail(shown) : null;
     return (
       <div className="relative flex min-h-0 flex-1 flex-col" data-helm-view={handsFree.active && handsFree.sessionId === shown?.sessionId ? "hands-free" : "chat"} onTouchStart={phoneZoomedId ? onTouchStart : undefined} onTouchEnd={phoneZoomedId ? onTouchEnd : undefined}>
         <header className="flex min-h-11 shrink-0 items-center gap-1 border-b border-border bg-bg-secondary py-1 pl-1.5 pr-1.5">
           {phoneZoomedId ? (
-            <IconButton label="All Helms" onClick={() => navigate("/helm")}><LayoutGrid size={18} aria-hidden="true" /></IconButton>
+            <IconButton label={pins.size ? "All panes" : "All Helms"} onClick={() => navigate("/helm")}><LayoutGrid size={18} aria-hidden="true" /></IconButton>
           ) : <span className="w-2.5" />}
           {phoneZoomedId && shown && <IdentitySwatch color={colors.get(shown.sessionId)} size="md" className="mr-1" />}
           <div className="min-w-0 flex-1">
-            <div className="truncate text-sm font-medium text-text-primary">{conversationTitle}</div>
+            <div className="truncate text-sm font-medium text-text-primary">{pinned && <Pin size={12} fill="currentColor" aria-label="Pinned" className="mr-1 inline" />}{conversationTitle}</div>
             {conversationMeta && <div className="truncate text-xs tabular-nums text-text-muted">{conversationMeta}</div>}
           </div>
           {shown && phoneZoomedId && <HelmStatus status={statusOf(shown)} wordless />}
@@ -940,7 +1014,7 @@ export default function HelmView(props: HelmViewProps) {
             </span>
           </IconButton>
         </header>
-        {phoneZoomedId && (
+        {phoneZoomedId && open.length <= 12 && (
           <div className="flex shrink-0 justify-center gap-1.5 py-1.5" aria-hidden="true">
             {open.map((conversation) => (
               <span key={conversation.sessionId} className={cx("h-1.5 rounded-full transition-all", conversation.sessionId === phoneZoomedId ? "w-4 bg-text-secondary" : "w-1.5 bg-border")} />
@@ -972,11 +1046,15 @@ export default function HelmView(props: HelmViewProps) {
         {menuOpen && (
           <Sheet
             title={conversationTitle}
-            detail={shown && shown.turnCount > 0 ? describeConversation(shown) : undefined}
+            detail={conversationMeta}
             closeLabel="Close Helm menu"
             onClose={() => setMenuOpen(false)}
             bodyClassName="px-2 pt-1"
           >
+            {shown && <button type="button" className={DS.menu.item} onClick={() => togglePin(shown)}>
+              {pinned ? <PinOff size={16} aria-hidden="true" /> : <Pin size={16} aria-hidden="true" />}
+              {helmPinLabel(pinned)}
+            </button>}
             <button
               type="button"
               className={DS.menu.item}
@@ -990,14 +1068,14 @@ export default function HelmView(props: HelmViewProps) {
               <span className="flex-1">Recent conversations</span>
               {history && history.recent.length > 0 && <span className={DS.row.trailing}>{history.recent.length}</span>}
             </button>
-            {shown && shown.turnCount > 0 && (
+            {shown?.kind === "helm" && shown.turnCount > 0 && (
               <button type="button" className={DS.menu.item} aria-pressed={shown.kept} onClick={() => void handleKeep(shown, !shown.kept)}>
-                <Pin size={16} aria-hidden="true" />
+                <Bookmark size={16} aria-hidden="true" />
                 <span className="flex-1">Keep this conversation</span>
                 <span className={DS.row.trailing}>{shown.kept ? "On" : "Off"}</span>
               </button>
             )}
-            {shown && (
+            {shown?.kind === "helm" && shown.open && (
               <button
                 type="button"
                 className={DS.menu.item}
@@ -1007,7 +1085,7 @@ export default function HelmView(props: HelmViewProps) {
                 }}
               >
                 <X size={16} aria-hidden="true" />
-                <span className="flex-1">Close this Helm</span>
+                <span className="flex-1">{pinned ? "Close Helm but keep pinned" : "Close this Helm"}</span>
               </button>
             )}
             <div ref={setStatusLineTarget} className="-mx-2 my-1 border-t border-border" />
@@ -1027,18 +1105,19 @@ export default function HelmView(props: HelmViewProps) {
   const single = open.length <= 1 ? open[0] ?? null : null;
   const subtitle = open.length > 1
     ? `${open.length} open`
-    : single && single.turnCount > 0 ? `${conversationLabel(single)} · ${describeConversation(single)}` : helmQuery.isLoading ? "Loading…" : "New conversation";
+    : single ? [paneTitle(single), paneDetail(single)].filter(Boolean).join(" · ") : helmQuery.isLoading ? "Loading…" : "New conversation";
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-helm-view={handsFree.active && renderedIds.includes(handsFree.sessionId ?? "") ? "hands-free" : "chat"}>
-      <header className="flex shrink-0 items-center gap-2 border-b border-border bg-bg-secondary px-3 py-1.5 sm:px-4">
+      <header className="@container/helm-bar flex shrink-0 items-center gap-1 border-b border-border bg-bg-secondary px-3 py-1.5 sm:px-4">
         <HelmBriefToggle />
         <ShipWheel size={18} aria-hidden="true" className="shrink-0 text-accent" />
         <div className="min-w-0 flex-1">
           <div className="text-sm font-semibold leading-tight text-text-primary">Helm</div>
-          <div className="truncate text-[11px] leading-tight text-text-muted">{subtitle}</div>
+          <div className="truncate text-[11px] leading-tight text-text-muted" title={subtitle}>{subtitle}</div>
         </div>
-        {single && single.turnCount > 0 && (
+        {single && <PinToggle pinned={pins.has(single.sessionId)} onClick={() => togglePin(single)} />}
+        {single?.kind === "helm" && single.turnCount > 0 && (
           <button
             type="button"
             onClick={() => void handleKeep(single, !single.kept)}
@@ -1047,13 +1126,13 @@ export default function HelmView(props: HelmViewProps) {
             title={single.kept ? "Allow automatic archiving" : "Keep in Helm"}
             className={cx(HEADER_BUTTON, single.kept ? cx(DS.button.base, DS.button.size.sm, DS.segmented.option, DS.segmented.selected) : "")}
           >
-            <Pin size={15} />
+            <Bookmark size={15} fill={single.kept ? "currentColor" : "none"} />
           </button>
         )}
         {newButton("New Helm")}
         {historyButton}
-        {single && (
-          <button type="button" onClick={() => void handleClose(single)} disabled={pendingId === single.sessionId} aria-label="Close this Helm" title="Close this Helm. It stays in history." className={HEADER_BUTTON}>
+        {single?.kind === "helm" && single.open && (
+          <button type="button" onClick={() => void handleClose(single)} disabled={pendingId === single.sessionId} aria-label="Close this Helm" title={pins.has(single.sessionId) ? "Close this Helm. It stays pinned." : "Close this Helm. It stays in history."} className={HEADER_BUTTON}>
             <X size={15} />
           </button>
         )}
@@ -1093,9 +1172,11 @@ export default function HelmView(props: HelmViewProps) {
                     zoomed={zoomed === conversation.sessionId}
                     focused={focused}
                     closing={pendingId === conversation.sessionId}
+                    pinned={pins.has(conversation.sessionId)}
+                    onPin={() => togglePin(conversation)}
                     onZoom={() => setZoomedId(zoomed === conversation.sessionId ? null : conversation.sessionId)}
-                    onKeep={() => void handleKeep(conversation, !conversation.kept)}
-                    onClose={() => void handleClose(conversation)}
+                    onKeep={(helm) => void handleKeep(helm, !helm.kept)}
+                    onClose={(helm) => void handleClose(helm)}
                   />
                 )}
                 {paneFor(conversation, { focused, hideStatusLine: !zoomed && grid.length >= 3 })}
@@ -1114,6 +1195,7 @@ export default function HelmView(props: HelmViewProps) {
               className={cx(DS.button.base, DS.button.size.sm, DS.button.variant.secondary, "max-w-56")}
             >
               <IdentitySwatch color={colors.get(conversation.sessionId)} size="md" />
+              {pins.has(conversation.sessionId) && <Pin size={13} fill="currentColor" aria-label="Pinned" />}
               <span className="truncate">{paneTitle(conversation)}</span>
               <HelmStatus status={statusOf(conversation)} wordless />
             </button>

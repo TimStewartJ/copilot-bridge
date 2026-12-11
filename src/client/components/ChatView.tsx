@@ -132,6 +132,7 @@ import PlanSheet from "./PlanSheet";
 import McpStatusBar from "./McpStatusBar";
 import ModelComparisonBar from "./ModelComparisonBar";
 import ModelComparisonRecord from "./ModelComparisonRecord";
+import { TriggerHistoryButton } from "./TriggerSheet";
 import { ModelHiddenContext } from "./chat/model-hidden-context";
 import { isModelHidden, useModelComparisonQuery } from "../hooks/queries/useModelComparison";
 import { recentToolFailures, statusLineHasProblem } from "./mcp-status-display";
@@ -210,6 +211,8 @@ interface ChatViewProps {
   composerFocusRequest?: number;
   /** Focus the composer when the chat opens (desktop only); off when chats share a screen. */
   autoFocusComposer?: boolean;
+  /** A pane shown by a saved layout must not resume an idle runtime just to display it. */
+  warmOnOpen?: boolean;
   /** Follow the end of the transcript rather than parking at the start of a tall reply. */
   followTail?: boolean;
   /** Owns the page's overlay and message-link parameters; one chat per screen does. */
@@ -581,6 +584,7 @@ export default function ChatView({
   onStatusLineProblemChange,
   onStatusLineAction,
   autoFocusComposer = true,
+  warmOnOpen = true,
   followTail = false,
   urlOwner = true,
 }: ChatViewProps) {
@@ -624,6 +628,9 @@ export default function ChatView({
   const [loading, setLoading] = useState(false);
   const [refreshingHistory, setRefreshingHistory] = useState(false);
   const [warming, setWarming] = useState(false);
+  // Changing a layout preference alone must not re-run a read or warm the session.
+  const warmOnOpenRef = useRef(warmOnOpen);
+  warmOnOpenRef.current = warmOnOpen;
   const planOverlay = ownedOverlay(useOverlayParam("sheet"), urlOwner);
   const docOverlay = ownedOverlay(useOverlayParam("doc"), urlOwner);
   const referenceContext = useContext(BridgeReferenceContext);
@@ -1294,7 +1301,7 @@ export default function ChatView({
         if (busy) {
           if (replaceStream) reconnect(sessionId);
           else ensureConnected(sessionId);
-        } else if (!warm) {
+        } else if (!warm && warmOnOpenRef.current) {
           setWarming(true);
           warmSession(sessionId)
             .then(() => {
@@ -3078,6 +3085,7 @@ export default function ChatView({
       {!historicalMode && statusLineTarget !== null && placeStatusLine(<McpStatusBar
         leading={sessionModelSummary}
         actions={headerActions}
+        detailAction={sessionId && <TriggerHistoryButton key={sessionId} sessionId={sessionId} />}
         records={sessionId ? <ModelComparisonRecord sessionId={sessionId} /> : undefined}
         chatEntries={displayEntries}
         context={sessionContext}

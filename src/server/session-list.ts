@@ -58,7 +58,7 @@ export interface SessionList {
   base(includeArchived?: boolean): Promise<SessionListRow[]>;
   overlay(rows: SessionListRow[], includeArchived: boolean): SessionListRow[];
   /** The given sessions as the list shows them, archived or not, without building the list. */
-  readSessions(sessionIds: readonly string[]): Promise<SessionListRow[]>;
+  readSessions(sessionIds: readonly string[], mode?: "page" | "lookup"): Promise<SessionListRow[]>;
   /** Archive lookup needs known chat IDs even when the display list hides an unnamed chat. */
   listArchiveCandidateIds(): Promise<Set<string>>;
   /** Something a build reads has changed. Never builds; `kinds` defaults to both lists. */
@@ -335,13 +335,19 @@ export function createSessionList(ctx: AppContext, deps: SessionListDeps): Sessi
     return ids;
   }
 
-  async function readSessions(sessionIds: readonly string[]): Promise<SessionListRow[]> {
+  async function readSessions(sessionIds: readonly string[], mode: "page" | "lookup" = "page"): Promise<SessionListRow[]> {
+    if (mode === "lookup") sessionIds = sessionIds.filter(isListed);
+    if (!sessionIds.length) return [];
     const catalog = await ctx.cliSessionCatalog?.listSessions({ ids: sessionIds });
     const found = new Map<string, SessionListRow>((catalog ?? []).map((session) => [session.sessionId, fromCatalogRow(session)]));
-    const onDisk = await ctx.sessionManager.readSessionsFromDisk(sessionIds.filter((sessionId) => !found.has(sessionId)));
+    const onDisk = await ctx.sessionManager.readSessionsFromDisk(sessionIds.filter((sessionId) => !found.has(sessionId)), { failOnReadError: mode === "lookup" });
     for (const session of onDisk) found.set(session.sessionId, session);
-    // A session whose files are gone still gets a row, so a page of ids stays a page of rows.
-    const candidates = sessionIds.map((sessionId) => found.get(sessionId) ?? { sessionId });
+    // Pages keep their slots; exact lookups include unnamed chats but never invent a missing one.
+    const candidates = sessionIds.flatMap<SessionListRow>((sessionId) => {
+      const row = found.get(sessionId);
+      if (mode === "page") return [row ?? { sessionId }];
+      return row ? [{ ...row, summary: resolveSessionSummary(row) }] : [];
+    });
     return overlay(await addDetails(candidates, true, catalog !== undefined), true);
   }
 

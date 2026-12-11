@@ -60,6 +60,27 @@ function writePersistedSession(copilotHome: string, id: string, name: string, mo
 }
 
 describe("persisted session discovery", () => {
+  it("looks up an existing archived chat without restoring it or exposing missing and internal chats", async () => {
+    const { app, ctx, copilotHome } = createDiscoveryApp();
+    const id = "aaaaaaaa-0000-4000-8000-000000000001";
+    const hidden = "b17e1000-0000-4000-8000-000000000001";
+    const gone = "aaaaaaaa-0000-4000-8000-000000000002";
+    writePersistedSession(copilotHome, id, "Older chat");
+    writePersistedSession(copilotHome, hidden, "Helper");
+    const task = ctx.taskStore.createTask("Survey");
+    ctx.taskStore.linkSession(task.id, id);
+    ctx.sessionMetaStore.setArchived(id, true);
+    ctx.sessionMetaStore.setArchived(gone, true);
+    const lookup = (key: string) => request(app).get(`/api/sessions/${key}/summary`);
+    expect((await lookup(id).expect(200)).body.sessions).toMatchObject([
+      { sessionId: id, summary: "Older chat", archived: true, linkedTaskIds: [task.id] },
+    ]);
+    expect(ctx.sessionMetaStore.isArchived(id)).toBe(true);
+    expect((await lookup(hidden).expect(200)).body.sessions).toEqual([]);
+    expect((await lookup(gone).expect(200)).body.sessions).toEqual([]);
+    await lookup("not-an-id").expect(400);
+  });
+
   it.each(["populated", "unavailable"] as const)(
     "discovers ordinary and HydraFusion sessions with a %s CLI catalog",
     async (catalog) => {

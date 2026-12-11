@@ -269,7 +269,7 @@ describe("SessionList archived paging", () => {
   });
 });
 
-describe("SessionList active limit", () => {
+describe("SessionList rows", () => {
   function stubLocalStorage(initial: Record<string, string> = {}) {
     const store = new Map(Object.entries(initial));
     const storage: Storage = {
@@ -312,6 +312,48 @@ describe("SessionList active limit", () => {
       updatedAt: "2026-04-27T12:00:00.000Z",
     };
   }
+
+  it.each(["desktop", "phone"])("pins and unpins in the %s row menu without selecting or restoring the chat", async (device) => {
+    const { default: SessionList } = await import("./SessionList");
+    const { act, dom, render } = await createReactDomHarness();
+    const events = new EventTarget();
+    Object.assign(window, { localStorage: stubLocalStorage(), dispatchEvent: events.dispatchEvent.bind(events),
+      addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events) });
+    const phone = device === "phone";
+    const session = createSession({ sessionId: "aaaaaaaa-0000-4000-8000-000000000001", runState: "idle", archived: phone });
+    const mutation = vi.fn();
+    await render(createElement(SessionList, {
+      variant: phone ? "compact" : "global", taskContext: phone ? createTask("sample", 1) : undefined,
+      sessions: [session], activeSessionId: null, onSelectSession: mutation, onNewSession: mutation, onArchiveSession: mutation, onBulkAction: mutation,
+    }));
+    const buttons = () => findAllByTag(dom.container, "BUTTON");
+    const click = (label: string) => act(() => getReactProps(buttons().find((b) => b.textContent?.includes(label)))!.onClick());
+    if (phone) await click("Archived");
+    const chooseHelmAction = async (action: string) => {
+      const row = getReactProps(buttons().find((b) => getReactProps(b)?.onContextMenu))!;
+      const point = { clientX: 30, clientY: 40 };
+      if (phone) {
+        await act(() => row.onTouchStart({ touches: [point] }));
+        await advanceTimersByTimeAct(act, 500);
+        await act(() => { row.onTouchEnd(); row.onClick({}); });
+      } else {
+        await act(() => row.onContextMenu({ ...point, preventDefault: vi.fn() }));
+      }
+      const copy = buttons().find((b) => b.textContent === "Copy Session ID");
+      const labels = findAllByTag(copy!.parentNode, "BUTTON").map((b) => b.textContent);
+      expect(labels).toEqual([
+        ...session.archived ? [] : ["Select"], "Copy Session ID", action,
+        "Change Model...", session.archived ? "Unarchive" : "Archive",
+      ]);
+      await click(action);
+    };
+    const marked = () => findAllByTag(dom.container, "SPAN").some((el) => getReactProps(el)?.title === "Pinned to Helm multi-view");
+    await chooseHelmAction("Pin to Helm multi-view");
+    expect(marked()).toBe(true);
+    await chooseHelmAction("Unpin from Helm multi-view");
+    expect(marked()).toBe(false);
+    expect(mutation).not.toHaveBeenCalled();
+  });
 
   it("lists the first chats and the open one, then toggles between all and fewer", async () => {
     const harness = await createReactDomHarness();
@@ -460,22 +502,21 @@ describe("SessionList trigger summary indicator", () => {
     }
   });
 
-  it("opens the chat's triggers from its badge without losing the session’s needs-answer mark", async () => {
+  it.each(["active", "paused"])("opens the chat's %s triggers from its badge without losing the needs-answer mark", async (state) => {
     const session = createSession({
       sessionId: "session-1",
       summary: "Waiting session",
       needsUserInput: true, pendingUserInputCount: 1,
-      triggerSummary: { count: 1, runningCount: 0, nextRunAt: minutesFromNow(5) },
+      triggerSummary: { count: 1, runningCount: 0, nextRunAt: state === "active" ? minutesFromNow(5) : null },
     });
     const { dom, act, cleanup } = await renderSessionList([session]);
 
     try {
       expect(dom.container.textContent).toContain("Needs answer");
-      expect(dom.container.textContent).toContain("Trigger in 5m");
       const badge = findAllByTag(dom.container, "BUTTON").find(
         (button) => getReactProps(button)?.title?.includes("Open triggers"),
       );
-      expect(badge).toBeDefined();
+      expect(badge?.textContent).toBe(state === "active" ? "Trigger in 5m" : "Trigger");
       await act(async () => {
         getReactProps(badge)?.onClick?.({ stopPropagation: vi.fn() });
       });

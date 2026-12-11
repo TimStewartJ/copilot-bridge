@@ -13,7 +13,8 @@ import {
 import { queryClient, queryKeys } from "../queryClient";
 import { writeClipboardText } from "../lib/clipboard";
 import { timeAgo } from "../time";
-import { ChevronDown, ChevronRight, Archive, ArchiveRestore, ClipboardList, Copy, Check, CheckCheck, Link, Unlink, Loader2, Trash2, Zap, EyeOff, Pencil, GitFork, Plus, Square, SquareCheckBig, RotateCw, Bot, Terminal, HardDrive, TriangleAlert } from "lucide-react";
+import { ChevronDown, ChevronRight, Archive, ArchiveRestore, ClipboardList, Copy, Check, CheckCheck, Link, Unlink, Loader2, Trash2, Zap, EyeOff, Pencil, GitFork, Plus, ShipWheel, Square, SquareCheckBig, RotateCw, Bot, Terminal, HardDrive, TriangleAlert } from "lucide-react";
+import { helmPinLabel, setHelmPin, useHelmPins } from "../helm/helm-pins";
 import { DS } from "../design/tokens";
 import { Button, StatusIcon } from "../design/primitives";
 import TaskPickerDialog from "./TaskPickerDialog";
@@ -307,6 +308,8 @@ export default function SessionList({
   }, [rawCloseMenu]);
 
   const ctxSession = ctxMenu ? sessions.find((ss) => ss.sessionId === ctxMenu.id) : null;
+  const helmPins = useHelmPins();
+  const pinnedToHelm = !!ctxSession && helmPins.ids.has(ctxSession.sessionId);
   const ctxLogSize = describeSessionLogSize(ctxSession?.eventLogSizeBytes);
 
   // Find which task (if any) the context-menu'd session is linked to
@@ -552,6 +555,11 @@ export default function SessionList({
             <span className="truncate">
               {session.summary || id.slice(0, 8)}
             </span>
+            {helmPins.ids.has(id) && (
+              <span className="ml-1.5 shrink-0 text-text-secondary" title="Pinned to Helm multi-view">
+                <ShipWheel size={13} aria-label="Pinned to Helm multi-view" />
+              </span>
+            )}
           </div>
           <div className={`${s.metaClass} ${selectMode ? "pl-5" : s.metaIndent} truncate`}>
             {isArchiving ? "Archiving…" : needsUserInput ? "Needs answer" : timeAgo(getSessionActivityTime(session))}
@@ -813,18 +821,26 @@ export default function SessionList({
             {copied ? <Check size={14} className="text-success" /> : <Copy size={14} />}
             {copied ? "Copied!" : "Copy Session ID"}
           </button>
-          {ctxSession && (
+          {ctxSession && !ctxSession.isOptimistic && (
             <CtxItem
-              icon={<Zap size={14} />}
-              label="Triggers..."
+              icon={<ShipWheel size={14} aria-hidden="true" />}
+              label={helmPinLabel(pinnedToHelm)}
+              className="whitespace-nowrap"
+              title="Changes multi-view in this browser only"
               onClick={() => {
-                setTriggerSheetRestoreFocus(
-                  sessionButtonRefs.current.get(ctxSession.sessionId) ?? null,
-                );
-                setTriggerSheetSessionId(ctxSession.sessionId);
-                closeMenu();
+                try {
+                  setHelmPin(ctxSession.sessionId, !pinnedToHelm);
+                  closeMenu();
+                } catch (error) {
+                  setMenuError(getErrorMessage(error));
+                }
               }}
             />
+          )}
+          {(menuError || helmPins.error) && (
+            <div className="mx-3 my-2 text-xs text-error" role="alert">
+              {menuError ?? helmPins.error}
+            </div>
           )}
           {canReloadFromMenu && (
             <CtxItem
@@ -911,11 +927,6 @@ export default function SessionList({
                   .catch((error) => setMenuError(`Fork failed: ${getErrorMessage(error)}`));
               }}
             />
-          )}
-          {menuError && (
-            <div className="mx-3 my-2 text-xs text-error" role="alert">
-              {menuError}
-            </div>
           )}
           {canArchiveFromMenu && (
             <CtxItem

@@ -181,6 +181,7 @@ type FetchMessagesFastResult = {
 
 type RenderChatViewOptions = {
   followTail?: boolean;
+  warmOnOpen?: boolean;
   busySignal?: number;
   historySignal?: number;
   composerKey?: string;
@@ -545,6 +546,7 @@ async function renderChatView(
               onCreateAndSend: nextOptions.onCreateAndSend,
               onSubmitVoiceCapture: vi.fn(),
               followTail: nextOptions.followTail,
+              warmOnOpen: nextOptions.warmOnOpen,
               busySignal: nextOptions.busySignal,
               historySignal: nextOptions.historySignal,
               externallyInUse: nextOptions.externallyInUse,
@@ -596,6 +598,21 @@ afterEach(() => {
   delete (window as unknown as { confirm?: typeof window.confirm }).confirm;
   vi.clearAllMocks();
   resetCachedChatSnapshotState();
+});
+
+it("shows a cold chat in a saved layout without resuming its runtime", async () => {
+  const { act, dom, cleanup } = await renderChatView({
+    warmOnOpen: false,
+    streamOverrides: { isStreaming: false, pendingOrigin: null },
+    fetchMessagesFastResult: { messages: [createMessage("saved-entry")], runState: "idle", total: 1, warm: false },
+  });
+  try {
+    await waitUntilAct(act, () => dom.container.textContent?.includes("saved-entry") ?? false);
+    expect(warmSessionMock).not.toHaveBeenCalled();
+    expect(chatInputMock.mock.calls.at(-1)?.[0]).toMatchObject({ disabled: false });
+  } finally {
+    await cleanup();
+  }
 });
 
 describe("ChatView exact-message history", () => {

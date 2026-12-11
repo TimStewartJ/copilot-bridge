@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { TriggerView } from "../api";
 import { createReactDomHarness, findAllByTag, getReactProps, waitUntilAct } from "../test-react-harness";
-import { installDialogDom } from "../test-dialog-harness";
+import { clickDialogButton, createDialogTestHarness, installDialogDom } from "../test-dialog-harness";
+import McpStatusBar from "./McpStatusBar";
 
 const apiMocks = vi.hoisted(() => ({
   fetchSessionTriggers: vi.fn(),
@@ -16,7 +17,7 @@ const apiMocks = vi.hoisted(() => ({
 
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), ...apiMocks }));
 
-const { default: TriggerSheet } = await import("./TriggerSheet");
+const { default: TriggerSheet, TriggerHistoryButton } = await import("./TriggerSheet");
 
 function trigger(overrides: Partial<TriggerView>): TriggerView {
   return {
@@ -43,6 +44,30 @@ function trigger(overrides: Partial<TriggerView>): TriggerView {
 }
 
 describe("TriggerSheet", () => {
+  it("can read deliveries after the last trigger is gone, on demand even without session metrics", async () => {
+    apiMocks.fetchSessionTriggers.mockClear().mockResolvedValue({
+      sessionId: "old-chat", triggers: [], recentRuns: [],
+      recentDeliveries: [{ id: "delivery-1", triggerId: "gone", status: "completed", updatedAt: "2026-09-01T22:00:00.000Z" }],
+    });
+    const harness = await createDialogTestHarness();
+    try {
+      await harness.render(createElement(McpStatusBar, {
+        servers: [], statusState: "ready", detailAction: createElement(TriggerHistoryButton, { sessionId: "old-chat" }),
+      }));
+      await clickDialogButton(harness, "Session details");
+      expect(apiMocks.fetchSessionTriggers).not.toHaveBeenCalled();
+      await clickDialogButton(harness, "Trigger history");
+      const root = harness.dom.container;
+      await waitUntilAct(harness.act, () => !!root.textContent?.includes("No active triggers."));
+      expect(apiMocks.fetchSessionTriggers).toHaveBeenCalledWith("old-chat", expect.anything());
+      const deliveries = findAllByTag(root, "BUTTON").find((b) => b.textContent.startsWith("Deliveries"));
+      await harness.act(() => getReactProps(deliveries)!.onClick());
+      expect(root.textContent).toContain("Removed trigger");
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
   it("opens each trigger in place and sends its actions to their endpoints", async () => {
     apiMocks.fetchSessionTriggers.mockResolvedValue({
       sessionId: "session-1",

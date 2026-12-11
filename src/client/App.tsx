@@ -102,7 +102,7 @@ import useTaskIndicators, {
   summarizeTaskTabAttention,
   type TabAttentionSummary,
 } from "./hooks/useTaskIndicators";
-import { homeMarkFor, isHelmReplyUnread } from "./lib/home-mark";
+import { homeMarkFor, isHelmReplyUnread, type HelmReplyState } from "./lib/home-mark";
 import TaskRail from "./components/TaskRail";
 import TaskPanel, { TaskPanelRouteSkeleton } from "./components/TaskPanel";
 import TaskDashboard, { TaskDashboardRouteSkeleton } from "./components/TaskDashboard";
@@ -124,7 +124,8 @@ const HelmMemory = lazy(() => import("./helm/HelmMemory"));
 const UsageView = lazy(() => import("./components/UsageView"));
 import CalendarScreen from "./calendar/CalendarScreen";
 import { useCalendarPresentation } from "./calendar/calendar-entry";
-import { helmStateQueryKey, resumeHelmConversation, useHelmStateQuery, type HelmConversation } from "./helm/helm-api";
+import { helmStateQueryKey, resumeHelmConversation, useHelmStateQuery } from "./helm/helm-api";
+import { helmPaneIds, useHelmPins } from "./helm/helm-pins";
 import { calendarRootKey } from "./calendar/calendar-api";
 import { helmBriefKey, helmBriefStatusKey, markHelmBriefSeen, useHelmBriefStatusQuery, useLoadedHelmBriefRunId } from "./helm/thinker-api";
 import { HandsFreeProvider, useHandsFree } from "./voice/HandsFreeProvider";
@@ -188,9 +189,10 @@ function AppShell() {
   const helmTalkVisible = isHelmRoute || (isHelmBriefRoute && helmPageWide);
   const helmScreen = useHelmScreen();
   const helmStateQuery = useHelmStateQuery();
+  const { ids: helmPins } = useHelmPins();
   const helmBriefVisible = isHelmBriefVisible({
     pane: isHelmRoute ? "talk" : isHelmBriefRoute ? "brief" : null,
-    wide: helmPageWide, openCount: helmStateQuery.data?.open.length ?? 0, mode: helmScreen.briefMode,
+    wide: helmPageWide, openCount: helmPaneIds(helmStateQuery.data?.open, helmPins).size, mode: helmScreen.briefMode,
   });
   const { hasAttention, hasAttentionRef } = usePageAttention();
   const pageHasAttention = hasAttention && !searchOpen;
@@ -215,6 +217,7 @@ function AppShell() {
   const {
     data: archivedQuerySessions = [],
     isFetched: archivedSessionsFetched,
+    isSuccess: hasArchive,
   } = useSessionsQuery(true, {
     enabled: archivedLoaded,
     refetchInterval: false,
@@ -227,7 +230,8 @@ function AppShell() {
       .sort(),
     [activeSessions],
   );
-  const externalSessionUseQuery = useExternalSessionUseQuery(activeSessionIds);
+  const externalUseIds = useMemo(() => helmPins.size ? [...new Set([...activeSessionIds, ...helmPins])].sort() : activeSessionIds, [activeSessionIds, helmPins]);
+  const externalSessionUseQuery = useExternalSessionUseQuery(externalUseIds);
   const externalSessionUseStatus = externalSessionUseQuery.data?.status;
   const externalSessionUseIds = externalSessionUseQuery.data?.inUse;
   const externallyInUseSessionIds = useMemo(
@@ -382,6 +386,9 @@ function AppShell() {
     return [...new Set([helmState.current, ...helmState.open, ...helmState.recent]
       .flatMap((conversation) => (conversation ? [conversation.sessionId] : [])))];
   }, [helmStateQuery.data, helmStateQuery.isError]);
+  // An unpinned archive chat is still a draft owner. Only a full inventory can disprove that.
+  const preservedDraftKeys = useMemo(() => archivedLoaded && hasArchive && helmDraftKeys
+    ? [...helmDraftKeys, ...helmPins] : null, [archivedLoaded, hasArchive, helmDraftKeys, helmPins]);
   const helmSessionIdsRef = useRef<ReadonlySet<string>>(new Set());
   helmSessionIdsRef.current = new Set(helmDraftKeys ?? []);
 
@@ -452,7 +459,7 @@ function AppShell() {
     releaseDraft,
     restoreDraft,
     hasDraft,
-  } = useDrafts(sessions, activeComposerKey, helmDraftKeys);
+  } = useDrafts(sessions, activeComposerKey, preservedDraftKeys);
   const [draftSessionMap, setDraftSessionMap] = useState<Record<string, string>>({});
 
   const getDraftSession = useCallback((composerKey: string) => {
@@ -865,7 +872,7 @@ function AppShell() {
   }, [globalSessions, isUnread, activeSessionId]);
   const helmOpen = helmStateQuery.data?.open ?? [];
   const isHelmConversationUnread = useCallback(
-    (conversation: HelmConversation) => isHelmReplyUnread(conversation, readStateHydrated, isUnread),
+    (conversation: HelmReplyState) => isHelmReplyUnread(conversation, readStateHydrated, isUnread),
     [isUnread, readStateHydrated],
   );
   const helmReplied = helmOpen.some((conversation) => isHelmReplyUnread(conversation, readStateHydrated, isUnread));
@@ -1860,6 +1867,9 @@ function AppShell() {
   const helmTalk = (
     <Suspense fallback={<div className="flex flex-1 items-center justify-center text-sm text-text-muted">Loading Helm…</div>}>
       <HelmView
+        sessions={activeSessions}
+        tasks={tasks}
+        externallyInUse={externallyInUseSessionIds}
         onMessageSent={handleMessageSent}
         getDraft={getDraft}
         setDraft={setDraft}

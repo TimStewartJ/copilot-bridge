@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, Loader2 } from "lucide-react";
+import { createPortal } from "react-dom";
+import { AlertTriangle, History, Loader2 } from "lucide-react";
 import type { Session, TriggerDeliveryView, TriggerView } from "../api";
 import Dialog from "../design/Dialog";
-import { DisclosureRow, EmptyHint, Notice, StatusIcon } from "../design/primitives";
+import { Button, DisclosureRow, EmptyHint, Notice, StatusIcon } from "../design/primitives";
 import { DS, cx } from "../design/tokens";
 import { useSessionTriggersQuery, useTriggerActionMutation, type TriggerAction } from "../hooks/queries/useTriggers";
 import { isTriggerLive, triggerLabel, triggerStatusLabel } from "../lib/trigger-presentation";
@@ -14,6 +15,17 @@ interface TriggerSheetProps {
   session: Pick<Session, "sessionId" | "summary">;
   onClose: () => void;
   restoreFocusTo?: HTMLElement | null;
+}
+
+/** Don't query a chat's history until asked, or clip the sheet inside the details scroller. */
+export function TriggerHistoryButton({ sessionId }: { sessionId: string }) {
+  const [open, setOpen] = useState(false);
+  return <>
+    <Button size="sm" variant="ghost" aria-haspopup="dialog" onClick={() => setOpen(true)}>
+      <History size={14} aria-hidden="true" />Trigger history
+    </Button>
+    {open && createPortal(<TriggerSheet session={{ sessionId }} onClose={() => setOpen(false)} />, document.body)}
+  </>;
 }
 
 /** A chat's triggers, one row each that opens in place; stopped ones and deliveries fold away. */

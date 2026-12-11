@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { HELM_DRAFT_COMPOSER_KEY } from "../lib/composer-key";
 import { createReactDomHarness, findAllByTag, getReactProps, waitUntilAct, type ReactDomHarness } from "../test-react-harness";
 import type { HelmConversation, HelmState } from "./helm-api";
+import type { Session } from "../api";
+import type { PaneTask } from "./helm-panes";
 
 const SESSION_A = "aaaaaaaa-0000-4000-8000-000000000001";
 const SESSION_B = "bbbbbbbb-0000-4000-8000-000000000002";
@@ -81,8 +83,9 @@ const queryCache = vi.hoisted(() => ({
   invalidateQueries: vi.fn(async () => undefined),
 }));
 
-vi.mock("@tanstack/react-query", () => ({ useQueryClient: () => queryCache }));
-vi.mock("../api", () => ({ sendChatMessage: api.sendChatMessage }));
+vi.mock("@tanstack/react-query", () => ({ useQueryClient: () => queryCache, useQueries: () => [] }));
+vi.mock("../api", async () => ({ ...await vi.importActual<typeof import("../api")>("../api"), sendChatMessage: api.sendChatMessage }));
+vi.mock("../hooks/queries/useModelComparison", () => ({ isModelHidden: () => false, useModelComparisonQuery: () => ({}) }));
 vi.mock("../first-send-session-cleanup", () => ({ sendMaterializedFirstPrompt: api.sendMaterializedFirstPrompt }));
 vi.mock("../hooks/queries/useModels", () => ({ useModelsQuery: () => ({ data: [] }) }));
 vi.mock("../hooks/queries/useSessionModel", () => ({
@@ -126,6 +129,9 @@ function helmState(overrides: Partial<HelmState>): HelmState {
 
 function createProps() {
   return {
+    sessions: [] as Session[],
+    tasks: [] as PaneTask[],
+    externallyInUse: new Set<string>(),
     onMessageSent: vi.fn(),
     getDraft: vi.fn((_key: string): typeof SENT_DRAFT | null => null),
     setDraft: vi.fn(),
@@ -364,6 +370,48 @@ describe("HelmView", () => {
     await waitUntilAct(harness.act, () => (state.helm as HelmState).open.length === 1);
     expect(api.closeHelmConversation).toHaveBeenCalledWith(SESSION_B);
     expect(api.deleteHelmConversation).not.toHaveBeenCalled();
+  });
+
+  it("restores existing task pins and keeps automatic and recent Helm toggles independent of session ownership", async () => {
+    const { API_BASE } = await import("../api");
+    const saved = new Map<string, string>();
+    saved.set(`bridge:helm-pins:${API_BASE}:${SESSION_B}`, "42");
+    const events = new EventTarget();
+    Object.assign(window, {
+      localStorage: {
+        get length() { return saved.size; }, key: (i: number) => [...saved.keys()][i],
+        getItem: (k: string) => saved.get(k), setItem: (k: string, v: string) => saved.set(k, v),
+        removeItem: (k: string) => saved.delete(k),
+      },
+      addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events),
+      dispatchEvent: events.dispatchEvent.bind(events),
+    });
+    const recent = conversation({ sessionId: "cccccccc-0000-4000-8000-000000000003", title: "Yesterday" });
+    state.helm = helmState({ current: conversation({}), recent: [recent] });
+    props.sessions = [{ sessionId: SESSION_B, summary: "First estimate", runState: "idle",
+      linkedTaskIds: ["survey"], triggerSummary: { count: 0, runningCount: 0, nextRunAt: null } }];
+    props.tasks = [{ id: "survey", title: "Roof repair", activeSessionIds: [] }];
+    props.externallyInUse.add(SESSION_B);
+    const root = harness.dom.container;
+    const panes = () => findAllByTag(root, "SECTION").map((el) => getReactProps(el)?.["aria-label"]);
+    const click = (label: string, within: unknown = root) => harness.act(() => findButton(within, (p) => p["aria-label"] === label).onClick());
+    await render();
+    expect(panes()).toEqual(["First estimate", "Morning triage"]);
+    expect(state.chatViews[SESSION_B]).toMatchObject({ warmOnOpen: false, externallyInUse: true, emptyState: undefined, composerKey: SESSION_B });
+    await click("Pin to Helm multi-view");
+    expect(state.chatViews[SESSION_A]!.warmOnOpen).toBe(false);
+    expect(panes()).toHaveLength(2);
+    await click("Unpin from Helm multi-view", findAllByTag(root, "SECTION")[1]);
+    expect(panes()).toHaveLength(2);
+    await click("Unpin from Helm multi-view");
+    expect(panes()).toEqual(["Morning triage"]);
+    await click("Recent conversations");
+    await click("Pin to Helm multi-view: Yesterday (cccccccc)");
+    await harness.render(null);
+    await render();
+    expect(panes()).toEqual(["Yesterday", "Morning triage"]);
+    expect(state.chatViews[recent.sessionId]!.warmOnOpen).toBe(false);
+    for (const mutation of Object.values(api)) expect(mutation).not.toHaveBeenCalled();
   });
 
   it("opens the referenced pane with its own empty composer, not another Helm's draft or starters", async () => {

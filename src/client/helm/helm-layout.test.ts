@@ -37,6 +37,11 @@ describe("helm layout", () => {
     const { grid, overflow } = splitHelmGrid(open, { focusedId: "b", isUnread: (conversation) => conversation.sessionId === "c", max: 4 });
     expect(grid.map((conversation) => conversation.sessionId)).toEqual(["a", "b", "c", "h"]);
     expect(overflow.map((conversation) => conversation.sessionId)).toEqual(["d", "e", "f", "g"]);
+    const pins = new Set(["d", "e"]);
+    const withPins = (max: number) => splitHelmGrid(open, { focusedId: "b", pins, isUnread: () => false, max });
+    expect(withPins(4).grid.map(({ sessionId }) => sessionId)).toEqual(["a", "b", "d", "e"]);
+    open[4]!.replying = true;
+    expect(withPins(2).grid.map(({ sessionId }) => sessionId)).toEqual(["b", "d"]);
   });
 
   it("gives open Helms different colours, and opening another does not recolour the rest", () => {

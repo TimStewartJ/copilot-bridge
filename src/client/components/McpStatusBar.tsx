@@ -33,6 +33,8 @@ interface McpStatusBarProps {
   leading?: ReactNode;
   /** Actions that belong to the session, such as opening its plan. */
   actions?: ReactNode;
+  /** An action inside Session details, available even without live metrics. */
+  detailAction?: ReactNode;
   /** Extra records shown in the details panel, such as a finished model comparison. */
   records?: ReactNode;
 }
@@ -68,6 +70,7 @@ export default function McpStatusBar({
   leading,
   actions,
   records,
+  detailAction,
 }: McpStatusBarProps) {
   const [authenticatingServer, setAuthenticatingServer] = useState<string | null>(null);
   const [authLinks, setAuthLinks] = useState<Record<string, string>>({});
@@ -83,7 +86,8 @@ export default function McpStatusBar({
   const hasMcpSignal = statusState !== "ready" || servers.length > 0 || Boolean(toolReadiness);
   const hasSessionCostSignal = Boolean(sessionCostLoading || sessionCostError || sessionCostUsd !== undefined);
   const hasSignals = hasMcpSignal || hasContextSignal || hasSessionCostSignal || toolFailures.length > 0;
-  if (!hasSignals && !leading && !actions) return null;
+  const hasDetails = hasSignals || !!detailAction;
+  if (!hasDetails && !leading && !actions) return null;
 
   const connected = servers.filter((s) => s.status === "connected").length;
   const needsAuth = servers.filter((s) => s.status === "needs-auth").length;
@@ -146,10 +150,11 @@ export default function McpStatusBar({
       <div className={cx(DS.layout.headerBar, "flex-wrap gap-y-0")}>
         {leading && <div className="flex min-w-0 grow basis-28 items-center gap-2">{leading}</div>}
         {actions}
-        {hasSignals && (
+        {hasDetails && (
           <button
             type="button"
             aria-label="Session details"
+            title="Session details"
             aria-expanded={expanded}
             onClick={() => setExpanded(!expanded)}
             className={cx(
@@ -159,6 +164,7 @@ export default function McpStatusBar({
             )}
           >
             <span className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 tabular-nums">
+              {!hasSignals && "Details"}
               {hasMcpSignal && <span className={cx("flex items-center gap-1.5", !mcpNeedsAttention && wideOnly)} title={`${connected} of ${servers.length} MCP servers connected`}>
                 <Plug size={12} className="text-text-faint" />
                 <span>
@@ -217,8 +223,9 @@ export default function McpStatusBar({
         )}
       </div>
 
-      {expanded && hasSignals && (
+      {expanded && hasDetails && (
         <div data-session-details="" className={cx("w-full min-w-0 max-h-[min(70vh,640px)] overflow-y-auto px-3 pb-3 pt-1 space-y-3 sm:px-4", DS.motion.reveal)}>
+          {detailAction}
           {(hasContextSignal || hasSessionCostSignal) && (
             <SessionContextPanel
               capabilities={capabilities}

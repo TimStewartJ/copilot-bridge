@@ -1094,6 +1094,11 @@ export async function fetchSessions(includeArchived = false): Promise<Session[]>
   return data.sessions;
 }
 
+export async function lookupSession(id: string, signal: AbortSignal): Promise<Session[]> {
+  const data = await apiFetch<{ sessions: Session[] }>(`/api/sessions/${encodeURIComponent(id)}/summary`, undefined, { signal });
+  return data.sessions;
+}
+
 export interface TaskArchivedSessionsResponse {
   sessions: Session[];
   total: number;

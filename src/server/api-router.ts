@@ -1143,6 +1143,15 @@ export function createApiRouter(
     }
   });
 
+  router.get("/sessions/:id/summary", async (req, res) => {
+    if (!isCanonicalSessionId(req.params.id)) return res.status(400).json({ error: "Valid sessionId is required" });
+    try {
+      res.json({ sessions: await sessionList.readSessions([req.params.id], "lookup") });
+    } catch (err) {
+      res.status(500).json({ error: String(err) });
+    }
+  });
+
   router.post("/sessions/external-use", async (req, res) => {
     const body = isRecord(req.body) ? req.body : null;
     if (!body || !Array.isArray(body.sessionIds)) {
