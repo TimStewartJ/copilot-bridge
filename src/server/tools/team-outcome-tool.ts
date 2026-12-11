@@ -92,7 +92,8 @@ export function teamOutcomeTool(ctx: AppContext) {
         const run = coordinatorId === sessionId ? ctx.teamRuns?.latest(args.taskId) : undefined;
         const requestId = invocation.native && !invocation.agentId && sessionId === coordinatorId
           ? ctx.teamRuns?.requestId(sessionId, args.taskId) : undefined;
-        return { coordinatorId, sessionId, outcomes, ...(requestId ? { requestId } : {}),
+        const refusal = sessionId === coordinatorId && !requestId ? ctx.teamRuns?.requestRefusal(sessionId) : undefined;
+        return { coordinatorId, sessionId, outcomes, ...(requestId ? { requestId } : {}), ...(refusal ? { requestUnavailable: refusal } : {}),
           ...(run ? { latestRun: { mode: run.mode, report: run.report, phase: run.phase, goal: run.goal, participants: run.participants, canRecruit: run.canRecruit, items: run.items } } : {}),
           chats: await Promise.all(availableIds.map(async id => {
             const eligibility = requestId ? ctx.teamRuns?.eligibility(sessionId, id) : undefined;

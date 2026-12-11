@@ -144,6 +144,7 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
 
   type Message = { run: TeamRun; current(): boolean; accepted: boolean; claimed: boolean; newChats: number };
   const messages = new Map<string, Message>();
+  const declined = new Map<string, string>();
 
   function directMessage(coordinatorId: string, clientMessageId: string, prompt: string) {
     const links = ctx.taskStore.listTaskLinksBySession([coordinatorId]).get(coordinatorId);
@@ -162,8 +163,15 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
       material: "", build: "", mode: "project", cost: "postpaid", model: "Task chat models",
       workspaces: { [coordinatorId]: ctx.sessionManager.getEffectiveSessionCwd(coordinatorId) ?? "" },
       participants: [], phase: "plan", items: [], attempts: [{ id: "request", role: "plan", status: "sent" }] };
-    try { assertReady(db, ctx, run); }
-    catch (err) { if (err instanceof TeamConflict) return; throw err; }
+    // Readiness is checked when the coordinator starts and before every send, not here.
+    try { assertAuthority(ctx, run); }
+    catch (err) {
+      if (!(err instanceof TeamConflict)) throw err;
+      declined.set(coordinatorId, err.message);
+      console.warn(`[team] No run request for ${coordinatorId.slice(0, 8)}: ${err.message}`);
+      return;
+    }
+    declined.delete(coordinatorId);
     const msg: Message = { run, current: () => false, accepted: false, claimed: false, newChats: 0 };
     return {
       bind: (current: () => boolean) => { msg.current = current; messages.set(coordinatorId, msg); },
@@ -293,11 +301,22 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
     return messages.get(id)?.claimed === true || participantRuns(id).length > 0;
   }
 
+  /** A newer message replaces an unused request; a claimed one still hands off to its run. */
+  function forgetRequest(id: string) {
+    if (!messages.get(id)?.claimed) messages.delete(id);
+  }
+
+  /** Why the coordinator's current message carries no run request, when Bridge knows. */
+  function requestRefusal(id: string) {
+    return declined.get(id);
+  }
+
+  // Stop in the coordinator chat ends its run; Stop in a worker chat ends only that turn.
   function stopForSession(id: string) {
     messages.delete(id);
     // Shutdown aborts every chat; that is a restart, not a user taking over.
     if (stopping) return;
-    for (const run of participantRuns(id)) stop(run.taskId, run.id);
+    for (const run of participantRuns(id)) if (run.coordinatorId === id) stop(run.taskId, run.id);
   }
 
   ctx.globalBus.subscribe(event => {
@@ -317,7 +336,7 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
     if (msg?.claimed && get(msg.run.id)) return "Team work reserved. Yield now without additional tools.";
   }
   function shutdown() { stopping = true; }
-  return { get, latest, resumeAfterRestart, shutdown, directMessage, requestId, eligibility, start, handoffRefusal, stop, stopForSession, reservesChat, activeLeads, project };
+  return { get, latest, resumeAfterRestart, shutdown, directMessage, requestId, eligibility, start, handoffRefusal, stop, stopForSession, forgetRequest, requestRefusal, reservesChat, activeLeads, project };
 }
 
 export type TeamRunService = ReturnType<typeof createTeamRunService>;

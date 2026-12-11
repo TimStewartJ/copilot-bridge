@@ -380,3 +380,38 @@ it("archives the chats a run created when it ends, but not chats the user chose"
   expect(ctx.sessionMetaStore.isArchived(worker)).toBe(false);
   expect(ctx.sessionMetaStore.isArchived(lead)).toBe(false);
 });
+it("mints a run request while a runtime signal is off and checks readiness at start instead", async () => {
+  const { ctx, db, taskId, lead, worker, m } = fixture();
+  const runs = createTeamRunService(db, ctx);
+  m.getSessionContinuationState = () => ({ held: false, runningAgentCount: 0, runningCommandCount: 1 });
+  const msg = runs.directMessage(lead, randomUUID(), "Start the team now.");
+  expect(msg).toBeDefined();
+  m.getSessionRunState = (id: string) => id === lead ? "busy" : "idle";
+  msg!.bind(() => true);
+  msg!.accepted();
+  const token = runs.requestId(lead, taskId)!;
+  await expect(runs.start(lead, taskId, token, [worker], 0)).rejects.toThrow(/active work/);
+  m.getSessionContinuationState = () => ({ held: false, runningAgentCount: 0, runningCommandCount: 0 });
+  ctx.taskStore.updateTask(taskId, { deferred: true });
+  expect(runs.directMessage(lead, randomUUID(), "Start the team now.")).toBeUndefined();
+  expect(runs.requestRefusal(lead)).toMatch(/Task or coordinator changed/);
+});
+
+it("keeps a run going when the user messages its chats; Stop in a worker ends only that turn", async () => {
+  const { runs, ctx, taskId, m, lead, worker, busy, start, release, token, done } = fixture();
+  ctx.teamOutcomeStore!.change(lead, { action: "assign", taskId, ownerId: worker, revision: 0, key: "parser",
+    title: "Check parsing", kind: "tested", build: "v1", method: "parser test", next: "Test quoting" });
+  m.runIdleTeamTurn = async (id, _prompt, _mid, gate) => {
+    gate.check(); busy.add(id); gate.claim();
+    const a = runs.get(token)!.attempts.at(-1)!;
+    if (a.role === "plan") runs.project.act(lead, { action: "dispatch", taskId, key: "parser", revision: 1, next: "Test" });
+    else if (id === worker) { runs.stopForSession(worker); runs.forgetRequest?.(worker); runs.forgetRequest?.(lead); }
+    else runs.project.act(lead, { action: "conclude", taskId, coverage: "gap", summary: "Worker stopped" });
+    busy.delete(id);
+    return id !== worker;
+  };
+  await start();
+  release();
+  await done;
+  expect(runs.get(token)?.report).toMatchObject({ status: "attention", summary: "Worker stopped" });
+});
