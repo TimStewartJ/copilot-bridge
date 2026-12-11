@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type { TeamRun } from "../shared/team-run.js";
 import type { AppContext } from "./app-context.js";
 import type { DatabaseSync } from "./db.js";
@@ -142,104 +142,60 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
       err instanceof TeamConflict ? err.message : "Turn or runtime unavailable. Check the report before retrying.");
   }
 
-  type Message = { run: TeamRun; current(): boolean; accepted: boolean; claimed: boolean; newChats: number };
-  const messages = new Map<string, Message>();
-  const declined = new Map<string, string>();
-
-  function directMessage(coordinatorId: string, clientMessageId: string, prompt: string) {
-    const links = ctx.taskStore.listTaskLinksBySession([coordinatorId]).get(coordinatorId);
-    if (links?.length !== 1) return;
-    const taskId = links[0].id;
-    const config = ctx.teamOutcomeStore?.config(taskId);
-    if (config?.coordinatorId !== coordinatorId) return;
-    const id = createHash("sha256").update(JSON.stringify([coordinatorId, clientMessageId])).digest("hex");
+  // A run as the coordinator would start it now; readiness is checked at start and every send.
+  function draft(lead: string, taskId: string, goal: string) {
     const task = ctx.taskStore.getTask(taskId);
-    if (!task || get(id) || !prompt.trim() || prompt.length > 8000) return;
-    const startedAt = Date.now();
-    const run: TeamRun = { taskId, id, coordinatorId, version: config.version, startedAt,
+    const config = ctx.teamOutcomeStore?.config(taskId);
+    if (!task || config?.coordinatorId !== lead) throw new TeamConflict("Use the designated coordinator chat for this task.");
+    const run: TeamRun = { taskId, id: randomUUID(), coordinatorId: lead, version: config.version, startedAt: Date.now(),
       previousId: latest(taskId)?.id ?? null,
-      taskCwd: task.cwd, instructions: task.instructions ?? "", goal: prompt,
+      taskCwd: task.cwd, instructions: task.instructions ?? "", goal,
       scope: "Stay within the user's request and task rules. No additional permissions.",
       material: "", build: "", mode: "project", cost: "postpaid", model: "Task chat models",
-      workspaces: { [coordinatorId]: ctx.sessionManager.getEffectiveSessionCwd(coordinatorId) ?? "" },
+      workspaces: { [lead]: ctx.sessionManager.getEffectiveSessionCwd(lead) ?? "" },
       participants: [], phase: "plan", items: [], attempts: [{ id: "request", role: "plan", status: "sent" }] };
-    // Readiness is checked when the coordinator starts and before every send, not here.
-    try { assertAuthority(ctx, run); }
-    catch (err) {
-      if (!(err instanceof TeamConflict)) throw err;
-      declined.set(coordinatorId, err.message);
-      console.warn(`[team] No run request for ${coordinatorId.slice(0, 8)}: ${err.message}`);
-      return;
-    }
-    declined.delete(coordinatorId);
-    const msg: Message = { run, current: () => false, accepted: false, claimed: false, newChats: 0 };
-    return {
-      bind: (current: () => boolean) => { msg.current = current; messages.set(coordinatorId, msg); },
-      accepted: () => { msg.accepted = true; },
-      released: (done: boolean) => {
-        if (messages.get(coordinatorId) !== msg) return;
-        messages.delete(coordinatorId);
-        if (!active.has(id)) return;
-        // Release precedes idle and following a runtime turn. Never send from inside it.
-        queueMicrotask(() => {
-          if (!done) fail(id, new TeamConflict("Coordinator turn interrupted. Nothing dispatched."));
-          else void drive(id, msg.newChats).catch(err => fail(id, err));
-        });
-      },
-    };
+    assertAuthority(ctx, run);
+    return run;
   }
 
-  function requestId(id: string, taskId: string) {
-    const msg = messages.get(id);
-    if (msg?.accepted && msg.current() && msg.run.taskId === taskId) return msg.run.id;
-  }
-
-  function candidate(msg: Message, id: string) {
-    const { run } = msg;
+  function candidate(run: TeamRun, id: string) {
     const cwd = ctx.sessionManager.getEffectiveSessionCwd(id) ?? "";
     assertReady(db, ctx, { ...run, workspaces: { ...run.workspaces, [id]: cwd } }, id);
     return cwd;
   }
 
-  function eligibility(lead: string, id: string) {
-    const msg = messages.get(lead);
-    if (!msg || id === lead) return;
-    try { return { workspace: candidate(msg, id) }; }
+  /** Whether a linked chat could join a run the coordinator starts now. */
+  function eligibility(lead: string, taskId: string, id: string) {
+    if (id === lead) return;
+    try { return { workspace: candidate(draft(lead, taskId, "-"), id) }; }
     catch (err) { if (err instanceof TeamConflict) return { unavailable: err.message }; throw err; }
   }
 
-  async function start(lead: string, taskId: string, token: string, ids: string[], fresh: number, canRecruit = false, signal?: AbortSignal) {
-    const msg = messages.get(lead);
-    const check = () => {
-      if (signal?.aborted || !token || !msg || messages.get(lead) !== msg || requestId(lead, taskId) !== token) {
-        throw new TeamConflict("Start requires a fresh direct instruction in the idle coordinator chat.");
-      }
-      assertReady(db, ctx, msg.run, lead, "request");
-    };
-    check();
-    if (!msg || msg.claimed) throw new TeamConflict("Already requested. Yield without sending anything.");
+  async function start(lead: string, taskId: string, goal: string, ids: string[], fresh: number, canRecruit = false, signal?: AbortSignal) {
+    goal = goal.trim();
+    if (!goal || goal.length > 8000) throw new TeamConflict("Give the run a goal of at most 8000 characters.");
     if (new Set(ids).size !== ids.length || ids.includes(lead) || !Number.isSafeInteger(fresh) || fresh < 0
       || ids.length + fresh < 1) {
       throw new TeamConflict("Select distinct workers or request new chats. Exclude the coordinator.");
     }
-    const { run } = msg;
-    for (const id of ids) run.workspaces![id] = candidate(msg, id);
+    const run = draft(lead, taskId, goal);
+    for (const id of ids) run.workspaces![id] = candidate(run, id);
     run.participants = [...ids];
     run.canRecruit = canRecruit;
-    msg.newChats = fresh;
-    msg.claimed = true;
     runImmediateTransaction(db, () => {
-      check();
+      signal?.throwIfAborted();
+      assertReady(db, ctx, run, lead, "request");
       for (const id of ids) assertReady(db, ctx, run, id);
-      if (get(run.id) || run.previousId !== (latest(taskId)?.id ?? null)
+      if (run.previousId !== (latest(taskId)?.id ?? null)
         || db.prepare("SELECT 1 FROM team_runs WHERE active=1 AND (taskId=? OR coordinatorId=?)").get(taskId, lead)) {
-        throw new TeamConflict("Team request already used or superseded.");
+        throw new TeamConflict("A team run is already active for this task.");
       }
       db.prepare("INSERT INTO team_runs(id,taskId,coordinatorId,active,data) VALUES(?,?,?,1,?)")
         .run(run.id, taskId, lead, JSON.stringify(run));
     });
     active.add(run.id);
     notify(taskId);
+    void drive(run.id, fresh).catch(err => fail(run.id, err));
   }
 
   async function addWorkers(id: string, fresh: number) {
@@ -270,6 +226,9 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
   }
 
   async function drive(id: string, fresh: number) {
+    const lead = get(id)!.coordinatorId;
+    // The starting turn ends first: it may not plan, and new chats need an idle coordinator.
+    await project.ready(id, lead, true);
     edit(id, r => { r.attempts[0].status = "returned"; });
     if (fresh) await addWorkers(id, fresh);
     const { complete, summary } = await project.drive(id);
@@ -298,22 +257,11 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
   }
 
   function reservesChat(id: string) {
-    return messages.get(id)?.claimed === true || participantRuns(id).length > 0;
-  }
-
-  /** A newer message replaces an unused request; a claimed one still hands off to its run. */
-  function forgetRequest(id: string) {
-    if (!messages.get(id)?.claimed) messages.delete(id);
-  }
-
-  /** Why the coordinator's current message carries no run request, when Bridge knows. */
-  function requestRefusal(id: string) {
-    return declined.get(id);
+    return participantRuns(id).length > 0;
   }
 
   // Stop in the coordinator chat ends its run; Stop in a worker chat ends only that turn.
   function stopForSession(id: string) {
-    messages.delete(id);
     // Shutdown aborts every chat; that is a restart, not a user taking over.
     if (stopping) return;
     for (const run of participantRuns(id)) if (run.coordinatorId === id) stop(run.taskId, run.id);
@@ -331,12 +279,14 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
     }
   });
   const activeLeads = () => [...active.keys()].flatMap(id => get(id)?.coordinatorId ?? []);
+  // The turn that called start hands off: Bridge plans once it ends.
   function handoffRefusal(id: string) {
-    const msg = messages.get(id);
-    if (msg?.claimed && get(msg.run.id)) return "Team work reserved. Yield now without additional tools.";
+    if (participantRuns(id).some(r => r.coordinatorId === id && r.attempts[0]?.id === "request" && r.attempts[0].status === "sent")) {
+      return "Team run started. Yield now without additional tools.";
+    }
   }
   function shutdown() { stopping = true; }
-  return { get, latest, resumeAfterRestart, shutdown, directMessage, requestId, eligibility, start, handoffRefusal, stop, stopForSession, forgetRequest, requestRefusal, reservesChat, activeLeads, project };
+  return { get, latest, resumeAfterRestart, shutdown, eligibility, start, handoffRefusal, stop, stopForSession, reservesChat, activeLeads, project };
 }
 
 export type TeamRunService = ReturnType<typeof createTeamRunService>;

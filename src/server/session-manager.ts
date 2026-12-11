@@ -580,7 +580,6 @@ export interface SessionManagerDeps {
   taskHistoryStore?: TaskHistoryStore;
   teamOutcomeStore?: import("./team-outcome-store.js").TeamOutcomeStore;
   stopTeamRun?(sessionId: string): void;
-  forgetTeamRequest?(sessionId: string): void;
   teamReservesChat?(sessionId: string): boolean;
   handoffRefusal?(sessionId: string): string | undefined;
   teamRunLeads?(): string[];
@@ -744,7 +743,6 @@ export function createSessionManager(ctx: AppContext, opts: CreateSessionManager
     taskHistoryStore: ctx.taskHistoryStore,
     teamOutcomeStore: ctx.teamOutcomeStore,
     stopTeamRun: id => ctx.teamRuns?.stopForSession(id),
-    forgetTeamRequest: id => ctx.teamRuns?.forgetRequest(id),
     teamReservesChat: id => ctx.teamRuns?.reservesChat(id) ?? false,
     handoffRefusal: id => ctx.teamRuns?.handoffRefusal(id),
     teamRunLeads: () => ctx.teamRuns?.activeLeads() ?? [],
@@ -5470,8 +5468,6 @@ export class SessionManager {
 
   private admitOutsideTurn(sessionId: string, peer?: PeerDelivery) {
     if (peer) this.assertPeerRecipient(sessionId);
-    // A user message talks to the chat; the run waits for it and keeps going. Stop ends the run.
-    this.deps.forgetTeamRequest?.(sessionId);
   }
 
   /** Fills in what the profile wants for a turn that didn't say (Helm: effort for typed turns). */

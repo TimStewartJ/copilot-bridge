@@ -343,7 +343,6 @@ export interface SteerSessionOptions {
 }
 
 export interface StartWorkOptions {
-  coordinatorMessage?: { bind(current: () => boolean): void; accepted(): void; released(done: boolean): void };
   conditional?: { probe(): Promise<void>; claim(): void; released(done: boolean): void };
   /** Native peer input. It belongs to the sender, never to the user. */
   peer?: PeerDelivery;
@@ -950,10 +949,8 @@ export class SessionRunner {
         attentionMode: options.attentionMode === "quiet" ? "quiet" : "normal",
       },
       new CustomAutopilotRun(minimums),
-      options.conditional?.released ?? options.coordinatorMessage?.released,
+      options.conditional?.released,
     );
-    options.coordinatorMessage?.bind(() => !runController.isCompleted()
-      && this.deps.activeRunControllers.get(sessionId) === runController);
     if (keptMessageId) this.keepMessageUntilDelivered(sessionId, bus, runController, keptMessageId, projectedUserMessageId);
     return runController;
   }
@@ -1333,11 +1330,9 @@ export class SessionRunner {
         }
         turnContext?.commit();
         this.claimSentUserMessage(sessionId, bus, projectedEntryId, messageId, options.clientMessageId);
-        if (typeof messageId === "string" && messageId) options.coordinatorMessage?.accepted();
       },
       conditional: Boolean(options.conditional),
       retryExecute: options.conditional ? undefined : async (session, claimSend) => {
-        options.coordinatorMessage?.released(false);
         if (options.reasoningEffort) {
           await this.deps.applyTurnReasoningEffort?.(sessionId, session, options.reasoningEffort);
         }

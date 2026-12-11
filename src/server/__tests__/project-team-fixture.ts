@@ -132,9 +132,7 @@ export async function proveProjectTeam(f: {
     respond(prompt => {
       const active = runs.latest(taskId);
       if (!active) {
-        const requestId = runs.requestId(coordinatorId, taskId);
-        if (opening === 1 && (!requestId || !JSON.stringify(f.requests.at(-1)).includes(requestId))) return "Missing request";
-        return [team("list", {}), team("start", { requestId, owners: [tests], newChats: 1, canRecruit: true })][opening++] ?? "No start";
+        return [team("list", {}), team("start", { goal, owners: [tests], newChats: 1, canRecruit: true })][opening++] ?? "No start";
       }
       const a = active.attempts.find(a => a.status === "sent" && (!a.key || prompt.includes(`Only brief ${a.key},`)));
       if (a?.id === "request") return "I'll split the work and bring the checks back here.";
@@ -211,19 +209,15 @@ export async function proveProjectTeam(f: {
     expect(await readFile(join(cwd, "double.cjs"), "utf8")).toContain("n * 2");
     const wake = manager.getRuntimeWake.bind(manager);
     for (const condition of ["stop", "question"]) {
-      let next = "", opening = 0, before = 0;
-      respond(() => {
-        if (opening++ === 0) {
-          next = runs.requestId(coordinatorId, taskId)!;
-          return team("start", { requestId: next, owners: [tests] });
-        }
-        return "Ready";
-      });
+      let opening = 0, before = 0;
+      const previous = runs.latest(taskId)!.id;
+      const next = () => { const run = runs.latest(taskId)!; return run.id === previous ? "" : run.id; };
+      respond(() => opening++ === 0 ? team("start", { goal, owners: [tests] }) : "Ready");
       const probe = vi.spyOn(manager, "getRuntimeWake").mockImplementation(async sid => {
         const result = await wake(sid);
-        if (sid === coordinatorId && runs.get(next)?.attempts[1]?.status === "reserved" && manager.getSessionRunState(sid) === "busy") {
+        if (sid === coordinatorId && runs.get(next())?.attempts[1]?.status === "reserved" && manager.getSessionRunState(sid) === "busy") {
           before = f.requests.length;
-          if (condition === "stop") runs.stop(taskId, next);
+          if (condition === "stop") runs.stop(taskId, next());
           else ctx.eventBusRegistry.getOrCreateBus(sid).emitUserInputRequested({ requestId: "keep-me", question: "Continue?", allowFreeform: true });
         }
         return result;
@@ -231,16 +225,16 @@ export async function proveProjectTeam(f: {
       await post(goal);
       // A pending question pauses the run until the user answers or stops it.
       if (condition === "question") {
-        await vi.waitFor(() => expect(runs.get(next)?.waiting).toBe(coordinatorId));
-        runs.stop(taskId, next);
+        await vi.waitFor(() => expect(runs.get(next())?.waiting).toBe(coordinatorId));
+        runs.stop(taskId, next());
       }
       await vi.waitFor(() => {
-        expect(runs.get(next)?.report?.status).toBe("stopped");
+        expect(runs.get(next())?.report?.status).toBe("stopped");
         expect(manager.getSessionRunState(coordinatorId)).toBe("idle");
       });
       probe.mockRestore();
       expect(f.requests).toHaveLength(before);
-      expect(runs.get(next)?.attempts[1].status).toBe("held");
+      expect(runs.get(next())?.attempts[1].status).toBe("held");
     }
     expect(ctx.eventBusRegistry.getBus(coordinatorId)?.getPendingInteractionIndex().pendingUserInputs[0]?.requestId).toBe("keep-me");
     expect(ctx.teamOutcomeStore!.view(taskId).outcomes).toEqual(outcomes);

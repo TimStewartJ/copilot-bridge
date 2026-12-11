@@ -210,11 +210,7 @@ export async function sendChatMessage(
         }
         return { delivery: isCommand ? "command" : "steered" };
       }
-      const coordinatorMessage = !peer && options.directChat && options.sender.kind === "user" && clientMessageId
-        && (mode ?? DEFAULT_SEND_MODE) === "interactive" && !parseSlashCommandPrompt(prompt)
-        ? ctx.teamRuns?.directMessage(sessionId, clientMessageId, prompt) : undefined;
       const launchOptions = peer || mode || clientMessageId ? {
-        ...(coordinatorMessage ? { coordinatorMessage } : {}),
         ...(peer ? { peer } : {}),
         ...(mode ? { mode } : {}),
         ...(clientMessageId ? { clientMessageId } : {}),

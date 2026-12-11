@@ -245,7 +245,7 @@ export function createProjectTeam(db: DatabaseSync, ctx: AppContext, ledger: Led
   }
 
   // Waits until the chat could take a turn now. Stop, handoff or an unlinked chat end the wait.
-  async function ready(runId: string, sid: string) {
+  async function ready(runId: string, sid: string, starting = false) {
     for (;;) {
       const run = current(runId);
       try { assertParticipant(ctx, run, sid); } catch (err) {
@@ -261,7 +261,9 @@ export function createProjectTeam(db: DatabaseSync, ctx: AppContext, ledger: Led
       } catch (err) {
         if (!(err instanceof TeamConflict)) throw err;
       }
-      if (run.waiting !== sid) {
+      // The coordinator finishing the turn that started the run is not waiting on anything.
+      const finishing = starting && ctx.sessionManager.getSessionRunState(sid) === "busy";
+      if (run.waiting !== sid && !finishing) {
         ledger.edit(runId, r => { r.waiting = sid; });
         ledger.notify(run.taskId);
       }
@@ -432,5 +434,5 @@ export function createProjectTeam(db: DatabaseSync, ctx: AppContext, ledger: Led
     }
   }
 
-  return { drive, refusal, act, inspect, assigned, reconcile };
+  return { drive, ready, refusal, act, inspect, assigned, reconcile };
 }
