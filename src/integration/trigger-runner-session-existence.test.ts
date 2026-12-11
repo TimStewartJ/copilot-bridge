@@ -111,7 +111,7 @@ describe("the trigger runner and whether a chat still exists", () => {
     const deleted = world.dueTriggers("deleted");
     const archived = world.dueTriggers("archived");
     world.removeSession("deleted");
-    // Written straight to the store: no archive event cancels these triggers up front.
+    // Archiving also cancels triggers without an event or a running scheduler.
     world.sessionMetaStore.setArchived("archived", true);
     const runner = world.runner();
 

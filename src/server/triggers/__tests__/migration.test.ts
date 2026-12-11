@@ -38,11 +38,11 @@ function seedLegacyRows(db = setupTestDb()) {
 }
 
 describe("migrateToTriggersOnce", () => {
-  it("retires legacy closed and archived Helm work before lease recovery, on every boot", () => {
+  it("retires closed Helm and archived chat work before lease recovery, on every boot", () => {
     const dir = makeTestDir("legacy-helm");
     const db = seedLegacyRows(openDatabase(dir));
     // Seed the old state without repairing it until the next open.
-    db.exec("DROP TRIGGER helm_chat_inserted_retired");
+    db.exec("DROP TRIGGER helm_chat_inserted_retired; DROP TRIGGER helm_chat_archive_insert");
     const outbox = createDeferredPromptStore(db);
     for (const sourceId of ["once_missing", "interval_missing", "trigger:missing"]) {
       outbox.enqueueDelivery({ id: sourceId, sessionId: "chat-1", sourceId, prompt: "Result" }, at);
@@ -50,10 +50,12 @@ describe("migrateToTriggersOnce", () => {
     db.exec(`
       UPDATE deferred_prompts SET status = 'running', claimToken = 'old', leaseExpiresAt = runAt WHERE id = 'once_missing';
       INSERT INTO interrupted_run_markers (sessionId, attentionMode, acceptedAt) VALUES ('chat-1', 'normal', '${at}');
-      INSERT INTO bridge_session_state (sessionId, archived, createdAt, updatedAt) VALUES ('chat-2', 1, '${at}', '${at}');
+      INSERT INTO bridge_session_state (sessionId, archived, createdAt, updatedAt)
+        VALUES ('chat-2', 1, '${at}', '${at}'), ('ordinary', 1, '${at}', '${at}');
       INSERT INTO helm_conversations (sessionId, isOpen, createdAt, lastActiveAt)
         VALUES ('chat-1', 0, '${at}', '${at}'), ('chat-2', 1, '${at}', '${at}');
     `);
+    outbox.enqueueDelivery({ sessionId: "ordinary", id: "old-result", sourceId: "trigger:gone", prompt: "Ready" }, at);
     db.close();
     for (let boot = 0; boot < 2; boot++) {
       const reopened = openDatabase(dir);
@@ -65,6 +67,8 @@ describe("migrateToTriggersOnce", () => {
         const messages = createDeferredPromptStore(reopened);
         expect(messages.reclaimExpiredRunning()).toEqual([]);
         expect(messages.listDue("2099-01-01")).toEqual([]);
+        expect(messages.get("old-result")).toMatchObject({ status: "cancelled", retirementReason: "archived", prompt: "Ready" });
+        expect(messages.get("once_missing")?.retirementReason).toBe("closed");
         expect(messages.reactivate("interval_missing")).toBe(false);
         expect(reopened.prepare("SELECT sessionId FROM interrupted_run_markers").all()).toEqual([]);
       } finally { reopened.close(); }

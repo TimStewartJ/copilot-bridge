@@ -5,6 +5,7 @@ import {
   fetchSessionTriggers,
   fetchTaskTriggers,
   fetchTriggerChats,
+  fetchTriggerDelivery,
   fetchTriggerRuns,
   reactivateTrigger,
   runTrigger,
@@ -27,6 +28,14 @@ export function useSessionTriggersQuery(sessionId: string) {
       return { ...data, triggers };
     },
     staleTime: 0,
+  });
+}
+
+export function useTriggerDeliveryQuery(sessionId: string, id: string) {
+  return useQuery({
+    queryKey: [...queryKeys.sessionTriggers(sessionId), "delivery", id],
+    queryFn: ({ signal }) => fetchTriggerDelivery(sessionId, id, signal),
+    gcTime: 0,
   });
 }
 

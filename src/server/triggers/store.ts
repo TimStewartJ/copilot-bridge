@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "../db.js";
 import { parseDeferCheckpointJson, serializeDeferCheckpoint, type DeferCheckpoint } from "../defer-checkpoint.js";
 import { DEFAULT_TERMINAL_PRUNE_LIMIT, prepareTriggerDeliveryInsert } from "../deferred-prompt-store.js";
-import { prepareChatTriggerGeneration } from "../helm/trigger-retirement.js";
+import { prepareChatTriggerActivity, prepareChatTriggerGeneration } from "./retirement.js";
 import { parseTriggerCheckSpecJson, type TriggerCheckOutcome, type TriggerCheckResult } from "./check.js";
 import type { TriggerDelivery } from "./messages.js";
 import {
@@ -655,6 +655,7 @@ export function createTriggerStore(db: DatabaseSync) {
   return {
     get, list, listDue, getNextWakeAt, listExpiredRunning,
     chatGeneration: prepareChatTriggerGeneration(db),
+    hasScheduledWork: prepareChatTriggerActivity(db),
     getSummaryForSession, listSummariesBySession, countActiveByTask, hasActiveForSession,
     create, update, pause, resume, reactivate, requestRunNow, cancel, remove,
     cancelForSession, deleteForSession, deleteForTask,

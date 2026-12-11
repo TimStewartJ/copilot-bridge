@@ -1,11 +1,17 @@
 import type { DatabaseSync } from "../db.js";
 import { runImmediateTransaction } from "../db-transaction.js";
-import { LEGACY_DEFER_RESULT_PROMPT_PREFIX, TRIGGER_DELIVERY_PREFIXES } from "../triggers/messages.js";
+import { MANAGEMENT_JOB_DELIVERY_ID_PREFIX } from "../defer-ids.js";
+import { LEGACY_DEFER_RESULT_PROMPT_PREFIX, TRIGGER_DELIVERY_PREFIXES } from "./messages.js";
 
+// Keep the original SQLite names so existing generations and older connections stay valid.
 const retiredIds = "SELECT sessionId FROM helm_chat_retirements WHERE retired = 1";
 const now = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 const retire = `ON CONFLICT(sessionId) DO UPDATE SET retired = 1, generation = generation + 1
   WHERE retired = 0`;
+const cancelDelivery = `status = 'cancelled', claimToken = NULL, leaseExpiresAt = NULL, updatedAt = ${now},
+  retirementReason = CASE WHEN EXISTS (
+    SELECT 1 FROM bridge_session_state WHERE sessionId = deferred_prompts.sessionId AND archived = 1
+  ) THEN 'archived' ELSE 'closed' END`;
 
 // Results can outlive their trigger. Other outbox senders, including the user, keep their mail.
 function automation(row: "" | "NEW."): string {
@@ -13,6 +19,18 @@ function automation(row: "" | "NEW."): string {
   // The old outbox could store a Bridge result envelope without a source id.
   return `(${row}purpose = 'defer' OR ${sources.join(" OR ")}
     OR (${row}sourceId IS NULL AND ${row}prompt GLOB '${LEGACY_DEFER_RESULT_PROMPT_PREFIX}*'))`;
+}
+
+/** A final result can be queued even though its trigger has already completed. */
+export function prepareChatTriggerActivity(db: DatabaseSync) {
+  const query = db.prepare(`
+    SELECT 1 FROM triggers WHERE sessionId = ? AND status IN ('active','running')
+    UNION ALL
+    SELECT 1 FROM deferred_prompts WHERE sessionId = ? AND status IN ('pending','running')
+      AND purpose = 'delivery' AND ${automation("")}
+    LIMIT 1
+  `);
+  return (sessionId: string): boolean => !!query.get(sessionId, sessionId);
 }
 
 function cancelWork(owner: string): string {
@@ -23,8 +41,7 @@ function cancelWork(owner: string): string {
       checkPendingJson = NULL, updatedAt = ${now}
     WHERE sessionId ${owner} AND (status IN ('active','running','paused') OR runNow = 1
       OR claimToken IS NOT NULL OR checkPendingJson IS NOT NULL);
-    UPDATE deferred_prompts SET status = 'cancelled', claimToken = NULL, leaseExpiresAt = NULL,
-      updatedAt = ${now}
+    UPDATE deferred_prompts SET ${cancelDelivery}
     WHERE sessionId ${owner} AND status IN ('pending','running','failed') AND ${automation("")};
     UPDATE defer_loops SET status = 'cancelled', claimToken = NULL, leaseExpiresAt = NULL,
       checkPending = NULL, updatedAt = ${now} WHERE sessionId ${owner} AND status IN ('active','running');
@@ -33,8 +50,17 @@ function cancelWork(owner: string): string {
 }
 
 /** Archive writes can be batched; retention deletes the owner inside its archive transaction. */
-export function initializeHelmTriggerRetirement(db: DatabaseSync): void {
+export function initializeChatTriggerRetirement(db: DatabaseSync): void {
   runImmediateTransaction(db, () => {
+    // Replace the installed Helm-only rules in the same transaction as the history upgrade.
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('deferred_prompts') WHERE name = 'retirementReason'").get()) {
+      db.exec(`ALTER TABLE deferred_prompts ADD COLUMN retirementReason TEXT
+        CHECK (retirementReason IN ('archived','closed'))`);
+      for (const name of ["inserted_retired", "removed", "closed", "archive_insert", "archive_update",
+        "trigger_insert", "outbox_insert", "outbox_arm"]) {
+        db.exec(`DROP TRIGGER IF EXISTS helm_chat_${name}`);
+      }
+    }
     db.exec(`
       CREATE TABLE IF NOT EXISTS helm_chat_retirements (
         sessionId TEXT PRIMARY KEY, retired INTEGER NOT NULL DEFAULT 1, generation INTEGER NOT NULL DEFAULT 1
@@ -66,8 +92,12 @@ export function initializeHelmTriggerRetirement(db: DatabaseSync): void {
     for (const [name, event] of [["insert", "INSERT"], ["update", "UPDATE OF archived"]]) {
       db.exec(`
         CREATE TRIGGER IF NOT EXISTS helm_chat_archive_${name} AFTER ${event} ON bridge_session_state
-          WHEN NEW.archived = 1 AND EXISTS (SELECT 1 FROM helm_conversations WHERE sessionId = NEW.sessionId)
-          BEGIN ${stop("NEW.sessionId")} END;
+          WHEN NEW.archived = 1 BEGIN
+            ${stop("NEW.sessionId")}
+            UPDATE deferred_prompts SET status = 'cancelled', updatedAt = ${now}
+              WHERE sessionId = NEW.sessionId AND status = 'pending' AND purpose = 'delivery'
+                AND id GLOB '${MANAGEMENT_JOB_DELIVERY_ID_PREFIX}*';
+          END;
       `);
     }
     // Enforce admission even for outbox inserts and reactivations outside the trigger service.
@@ -75,24 +105,23 @@ export function initializeHelmTriggerRetirement(db: DatabaseSync): void {
     db.exec(`
       CREATE TRIGGER IF NOT EXISTS helm_chat_trigger_insert BEFORE INSERT ON triggers
         WHEN ${retired} AND NEW.status IN ('active','running','paused')
-        BEGIN SELECT RAISE(ABORT, 'Reopen the Helm chat before starting a trigger.'); END;
+        BEGIN SELECT RAISE(ABORT, 'Restore or reopen the chat before starting a trigger.'); END;
       CREATE TRIGGER IF NOT EXISTS helm_chat_trigger_arm BEFORE UPDATE OF status ON triggers
         WHEN NEW.status IN ('active','running') AND ${retired}
         BEGIN SELECT RAISE(IGNORE); END;
       CREATE TRIGGER IF NOT EXISTS helm_chat_outbox_insert AFTER INSERT ON deferred_prompts
         WHEN ${retired} AND ${automation("NEW.")} AND NEW.status IN ('pending','running')
-        BEGIN
-          UPDATE deferred_prompts SET status = 'cancelled', claimToken = NULL, leaseExpiresAt = NULL WHERE id = NEW.id;
-        END;
+        BEGIN UPDATE deferred_prompts SET ${cancelDelivery} WHERE id = NEW.id; END;
       CREATE TRIGGER IF NOT EXISTS helm_chat_outbox_arm BEFORE UPDATE OF status ON deferred_prompts
-        WHEN NEW.status IN ('pending','running') AND ${retired} AND ${automation("NEW.")}
+        WHEN NEW.status IN ('pending','running')
+          AND (OLD.retirementReason IS NOT NULL OR (${retired} AND ${automation("NEW.")}))
         BEGIN SELECT RAISE(IGNORE); END;
     `);
     // Run after legacy defers migrate and before any runner can reclaim an expired lease.
     db.exec(`
       INSERT INTO helm_chat_retirements (sessionId)
-      SELECT h.sessionId FROM helm_conversations h LEFT JOIN bridge_session_state s USING (sessionId)
-      WHERE h.isOpen = 0 OR s.archived = 1 ${retire};
+      SELECT sessionId FROM helm_conversations WHERE isOpen = 0
+      UNION ALL SELECT sessionId FROM bridge_session_state WHERE archived = 1 ${retire};
       ${cancelWork(`IN (${retiredIds})`)}
     `);
   });

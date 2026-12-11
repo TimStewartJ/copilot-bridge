@@ -105,7 +105,6 @@ export function buildTriggerWorkerInput(trigger: ChatTrigger, now = new Date()):
 }
 
 export interface TriggerChatRunnerOptions extends Omit<ChatWorkOptions, "onSettled"> {
-  emitSummary?: (sessionId: string) => void;
   /** A chat message was queued or a run released its chat and worker: wake the outbox runner. */
   onParentMessageQueued?: () => void;
 }
@@ -252,7 +251,6 @@ export function createTriggerChatRunner(
           }
           return expired.filter(isChatTrigger).map((trigger) => trigger.sessionId);
         },
-        cancelForSession: (sessionId) => store.cancelForSession(sessionId),
 
         load: (id) => {
           const trigger = store.get(id);

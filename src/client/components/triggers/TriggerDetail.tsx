@@ -331,7 +331,9 @@ function formatDuration(durationMs: number): string {
 
 /** A worker run on one line: what it did, when, on which model, and what it cost. */
 export function WorkerRunRow({ run, label }: { run: TriggerWorkerRun; label?: string }) {
-  const kind = runKind(run);
+  const cancelled = run.deliveryStatus === "cancelled";
+  const action = cancelled ? "Delivery cancelled" : RUN_LABEL[run.action];
+  const kind = cancelled ? "closed" : runKind(run);
   const credits = run.usageCaptured
     ? run.meteredAiCredits !== undefined
       ? `${formatUsageCredits(run.meteredAiCredits)} credits`
@@ -339,10 +341,10 @@ export function WorkerRunRow({ run, label }: { run: TriggerWorkerRun; label?: st
     : null;
   return (
     <div className="flex items-start gap-2.5 py-2">
-      <StatusIcon kind={kind} label={RUN_LABEL[run.action]} />
+      <StatusIcon kind={kind} label={action} />
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-baseline justify-between gap-2">
-          <span className="truncate text-[13px] text-text-primary">{label ? `${label} · ` : ""}{RUN_LABEL[run.action]}</span>
+          <span className="truncate text-[13px] text-text-primary">{label ? `${label} · ` : ""}{action}</span>
           <span className={cx(DS.text.meta, "shrink-0")} title={new Date(run.completedAt).toLocaleString()}>{timeAgo(run.completedAt)}</span>
         </div>
         <MetaLine items={[

@@ -452,6 +452,7 @@ export function createAppContext(options: CreateAppContextOptions): CreatedAppCo
     deferDeliveryGuard,
     {
       telemetryStore,
+      emitSummary: (sessionId) => { if (helmStore.isHelmSession(sessionId)) emitTriggerSummary(sessionId); },
       onPeerSettled: (sessionId) => ctx.sessionWatches?.scheduleIfWatched(sessionId),
       // A trigger may be waiting for the chat a message just let go of.
       onSettled: () => ctx.triggerChatRunner?.poke(),

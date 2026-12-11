@@ -60,6 +60,8 @@ export interface HelmConversationView {
   turnCount: number;
   kept: boolean;
   busy: boolean;
+  /** This chat owns a scheduled or running trigger, or its delivery is in progress. */
+  triggerActive?: boolean;
   /** A turn is working, rather than waiting for input or holding the session open. */
   replying: boolean;
   handsFree: boolean;
@@ -71,7 +73,7 @@ export interface HelmConversationView {
   waiting: boolean;
   /** The start of Helm's latest reply since the server started, when known. */
   preview?: string;
-  /** Idle archive deadline; absent for kept conversations. */
+  /** Idle archive deadline; absent while kept or protected by trigger work. */
   expiresAt?: string;
 }
 
@@ -370,7 +372,8 @@ export class HelmService implements HelmToolRuntime {
   }
 
   private async view(record: HelmConversationRecord): Promise<HelmConversationView> {
-    const expiresAt = record.kept ? undefined : new Date(Date.parse(record.lastActiveAt) + HELM_POLICY.retainMs).toISOString();
+    const triggerActive = record.isOpen && !!this.ctx.triggerStore?.hasScheduledWork(record.sessionId);
+    const expiresAt = record.kept || triggerActive ? undefined : new Date(Date.parse(record.lastActiveAt) + HELM_POLICY.retainMs).toISOString();
     return {
       sessionId: record.sessionId,
       title: await this.resolveTitle(record.sessionId) ?? record.card?.title.slice(0, 160) ?? null,
@@ -380,6 +383,7 @@ export class HelmService implements HelmToolRuntime {
       turnCount: record.turnCount,
       kept: record.kept,
       busy: this.ctx.sessionManager.isSessionBusy(record.sessionId),
+      triggerActive,
       replying: this.ctx.sessionManager.hasRunInFlight(record.sessionId) && !this.ctx.sessionManager.isSessionStalled(record.sessionId)
         && this.ctx.sessionManager.getPendingUserInputCount(record.sessionId) === 0,
       handsFree: this.handsFree.has(record.sessionId),
@@ -407,6 +411,7 @@ export class HelmService implements HelmToolRuntime {
       if (!record.isOpen && !record.isCurrent) continue;
       if (this.isInUse(record.sessionId)) continue;
       if (this.now() - Date.parse(record.lastActiveAt) > HELM_POLICY.freshAfterMs) {
+        if (this.ctx.triggerStore?.hasScheduledWork(record.sessionId)) continue;
         this.close(record.sessionId);
         closed = true;
       }

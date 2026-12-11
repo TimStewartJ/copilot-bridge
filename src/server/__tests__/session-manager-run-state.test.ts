@@ -28,7 +28,7 @@ import type { TelemetryStore } from "../telemetry-store.js";
 import type { RuntimePaths } from "../runtime-paths.js";
 import { createDeferredPromptRunner } from "../deferred-prompt-runner.js";
 import { createHelmStore } from "../helm/helm-store.js";
-import { prepareChatTriggerGeneration } from "../helm/trigger-retirement.js";
+import { prepareChatTriggerGeneration } from "../triggers/retirement.js";
 import { setupTestDb, createTestBus, makeAgentSessionStub, makeTestDir, makeTestRuntimePaths } from "./helpers.js";
 
 // Captured before any test fakes timers: real file I/O only finishes on the real event loop.
@@ -4170,11 +4170,11 @@ describe("SessionManager run state", () => {
     expect(target.send).not.toHaveBeenCalled();
   });
 
-  it("revokes an outbox send waiting on the runtime even if the Helm chat reopens", async () => {
-    const { manager, db, globalBus } = createManager();
+  it.each(["close", "archive"])("revokes an outbox send during %s even if the chat reopens", async (action) => {
+    const { manager, db, globalBus, sessionMetaStore } = createManager();
     const sessionId = "session-1";
     const helm = createHelmStore(db);
-    helm.create(sessionId);
+    if (action === "close") helm.create(sessionId);
     const outbox = createDeferredPromptStore(db);
     const message = outbox.enqueueDelivery({ id: "reply", sessionId, sourceId: "interval_check", prompt: "Result" });
     const send = vi.fn();
@@ -4189,8 +4189,13 @@ describe("SessionManager run state", () => {
     runner.start();
     try {
       await vi.waitFor(() => expect(setSendMode).toHaveBeenCalled());
-      helm.close(sessionId);
-      helm.open(sessionId);
+      if (action === "close") {
+        helm.close(sessionId);
+        helm.open(sessionId);
+      } else {
+        sessionMetaStore.setArchived(sessionId, true);
+        sessionMetaStore.setArchived(sessionId, false);
+      }
       expect(manager.isAutomationTurnCurrent(sessionId)).toBe(false);
       finish();
       await vi.waitFor(() => expect(manager.isSessionBusy(sessionId)).toBe(false));

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ApiRouteTestState } from "../test-support/api-routes.js";
 import { installApiRouteTestHooks, request } from "../test-support/api-routes.js";
+import { createTriggerResultDelivery } from "../server/triggers/messages.js";
 
 let app: ApiRouteTestState["app"];
 let ctx: ApiRouteTestState["ctx"];
@@ -41,6 +42,31 @@ describe("Trigger routes", () => {
 
     expect((await request(app).delete(`/api/triggers/${id}`)).body).toEqual({ ok: true, id });
     expect((await request(app).get(`/api/triggers/${id}`)).status).toBe(404);
+  });
+
+  it("shows withheld results only in the owning chat without offering to replay them", async () => {
+    const { body } = await request(app).post("/api/triggers").send({ prompt: "Watch", sessionId: CHAT, intervalSeconds: 600 }).expect(201);
+    const outbox = ctx.deferredPromptStore!;
+    const text = "Build passed.\nDetails: <sample>";
+    const result = outbox.enqueueDelivery(createTriggerResultDelivery(
+      { triggerId: body.id, parentSessionId: CHAT }, text, { continues: true },
+    ));
+    const peer = outbox.enqueueDelivery({ sessionId: CHAT, id: "peer:1", sourceId: "peer:1", prompt: "Update" });
+    const path = `/api/sessions/${CHAT}`;
+    await request(app).patch(path).send({ archived: true }).expect(200);
+    const history = await request(app).get(`/api/triggers?sessionId=${CHAT}`).expect(200);
+    expect(history.body.triggers[0]).toMatchObject({ status: "cancelled", canReactivate: false });
+    expect(history.body.recentDeliveries).toMatchObject([
+      { id: result.id, status: "cancelled", retirementReason: "archived", unconfirmed: false },
+    ]);
+    expect(outbox.get(peer.id)?.status).toBe("pending");
+    await request(app).get(`${path}/trigger-deliveries/${peer.id}`).expect(404);
+    await request(app).get(`/api/sessions/other/trigger-deliveries/${result.id}`).expect(404);
+    await request(app).post(`/api/triggers/${body.id}/reactivate`).expect(409);
+    await request(app).patch(path).send({ archived: false }).expect(200);
+    expect((await request(app).get(`/api/triggers/${body.id}`)).body).toMatchObject({ status: "cancelled", canReactivate: true });
+    await request(app).delete(`/api/triggers/${body.id}`).expect(200);
+    await request(app).get(`${path}/trigger-deliveries/${result.id}`).expect(200, { text });
   });
 
   it("lists a chat's triggers with their runs and messages, and accepts an id the trigger had as a defer", async () => {

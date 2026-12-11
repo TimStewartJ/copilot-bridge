@@ -29,7 +29,7 @@ export function createDeferredPromptRunner(
   deliveryGuard: DeferDeliveryGuard = createDeferDeliveryGuard(),
   options: DeferredPromptRunnerOptions = {},
 ) {
-  // Deliveries also reach archived chats; restart notices (the only other rows) do not.
+  // Archive withdraws trigger mail in the store. Peer and user mail can still reach the chat.
   const isDelivery = (item: DeferredPrompt) => item.purpose === "delivery";
 
   return createChatWorkRunner<DeferredPrompt>({
@@ -55,8 +55,6 @@ export function createDeferredPromptRunner(
         })),
         getNextWakeAt: () => store.getNextWakeAt(),
         reclaimExpired: (now) => store.reclaimExpiredRunning(now),
-        cancelForSession: (sessionId) =>
-          store.cancelForSession(sessionId) + store.cancelManagementJobDeliveriesForSession(sessionId),
 
         load: (id) => {
           const item = store.get(id);

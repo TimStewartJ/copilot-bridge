@@ -6,6 +6,8 @@ import { createManagementJobStore } from "../management-job-store.js";
 import { managementJobDeliveryId } from "../management-job-delivery.js";
 import { createDeferredPromptStore } from "../deferred-prompt-store.js";
 import { createDeferredPromptRunner } from "../deferred-prompt-runner.js";
+import { createSessionMetaStore } from "../session-meta-store.js";
+import { setSessionsArchived } from "../session-archive.js";
 import {
   CHAT_WORK_WATCHDOG_INTERVAL_MS as DEFER_WATCHDOG_INTERVAL_MS,
   INITIAL_BACKOFF_MS,
@@ -70,7 +72,7 @@ describe("deferred-prompt-runner", () => {
       runner.shutdown();
     });
 
-    it("keeps and delivers a queued result when its parent is archived", async () => {
+    it("never replays a queued trigger result after archive, even if restored before delivery", async () => {
       const store = createDeferredPromptStore(db);
       const bus = createGlobalBus();
       const delivery = store.enqueueDelivery(createTriggerResultDelivery(
@@ -78,22 +80,16 @@ describe("deferred-prompt-runner", () => {
         "Build completed.",
         { deliveryId: "delivery-1" },
       ), new Date(Date.now() + 1_000).toISOString());
-      const sm = makeMockDeferSessionManager({
-        sessions: ["session-1"],
-        archivedSessions: new Set(["session-1"]),
-      });
+      const meta = createSessionMetaStore(db);
+      const sm = makeMockDeferSessionManager({ sessions: ["session-1"] });
       const runner = createDeferredPromptRunner(store, sm as any, bus);
-
       runner.start();
-      bus.emit({ type: "session:archived", sessionId: "session-1", archived: true });
-      await vi.advanceTimersByTimeAsync(0);
-      expect(store.get(delivery.id)?.status).toBe("pending");
-
+      meta.setArchived("session-1", true);
+      meta.setArchived("session-1", false);
+      expect(store.reactivate(delivery.id)).toBe(false);
       await vi.advanceTimersByTimeAsync(1_000);
-      expect(sm._started).toEqual([
-        { sessionId: "session-1", prompt: delivery.prompt },
-      ]);
-      expect(store.get(delivery.id)?.status).toBe("completed");
+      expect(sm._started).toEqual([]);
+      expect(store.get(delivery.id)).toMatchObject({ status: "cancelled", retirementReason: "archived" });
       runner.shutdown();
     });
 
@@ -560,26 +556,8 @@ describe("deferred-prompt-runner", () => {
     });
   });
 
-  describe("session:archived bus event", () => {
-    it("cancels pending deferrals for archived session", async () => {
-      const store = createDeferredPromptStore(db);
-      const bus = createGlobalBus();
-      const future = new Date(Date.now() + 60_000).toISOString();
-      store.create("session-1", "Later", future);
-
-      const sm = makeMockDeferSessionManager({ sessions: ["session-1"] });
-      const runner = createDeferredPromptRunner(store, sm as any, bus);
-      runner.start();
-
-      bus.emit({ type: "session:archived", sessionId: "session-1", archived: true });
-      await vi.advanceTimersByTimeAsync(0);
-
-      const dp = store.listForSession("session-1")[0];
-      expect(dp.status).toBe("cancelled");
-      runner.shutdown();
-    });
-
-    it("cancels pending deferrals for every session of a bulk archive", async () => {
+  describe("session archive", () => {
+    it("cancels pending deferrals for every session of a bulk archive", () => {
       const store = createDeferredPromptStore(db);
       const bus = createGlobalBus();
       const future = new Date(Date.now() + 60_000).toISOString();
@@ -587,35 +565,12 @@ describe("deferred-prompt-runner", () => {
       store.create("session-2", "Later", future);
       store.create("session-3", "Later", future);
 
-      const sm = makeMockDeferSessionManager({ sessions: ["session-1", "session-2", "session-3"] });
-      const runner = createDeferredPromptRunner(store, sm as any, bus);
-      runner.start();
-
-      bus.emit({ type: "session:archived", sessionIds: ["session-1", "session-2"], archived: true });
-      await vi.advanceTimersByTimeAsync(0);
-
+      const deps = { sessionMetaStore: createSessionMetaStore(db), globalBus: bus };
+      setSessionsArchived(deps, ["session-1", "session-2"], true);
+      setSessionsArchived(deps, ["session-1", "session-3"], false);
       expect(store.listForSession("session-1")[0].status).toBe("cancelled");
       expect(store.listForSession("session-2")[0].status).toBe("cancelled");
       expect(store.listForSession("session-3")[0].status).toBe("pending");
-      runner.shutdown();
-    });
-
-    it("does not cancel deferrals when a session is unarchived", async () => {
-      const store = createDeferredPromptStore(db);
-      const bus = createGlobalBus();
-      const future = new Date(Date.now() + 60_000).toISOString();
-      store.create("session-1", "Later", future);
-
-      const sm = makeMockDeferSessionManager({ sessions: ["session-1"] });
-      const runner = createDeferredPromptRunner(store, sm as any, bus);
-      runner.start();
-
-      bus.emit({ type: "session:archived", sessionId: "session-1", archived: false });
-      await vi.advanceTimersByTimeAsync(0);
-
-      const dp = store.listForSession("session-1")[0];
-      expect(dp.status).toBe("pending");
-      runner.shutdown();
     });
   });
 
@@ -1435,7 +1390,7 @@ describe("deferred-prompt-runner", () => {
       runner.shutdown();
     });
 
-    it("withdraws an unsent job result when its session is archived, but keeps trigger results", async () => {
+    it("withdraws pending job and trigger results on archive but only tags the trigger for history", async () => {
       const store = createDeferredPromptStore(db);
       const bus = createGlobalBus();
       const busySessions = new Set(["session-1"]);
@@ -1450,11 +1405,10 @@ describe("deferred-prompt-runner", () => {
 
       runner.start();
       await vi.advanceTimersByTimeAsync(0);
-      bus.emit({ type: "session:archived", sessionId: "session-1", archived: true });
-      await vi.advanceTimersByTimeAsync(0);
-
+      createSessionMetaStore(db).setArchived("session-1", true);
       expect(store.get(jobDeliveryId)?.status).toBe("cancelled");
-      expect(store.get(triggerDelivery.id)?.status).toBe("pending");
+      expect(store.get(jobDeliveryId)?.retirementReason).toBeUndefined();
+      expect(store.get(triggerDelivery.id)?.retirementReason).toBe("archived");
       runner.shutdown();
     });
   });

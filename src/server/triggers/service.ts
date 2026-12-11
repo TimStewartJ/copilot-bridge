@@ -167,10 +167,10 @@ export function createTriggerService(deps: TriggerServiceDeps) {
   function retiredOwner(sessionId?: string): TriggerResult | undefined {
     if (!sessionId) return undefined;
     if (store.chatGeneration(sessionId) === null) {
-      return { ok: false, status: 409, error: "Reopen the Helm chat before starting a trigger." };
+      return { ok: false, status: 409, error: "Restore or reopen the chat before starting a trigger." };
     }
     if (deps.isAutomationTurnCurrent?.(sessionId) === false) {
-      return { ok: false, status: 409, error: "The Helm chat closed during this turn. Start the trigger in a new turn." };
+      return { ok: false, status: 409, error: "Start the trigger in a new turn after reopening the chat." };
     }
   }
 

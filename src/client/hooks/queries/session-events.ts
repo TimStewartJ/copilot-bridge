@@ -119,7 +119,7 @@ export function projectSessionEvent(
         effects.onArchived(ids, event.archived);
         patchSessionQueryData(queryClient, ids, { archived: event.archived });
       }
-      refetch(["sessions"], queryKeys.taskArchivedSessionsRoot, queryKeys.tasks, queryKeys.dashboard);
+      refetch(["sessions"], queryKeys.taskArchivedSessionsRoot, queryKeys.tasks, queryKeys.dashboard, queryKeys.triggersRoot);
       break;
     }
     case "session:agents":
@@ -142,6 +142,7 @@ export function projectSessionEvent(
     case "session:trigger-summary":
       if (sessionId && event.triggerSummary) {
         patch({ triggerSummary: event.triggerSummary });
+        if (isHelmSession) refetch(helmStateQueryKey);
         refetch(queryKeys.sessionTriggers(sessionId), TASK_OVERVIEW_KEY);
       }
       break;

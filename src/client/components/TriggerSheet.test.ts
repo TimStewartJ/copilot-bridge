@@ -8,6 +8,7 @@ import McpStatusBar from "./McpStatusBar";
 
 const apiMocks = vi.hoisted(() => ({
   fetchSessionTriggers: vi.fn(),
+  fetchTriggerDelivery: vi.fn(),
   runTrigger: vi.fn(async (..._args: unknown[]) => ({})),
   updateTrigger: vi.fn(async (..._args: unknown[]) => ({})),
   cancelTrigger: vi.fn(async (..._args: unknown[]) => ({})),
@@ -47,8 +48,10 @@ describe("TriggerSheet", () => {
   it("can read deliveries after the last trigger is gone, on demand even without session metrics", async () => {
     apiMocks.fetchSessionTriggers.mockClear().mockResolvedValue({
       sessionId: "old-chat", triggers: [], recentRuns: [],
-      recentDeliveries: [{ id: "delivery-1", triggerId: "gone", status: "completed", updatedAt: "2026-09-01T22:00:00.000Z" }],
+      recentDeliveries: [{ id: "delivery-1", triggerId: "gone", status: "cancelled", retirementReason: "archived",
+        unconfirmed: false, updatedAt: "2026-09-01T22:00:00.000Z" }],
     });
+    apiMocks.fetchTriggerDelivery.mockResolvedValue({ text: "<b>Complete</b>" });
     const harness = await createDialogTestHarness();
     try {
       await harness.render(createElement(McpStatusBar, {
@@ -63,6 +66,11 @@ describe("TriggerSheet", () => {
       const deliveries = findAllByTag(root, "BUTTON").find((b) => b.textContent.startsWith("Deliveries"));
       await harness.act(() => getReactProps(deliveries)!.onClick());
       expect(root.textContent).toContain("Removed trigger");
+      expect(apiMocks.fetchTriggerDelivery).not.toHaveBeenCalled();
+      const result = findAllByTag(root, "BUTTON").find((b) => b.textContent.includes("Not delivered: chat archived"));
+      await harness.act(() => getReactProps(result)!.onClick());
+      await waitUntilAct(harness.act, () => !!root.textContent?.includes("<b>Complete</b>"));
+      expect(apiMocks.fetchTriggerDelivery).toHaveBeenCalledWith("old-chat", "delivery-1", expect.anything());
     } finally {
       await harness.cleanup();
     }

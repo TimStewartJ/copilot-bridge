@@ -5,7 +5,7 @@ import type { Session, TriggerDeliveryView, TriggerView } from "../api";
 import Dialog from "../design/Dialog";
 import { Button, DisclosureRow, EmptyHint, Notice, StatusIcon } from "../design/primitives";
 import { DS, cx } from "../design/tokens";
-import { useSessionTriggersQuery, useTriggerActionMutation, type TriggerAction } from "../hooks/queries/useTriggers";
+import { useSessionTriggersQuery, useTriggerActionMutation, useTriggerDeliveryQuery, type TriggerAction } from "../hooks/queries/useTriggers";
 import { isTriggerLive, triggerLabel, triggerStatusLabel } from "../lib/trigger-presentation";
 import { timeAgo } from "../time";
 import { TriggerEditor } from "./TriggerDetailSheet";
@@ -42,7 +42,8 @@ export default function TriggerSheet({ session, onClose, restoreFocusTo, manageA
   const live = triggers.filter((trigger) => isTriggerLive(trigger.status));
   const stopped = triggers.filter((trigger) => !isTriggerLive(trigger.status));
   const labels = new Map(triggers.map((trigger) => [trigger.id, triggerLabel(trigger)]));
-  const deliveries = (query.data?.recentDeliveries ?? []).filter((item) => !manageAll || labels.has(item.triggerId));
+  const deliveries = (query.data?.recentDeliveries ?? []).filter((item) =>
+    !manageAll || labels.has(item.triggerId) || item.status === "cancelled");
   // A single live trigger leaves nothing to choose between, so it opens straight away.
   const shownId = openId ?? (live.length === 1 && stopped.length === 0 ? live[0]!.id : null);
 
@@ -108,7 +109,7 @@ export default function TriggerSheet({ session, onClose, restoreFocusTo, manageA
                   {renderRows(stopped)}
                 </DisclosureRow>
               )}
-              {deliveries.length > 0 && <DeliveriesRow deliveries={deliveries} labels={labels} />}
+              {deliveries.length > 0 && <DeliveriesRow sessionId={session.sessionId} deliveries={deliveries} labels={labels} />}
             </div>
           </>
         )}
@@ -117,16 +118,39 @@ export default function TriggerSheet({ session, onClose, restoreFocusTo, manageA
   );
 }
 
-function DeliveriesRow({ deliveries, labels }: { deliveries: TriggerDeliveryView[]; labels: Map<string, string> }) {
+function SavedResult({ sessionId, id }: { sessionId: string; id: string }) {
+  const query = useTriggerDeliveryQuery(sessionId, id);
+  if (query.error) return <Notice tone="danger">{query.error.message}</Notice>;
+  if (!query.data) return <EmptyHint>Loading result</EmptyHint>;
+  return <div className="whitespace-pre-wrap break-words text-[13px] text-text-primary">{query.data.text}</div>;
+}
+
+function DeliveriesRow({ sessionId, deliveries, labels }: { sessionId: string; deliveries: TriggerDeliveryView[]; labels: Map<string, string> }) {
   const failed = deliveries.filter((delivery) => delivery.status === "failed").length;
+  const cancelled = deliveries.filter((delivery) => delivery.status === "cancelled").length;
   return (
     <DisclosureRow
       label="Deliveries"
-      detail={failed > 0 ? <span className="text-error">{failed} failed</span> : undefined}
+      detail={failed > 0 ? <span className="text-error">{failed} failed</span> : cancelled > 0 ? `${cancelled} cancelled` : undefined}
       meta={deliveries.length}
     >
       <div className={DS.surface.divided}>
-        {deliveries.map((delivery) => (
+        {deliveries.map((delivery) => delivery.status === "cancelled" ? (
+          <DisclosureRow
+            key={delivery.id}
+            icon={<StatusIcon kind="closed" decorative />}
+            label={<>
+              <span className="block truncate text-text-primary">{labels.get(delivery.triggerId) ?? "Removed trigger"}</span>
+              <span className="block whitespace-normal text-xs">
+                {delivery.unconfirmed ? "Delivery unconfirmed" : "Not delivered"}: chat {delivery.retirementReason}
+              </span>
+            </>}
+            meta={timeAgo(delivery.updatedAt)}
+            title={new Date(delivery.updatedAt).toLocaleString()}
+          >
+            <SavedResult sessionId={sessionId} id={delivery.id} />
+          </DisclosureRow>
+        ) : (
           <div key={delivery.id} className="flex items-start gap-2.5 py-2">
             <StatusIcon
               kind={delivery.status === "failed" ? "danger" : delivery.status === "completed" ? "done" : "working"}

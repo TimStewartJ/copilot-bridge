@@ -1,9 +1,10 @@
 // Chat outbox: "delivery" rows come from triggers, jobs and stopped commands; "defer" are restarts.
 
 import { randomUUID } from "node:crypto";
+import type { ChatRetirementReason } from "../shared/trigger-delivery.js";
 import type { DatabaseSync } from "./db.js";
 import { directPeerId, type PeerDispatch } from "./peer-message.js";
-import { prepareChatTriggerGeneration } from "./helm/trigger-retirement.js";
+import { prepareChatTriggerGeneration } from "./triggers/retirement.js";
 import { parseTriggerResultPrompt, type TriggerDelivery } from "./triggers/messages.js";
 
 // ── Types ─────────────────────────────────────────────────────────
@@ -11,8 +12,7 @@ import { parseTriggerResultPrompt, type TriggerDelivery } from "./triggers/messa
 export type DeferredPromptStatus = "pending" | "running" | "completed" | "failed" | "cancelled";
 export type DeferredPromptPurpose = "defer" | "delivery";
 
-/** Delivery ids for management job results sent back to the session that queued the job. */
-export const MANAGEMENT_JOB_DELIVERY_ID_PREFIX = "management-job:";
+export { MANAGEMENT_JOB_DELIVERY_ID_PREFIX } from "./defer-ids.js";
 
 /** Delivery id prefix for chat messages the session could not take (see chat-message-outbox.ts). */
 export const CHAT_MESSAGE_DELIVERY_ID_PREFIX = "chat-message:";
@@ -35,6 +35,7 @@ export interface DeferredPrompt {
   /** ISO timestamp — when the prompt should be dispatched */
   runAt: string;
   status: DeferredPromptStatus;
+  retirementReason?: ChatRetirementReason;
   attempts: number;
   claimToken?: string;
   leaseExpiresAt?: string;
@@ -80,6 +81,7 @@ type DeferredPromptRow = {
   peerRuntime: string | null;
   runAt: string;
   status: string;
+  retirementReason: ChatRetirementReason | null;
   attempts: number;
   claimToken: string | null;
   leaseExpiresAt: string | null;
@@ -238,14 +240,6 @@ export function createDeferredPromptStore(db: DatabaseSync) {
       AND status IN ('pending', 'running')
       AND purpose = 'defer'
   `);
-  const cancelManagementJobDeliveriesStmt = db.prepare(`
-    UPDATE deferred_prompts
-    SET status = 'cancelled', updatedAt = ?
-    WHERE sessionId = ?
-      AND status = 'pending'
-      AND purpose = 'delivery'
-      AND substr(id, 1, ${MANAGEMENT_JOB_DELIVERY_ID_PREFIX.length}) = '${MANAGEMENT_JOB_DELIVERY_ID_PREFIX}'
-  `);
   const reactivateFailedDeliveryStmt = db.prepare(`
     UPDATE deferred_prompts
     SET status = 'pending', claimToken = NULL, leaseExpiresAt = NULL,
@@ -298,6 +292,7 @@ export function createDeferredPromptStore(db: DatabaseSync) {
       ...(raw.peerRuntime != null ? { peerRuntime: raw.peerRuntime } : {}),
       runAt: raw.runAt,
       status: raw.status as DeferredPromptStatus,
+      ...(raw.retirementReason ? { retirementReason: raw.retirementReason } : {}),
       attempts: raw.attempts,
       claimToken: raw.claimToken ?? undefined,
       leaseExpiresAt: raw.leaseExpiresAt ?? undefined,
@@ -471,12 +466,6 @@ export function createDeferredPromptStore(db: DatabaseSync) {
     return result.changes as number;
   }
 
-  /** Withdraws job results waiting for an archived or gone session; defer results are untouched. */
-  function cancelManagementJobDeliveriesForSession(sessionId: string): number {
-    const result = cancelManagementJobDeliveriesStmt.run(new Date().toISOString(), sessionId);
-    return result.changes as number;
-  }
-
   /** Hard-deletes every row a session owns, when the session is deleted. */
   function deleteForSession(sessionId: string): number {
     const result = deleteForSessionStmt.run(sessionId);
@@ -522,7 +511,6 @@ export function createDeferredPromptStore(db: DatabaseSync) {
     renewClaim,
     cancelById,
     cancelForSession,
-    cancelManagementJobDeliveriesForSession,
     deleteForSession,
     pruneTerminalRows,
     reclaimExpiredRunning,

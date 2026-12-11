@@ -45,6 +45,7 @@ export function useHelmPanes(state: HelmState | undefined, pins: ReadonlySet<str
         kind: "chat", session, sessionId, source, title: session.summary || session.intentText || "Untitled chat",
         lastActiveAt: getSessionActivityTime(session) ?? "", lastReplyAt: session.lastVisibleActivityAt ?? null,
         waiting: session.needsUserInput, replying: session.runState === "busy", stalled: session.runState === "stalled",
+        triggerActive: !!(session.triggerSummary?.nextRunAt || session.triggerSummary?.runningCount),
         handsFree: sessionId === listeningId,
       };
     };

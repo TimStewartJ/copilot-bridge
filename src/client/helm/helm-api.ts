@@ -12,6 +12,7 @@ export interface HelmConversation {
   turnCount: number;
   kept: boolean;
   busy: boolean;
+  triggerActive?: boolean;
   replying: boolean;
   handsFree: boolean;
   /** Visible activity time of Helm's latest finished reply; null before any reply. */
@@ -22,7 +23,7 @@ export interface HelmConversation {
   waiting?: boolean;
   /** The start of Helm's latest reply, when the server has it. */
   preview?: string;
-  /** Idle archive deadline; absent for kept conversations. */
+  /** Idle archive deadline; absent while kept or protected by trigger work. */
   expiresAt?: string;
 }
 

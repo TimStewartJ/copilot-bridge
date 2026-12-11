@@ -1,8 +1,9 @@
 // Client views of triggers: one per trigger, worker runs from telemetry, and queued chat messages.
 
 import type { DeferCheckpoint } from "../defer-checkpoint.js";
-import type { DeferredPromptStore } from "../deferred-prompt-store.js";
-import { triggerIdFromDeliverySource } from "./messages.js";
+import type { DeferredPrompt, DeferredPromptStore } from "../deferred-prompt-store.js";
+import { parseTriggerResultPrompt, triggerIdFromDeliverySource } from "./messages.js";
+import type { TriggerDeliveryStatus, TriggerDeliveryView } from "../../shared/trigger-delivery.js";
 import type { TelemetrySpan, TelemetryStore } from "../telemetry-store.js";
 import type { ModelPresetSlot } from "../../shared/model-presets.js";
 import type { TriggerDecisionSpec, TriggerDecisionResult } from "../../shared/trigger-decision.js";
@@ -10,8 +11,6 @@ import type { TriggerCheckOutcome, TriggerCheckSpec } from "./check.js";
 import { describeTriggerWhen } from "./timing.js";
 import { isTerminalTriggerStatus, type Trigger, type TriggerStatus, type TriggerWhen } from "./types.js";
 import type { TriggerThen } from "./service.js";
-
-export type TriggerDeliveryStatus = "pending" | "running" | "completed" | "failed";
 
 export interface TriggerView {
   id: string;
@@ -74,16 +73,7 @@ export interface TriggerWorkerRun {
   estimatedAiCredits?: number;
 }
 
-export interface TriggerDeliveryView {
-  id: string;
-  triggerId: string;
-  status: TriggerDeliveryStatus;
-  createdAt: string;
-  updatedAt: string;
-  error?: string;
-}
-
-export function toTriggerView(trigger: Trigger, options: { failedDelivery?: boolean } = {}): TriggerView {
+export function toTriggerView(trigger: Trigger, options: { failedDelivery?: boolean; retired?: boolean } = {}): TriggerView {
   const action = trigger.action;
   const stopped = isTerminalTriggerStatus(trigger.status);
   const lastCheck = trigger.checkPending
@@ -128,7 +118,7 @@ export function toTriggerView(trigger: Trigger, options: { failedDelivery?: bool
     canPause: trigger.status === "active",
     canResume: trigger.status === "paused",
     canCancel: trigger.status === "active" || trigger.status === "running" || trigger.status === "paused",
-    canReactivate: stopped || options.failedDelivery === true,
+    canReactivate: !options.retired && (stopped || options.failedDelivery === true),
     ...(options.failedDelivery && !stopped ? { failedDelivery: true } : {}),
   };
 }
@@ -203,11 +193,24 @@ export function listTriggerWorkerRuns(
     .filter((run): run is TriggerWorkerRun => !!run && (!options.triggerId || run.triggerId === options.triggerId))
     .map((run) => {
       const delivery = run.deliveryId ? options.deferredPromptStore?.get(run.deliveryId) : undefined;
-      return delivery?.purpose === "delivery" && delivery.status !== "cancelled"
-        ? { ...run, deliveryStatus: delivery.status as TriggerDeliveryStatus, ...(delivery.lastError ? { deliveryError: delivery.lastError } : {}) }
-        : run;
+      if (delivery?.purpose !== "delivery") return run;
+      if (delivery.status === "cancelled") return delivery.retirementReason ? { ...run, deliveryStatus: delivery.status } : run;
+      return { ...run, deliveryStatus: delivery.status, ...(delivery.lastError ? { deliveryError: delivery.lastError } : {}) };
     })
     .slice(0, limit);
+}
+
+export function triggerDeliveryView(item: DeferredPrompt): TriggerDeliveryView | undefined {
+  if (item.purpose !== "delivery" || item.peerJson !== undefined) return undefined;
+  const triggerId = item.sourceId ? triggerIdFromDeliverySource(item.sourceId) : parseTriggerResultPrompt(item.prompt)?.triggerId;
+  if (!triggerId) return undefined;
+  const { id, status, createdAt, updatedAt, retirementReason } = item;
+  const common = { id, triggerId, createdAt, updatedAt };
+  if (status === "cancelled") {
+    // A claimed delivery may have reached the runtime before retirement revoked its lease.
+    return retirementReason ? { ...common, status, retirementReason, unconfirmed: item.attempts > 0 } : undefined;
+  }
+  return { ...common, status, ...(item.lastError ? { error: item.lastError } : {}) };
 }
 
 /** Messages a chat's triggers queued for it, newest first. */
@@ -220,17 +223,9 @@ export function listTriggerDeliveries(
   const limit = Math.max(1, Math.min(options.limit ?? 100, 500));
   const views: TriggerDeliveryView[] = [];
   for (const item of deferredPromptStore.listDeliveriesForSession(sessionId)) {
-    if (item.status === "cancelled") continue;
-    const triggerId = triggerIdFromDeliverySource(item.sourceId);
-    if (!triggerId || (options.triggerId && triggerId !== options.triggerId)) continue;
-    views.push({
-      id: item.id,
-      triggerId,
-      status: item.status as TriggerDeliveryStatus,
-      createdAt: item.createdAt,
-      updatedAt: item.updatedAt,
-      ...(item.lastError ? { error: item.lastError } : {}),
-    });
+    const view = triggerDeliveryView(item);
+    if (!view || (options.triggerId && view.triggerId !== options.triggerId)) continue;
+    views.push(view);
     if (views.length >= limit) break;
   }
   return views;

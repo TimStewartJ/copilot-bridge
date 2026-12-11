@@ -10,6 +10,7 @@ export const TRIGGER_MESSAGE_PROMPT_PREFIX = "<trigger>";
 export const LEGACY_DEFER_RESULT_PROMPT_PREFIX = "<deferred-work-result>";
 
 const RESULT_INTRO = "A trigger's temporary worker returned this result. Continue from it:";
+const CONTINUES_FOOTER = "The trigger remains active.";
 
 const RESULT_PATTERN = new RegExp([
   `^${TRIGGER_RESULT_PROMPT_PREFIX}\\r?\\n`,
@@ -86,7 +87,7 @@ export function createTriggerResultDelivery(
       RESULT_INTRO,
       "",
       message,
-      ...(options.continues ? ["", "The trigger remains active."] : []),
+      ...(options.continues ? ["", CONTINUES_FOOTER] : []),
     ].join("\n"),
   };
 }
@@ -177,6 +178,20 @@ export function parseTriggerResultPrompt(prompt: string): ParsedTriggerResult | 
     ...(deliveryId ? { deliveryId } : {}),
     continues: continues !== undefined,
   };
+}
+
+/** Show the saved message without the Bridge's routing header or continuation instructions. */
+export function triggerDeliveryText(prompt: string): string {
+  const text = prompt.replaceAll("\r\n", "\n");
+  const result = RESULT_PATTERN.exec(text);
+  const envelope = result ?? MESSAGE_PATTERN.exec(text) ?? LEGACY_RESULT_PATTERN.exec(text);
+  if (!envelope) return text;
+  let body = text.slice(envelope[0].length).replace(/^\n\n/, "");
+  if (result && body.startsWith(RESULT_INTRO + "\n\n")) {
+    body = body.slice(RESULT_INTRO.length + 2);
+    if (result[3] && body.endsWith("\n\n" + CONTINUES_FOOTER)) body = body.slice(0, -CONTINUES_FOOTER.length - 2);
+  }
+  return body;
 }
 
 /** Prefixes of prompts the Bridge queued for a chat on a trigger's behalf. */

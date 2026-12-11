@@ -594,12 +594,14 @@ describe("HelmView", () => {
 
   it("on a phone, lists open Helms as tiles and shows one chat when a Helm is picked", async () => {
     device.phone = true;
-    const first = conversation({ preview: "Two things are waiting on you" });
-    const second = conversation({ sessionId: SESSION_B, title: "Dealer quotes", replying: true, createdAt: "2026-09-18T08:30:00.000Z" });
+    const first = conversation({ triggerActive: true, preview: "Two things are waiting on you" });
+    const second = conversation({ sessionId: SESSION_B, title: "Dealer quotes", replying: true, triggerActive: true, createdAt: "2026-09-18T08:30:00.000Z" });
     state.helm = helmState({ current: first, open: [first, second] });
     await render();
     expect(Object.keys(state.chatViews)).toEqual([]);
     expect(harness.dom.container.textContent).toContain("Two things are waiting on you");
+    expect(harness.dom.container.textContent).toContain("2 open · 2 active");
+    expect(harness.dom.container.textContent).toContain("Active trigger");
     expect(harness.dom.container.textContent).toContain("Working");
 
     await harness.cleanup();

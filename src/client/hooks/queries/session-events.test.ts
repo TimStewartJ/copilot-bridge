@@ -118,6 +118,8 @@ describe("session event projection", () => {
     [{ type: "session:busy", sessionId: "one" }, { runState: "busy" }, true],
     [{ type: "session:stalled", sessionId: "one" }, { runState: "stalled" }, true],
     [{ type: "session:idle", sessionId: "one" }, { runState: "idle", intentText: null }, true],
+    [{ type: "session:trigger-summary", sessionId: "one", triggerSummary: { count: 1, runningCount: 1, nextRunAt: null } },
+      { triggerSummary: { count: 1, runningCount: 1, nextRunAt: null } }, true],
     [{ type: "session:mode", sessionId: "one", agentMode: "autopilot" }, { agentMode: "autopilot" }],
     [{ type: "session:mode", sessionId: "one", agentMode: "interactive" }, { agentMode: null }],
     [{ type: "session:intent", sessionId: "one", intent: "Working" }, { intentText: "Working" }],
@@ -165,6 +167,7 @@ describe("session event projection", () => {
       [{ queryKey: queryKeys.taskArchivedSessionsRoot }],
       [{ queryKey: queryKeys.tasks }],
       [{ queryKey: queryKeys.dashboard }],
+      [{ queryKey: queryKeys.triggersRoot }],
     ]);
   });
 

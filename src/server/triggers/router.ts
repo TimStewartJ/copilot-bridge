@@ -8,7 +8,9 @@ import {
   listTriggerWorkerRuns,
   sortTriggerViews,
   toTriggerView,
+  triggerDeliveryView,
 } from "./activity.js";
+import { triggerDeliveryText } from "./messages.js";
 import { findUnknownFields, formatUnknownFieldsError } from "../request-fields.js";
 import { normalizeTriggerId, type TriggerResult } from "./service.js";
 
@@ -27,17 +29,21 @@ export function registerTriggerRoutes(router: express.Router, ctx: AppContext, r
   const service = () => ctx.triggerService;
   const store = () => ctx.triggerStore;
 
+  const isRetired = (sessionId?: string) => !!sessionId && store()?.chatGeneration(sessionId) === null;
+
   function send(res: express.Response, result: TriggerResult, status = 200) {
     if (!result.ok) return res.status(result.status).json({ error: result.error });
-    return res.status(status).json(toTriggerView(result.trigger));
+    return res.status(status).json(toTriggerView(result.trigger, { retired: isRetired(result.trigger.sessionId) }));
   }
 
-  /** Stopped triggers whose last message failed to reach the chat can send it again. */
-  function failedDeliveryTriggerIds(sessionId: string): Set<string> {
-    return new Set(listTriggerDeliveries(ctx.deferredPromptStore, sessionId)
-      .filter((delivery) => delivery.status === "failed")
-      .map((delivery) => delivery.triggerId));
-  }
+  // History survives removal of a trigger. Never return other mail from the shared outbox.
+  router.get("/sessions/:id/trigger-deliveries/:deliveryId", (req, res) => {
+    const item = ctx.deferredPromptStore?.get(req.params.deliveryId);
+    if (item?.sessionId !== req.params.id || triggerDeliveryView(item)?.status !== "cancelled") {
+      return res.status(404).json({ error: "This result is no longer available." });
+    }
+    return res.json({ text: triggerDeliveryText(item.prompt) });
+  });
 
   // A chat's triggers, a task's triggers, or this Bridge's Helm triggers (?scope=helm).
   router.get("/triggers", (req, res) => {
@@ -58,13 +64,15 @@ export function registerTriggerRoutes(router: express.Router, ctx: AppContext, r
       });
     }
     if (sessionId) {
-      const failed = failedDeliveryTriggerIds(sessionId);
+      const recentDeliveries = listTriggerDeliveries(ctx.deferredPromptStore, sessionId);
+      const failed = new Set(recentDeliveries.filter(item => item.status === "failed").map(item => item.triggerId));
+      const retired = isRetired(sessionId);
       return res.json({
         sessionId,
         triggers: sortTriggerViews(triggerStore.list({ sessionId, includeInactive })
-          .map((trigger) => toTriggerView(trigger, { failedDelivery: failed.has(trigger.id) }))),
+          .map((trigger) => toTriggerView(trigger, { retired, failedDelivery: failed.has(trigger.id) }))),
         recentRuns: listTriggerWorkerRuns(ctx.telemetryStore, sessionId, { deferredPromptStore: ctx.deferredPromptStore }),
-        recentDeliveries: listTriggerDeliveries(ctx.deferredPromptStore, sessionId),
+        recentDeliveries,
       });
     }
     return res.json({
@@ -77,7 +85,7 @@ export function registerTriggerRoutes(router: express.Router, ctx: AppContext, r
   router.get("/triggers/:id", (req, res) => {
     const trigger = service()?.get(req.params.id);
     if (!trigger) return res.status(404).json({ error: "Trigger not found." });
-    return res.json(toTriggerView(trigger));
+    return res.json(toTriggerView(trigger, { retired: isRetired(trigger.sessionId) }));
   });
 
   // Worker runs and messages of one trigger (chat, task decision gate, or Helm decision gate).

@@ -59,12 +59,6 @@ export async function deleteTaskWithOwnedState(
     const { deletedTriggerIds, archivedSessionIds } =
       ctx.taskStore.archiveSessionsAndDeleteTask(taskId);
     if (archivedSessionIds.length > 0) {
-      // No per-chat session:archived here, so cancel triggers and queued prompts explicitly.
-      for (const sessionId of archivedSessionIds) {
-        ctx.deferredPromptStore?.cancelForSession(sessionId);
-        ctx.deferredPromptStore?.cancelManagementJobDeliveriesForSession(sessionId);
-        ctx.triggerStore?.cancelForSession(sessionId);
-      }
       onSessionsChanged?.("task-deletion:sessions-archived");
       ctx.globalBus.emit({ type: "sessions:changed" });
     }

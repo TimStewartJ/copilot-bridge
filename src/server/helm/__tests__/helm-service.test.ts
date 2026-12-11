@@ -269,6 +269,25 @@ describe("HelmService conversations", () => {
     expect(state.resumable?.sessionId).toBe(conversation.sessionId);
   });
 
+  it("keeps a quiet Helm open through the last trigger run and its queued result", async () => {
+    const { helm, advance, ctx } = createHarness();
+    const { sessionId, lastActiveAt } = await helm.createConversation();
+    const triggers = ctx.triggerStore!;
+    const trigger = triggers.create({
+      sessionId, prompt: "Report", when: { kind: "at", at: lastActiveAt },
+      action: { kind: "chat", via: "message" }, nextRunAt: lastActiveAt,
+    });
+    const claim = triggers.claimDue(trigger.id, 60_000, lastActiveAt)!;
+    advance(HELM_POLICY.freshAfterMs + HOUR);
+    expect((await helm.getState()).current?.triggerActive).toBe(true);
+    const delivery = { sessionId, id: "result", sourceId: `trigger:${trigger.id}`, prompt: "Ready" };
+    triggers.settleOccurrence(trigger.id, claim.claimToken, { delivery });
+    expect(triggers.get(trigger.id)?.status).toBe("completed");
+    expect((await helm.getState()).current?.triggerActive).toBe(true);
+    ctx.deferredPromptStore!.complete(delivery.id);
+    expect((await helm.getState()).current).toBeNull();
+  });
+
   it("tracks activity and reply time separately when Helm’s turn ends", async () => {
     const { helm, globalBus, store, ctx, advance } = createHarness();
     const conversation = await helm.createConversation();
@@ -373,9 +392,13 @@ describe("HelmService retention", () => {
 
     for (const record of store.list()) persist(record.sessionId);
     advance(HELM_POLICY.retainMs + DAY);
-    // Open ones still in use; an open one left idle closes first and is pruned like the rest.
     helm.recordTurn(stillOpen.sessionId);
     helm.recordTurn(current.sessionId);
+    expect(await helm.prune()).toBe(0);
+    const protectedChat = (await helm.getState()).open.find(row => row.sessionId === old.sessionId);
+    expect(protectedChat).toMatchObject({ triggerActive: true, busy: false, replying: false, lastActiveAt: old.lastActiveAt });
+    expect(protectedChat?.expiresAt).toBeUndefined();
+    expect(ctx.triggerStore!.pause(trigger.id)).toBe(true);
     expect(await helm.prune()).toBe(1);
     expect(deleted).toEqual([]);
     expect(ctx.sessionMetaStore.listArchivedSessionIds()).toEqual([old.sessionId]);

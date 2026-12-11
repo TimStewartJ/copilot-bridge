@@ -1,5 +1,6 @@
 import type { TaskStartersResponse } from "../shared/task-starters.js";
 import type { TriggerDecisionResult, TriggerDecisionSpec } from "../shared/trigger-decision.js";
+import type { TriggerDeliveryStatus, TriggerDeliveryView } from "../shared/trigger-delivery.js";
 import type { ModelRoles, ModelRolesView } from "../shared/model-roles.js";
 import type {
   ModelAbTestRejudgeProgress,
@@ -293,7 +294,7 @@ export interface TriggerView {
   failedDelivery?: boolean;
 }
 
-export type TriggerDeliveryStatus = "pending" | "running" | "completed" | "failed";
+export type { TriggerDeliveryStatus, TriggerDeliveryView };
 
 export interface TriggerWorkerRun {
   id: number;
@@ -313,15 +314,6 @@ export interface TriggerWorkerRun {
   totalTokens?: number;
   meteredAiCredits?: number;
   estimatedAiCredits?: number;
-}
-
-export interface TriggerDeliveryView {
-  id: string;
-  triggerId: string;
-  status: TriggerDeliveryStatus;
-  createdAt: string;
-  updatedAt: string;
-  error?: string;
 }
 
 export interface SessionTriggers {
@@ -3447,6 +3439,11 @@ const triggerPath = (id: string) => `/api/triggers/${encodeURIComponent(id)}`;
 export async function fetchSessionTriggers(sessionId: string, signal?: AbortSignal): Promise<SessionTriggers> {
   const qs = new URLSearchParams({ sessionId }).toString();
   return apiFetch<SessionTriggers>(`/api/triggers?${qs}`, undefined, { signal });
+}
+
+export async function fetchTriggerDelivery(sessionId: string, id: string, signal?: AbortSignal) {
+  const path = `/api/sessions/${encodeURIComponent(sessionId)}/trigger-deliveries/${encodeURIComponent(id)}`;
+  return apiFetch<{ text: string }>(path, undefined, { signal });
 }
 
 export async function fetchTaskTriggers(taskId: string, signal?: AbortSignal): Promise<TaskTriggers> {

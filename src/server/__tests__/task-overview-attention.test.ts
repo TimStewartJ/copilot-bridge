@@ -105,10 +105,9 @@ describe("task continuation evidence", () => {
     const { ctx, read } = setup();
     expect(read([]).activity).toMatchObject({ known: true, sessionIndexKnown: true });
     expect(read([]).activity?.unavailable).toBeUndefined();
-    ctx.sessionMetaStore.setArchived("conversation", true);
-    expect(read([]).activity).toMatchObject({ known: true, sessionIndexKnown: true });
     createChatTrigger(ctx.triggerStore, "conversation");
-    expect(read([]).activity?.chatTriggerCount).toBe(1);
+    ctx.sessionMetaStore.setArchived("conversation", true);
+    expect(read([]).activity).toMatchObject({ known: true, sessionIndexKnown: true, chatTriggerCount: 0 });
   });
 
   it("keeps known questions visible on linked tasks when the conversation source is unavailable", () => {

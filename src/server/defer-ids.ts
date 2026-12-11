@@ -1,3 +1,6 @@
+/** Job results are withdrawn on archive, not on Helm close. */
+export const MANAGEMENT_JOB_DELIVERY_ID_PREFIX = "management-job:";
+
 /** Session id prefix of trigger workers' temporary sessions, deleted after each run. */
 export const DISPOSABLE_DEFER_WORKER_SESSION_ID_PREFIX = "d3f3e000";
 

@@ -22,16 +22,17 @@ export function isHelmBriefVisible({ pane, wide, openCount, mode = "auto" }: {
   return pane === "brief" || openCount < HELM_BRIEF_FOLD_AT;
 }
 
-export type HelmPaneStatus = "waiting" | "listening" | "working" | "stalled" | "unread" | "idle";
+export type HelmPaneStatus = "waiting" | "listening" | "working" | "stalled" | "unread" | "watching" | "idle";
 
-export type PaneActivity = Pick<HelmConversation, "sessionId" | "lastActiveAt" | "lastReplyAt" | "waiting" | "handsFree" | "replying"> & { stalled?: boolean };
+export type PaneActivity = Pick<HelmConversation, "sessionId" | "lastActiveAt" | "lastReplyAt" | "waiting" | "handsFree" | "replying" | "triggerActive"> & { stalled?: boolean };
 
 export function helmPaneStatus(conversation: PaneActivity, unread: boolean): HelmPaneStatus {
   if (conversation.waiting) return "waiting";
   if (conversation.stalled) return "stalled";
   if (conversation.handsFree) return "listening";
   if (conversation.replying) return "working";
-  return unread ? "unread" : "idle";
+  if (unread) return "unread";
+  return conversation.triggerActive ? "watching" : "idle";
 }
 
 /** Each Helm keeps the colour its id prefers unless an older open Helm already has it. */
@@ -62,7 +63,7 @@ export function splitHelmGrid<T extends PaneActivity>(
     if (conversation.sessionId === options.focusedId) return -1;
     if (options.pins.has(conversation.sessionId)) return 0;
     const status = helmPaneStatus(conversation, options.isUnread(conversation));
-    return status === "waiting" ? 1 : status === "idle" ? 3 : 2;
+    return status === "waiting" ? 1 : status === "idle" ? 4 : status === "watching" ? 3 : 2;
   };
   const slots = options.slots;
   const chosen = slots ? new Set(slots) : new Set([...open]

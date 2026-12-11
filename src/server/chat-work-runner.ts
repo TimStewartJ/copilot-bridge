@@ -10,7 +10,6 @@ import type { DeferDeliveryGuard } from "./defer-delivery-guard.js";
 import type { TriggerWorkerLease } from "./triggers/worker.js";
 import type { TelemetryStore } from "./telemetry-store.js";
 import { isBackendUnavailableError } from "./backend-availability.js";
-import { archivedEventSessionIds } from "../shared/session-archive-event.js";
 
 // ── Shared timing/lease constants ─────────────────────────────────
 
@@ -56,7 +55,6 @@ export interface ChatWork<Item extends { id: string; sessionId: string }> {
   getNextWakeAt(): string | undefined;
   /** Recovers claims that outlived their lease (server stopped mid-run); returns affected chats. */
   reclaimExpired(now: string): string[];
-  cancelForSession(sessionId: string): number;
 
   /** The item, if it is still waiting to run. */
   load(id: string): Item | undefined;
@@ -95,6 +93,8 @@ export interface ChatWorkContext {
 
 export interface ChatWorkOptions {
   telemetryStore?: Pick<TelemetryStore, "recordSpan">;
+  /** Tell clients the chat's indicator data changed. */
+  emitSummary?: (sessionId: string) => void;
   /** Called once a tried item frees its chat and worker, so work waiting on either can start. */
   onSettled?: () => void;
 }
@@ -113,8 +113,6 @@ export interface ChatWorkRunnerOptions<Item extends { id: string; sessionId: str
   sessionManager: SessionManager;
   globalBus: GlobalBus;
   deliveryGuard: DeferDeliveryGuard;
-  /** Tell clients the chat's indicator data changed. */
-  emitSummary?: (sessionId: string) => void;
   labels: ChatWorkLabels;
   /** Pure factory for this runner's work. Must not start processing. */
   createWork: (ctx: ChatWorkContext) => ChatWork<Item>;
@@ -545,17 +543,6 @@ export function createChatWorkRunner<Item extends { id: string; sessionId: strin
             console.error(`[${tag}] processDue error on session:idle:`, err);
           });
         });
-        return;
-      }
-
-      if (event.type === "session:archived" && event.archived === true) {
-        for (const sessionId of archivedEventSessionIds(event)) {
-          const cancelled = work.cancelForSession(sessionId);
-          if (cancelled > 0) {
-            console.log(`[${tag}] Cancelled ${cancelled} ${noun}(s) for archived session ${sessionId}`);
-            emitSummary(sessionId);
-          }
-        }
       }
     });
 

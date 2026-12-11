@@ -143,9 +143,12 @@ describe("task deletion session disposition", () => {
     ctx.taskStore.linkSession(task.id, "session-b");
     const triggerId = createTaskTrigger(task.id, "Nightly");
     ctx.sessionMetaStore.setScheduleMeta("session-a", triggerId, "Nightly");
-    const cancelPrompts = vi.spyOn(ctx.deferredPromptStore!, "cancelForSession");
-    const cancelTriggers = vi.spyOn(ctx.triggerStore!, "cancelForSession");
-    const cancelJobResults = vi.spyOn(ctx.deferredPromptStore!, "cancelManagementJobDeliveriesForSession");
+    const outbox = ctx.deferredPromptStore!;
+    const trigger = ctx.triggerStore!.create({
+      sessionId: "session-b", prompt: "Update", when: { kind: "every", seconds: 600 },
+      action: { kind: "chat", via: "message" }, nextRunAt: new Date().toISOString(),
+    });
+    outbox.enqueueDelivery({ id: "reply", sessionId: "session-a", sourceId: "once_old", prompt: "Result" });
     const invalidate = vi.spyOn(ctx.sessionManager, "invalidateSessionConfig");
 
     const res = await request(app)
@@ -155,9 +158,8 @@ describe("task deletion session disposition", () => {
     expect(res.body.archivedSessionIds).toEqual(["session-a", "session-b"]);
     // Kept chats rebuild their prompt, which named the deleted task.
     expect(invalidate.mock.calls).toEqual([["session-a", "task deleted"], ["session-b", "task deleted"]]);
-    expect(cancelPrompts.mock.calls).toEqual([["session-a"], ["session-b"]]);
-    expect(cancelTriggers.mock.calls).toEqual([["session-a"], ["session-b"]]);
-    expect(cancelJobResults.mock.calls).toEqual([["session-a"], ["session-b"]]);
+    expect(outbox.get("reply")).toMatchObject({ status: "cancelled", retirementReason: "archived" });
+    expect(ctx.triggerStore!.get(trigger.id)?.status).toBe("cancelled");
     const provenance = db.prepare("SELECT scheduleId, scheduleName FROM bridge_session_state WHERE sessionId = ?").get("session-a");
     expect(provenance).toMatchObject({ scheduleId: null, scheduleName: "Nightly" });
     expect(isArchived("session-a")).toBe(true);

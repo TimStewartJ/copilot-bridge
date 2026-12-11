@@ -116,8 +116,9 @@ function conversationLabel(conversation: Pick<HelmConversation, "title">): strin
 }
 
 function paneDetail(pane: HelmPane): string {
-  if (pane.kind === "helm") return pane.turnCount ? describeConversation(pane) : "";
-  return [paneSource(pane), timeAgo(pane.lastActiveAt)].filter(Boolean).join(" · ");
+  const detail = pane.kind === "helm" ? (pane.turnCount ? describeConversation(pane) : "")
+    : [paneSource(pane), timeAgo(pane.lastActiveAt)].filter(Boolean).join(" · ");
+  return [pane.triggerActive && STATUS_TEXT.watching, detail].filter(Boolean).join(" · ");
 }
 
 function describeConversation(conversation: HelmConversation): string {
@@ -226,7 +227,7 @@ function HistoryPanel({
         </div>
         <div className="shrink-0 border-t border-border px-3 py-2 text-[11px] leading-relaxed text-text-faint">
           {/* copy-ok: when chats leave Helm and where to restore them */}
-          Idle chats close after {describeDuration(state.policy.freshAfterMs)}. Unless kept, they move to Archived after {describeDuration(state.policy.retainMs)} or when Recent exceeds {state.policy.maxConversations} chats. Restore them as regular chats.
+          Idle chats close after {describeDuration(state.policy.freshAfterMs)}. An active trigger keeps its chat open. Unless kept, they move to Archived after {describeDuration(state.policy.retainMs)} or when Recent exceeds {state.policy.maxConversations} chats. Restore them as regular chats.
         </div>
       </div>
     </div>
@@ -301,6 +302,7 @@ const STATUS_TEXT: Record<Exclude<HelmPaneStatus, "idle">, string> = {
   waiting: "Needs you",
   listening: "Listening",
   working: "Working",
+  watching: "Active trigger",
   stalled: "Stalled",
   unread: "New reply",
 };
@@ -310,7 +312,8 @@ function HelmStatus({ status, wordless = false }: { status: HelmPaneStatus; word
   if (status === "idle") return null;
   const glyph = status === "listening"
     ? <AudioLines size={13} aria-hidden="true" className="shrink-0 text-text-secondary" />
-    : <StatusIcon kind={status === "waiting" ? "needs-input" : status === "stalled" ? "warning" : status} decorative={!wordless} />;
+    : <StatusIcon kind={status === "waiting" ? "needs-input" : status === "stalled" ? "warning" : status === "watching" ? "on" : status}
+        label={STATUS_TEXT[status]} decorative={!wordless} />;
   return (
     <span title={STATUS_TEXT[status]} className={cx("inline-flex shrink-0 items-center gap-1", status === "waiting" ? DS.text.attention : "text-xs text-text-secondary")}>
       {glyph}
@@ -443,7 +446,7 @@ function HelmMonitoring({ conversation, expanded, onOpen }: {
 }) {
   const { data, error } = useSessionTriggersQuery(conversation.sessionId);
   const triggers = data?.triggers ?? [];
-  if (!error && !triggers.length) return null;
+  if (!error && !triggers.length && !data?.recentDeliveries?.some(item => item.status === "cancelled")) return null;
   const active = triggers.filter(({ status }) => status === "active" || status === "running").length;
   const paused = triggers.filter(({ status }) => status === "paused").length;
   const summary = error ? "Triggers unavailable" : `${pluralize(active, "active trigger")}${paused ? `, ${paused} paused` : ""}`;
@@ -500,7 +503,7 @@ function HelmPaneHeader({
         {conversation.kind === "chat" && conversation.session.archived && <span className={DS.text.meta}>Archived · </span>}
         {title}
       </span>
-      <HelmStatus status={status} />
+      {(!monitoring || status !== "watching") && <HelmStatus status={status} />}
       {monitoring}
       <PinToggle pinned={pinned} disabled={pinDisabled} onClick={onPin} />
       {conversation.kind === "helm" && conversation.turnCount > 0 && (
@@ -1113,15 +1116,16 @@ export default function HelmView(props: HelmViewProps) {
     />
   );
 
+  const active = open.filter((pane) => pane.replying || pane.handsFree || pane.triggerActive).length;
+  const openSummary = `${open.length} open${active ? ` · ${active} active` : ""}`;
   if (phone) {
     if (phoneOverview) {
-      const working = open.filter((conversation) => conversation.replying).length;
       return (
         <div className="flex min-h-0 flex-1 flex-col" data-helm-view="overview">
           <header className="flex min-h-11 shrink-0 items-center gap-1 border-b border-border bg-bg-secondary py-1 pl-4 pr-1.5">
             <div className="min-w-0 flex-1">
               <div className="truncate text-sm font-medium text-text-primary">{pins.size ? "Multi-view" : "Helms"}</div>
-              <div className="truncate text-xs tabular-nums text-text-muted">{open.length} open{working ? ` · ${working} working` : ""}</div>
+              <div className="truncate text-xs tabular-nums text-text-muted">{openSummary}</div>
             </div>
             <IconButton label="New Helm" disabled={newWorkDisabled} onClick={() => void handleNewHelm()}>
               {creating ? <StatusIcon kind="working" /> : <Plus size={18} aria-hidden="true" />}
@@ -1162,7 +1166,7 @@ export default function HelmView(props: HelmViewProps) {
             <div className="truncate text-sm font-medium text-text-primary">{pinned && <Pin size={12} fill="currentColor" aria-label="Pinned" className="mr-1 inline" />}{conversationTitle}</div>
             {conversationMeta && <div className="truncate text-xs tabular-nums text-text-muted">{conversationMeta}</div>}
           </div>
-          {shown && phoneZoomedId && <HelmStatus status={statusOf(shown)} wordless />}
+          {shown && phoneZoomedId && statusOf(shown) !== "watching" && <HelmStatus status={statusOf(shown)} wordless />}
           {shown && monitoringFor(shown)}
           <IconButton label="New Helm" title="Open another Helm. This one stays open." disabled={newWorkDisabled || !shown} onClick={() => void handleNewHelm()}>
             {creating ? <StatusIcon kind="working" /> : <Plus size={18} aria-hidden="true" />}
@@ -1271,7 +1275,7 @@ export default function HelmView(props: HelmViewProps) {
 
   const single = open.length <= 1 ? open[0] ?? null : null;
   const subtitle = open.length > 1
-    ? `${open.length} open`
+    ? openSummary
     : single ? [paneTitle(single), paneDetail(single)].filter(Boolean).join(" · ") : helmQuery.isLoading ? "Loading…" : "New conversation";
 
   return (
