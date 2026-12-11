@@ -47,6 +47,11 @@ function hydrate(row: HelmConversationRow): HelmConversationRecord {
   };
 }
 
+/** Keep the unpin so an old browser import cannot bring the chat back. */
+export function clearExistingHelmPin(db: DatabaseSync, sessionId: string): void {
+  db.prepare("UPDATE helm_pins SET state = 'unpinned' WHERE sessionId = ? AND state = 'pinned'").run(sessionId);
+}
+
 export function createHelmStore(db: DatabaseSync) {
   const ownership = createHelmSessionOwnership(db, "SELECT sessionId FROM helm_conversations", (sessionId) =>
     db.prepare("DELETE FROM helm_conversations WHERE sessionId = ? AND kept = 0 AND isOpen = 0 AND isCurrent = 0")

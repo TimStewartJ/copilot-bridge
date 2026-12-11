@@ -590,7 +590,10 @@ function AppShell() {
       queries: eventQueries,
       isHelmSession: (sessionId) => helmSessionIdsRef.current.has(sessionId),
       onBusy: bumpSessionBusySignal,
-      onArchived: trackArchiveTransitions,
+      onArchived: (sessionIds, archived) => {
+        trackArchiveTransitions(sessionIds, archived);
+        if (archived) void refreshHelmPins();
+      },
       onHistoryTruncated: bumpSessionHistorySignal,
     })) return;
     const activeSessionsKey = queryKeys.sessions({ includeArchived: false });

@@ -1,10 +1,11 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { archivedEventSessionIds } from "../../shared/session-archive-event.js";
 import type { DatabaseSync } from "../db.js";
 import { createDeferredPromptStore } from "../deferred-prompt-store.js";
 import { createGlobalBus, type StatusEvent } from "../global-bus.js";
+import { createHelmStore } from "../helm/helm-store.js";
 import { setSessionsArchived } from "../session-archive.js";
 import { createSessionMetaStore, type SessionMetaStore } from "../session-meta-store.js";
 import { createSessionToolDefinitions, SESSION_ARCHIVE_MAX_SESSIONS } from "../tools/session-tools.js";
@@ -41,19 +42,24 @@ describe("setSessionsArchived", () => {
     expect(archivedEventSessionIds(events[0]!)).toEqual([ID(1)]);
   });
 
-  it("announces the sessions it wrote when another one fails", () => {
-    const failing = {
-      setArchived: vi.fn((sessionId: string, archived: boolean) => {
-        if (sessionId === ID(2)) throw new Error("disk full");
-        return sessionMetaStore.setArchived(sessionId, archived);
-      }),
-    };
+  it("archives, unpins and announces only the sessions whose writes commit", () => {
+    const helm = createHelmStore(db);
+    helm.importPins([ID(4), ID(1), ID(2), ID(3)]);
+    db.exec(`CREATE TRIGGER fail_unpin BEFORE UPDATE ON helm_pins WHEN OLD.sessionId = '${ID(2)}'
+      BEGIN SELECT RAISE(ABORT, 'unpin failed'); END`);
 
-    const result = setSessionsArchived({ sessionMetaStore: failing, globalBus }, [ID(1), ID(2), ID(3)], true);
+    const result = setSessionsArchived({ sessionMetaStore, globalBus }, [ID(1), ID(2), ID(3)], true);
 
     expect(result.sessionIds).toEqual([ID(1), ID(3)]);
-    expect(result.errors).toEqual({ [ID(2)]: "Error: disk full" });
+    expect(result.errors).toEqual({ [ID(2)]: expect.stringContaining("unpin failed") });
     expect(events).toEqual([{ type: "session:archived", sessionIds: [ID(1), ID(3)], archived: true }]);
+    expect(sessionMetaStore.listArchivedSessionIds().sort()).toEqual([ID(1), ID(3)]);
+    expect(helm.listPins()).toEqual([ID(4), ID(2)]);
+
+    helm.setPin(ID(3), "pinned");
+    setSessionsArchived({ sessionMetaStore, globalBus }, result.sessionIds, false);
+    helm.importPins([ID(1)]);
+    expect(helm.listPins()).toEqual([ID(4), ID(2), ID(3)]);
   });
 });
 
