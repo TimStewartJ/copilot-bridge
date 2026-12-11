@@ -100,7 +100,7 @@ function HelmSettingsForm({ settings, preview, nextRunAt, onSave, onRefresh }: {
       </div>
       <label className="block space-y-1"><span className="text-[13px] text-text-primary">What Helm may do by itself</span>
         <Select value={settings.autonomy} onChange={(event) => void onSave({ autonomy: event.target.value as "propose" | "routine" })}>
-          <option value="routine">Mark replies that need nothing from me as read (with undo)</option>
+          <option value="routine">Edit local tasks, mark FYIs read</option>
           <option value="propose">Nothing: only propose</option>
         </Select></label>
       <label className="block space-y-1"><span className="text-[13px] text-text-primary">This Bridge's name in briefs</span>

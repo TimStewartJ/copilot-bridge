@@ -14,6 +14,7 @@ export interface HelmSessionProfileOptions {
   tools: readonly BridgeToolDefinition[];
   workingDirectory: string;
   systemPrompt: string;
+  excluded?: ReadonlySet<string>;
   /** Custom subagents the look may delegate to via `task`. */
   customAgents?: readonly HelmCustomAgentConfig[];
   /** Skills hidden from the look, such as playbooks it never follows. */
@@ -32,13 +33,17 @@ export const HELM_LOOK_EXCLUDED_TOOLS = [
   "browser_session_close",
   "browser_session_handoff",
   "browser_sign_in",
+  "task_create", "task_history_add", "task_page_publish", "task_link_pr", "task_unlink_pr", "task_link_work_item", "task_unlink_work_item",
+  "task_group_create", "task_group_update", "task_group_delete", "tag_create", "tag_update", "tag_delete",
+  "checklist_add", "checklist_update", "checklist_remove", "action_remove",
+  "trigger_create", "trigger_update", "trigger_cancel", "trigger_delete", "trigger_run",
 ] as const;
 
 /** A look: an ordinary session with Helm's prompt and tools; the prompt does the steering. */
 export function applyHelmSessionProfile<T extends Record<string, unknown>>(base: T, options: HelmSessionProfileOptions): T {
   const own = createNativeBridgeTools(options.tools);
   const ownNames = new Set(own.map((tool) => tool.name));
-  const excluded = new Set<string>(HELM_LOOK_EXCLUDED_TOOLS);
+  const excluded = options.excluded ?? new Set<string>(HELM_LOOK_EXCLUDED_TOOLS);
   const baseTools = Array.isArray(base.tools)
     ? (base.tools as Array<{ name: string }>).filter((tool) => !ownNames.has(tool.name) && !excluded.has(tool.name))
     : [];
@@ -48,7 +53,7 @@ export function applyHelmSessionProfile<T extends Record<string, unknown>>(base:
     ...rest,
     clientName: HELM_CLIENT_NAME,
     tools: [...baseTools, ...own],
-    excludedTools: [...new Set([...baseExcluded, ...HELM_LOOK_EXCLUDED_TOOLS])],
+    excludedTools: [...new Set([...baseExcluded, ...excluded])],
     pendingInteractionEvents: false,
     ...(options.customAgents?.length ? { customAgents: options.customAgents.map((agent) => ({ ...agent, tools: agent.tools ? [...agent.tools] : null })) } : {}),
     ...(options.disabledSkills?.length ? { disabledSkills: [...options.disabledSkills] } : {}),

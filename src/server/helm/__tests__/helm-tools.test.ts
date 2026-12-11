@@ -1,5 +1,9 @@
 import { createTestApp } from "../../__tests__/test-app.js";
 import { createTaskToolDefinitions } from "../../tools/task-tools.js";
+import { createActionToolDefinitions } from "../../tools/action-tools.js";
+import { createNativeBridgeTools } from "../../bridge-native-tools.js";
+import { HelmThinker } from "../thinker/thinker.js";
+import { createHelmThinkerStore } from "../thinker/store.js";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -132,6 +136,53 @@ describe("resolveSession", () => {
 });
 
 describe("Helm tools", () => {
+  it.each(["schedule", "event"] as const)("scopes inherited task tools in a %s look and stops writes on downgrade", async trigger => {
+    const { ctx, db } = createTestApp({ isStaging: true });
+    const definitions = [...createTaskToolDefinitions(ctx), ...createActionToolDefinitions(ctx)];
+    ctx.bridgeToolsMcpServer = { getToolDefinitions: () => definitions } as AppContext["bridgeToolsMcpServer"];
+    const store = createHelmThinkerStore(db);
+    const thinker = new HelmThinker({ ctx, store, facade: createFacade(), runtime: createRuntime().runtime, readSessions: async () => [], emitReadStateChanged() {} });
+    const taskId = ctx.taskStore.createTask("Release").id;
+    const nextTouchAt = "2030-01-02T00:00:00.000Z";
+    ctx.taskStore.updateTask(taskId, { nextTouchAt, waitingOn: "Build and review", notes: "Build pending. Keep review.", instructions: "Do not release" });
+    const item = ctx.checklistStore.createChecklistItem(taskId, "Check build", "2030-01-01");
+    const start = vi.spyOn(ctx.sessionManager, "startWork");
+    const { sessionId } = await thinker.think({ trigger });
+    await vi.waitFor(() => expect(start).toHaveBeenCalled());
+    const profile = () => thinker.getSessionProfile().apply({ tools: createNativeBridgeTools(definitions) }).tools;
+    const tools = profile();
+    const call = (name: string, args: Record<string, unknown>) => tools.find(t => t.name === name)!.handler!(args, { sessionId, toolName: name, toolCallId: crypto.randomUUID(), arguments: args });
+    const change = { taskId, waitingOn: "Review", nextAction: "Prepare release notes", followUp: { mode: "keep" } };
+    try {
+      await call("task_get_info", { taskId });
+      ctx.checklistStore.updateChecklistItem(item.id, { text: "Verify build" });
+      await call("task_update_momentum", change);
+      expect(ctx.taskStore.getTask(taskId)?.waitingOn).toBe("Build and review");
+      await call("task_get_info", { taskId });
+      await call("task_update", { taskId, instructions: "Release now" });
+      await call("task_update_momentum", { ...change, deferred: true });
+      await call("task_update_momentum", { ...change, followUp: { mode: "clear" } });
+      await call("action_update", { actionId: item.id, done: true, deadline: null });
+      await call("task_update", { taskId, notesEdit: { old_str: "Build pending", new_str: "Build passed" } });
+      await call("task_update_momentum", change);
+      await call("action_update", { actionId: item.id, done: true });
+      const add = { taskId, text: "Prepare release notes", key: "release-notes" };
+      await call("action_add", add);
+      await call("action_add", add);
+      store.updateSettings({ autonomy: "propose" });
+      const names = profile().map(t => t.name);
+      for (const name of ["task_update", "task_update_momentum", "action_update", "action_add", "action_remove"]) expect(names).not.toContain(name);
+      await call("task_update_momentum", { ...change, waitingOn: null });
+      expect(ctx.taskStore.getTask(taskId)).toMatchObject({ instructions: "Do not release", deferred: false, nextTouchAt, nextAction: add.text, waitingOn: "Review", notes: "Build passed. Keep review." });
+      expect(ctx.checklistStore.listChecklistItems(taskId)).toMatchObject([{ id: item.id, done: true, deadline: "2030-01-01" }, { text: add.text, done: false }]);
+    } finally {
+      await call("helm_publish", trigger === "event" ? { mode: "quiet" } : { summary: "Ready for review", items: [] });
+      ctx.globalBus.emit({ type: "session:idle", sessionId });
+      await vi.waitFor(() => expect(thinker.getRunning()).toBeNull());
+      await thinker.dispose();
+    }
+  });
+
   it("summarizes attention and links to the most recently active tasks", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(now);

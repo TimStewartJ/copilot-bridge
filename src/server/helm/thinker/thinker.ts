@@ -1,4 +1,5 @@
-// Helm's looks: runs only read and publish; changes come from user clicks (FYI reads excepted).
+// Helm's looks share the ordinary Bridge handlers for routine local task updates.
+import { isRecord } from "../../../shared/is-record.js";
 import { createListedSessionId } from "../../unlisted-sessions.js";
 import { expireHelmSession } from "../retention.js";
 import { mkdirSync } from "node:fs";
@@ -73,6 +74,12 @@ const THINKER_TOOL_NAMES = new Set([
   "task_list", "task_get_info", "task_history_list", "action_list", "trigger_list", "tag_list",
   "docs_search", "docs_read", "docs_list",
 ]);
+const TASK_WRITES: Record<string, { description: string; fields: string[]; required: string[] }> = {
+  task_update: { description: "Update a verified fact via notesEdit. Use notes only if empty.", fields: ["taskId", "notesEdit", "notes"], required: ["taskId"] },
+  task_update_momentum: { description: "Update the next step or wait, keeping all unresolved blockers and the revisit date.", fields: ["taskId", "nextAction", "waitingOn", "followUp"], required: ["taskId", "followUp"] },
+  action_update: { description: "Mark verified checklist work complete.", fields: ["actionId", "done"], required: ["actionId", "done"] },
+  action_add: { description: "Track work the user already accepted. Reuse the same key on retries.", fields: ["taskId", "text", "key", "sourceUrl"], required: ["taskId", "text", "key"] },
+};
 /** How long shutdown waits for a run's sources to close. */
 const SOURCE_CLOSE_TIMEOUT_MS = 10_000;
 
@@ -96,6 +103,7 @@ interface ActiveRun {
   runId: string;
   sessionId: string;
   packet?: ThinkerPacket;
+  taskReads?: Map<string, string>;
   /** Set the moment a run is given up: nothing it publishes after that counts. */
   fenced?: boolean;
   /** Ends the run's work outside the model: its sources' connections and processes. */
@@ -329,11 +337,11 @@ export class HelmThinker {
   private getTools(): BridgeToolDefinition[] {
     if (this.tools) return this.tools;
     const base = createHelmToolDefinitions(this.ctx, this.facade, this.runtime)
-      .filter((tool) => THINKER_TOOL_NAMES.has(tool.name))
+      .filter((tool) => THINKER_TOOL_NAMES.has(tool.name) || Object.hasOwn(TASK_WRITES, tool.name))
       .map((tool): BridgeToolDefinition => tool.name === "read_session"
         // Reading is never "the user has seen it".
         ? { ...tool, handler: (args, extra) => tool.handler({ ...(args as object), markRead: false }, extra) }
-        : tool);
+        : this.scopeTaskTool(tool));
     const webSearch = createWebSearchTools(this.ctx);
     const publicFetch = createPublicBrowserFetchTool(this.ctx);
     this.tools = [
@@ -347,16 +355,53 @@ export class HelmThinker {
     return this.tools;
   }
 
+  private scopeTaskTool(tool: BridgeToolDefinition): BridgeToolDefinition {
+    const write = TASK_WRITES[tool.name];
+    if (!write && tool.name !== "task_get_info") return tool;
+    const properties = Object.fromEntries(Object.entries(tool.inputSchema.properties ?? {}).filter(([field]) => write?.fields.includes(field)));
+    if (properties.taskId) properties.taskId = { type: "string", description: "Exact local task ID." };
+    if (properties.followUp) properties.followUp = { type: "object", properties: { mode: { type: "string", enum: ["keep"] } }, required: ["mode"], additionalProperties: false };
+    if (properties.done) properties.done = { type: "boolean", enum: [true] };
+    return defineBridgeTool(tool.name, {
+      description: write ? `${write.description} Read this local task with task_get_info first.` : tool.description,
+      parameters: write ? { type: "object", properties, required: write.required, additionalProperties: false } : tool.inputSchema,
+      handler: (args: Record<string, unknown>, invocation) => {
+        const active = this.active;
+        const reads = active?.taskReads;
+        if (!reads || active.fenced || active.sessionId !== invocation.sessionId || invocation.agentId
+          || this.store.getSettings().autonomy !== "routine" || isRunPublished(this.store.getRun(active.runId))) {
+          return write ? toolFailure("Only the active routine look can edit tasks.") : tool.handler(args, invocation);
+        }
+        const id = tool.name === "action_update" ? this.ctx.checklistStore.getChecklistItem(String(args.actionId))?.taskId : args.taskId;
+        const task = typeof id === "string" ? this.ctx.taskStore.getTask(id) : undefined;
+        if (!task || task.status !== "active" || task.muted || task.deferred) {
+          return write ? toolFailure("Use an active local task that is neither muted nor set aside.") : tool.handler(args, invocation);
+        }
+        const snapshot = () => JSON.stringify([this.ctx.taskStore.getTask(task.id), this.ctx.checklistStore.listChecklistItems(task.id)]);
+        if (write && reads.get(task.id) !== snapshot()) return toolFailure("Read the current task with task_get_info and reconsider this edit.");
+        if (write && ((args.notes !== undefined && task.notes) || (isRecord(args.notesEdit) && !String(args.notesEdit.new_str ?? "").trim()))) {
+          return toolFailure("Replace only the stale fact with notesEdit. Preserve other notes.");
+        }
+        // The reused task handlers read and write synchronously before returning their promise.
+        const result = tool.handler(args, invocation);
+        if (!args.notesSource) reads.set(task.id, snapshot());
+        return result;
+      },
+    });
+  }
+
   getSessionProfile(): SessionConfigProfile {
-    const tools = this.getTools();
+    const routine = this.store.getSettings().autonomy === "routine";
+    const tools = this.getTools().filter(tool => routine || !Object.hasOwn(TASK_WRITES, tool.name));
     const own = tools.map((tool) => tool.name);
-    const excluded = new Set<string>(HELM_LOOK_EXCLUDED_TOOLS);
+    // A missing scoped tool must not fall back to the unrestricted one from the base profile.
+    const excluded = new Set<string>([...HELM_LOOK_EXCLUDED_TOOLS, ...Object.keys(TASK_WRITES).filter(name => !own.includes(name))]);
     return {
       expectedToolNames: (bridgeToolNames) => [...new Set([...bridgeToolNames, ...own])].filter((name) => !excluded.has(name)),
       apply: (config) => {
         const settings = this.store.getSettings();
         return applyHelmSessionProfile(config, {
-          tools,
+          tools, excluded,
           workingDirectory: this.getWorkingDirectory(),
           disabledSkills: this.ctx.skillCatalog?.playbooks().map((skill) => skill.id) ?? [],
           customAgents: [{
@@ -743,6 +788,7 @@ export class HelmThinker {
       runId: run.id,
       sessionId: run.sessionId,
       controller: new AbortController(),
+      taskReads: this.store.getSettings().autonomy === "routine" ? new Map() : undefined,
       carriedSources: [],
       eventIds: events.map((event) => event.id),
       events,
