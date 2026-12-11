@@ -64,6 +64,7 @@ import { createUnsentMessageStore } from "./unsent-message-store.js";
 import { createBackgroundCommandStore } from "./background-command-store.js";
 import { createDeferDeliveryGuard } from "./defer-delivery-guard.js";
 import { createSessionManager } from "./session-manager.js";
+import { createAnnexService } from "./annex-service.js";
 
 import { createManagementJobStore } from "./management-job-store.js";
 import { createEventLogStatsFoldStore } from "./event-log-stats-fold-store.js";
@@ -257,6 +258,7 @@ export function createAppContext(options: CreateAppContextOptions): CreatedAppCo
   registerAllBridgeTools(bridgeToolsMcpServer, ctx, { excludedToolNames });
   ctx.bridgeToolsMcpServer = bridgeToolsMcpServer;
 
+  ctx.annex = createAnnexService(db, ctx, dataDir);
   const sessionManager = createSessionManager(ctx, {
     config: {
       get sessionMcpServers() {

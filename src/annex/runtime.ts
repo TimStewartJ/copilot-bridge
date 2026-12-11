@@ -1,0 +1,152 @@
+import { CopilotClient } from "@microsoft/copilot-sdk";
+import { randomUUID } from "node:crypto";
+import { mkdir, open, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type WebSocket from "ws";
+import { applyAdaptiveReplyDirective, applyConciseReplyDirective, removeConciseReplyDirective,
+  createCodingModeStatementRemover, removeCliOutputSurfaceNote } from "../server/session-instructions.js";
+import { buildCopilotClientOptions } from "../server/copilot-client-options.js";
+import { CopilotBackend } from "../server/agent-backend/copilot-backend.js";
+import { RUNTIME_FENCE_BUDGET_MS } from "../server/agent-backend/runtime-fence.js";
+import { createDeadline, settleByDeadline } from "../server/deadline.js";
+import type { AgentSession, AgentSessionConfig } from "../server/agent-backend/types.js";
+import { isAnnexSession, isWireId } from "../shared/annex.js";
+import { isRecord } from "../shared/is-record.js";
+import { createChannel, MAX_FRAME, sessionMethods, type Channel, type Method } from "./channel.js";
+
+function getBackend(home: string) {
+  const client = new CopilotClient(buildCopilotClientOptions({
+    ...process.env, COPILOT_HOME: join(home, "copilot"), BRIDGE_WORKSPACE_DIR: home,
+  }));
+  return new CopilotBackend(client, { onWorker: true, localStdioOwnership: true, agentShellDir: join(home, "shell") });
+}
+
+async function prepareFiles(dir: string, message: unknown) {
+  if (!isRecord(message) || !Array.isArray(message.attachments)) return;
+  for (const attachment of message.attachments) {
+    if (attachment.type !== "file") continue;
+    const folder = join(dir, `upload-${randomUUID()}`);
+    await mkdir(folder, { mode: 0o700 });
+    const name = String(attachment.displayName).replace(/[^a-z0-9._-]/gi, "_").slice(-120);
+    attachment.path = join(folder, `file-${name}`);
+    await writeFile(attachment.path, Buffer.from(attachment.data, "base64"), { flag: "wx", mode: 0o600 });
+    delete attachment.data;
+  }
+}
+
+function sessionConfig(home: string, dir: string, channel: Channel, handle: string, config: AgentSessionConfig,
+  mcpServers: Record<string, unknown>) {
+  const callback = (name: string) => (...args: unknown[]) => channel.call("callback", { handle, name, args }, 0);
+  const tools = Array.isArray(config.tools) ? config.tools.map(tool => ({ ...tool,
+    handler: async (args: Record<string, unknown>, invocation: { toolCallId: string; agentId?: string }) => {
+      let file: { name: string; bytes: string } | undefined;
+      if ((tool.name === "send_attachment" || tool.name === "publish_visual") && typeof args.path === "string") {
+        const path = resolve(dir, args.path);
+        if ((await stat(path)).size > MAX_FRAME / 2) throw new Error("File too large for Annex transfer.");
+        file = { name: basename(path), bytes: (await readFile(path)).toString("base64") };
+        delete args.path;
+      }
+      return channel.call("tool", { handle, name: tool.name, args, file, toolCallId: invocation.toolCallId,
+        agentId: invocation.agentId }, 0);
+    },
+  })) : [];
+  // SDK section transforms are functions. Rebuild them here, never send executable code.
+  const sections = isRecord(config.systemMessage) ? config.systemMessage.sections : undefined;
+  if (isRecord(sections) && isRecord(sections.preamble)) {
+    sections.identity = { action: createCodingModeStatementRemover(String(sections.preamble.content)) };
+    sections.tool_efficiency = { action: removeCliOutputSurfaceNote };
+    sections.last_instructions = { action: config.detail === "concise" ? applyConciseReplyDirective
+      : config.detail === "adaptive" ? applyAdaptiveReplyDirective : removeConciseReplyDirective };
+  }
+  return {
+    ...config, tools, workingDirectory: dir, enableConfigDiscovery: true, mcpServers,
+    skillDirectories: [fileURLToPath(new URL("./skills", import.meta.url)), join(home, "copilot", "skills")],
+    instructionDirectories: [], continuePendingWork: false,
+    hooks: Object.fromEntries((Array.isArray(config.hooks) ? config.hooks : []).map(key => [key, callback(key)])),
+    onShellAuthenticationRequest: callback("shell"),
+  };
+}
+
+// The journal stays authoritative here. Return bounded chunks, never a full-history RPC.
+async function journal(home: string, id: string, offset: unknown) {
+  if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) throw new Error("Invalid offset.");
+  const file = await open(join(home, "copilot", "session-state", id, "events.jsonl"), "r").catch((err: NodeJS.ErrnoException) => {
+    if (err.code !== "ENOENT") throw err;
+    return undefined;
+  });
+  if (!file) return { size: 0, bytes: "" };
+  try {
+    const { size } = await file.stat();
+    const buffer = Buffer.alloc(Math.min(512 * 1024, Math.max(0, size - offset)));
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, offset);
+    return { size, bytes: buffer.toString("base64", 0, bytesRead) };
+  } finally { await file.close(); }
+}
+
+export async function runConnection(socket: WebSocket, home: string, pairing: string) {
+  const backend = getBackend(home);
+  const handles = new Map<string, { session: AgentSession; dir: string; unsubscribe(): void }>();
+  const configPath = join(home, "mcp.json");
+  let servers: Record<string, unknown> = {};
+  const channel = createChannel(socket, async (method, data) => {
+    const { handle, config, id, args } = data;
+    if (method === "probe") return backend.probeHealth();
+    if (method === "models") return backend.listModels();
+    if (!isWireId(handle)) throw new Error("Invalid handle.");
+    if (method === "create" || method === "resume" || method === "journal") {
+      if (!isWireId(id) || !isAnnexSession(id)) throw new Error("Not a worker session.");
+      const dir = join(home, id);
+      const owner = join(dir, ".owner");
+      if (method === "create") {
+        await mkdir(dir, { mode: 0o700 });
+        await writeFile(owner, pairing, { flag: "wx", mode: 0o600 });
+      } else if (await realpath(dir) !== dir || await readFile(owner, "utf8") !== pairing) {
+        throw new Error("Session belongs to another pairing.");
+      }
+      if (method === "journal") return journal(home, id, data.offset);
+      if (!isRecord(config) || handles.has(handle)) throw new Error("Invalid worker session request.");
+      const options = sessionConfig(home, dir, channel, handle, config, servers);
+      const session = method === "create" ? await backend.createSession({ ...options, sessionId: id })
+        : await backend.resumeSession(id, options);
+      if (session.sessionId !== id) throw new Error("Runtime returned a different chat.");
+      const unsubscribe = session.on(event => channel.notify("event", { handle, event }));
+      handles.set(handle, { session, unsubscribe, dir });
+      return { dir, excluded: session.excludedTools };
+    }
+    const entry = handles.get(handle);
+    if (!entry || !Array.isArray(args) || !sessionMethods.includes(method as Method)) throw new Error("Invalid session method.");
+    const fn = entry.session[method as Method];
+    if (!fn) throw new Error(`Session does not support ${method}.`);
+    if (method === "send") await prepareFiles(entry.dir, args[0]);
+    const result: unknown = await Reflect.apply(fn, entry.session, args);
+    if (method === "release" && isRecord(result) && result.status === "released") {
+      entry.unsubscribe();
+      handles.delete(handle);
+    }
+    return result;
+  });
+  backend.onDisconnect(() => channel.terminate());
+  try {
+    const mcp: unknown = JSON.parse(await readFile(configPath, "utf8").catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return "{}";
+    }));
+    if (!isRecord(mcp)) throw new Error("Invalid mcp.json.");
+    servers = mcp;
+    await backend.start();
+    const models = (await backend.listModels()).filter(m => m.policy?.state !== "disabled");
+    if (!models.length) throw new Error("No models available. Sign in with bridge-annex login.");
+    const localServers = Object.values(servers).filter(s => isRecord(s) && typeof s.command === "string").length;
+    await channel.call("ready", { models: models.map(m => m.id), platform: process.platform, localServers });
+    console.log("Connected. Ctrl+C to stop.");
+    await channel.closed;
+  } finally {
+    channel.terminate();
+    // No listener keeps the CLI alive once the socket closes and the last child exits.
+    const deadline = createDeadline(RUNTIME_FENCE_BUDGET_MS);
+    const result = await settleByDeadline(() => backend.fence({ deadline }), deadline, { keepAlive: true });
+    if (result.status === "rejected") throw result.error;
+    if (result.status === "timed-out") throw new Error("Copilot shutdown unconfirmed. Check the worker before restarting.");
+  }
+}

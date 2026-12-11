@@ -104,6 +104,8 @@ vi.mock("./settings", () => {
   };
 });
 
+vi.mock("./settings/Annex", () => ({ AnnexDevices: () => null }));
+
 vi.mock("./settings/McpServersSection", () => ({
   McpServersSection: () => null,
 }));

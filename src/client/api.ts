@@ -385,6 +385,7 @@ export interface TriggerUpdateInput extends TriggerTimingInput {
 }
 
 export interface Session {
+  annexName?: string;
   sessionId: string;
   summary?: string;
   intentText?: string | null;
@@ -1240,7 +1241,13 @@ export async function deleteTaskHistoryEntry(taskId: string, entryId: number): P
   await requestDelete(`/api/tasks/${encodeURIComponent(taskId)}/history/${entryId}`);
 }
 
+export const getAnnex = () => apiFetch<import("../shared/annex").AnnexStatus>("/api/annex");
+export const getAnnexSession = (id: string) => apiFetch<import("../shared/annex").AnnexDevice>(`/api/annex/session/${id}`);
+export const inviteAnnex = () => apiFetch<{ code: string; expires: number; port: number }>("/api/annex/invite", {});
+export const updateAnnex = (id: string, action: "approve" | "revoke") => apiFetch(`/api/annex/${id}/${action}`, action === "approve" ? { grant: "execution" } : {});
+
 export interface CreateSessionOptions {
+  worker?: string;
   /** false: no model comparison for this chat (Custom Autopilot runs past its time limit). */
   compare?: false;
   model?: string;
@@ -1252,6 +1259,7 @@ export interface CreateSessionOptions {
 
 export async function createSession(options: CreateSessionOptions = {}): Promise<string> {
   const data = await apiFetch<{ sessionId: string }>("/api/sessions", {
+    ...(options.worker ? { worker: options.worker } : {}),
     ...(options.compare === false ? { compare: false } : {}),
     ...(options.model ? { model: options.model } : {}),
     ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
@@ -1965,6 +1973,7 @@ export async function createTaskSession(
     `/api/tasks/${taskId}/session`,
     {
       ...(options.waitForCreation ? { waitForCreation: true } : {}),
+      ...(options.worker ? { worker: options.worker } : {}),
       ...(options.compare === false ? { compare: false } : {}),
       ...(options.model ? { model: options.model } : {}),
       ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),

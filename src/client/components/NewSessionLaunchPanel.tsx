@@ -14,7 +14,11 @@ import PlaybookSelect from "./shared/PlaybookSelect";
 import { DS, cx } from "../design/tokens";
 import { FormRow, Select } from "../design/primitives";
 
+import { AnnexChoice } from "./settings/Annex";
+
 interface NewSessionLaunchPanelProps {
+  worker?: string;
+  onWorkerChange?: (value: string) => void;
   models: readonly ModelInfo[];
   modelsLoading: boolean;
   modelsError?: string;
@@ -54,7 +58,7 @@ const MODE_OPTIONS: LaunchOption<AgentMode | "custom-autopilot">[] = [
 ];
 
 export default function NewSessionLaunchPanel({
-  models,
+  models, worker, onWorkerChange,
   modelsLoading,
   modelsError,
   defaultModelId,
@@ -90,8 +94,9 @@ export default function NewSessionLaunchPanel({
           <h2 className={DS.text.title}>Start a new chat</h2>
         </div>
 
+        {onWorkerChange && <AnnexChoice value={worker ?? ""} onChange={onWorkerChange} />}
         <div className="space-y-4">
-          {suggestions}
+          {!worker && suggestions}
           <FormRow label="Playbook" htmlFor="new-session-playbook" hideLabel>
             <PlaybookSelect
               id="new-session-playbook"

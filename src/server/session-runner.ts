@@ -23,6 +23,7 @@ import type { SessionMetaStore } from "./session-meta-store.js";
 import type { TelemetryStore } from "./telemetry-store.js";
 import type { SessionContextStore } from "./session-context-store.js";
 import type { PeerDelivery } from "../shared/coordination.js";
+import { isAnnexSession } from "../shared/annex.js";
 import type { MessageSender } from "../shared/automatic-answer.js";
 import { type PeerDispatch, readCoordination } from "./peer-message.js";
 import type { ChatMessageIdStore } from "./chat-message-id-store.js";
@@ -1332,7 +1333,7 @@ export class SessionRunner {
         this.claimSentUserMessage(sessionId, bus, projectedEntryId, messageId, options.clientMessageId);
       },
       conditional: Boolean(options.conditional),
-      retryExecute: options.conditional ? undefined : async (session, claimSend) => {
+      retryExecute: options.conditional || isAnnexSession(sessionId) ? undefined : async (session, claimSend) => {
         if (options.reasoningEffort) {
           await this.deps.applyTurnReasoningEffort?.(sessionId, session, options.reasoningEffort);
         }
@@ -2926,6 +2927,7 @@ export class SessionRunner {
     };
 
     retryStaleCachedSession = async (reason, source) => {
+      if (isAnnexSession(sessionId)) throw new Error("Worker delivery uncertain. Inspect the chat before retrying.");
       if (opts.conditional) throw new Error("Conditional delivery cannot replay a stale session.");
       if (!usedCache || runController.isCompleted()) return;
       if (staleCacheRecoveryPromise) return staleCacheRecoveryPromise;

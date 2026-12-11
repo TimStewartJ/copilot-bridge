@@ -32,6 +32,7 @@ export { SESSION_ARCHIVE_MAX_SESSIONS };
 
 interface SessionStartArgs {
   prompt: string;
+  worker?: string;
   watch?: boolean;
   taskId?: string;
   model?: string;
@@ -87,6 +88,7 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
       properties: {
         prompt: { type: "string", description: "First message for the new chat, including all context and instructions it needs." },
         watch: { type: "boolean", description: "Send its result back here when it finishes. Default true." },
+        worker: { type: "string", description: "Only when asked to run remotely: Annex device name, ID or auto for any ready worker. Copilot and shell run on the worker. Task context follows, but not the parent folder. Watch notifies you to read_session." },
         taskId: { type: "string", description: "Exact task ID from task_list or task context. Links the new chat before its first prompt, with that task's instructions and workspace. Omit for an unlinked chat using the default workspace; the current task is not inherited." },
         model: { type: "string", description: "Model ID for the new chat. Omit to use the user's default model, not this chat's model." },
         reasoningEffort: { type: "string", description: "Optional reasoning effort supported by the selected model. Omit to use the configured default." },
@@ -131,11 +133,13 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
         const task = taskId ? ctx.taskStore.getTask(taskId) : undefined;
         if (taskId && !task) return toolFailure(`Task ${taskId} was not found.`);
         invocation.signal?.throwIfAborted();
+        const options = creation.options?.worker
+          ? { ...creation.options, workerRequestId: peer.deliveryId } : creation.options;
         const result = task
           ? await ctx.sessionManager.createTaskSession(
-            task.id, task.title, task.workItems, task.notes, task.cwd, undefined, creation.options,
+            task.id, task.title, task.workItems, task.notes, task.cwd, undefined, options,
           )
-          : await ctx.sessionManager.createSession(creation.options);
+          : await ctx.sessionManager.createSession(options);
         sessionId = result.sessionId;
         if (taskId) {
           ctx.taskStore.linkSession(taskId, sessionId);

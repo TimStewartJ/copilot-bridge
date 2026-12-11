@@ -4,6 +4,7 @@ import type { AppContext } from "./app-context.js";
 
 export interface SessionCreationOptions {
   model?: string;
+  worker?: string;
   reasoningEffort?: string;
   contextTier?: CopilotContextTier;
   /** A playbook name, or "none" for the direct path. */
@@ -41,6 +42,14 @@ export async function resolveSessionCreationOptions(
   const contextTier = isCopilotContextTier(payload.contextTier)
     ? payload.contextTier
     : undefined;
+  if (payload.worker !== undefined) {
+    if (typeof payload.worker !== "string" || !payload.worker.trim() || payload.worker.length > 48) {
+      return { error: "Choose a worker or auto.", status: 400 };
+    }
+    if (model.length > 128) return { error: "Invalid worker model.", status: 400 };
+    return { options: { worker: payload.worker.trim(), model: model || undefined, reasoningEffort: reasoningEffort || undefined,
+      contextTier, playbook } };
+  }
   if (!model && !reasoningEffort && !contextTier) {
     return {
       options: {

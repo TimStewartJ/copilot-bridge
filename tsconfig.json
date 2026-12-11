@@ -16,6 +16,7 @@
   },
   "include": [
     "src/shared/**/*",
+    "src/annex/**/*",
     "src/server/**/*",
     "src/packages/**/*",
     "src/integration/**/*",

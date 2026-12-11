@@ -52,6 +52,7 @@ export const SETTINGS_SECTIONS = [
   { id: "helm", category: "helm", title: "How Helm thinks", keywords: ["schedule", "times", "autonomy", "other bridges", "sources", "event watchers", "briefs"] },
   { id: "hands-free", category: "voice", title: "Hands-free", keywords: ["voice", "speaking speed", "patience", "interrupt", "announce", "echo-safe", "connection", "names to know"] },
   { id: "speech-engine", category: "voice", title: "Speech engine", keywords: ["microphone", "mic", "dictation", "speech model", "parakeet", "recordings"] },
+  { id: "annex", category: "connections", title: "Annex devices", keywords: ["worker", "remote", "pair", "device"] },
   { id: "accounts", category: "connections", title: "Copilot accounts", keywords: ["account", "switch", "github", "quota"] },
   { id: "providers", category: "connections", title: "Providers", keywords: ["azure devops", "ado", "github", "linear"] },
   { id: "mcp-servers", category: "connections", title: "MCP servers", keywords: ["mcp", "tools", "server"] },

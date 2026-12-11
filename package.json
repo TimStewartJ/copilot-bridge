@@ -19,7 +19,7 @@
     "dev:client": "vite",
     "prebuild": "node scripts/clean-build-output.mjs",
     "build:client": "vite build",
-    "build:server": "tsc",
+    "build:server": "tsc && node scripts/pack-annex.mjs",
     "build": "npm run build:client && npm run build:server",
     "postbuild": "tsx src/server/build-stamp.ts write",
     "start": "node dist/server/index.js",

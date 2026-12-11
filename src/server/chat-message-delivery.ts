@@ -1,4 +1,5 @@
 import { DEFAULT_SEND_MODE, encodeSendMode, type SendMode } from "../shared/send-mode.js";
+import { isAnnexSession } from "../shared/annex.js";
 import type { PeerDelivery } from "../shared/coordination.js";
 import { directPeerId, encodePeerMessage } from "./peer-message.js";
 import { PeerRejectedError } from "./agent-backend/types.js";
@@ -52,7 +53,7 @@ export interface ChatMessageDelivery {
 
 export type ChatMessageDeliveryContext = Pick<AppContext,
   "sessionManager" | "sessionMetaStore" | "globalBus" | "deferredPromptStore" | "deferredPromptRunner"
-> & Partial<Pick<AppContext, "chatMessageIdStore" | "unsentMessageStore" | "eventBusRegistry" | "teamRuns">>;
+> & Partial<Pick<AppContext, "chatMessageIdStore" | "unsentMessageStore" | "eventBusRegistry" | "teamRuns" | "annex">>;
 
 /** The earlier outcome for this message id, or undefined if new; throws if the id was reused. */
 function findPreviousDelivery(
@@ -178,7 +179,10 @@ export async function sendChatMessage(
     }
     // Existing receipts above stay valid. A new outbox row would block the team's next turn.
     if (peer) manager.assertPeerRecipient?.(sessionId);
-    if (queuePolicy === "before_send") {
+    if (isAnnexSession(sessionId) && !ctx.annex?.live(sessionId)) {
+      throw new Error("Worker offline. Reconnect before sending.");
+    }
+    if (queuePolicy === "before_send" && !isAnnexSession(sessionId)) {
       if (peer && manager.isRunAwaitingPrompt?.(sessionId)) return queue("The recipient is starting its turn");
       const unavailable = manager.getBackendUnavailableReason()
         ?? (manager.getSessionHold(sessionId) || (manager.isSessionBusy(sessionId) && !manager.hasRunInFlight(sessionId))

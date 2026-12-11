@@ -116,6 +116,7 @@ export interface AppContext {
   sessionContextStore?: SessionContextStore;
   globalBus: GlobalBus;
   eventBusRegistry: EventBusRegistry;
+  annex?: import("./annex-service.js").AnnexService;
   sessionManager: SessionManager;
   transcriptionService: TranscriptionService;
   voiceJobManager: VoiceJobManager;

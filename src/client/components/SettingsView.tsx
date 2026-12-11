@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import type { AppSettings } from "../api";
+import { AnnexDevices } from "./settings/Annex";
 import { settingsWriter, useSettingsQuery, useSettingsWriter } from "../hooks/queries/useSettings";
 import type { SettingsWriterSnapshot } from "../lib/settings-writer";
 import { useTagsQuery } from "../hooks/queries/useTags";
@@ -355,6 +356,7 @@ export default function SettingsView() {
             </CategoryPanel>
 
             <CategoryPanel category="connections" activeCategory={activeCategory}>
+              {activeCategory === "connections" && <AnnexDevices />}
               <CopilotAccountsSection />
               <ProvidersSection draft={draft} setDraft={setDraft} />
               <McpServersSection />

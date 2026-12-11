@@ -108,6 +108,9 @@ import type { TelemetryStore } from "./telemetry-store.js";
 import type { SessionContextStore } from "./session-context-store.js";
 import type { DocsIndex } from "./docs-index.js";
 import type { DocsStore } from "./docs-store.js";
+import { isAnnexSession } from "../shared/annex.js";
+import type { AnnexService } from "./annex-service.js";
+import { annexParentTools } from "./annex-backend.js";
 import type { BrowserSessionStore } from "./browser-session-store.js";
 import type { McpServerConfig } from "./mcp-config.js";
 import {
@@ -614,6 +617,8 @@ export interface SessionManagerDeps {
   mcpServerStore?: McpServerStore;
   docsIndex?: DocsIndex;
   docsStore?: DocsStore;
+  annex?: AnnexService;
+  remote?: { localServers: number; uploads?: string };
   browserSessionStore?: BrowserSessionStore;
   /** No-op default for tests; production must inject the real one (createSessionManager does). */
   browserLifecycle?: BrowserLifecycle;
@@ -729,7 +734,8 @@ export function createSessionManager(ctx: AppContext, opts: CreateSessionManager
     ?? runtimePaths?.env
     ?? (copilotHome ? { ...process.env, COPILOT_HOME: copilotHome } : undefined);
   const browser = getBrowserRuntime(ctx);
-  return new SessionManager({
+  const manager = new SessionManager({
+    annex: ctx.annex,
     globalBus: ctx.globalBus,
     eventBusRegistry: ctx.eventBusRegistry,
     sessionTitles: ctx.sessionTitles,
@@ -824,9 +830,71 @@ export function createSessionManager(ctx: AppContext, opts: CreateSessionManager
     },
     onUserPrompt: (sessionId) => ctx.helm?.recordTurn(sessionId),
   });
+  return ctx.annex ? routeAnnexSessions(manager, ctx.annex) : manager;
+}
+
+// Each parent-side runner owns one runtime and its capacity pool. No worker has these stores.
+function routeAnnexSessions(local: SessionManager, service: AnnexService) {
+  const routed = new Set<keyof SessionManager>([
+    "waitForSessionCreation", "invalidateSessionConfig", "canRequestElicitation", "requestElicitation",
+    "hydratePendingInteractions", "getSessionToolReadiness", "isAutomationTurnCurrent", "listSlashCommands",
+    "getSessionUsageMetrics", "getMcpStatus", "loginMcpServer", "getCachedMcpStatus", "submitUserInputResponse",
+    "submitElicitationResponse", "submitShellAuthResponse", "abortSession", "startWork", "getSessionCapacityWait",
+    "startWorkAndWaitForDelivery", "hasPersistedPeerMessage", "hasPersistedUserMessage", "steerSession",
+    "readMessagesFromDisk", "waitForSessionWatchdogIdle", "warmSession", "isSessionWarm", "isSessionCreatingOrDeleting",
+    "reloadSession", "prepareTurnContext", "resetTurnContext", "getSessionPlaybook", "setSessionPlaybook",
+    "readPreviousRunReport", "isSessionBusy", "isSessionSettling", "waitWhileSessionSettles", "isRunAwaitingPrompt",
+    "hasRunInFlight", "getSessionRunState", "getSessionHold", "subscribeSessionHold", "isSessionStalled",
+    "applyCustomAutopilot", "getSessionAgentMode", "getBackgroundAgentsSummary", "getRuntimeWake",
+    "getSessionContinuationState", "listSessionAgents", "cancelSessionAgent", "dismissSessionAgent",
+    "getPendingUserInputCount", "unloadIdleSession", "setSessionModel", "getSessionModelState",
+  ]);
+  let offline: SessionManager | undefined;
+  return new Proxy(local, {
+    get(target, key, receiver) {
+      const value: unknown = Reflect.get(target, key, receiver);
+      if (key === "shutdown" || key === "gracefulShutdown") return async (deadline?: Deadline) => {
+        await offline?.shutdown();
+        return local.gracefulShutdown(deadline);
+      };
+      if (key === "ownsPeerRuntime") return (id: string) => local.ownsPeerRuntime(id) || service.ownsPeerRuntime(id);
+      if (key === "getActiveSessions") return () => [...local.getActiveSessions(), ...service.active()];
+      if (typeof value !== "function" || !routed.has(key as keyof SessionManager)) return value;
+      return (id: string, ...args: unknown[]) => {
+        if (typeof id !== "string" || !isAnnexSession(id)) return Reflect.apply(value, local, [id, ...args]);
+        const live = service.live(id);
+        if (key === "startWork" || key === "startWorkAndWaitForDelivery" || key === "steerSession") {
+          if (!live) throw new Error("Worker unavailable. Reconnect the original device before sending.");
+          service.title(id, String(args[0]).split(/\r?\n/)[0]!.slice(0, 80), true);
+        }
+        if (key === "readMessagesFromDisk" && !service.chat(id)) throw new Error("Worker chat not found.");
+        if (!live && key === "warmSession") return Promise.resolve();
+        const manager = live ?? (offline ??= local.attachAnnex(undefined, service.home, 0));
+        return Reflect.apply(value, manager, [id, ...args]);
+      };
+    },
+  });
 }
 
 export class SessionManager {
+  async detachAnnex(): Promise<void> {
+    if (!this.deps.remote) throw new Error("Not an Annex runtime.");
+    for (const run of this.activeRunControllers.values()) {
+      run.completeError("Worker disconnected. Check the result before retrying.");
+    }
+    await this.shutdown();
+  }
+
+  attachAnnex(backend: AgentBackend | undefined, home: string, localServers: number): SessionManager {
+    const manager = new SessionManager({ ...this.deps, annex: undefined, copilotHome: home,
+      remote: { localServers, uploads: this.deps.copilotHome }, cliSessionCatalog: undefined,
+      browserLifecycle: undefined, browserSessionStore: undefined, interruptedRunStore: undefined,
+      resolveCuaDriver: undefined, teamRunLeads: undefined, sessionWorkspaceStore: undefined,
+      createBackend: () => { throw new Error("Only the paired worker can start its runtime."); },
+    });
+    if (backend) manager.installBackend(backend);
+    return manager;
+  }
   private static DISPOSABLE_TITLE_SWEEP_GRACE_MS = 60_000;
   private backend: AgentBackend | null = null;
   private backendCreatedAtMs: number | null = null;
@@ -2092,6 +2160,7 @@ export class SessionManager {
   }
 
   getEffectiveSessionCwd(sessionId: string): string | undefined {
+    if (isAnnexSession(sessionId)) return undefined;
     return this.resolveEffectiveSessionCwd({
       sessionId,
       task: this.findLinkedTask(sessionId),
@@ -2107,6 +2176,7 @@ export class SessionManager {
     source: "explicit";
     message: string;
   } {
+    if (isAnnexSession(sessionId)) throw new Error("Use paths on the worker, not this device.");
     return this.workspaceController.setSessionWorkspace(sessionId, cwd, opts);
   }
 
@@ -2118,6 +2188,7 @@ export class SessionManager {
     source: "task-default";
     message: string;
   } {
+    if (isAnnexSession(sessionId)) throw new Error("Use paths on the worker, not this device.");
     return this.workspaceController.resetSessionWorkspace(sessionId, opts);
   }
 
@@ -2258,6 +2329,7 @@ export class SessionManager {
     try {
       return await backend.resumeSession(sessionId, resumeConfig);
     } catch (error) {
+      if (isAnnexSession(sessionId)) throw error;
       const recreateConfig = await this.configToRecreateUnsavedSession(sessionId, error);
       if (!recreateConfig) throw error;
       const startedAt = Date.now();
@@ -2921,11 +2993,18 @@ export class SessionManager {
         modelMetadata,
       },
       callbacks: {
-        resolveEffectiveSessionCwd: (cwdOpts) => this.resolveEffectiveSessionCwd(cwdOpts),
+        resolveEffectiveSessionCwd: (cwdOpts) => this.deps.remote ? undefined : this.resolveEffectiveSessionCwd(cwdOpts),
         getCopilotHome: () => this.getCopilotHome(),
         isNeutralWorkspaceCwd: (cwd) => this.workspaceController.isNeutralWorkspaceCwd(cwd),
       },
     });
+    if (this.deps.remote) {
+      // Count worker-local MCP processes without transporting either machine's credentials.
+      cfg.mcpServers = Object.fromEntries(Array.from({ length: this.deps.remote.localServers },
+        (_, i) => [`worker-${i}`, { type: "local", command: "worker", args: [], tools: ["*"] }]));
+      delete cfg.workingDirectory;
+      cfg.systemMessage.content += "\nYou are on a Bridge Annex device. Shell commands and file paths refer to this device. Task folders and the parent's browser and desktop are not shared. Use installed worker tools only.";
+    }
     if (opts.sessionId && !profile && this.deps.teamOutcomeStore) {
       const id = opts.sessionId;
       const hooks = cfg.hooks;
@@ -2949,7 +3028,7 @@ export class SessionManager {
   private eligibleNativeBridgeToolDefinitions(): BridgeToolDefinition[] {
     return this.deps.bridgeToolsMcpServer
       ?.getToolDefinitions("all")
-      .filter((tool) => !BRIDGE_EXCLUDED_TOOLS.includes(tool.name)) ?? [];
+      .filter(tool => !BRIDGE_EXCLUDED_TOOLS.includes(tool.name) && (!this.deps.remote || annexParentTools.has(tool.name))) ?? [];
   }
 
   private resolveNativeBridgeTools(): BridgeNativeTool[] | undefined {
@@ -4389,12 +4468,17 @@ export class SessionManager {
 
   /** Uncached: session-list.ts owns the cache. For specific sessions use readSessionsFromDisk. */
   listSessionsFromDisk(options: { includeArchived?: boolean; skip?: ReadonlySet<string> } = {}) {
-    return listSessionsFromDiskWithDeps(this.sessionListReaderDeps(), options);
+    return listSessionsFromDiskWithDeps(this.sessionListReaderDeps(), options).then(rows => rows.filter(row => !isAnnexSession(row.sessionId)).concat(
+      this.deps.annex?.list().filter(row => !options.skip?.has(row.sessionId)
+        && (options.includeArchived || !this.deps.sessionMetaStore?.getMeta(row.sessionId)?.archived)) ?? []));
   }
 
   /** The given sessions as their folders describe them; gone folders are left out. */
   readSessionsFromDisk(sessionIds: readonly string[], options: SessionsFromDiskOptions = {}) {
-    return readSessionsFromDiskWithDeps(this.sessionListReaderDeps(), sessionIds, options);
+    const ids = sessionIds.filter(isAnnexSession);
+    if (!ids.length) return readSessionsFromDiskWithDeps(this.sessionListReaderDeps(), sessionIds, options);
+    return readSessionsFromDiskWithDeps(this.sessionListReaderDeps(), sessionIds.filter(id => !isAnnexSession(id)), options)
+      .then(rows => rows.concat(this.deps.annex?.list(ids) ?? []));
   }
 
   private emitSessionNameChanged(sessionId: string, name: string): void {
@@ -4444,10 +4528,16 @@ export class SessionManager {
   }
 
   async getSessionName(sessionId: string): Promise<string | undefined> {
+    if (isAnnexSession(sessionId)) return this.deps.annex?.chat(sessionId)?.title ?? undefined;
     return this.sessionNameRpc.getSessionName(sessionId);
   }
 
   async setSessionName(sessionId: string, name: string, opts: SetSessionNameOptions = {}): Promise<void> {
+    if (this.deps.annex && isAnnexSession(sessionId)) {
+      this.deps.annex.title(sessionId, name);
+      this.emitSessionNameChanged(sessionId, name);
+      return;
+    }
     await this.sessionNameRpc.setSessionName(sessionId, name, opts);
     this.deps.sessionMetaStore?.clearPendingAutoName(sessionId);
   }
@@ -4456,6 +4546,7 @@ export class SessionManager {
     sessionId: string,
     options: SessionAutoNameOptions<AgentSession> = {},
   ): void {
+    if (isAnnexSession(sessionId)) return;
     const pendingForkName = this.deps.sessionMetaStore?.consumePendingAutoName(sessionId);
     this.sessionNameAutogenerator.maybeAutoNameSession(
       sessionId,
@@ -4871,6 +4962,8 @@ export class SessionManager {
   }
 
   async createSession(options: {
+    worker?: string;
+    workerRequestId?: string;
     background?: boolean;
     model?: string;
     reasoningEffort?: string;
@@ -4880,6 +4973,12 @@ export class SessionManager {
     expectedSessionId?: string;
     onCreateStarting?: () => void;
   } = {}): Promise<{ sessionId: string }> {
+    if (options.worker !== undefined) {
+      if (!this.deps.annex || options.expectedSessionId || this.shuttingDown) throw new Error("Start a listed worker chat.");
+      const { worker, workerRequestId, ...params } = options;
+      return this.deps.annex.create(worker, params.model, workerRequestId, (manager, id) =>
+        manager.createSession({ ...params, expectedSessionId: id, background: false }));
+    }
     if (options.expectedSessionId !== undefined && !isCanonicalSessionId(options.expectedSessionId)) {
       throw new Error("expectedSessionId must be a canonical session ID");
     }
@@ -4935,6 +5034,7 @@ export class SessionManager {
     sourceSessionId: string,
     options: { toEventId?: string } = {},
   ): Promise<{ sessionId: string }> {
+    if (isAnnexSession(sourceSessionId)) throw new Error("Mirrored sessions cannot fork locally.");
     const backend = this.getBackend();
 
     const sourceTask = this.findLinkedTask(sourceSessionId);
@@ -5009,6 +5109,7 @@ export class SessionManager {
     sessionId: string,
     eventId: string,
   ): Promise<{ eventsRemoved: number; lastVisibleActivityAt?: string }> {
+    if (isAnnexSession(sessionId)) throw new Error("Undo is unavailable for worker history.");
     if (this.isSessionBusy(sessionId)) {
       throw new SessionHistoryUndoError("busy", "Cannot undo history on a busy session");
     }
@@ -5186,6 +5287,8 @@ export class SessionManager {
     cwd?: string,
     scheduleContext?: ScheduleContext,
     options: {
+      worker?: string;
+      workerRequestId?: string;
       background?: boolean;
       model?: string;
       reasoningEffort?: string;
@@ -5196,6 +5299,13 @@ export class SessionManager {
       onCreateStarting?: () => void;
     } = {},
   ): Promise<{ sessionId: string }> {
+    if (options.worker !== undefined) {
+      if (!this.deps.annex || options.expectedSessionId || this.shuttingDown) throw new Error("Start a listed worker chat.");
+      const { worker, workerRequestId, ...params } = options;
+      return this.deps.annex.create(worker, params.model, workerRequestId, (manager, id) =>
+        manager.createTaskSession(taskId, taskTitle, workItems, notes, undefined, scheduleContext,
+          { ...params, expectedSessionId: id, background: false }));
+    }
     if (options.expectedSessionId !== undefined && !isCanonicalSessionId(options.expectedSessionId)) {
       throw new Error("expectedSessionId must be a canonical session ID");
     }
@@ -5367,6 +5477,7 @@ export class SessionManager {
     try {
       const abortResult = await settleByDeadline(() => session.abort(), deadline);
       if (abortResult.status === "timed-out") {
+        if (this.deps.remote) throw new Error("Worker did not confirm Stop. Check the device.");
         console.error(`[sdk] [${sid}] 🛑 Abort timed out; resolving locally and probing the backend channel`);
         this.completeSessionAbortLocally(sessionId, getAbortContent(), runController);
         if (!this.shuttingDown) void this.probeBackendHealth("abort-timeout");
@@ -5391,6 +5502,7 @@ export class SessionManager {
       }
     } catch (err) {
       console.error(`[sdk] [${sid}] 🛑 Abort failed:`, err);
+      if (this.deps.remote) throw err;
       this.completeSessionAbortLocally(sessionId, getAbortContent(), runController);
       if (!this.shuttingDown && isTransientBackendError(err)) void this.probeBackendHealth("abort-failed");
     }
@@ -5403,7 +5515,7 @@ export class SessionManager {
     attachments?: StartWorkAttachment[],
   ): RoutedSdkAttachment[] | undefined {
     return persistAndRouteSessionAttachments(sessionId, attachments, {
-      copilotHome: this.deps.copilotHome,
+      copilotHome: this.deps.remote?.uploads ?? this.deps.copilotHome,
       logger: console,
     });
   }
@@ -5577,6 +5689,13 @@ export class SessionManager {
     const store = this.deps.deferredPromptStore;
     if (!store) throw new Error("Peer delivery requires a durable outbox");
     const message = encodePeerMessage(dispatch.peer, dispatch.content);
+    if (this.deps.remote) {
+      this.assertPeerRecipient(target.sessionId);
+      claimSend();
+      store.beginPeerSend(target.sessionId, dispatch, `${this.peerRuntimePrefix}:${this.backendGeneration}`);
+      await target.send({ prompt: message, source: "automation-annex-peer" });
+      return;
+    }
     const senderId = dispatch.peer.sender.sessionId;
     if (!this.isSessionStatePathSegment(senderId) || senderId === target.sessionId || this.deletingSessions.has(senderId)) {
       throw new Error("Peer delivery needs an existing, distinct sender");
@@ -5841,6 +5960,7 @@ export class SessionManager {
 
   async getSessionCreationState(sessionId: string): Promise<"pending" | "present" | "absent"> {
     if (!isCanonicalSessionId(sessionId)) throw new Error("A canonical session ID is required");
+    if (isAnnexSession(sessionId)) return this.deps.annex?.chat(sessionId) ? "present" : "absent";
     if (this.isSessionCreationPending(sessionId)) return "pending";
     if (this.sessionObjects.has(sessionId) || await this.hasKnownPersistedSession(sessionId)) return "present";
     const sessions = await this.getBackend().listSessions();
@@ -5848,6 +5968,7 @@ export class SessionManager {
   }
 
   async deleteSession(sessionId: string): Promise<void> {
+    if (this.deps.annex && isAnnexSession(sessionId)) return this.deps.annex.remove(sessionId);
     const client = this.getBackend();
     if (this.deletingSessions.has(sessionId)) {
       throw new Error("Session is already being deleted");
@@ -6751,6 +6872,7 @@ export class SessionManager {
     deadline: Deadline = createDeadline(GRACEFUL_SHUTDOWN_BUDGET_MS),
   ): Promise<void> {
     this.shuttingDown = true;
+    if (this.deps.annex) await this.deps.annex.close();
     // A check failing with "Bridge is restarting" is requeued without using a defer attempt.
     this.triggerWorker.abortAll();
     for (const worker of this.disposableWorkerSessions) void worker.abort().catch(() => undefined);

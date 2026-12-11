@@ -240,7 +240,7 @@ export function createSessionList(ctx: AppContext, deps: SessionListDeps): Sessi
     const detailed = await mapWithConcurrency(candidates, DETAIL_CONCURRENCY, async (row) => {
       const id = row.sessionId;
       const { linked, shown } = describe(row, volatile, includeArchived);
-      if (!shown) return row;
+      if (!shown || row.annexName) return row;
 
       const [workspaceYaml, planSize, eventLogSizeBytes] = await Promise.all([
         readWorkspaceYaml(id),

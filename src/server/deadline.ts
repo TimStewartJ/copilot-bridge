@@ -61,6 +61,7 @@ export function deadlineExpired(deadline: Deadline): boolean {
 export async function settleByDeadline<T>(
   operation: () => Promise<T> | T,
   deadline: Deadline,
+  options?: { keepAlive: boolean },
 ): Promise<DeadlineSettlement<T>> {
   const timeoutMs = remainingMs(deadline);
   if (timeoutMs <= 0) return { status: "timed-out" };
@@ -75,7 +76,7 @@ export async function settleByDeadline<T>(
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<{ status: "timed-out" }>((resolve) => {
     timer = setTimeout(() => resolve({ status: "timed-out" }), timeoutMs);
-    timer.unref?.();
+    if (!options?.keepAlive) timer.unref?.();
   });
   const settled: Promise<DeadlineSettlement<T>> = work.then(
     (value): DeadlineSettlement<T> => ({ status: "fulfilled", value }),

@@ -3,6 +3,7 @@
 import express from "express";
 import multer from "multer";
 import { randomUUID, createHash } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { existsSync, readFileSync, statSync, mkdirSync, mkdtempSync } from "node:fs";
 import { stat as statAsync, readFile, rm } from "node:fs/promises";
 import { join, basename } from "node:path";
@@ -786,6 +787,37 @@ export function createApiRouter(
   services: ApiServices,
 ): express.Router {
   const router = express.Router();
+  const annex = ctx.annex;
+  function registerAnnexRoutes(annex: NonNullable<AppContext["annex"]>) {
+    router.get("/annex", async (_req, res) => res.json(await annex.status()));
+    for (const file of ["install-annex.ps1", "install-annex.sh"]) {
+      router.get(`/annex/${file}`, (_req, res) => {
+        res.download(fileURLToPath(new URL(`../../dist/${file}`, import.meta.url)), file);
+      });
+    }
+    router.get("/annex/worker.tgz", (_req, res) => {
+      res.download(fileURLToPath(new URL("../../dist/annex-worker.tgz", import.meta.url)), "annex-worker.tgz");
+    });
+    router.get("/annex/session/:id", (req, res) => {
+      if (!annex.chat(req.params.id)) return res.status(404).json({ error: "Worker chat not found." });
+      res.json(annex.location(req.params.id));
+    });
+    router.post("/annex/invite", async (req, res) => {
+      if (rejectCrossSiteUiMutation(req, res, "Worker pairing")) return;
+      res.set("Cache-Control", "no-store").json(await annex.invite());
+    });
+    router.post("/annex/:id/approve", (req, res) => {
+      if (rejectCrossSiteUiMutation(req, res, "Worker approval")) return;
+      if (req.body?.grant !== "execution") return res.status(400).json({ error: "Approve worker execution explicitly." });
+      annex.approve(req.params.id);
+      res.json({ ok: true });
+    });
+    router.post("/annex/:id/revoke", (req, res) => {
+      if (rejectCrossSiteUiMutation(req, res, "Worker revocation")) return;
+      annex.revoke(req.params.id);
+      res.json({ ok: true });
+    });
+  }
   const {
     shutdownCoordinator,
     voiceRuntime, voiceGateway, transcriptionService, voiceJobManager, getBridgeGitRevisions,
@@ -1078,6 +1110,7 @@ export function createApiRouter(
   // JSON body parser — after upload route so multipart isn't rejected
   router.use(express.json({ limit: "20mb" }));
   router.use(createApiJsonErrorHandler());
+  if (annex) registerAnnexRoutes(annex);
 
   if (ctx.helmThinker) router.use("/helm", createHelmThinkerRouter(ctx.helmThinker));
   if (ctx.helm) router.use("/helm", createHelmRouter(ctx.helm));
@@ -1875,7 +1908,7 @@ export function createApiRouter(
           "sessions.messagesFast.aroundEvent",
           () => readMessagesAroundEventFromDisk(
             {
-              copilotHome: getCopilotHome(ctx),
+              copilotHome: annex?.chat(req.params.id) ? annex.home : getCopilotHome(ctx),
               sessionMetaStore: ctx.sessionMetaStore,
               eventBusRegistry: ctx.eventBusRegistry,
               resolveEffectiveSessionCwdFromWorkspaceYaml: () => undefined,
@@ -2358,7 +2391,8 @@ export function createApiRouter(
     }
     try {
       const webClient = isWebClientRequest(req.headers);
-      const comparison = webClient && !declinesComparison(req.body) ? await prepareComparison(creationResult.options) : undefined;
+      if (creationResult.options?.worker && rejectCrossSiteUiMutation(req, res, "Worker chat")) return;
+      const comparison = webClient && !creationResult.options?.worker && !declinesComparison(req.body) ? await prepareComparison(creationResult.options) : undefined;
       const result = await ctx.sessionManager.createSession({
         background: true,
         ...creationResult.options,
@@ -3744,7 +3778,8 @@ export function createApiRouter(
         return res.status(creationResult.status ?? 400).json({ error: creationResult.error });
       }
       const scratch = !isWebClientRequest(req.headers);
-      const comparison = scratch || declinesComparison(req.body) ? undefined : await prepareComparison(creationResult.options);
+      if (creationResult.options?.worker && rejectCrossSiteUiMutation(req, res, "Worker chat")) return;
+      const comparison = scratch || creationResult.options?.worker || declinesComparison(req.body) ? undefined : await prepareComparison(creationResult.options);
       const result = await ctx.sessionManager.createTaskSession(
         task.id,
         task.title,

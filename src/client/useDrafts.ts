@@ -28,6 +28,7 @@ export interface DraftScopedLaunchSelection<T extends string> {
 }
 
 export interface DraftLaunchOptions {
+  worker?: string;
   model?: string;
   presetSlot?: ModelPresetSlot;
   reasoningEffort?: DraftScopedLaunchSelection<string>;
@@ -129,8 +130,9 @@ function normalizeAttachment(value: unknown): NormalizedValue<Attachment> {
 function normalizeLaunchOptions(value: unknown): NormalizedValue<DraftLaunchOptions> {
   if (!isRecord(value)) return { changed: true };
 
-  let changed = !hasOnlyKeys(value, ["model", "presetSlot", "reasoningEffort", "contextTier", "playbook", "agent"]);
+  let changed = !hasOnlyKeys(value, ["worker", "model", "presetSlot", "reasoningEffort", "contextTier", "playbook", "agent"]);
   const launch: DraftLaunchOptions = {};
+  if (isNonEmptyString(value.worker)) launch.worker = value.worker;
 
   if ("model" in value) {
     if (isNonEmptyString(value.model)) {
@@ -193,7 +195,7 @@ function normalizeLaunchOptions(value: unknown): NormalizedValue<DraftLaunchOpti
     }
   }
 
-  if (!launch.model && !launch.reasoningEffort && !launch.contextTier && !launch.playbook) {
+  if (!launch.worker && !launch.model && !launch.reasoningEffort && !launch.contextTier && !launch.playbook) {
     return { changed: true };
   }
   return { value: launch, changed };

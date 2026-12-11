@@ -562,6 +562,7 @@ export default function SessionList({
             )}
             {shortName && id === coordinatorId && <Compass size={14} aria-hidden className="mr-1 shrink-0 text-accent" />}
             <span className="truncate">
+              {session.annexName && <span className="text-text-faint" title="Annex device">{session.annexName} · </span>}
               {shortName || session.summary || id.slice(0, 8)}
             </span>
             {!shortName && !isArch && id === coordinatorId && <span className="ml-2 inline-flex shrink-0 items-center gap-1 text-xs font-medium text-accent">

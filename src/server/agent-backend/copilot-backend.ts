@@ -3,6 +3,7 @@
 import { CopilotClient, type CopilotSession, type FusionTier, type MessageOptions, type SessionEventHandler } from "@microsoft/copilot-sdk";
 import { ChildProcess } from "node:child_process";
 import { isRecord } from "../../shared/is-record.js";
+import { isAnnexSession } from "../../shared/annex.js";
 import { subagentSettingsForModel, type SubagentPlan } from "../../shared/subagent-settings.js";
 
 import {
@@ -85,7 +86,7 @@ const GITHUB_QUOTA_URL = "https://api.github.com/copilot_internal/user";
 const GITHUB_QUOTA_TIMEOUT_MS = 5_000;
 const GITHUB_QUOTA_BODY_LIMIT = 1_048_576;
 
-const COPILOT_CAPABILITIES: AgentCapabilities = {
+export const COPILOT_CAPABILITIES: AgentCapabilities = {
   resumeSession: true,
   streamingToolInput: true,
   costUsage: true,
@@ -980,6 +981,7 @@ export class CopilotBackend implements AgentBackend {
   /** Filled when the catalog loads; until then Auto tiers are requested by their ids. */
   private fusionTierNames: FusionTierNames = new Map();
   private readonly localStdioOwnership: boolean;
+  private readonly onWorker: boolean;
   private readonly startClient: () => Promise<void>;
   private readonly agentShellDir: string | undefined;
   private agentShellInitScripts: Promise<AgentShellInitScript[]> | undefined;
@@ -988,6 +990,7 @@ export class CopilotBackend implements AgentBackend {
     logger?: Pick<Console, "warn" | "error">;
     /** Set only by the factory for the pinned, locally owning stdio runtime. */
     localStdioOwnership?: boolean;
+    onWorker?: boolean;
     /** Where agent shells get their scratch Copilot home; see agent-shell-env.ts. */
     agentShellDir?: string;
   } = {}) {
@@ -995,6 +998,7 @@ export class CopilotBackend implements AgentBackend {
     this.agentShellDir = options.agentShellDir;
     this.startClient = client.start.bind(client);
     this.localStdioOwnership = options.localStdioOwnership === true;
+    this.onWorker = options.onWorker === true;
     if (this.localStdioOwnership) {
       // SDK create/resume can implicitly start a client; route those through the same fence guard.
       client.start = () => this.start().then(() => undefined);
@@ -1493,6 +1497,7 @@ export class CopilotBackend implements AgentBackend {
   }
 
   async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+    if (!this.onWorker && typeof config.sessionId === "string" && isAnnexSession(config.sessionId)) throw new Error("Worker chats cannot open locally.");
     if (this.fenceRequested) throw new Error("Cannot create a session on a fenced backend");
     const prepared = prepareCopilotSessionConfig(config, this.fusionTierNames);
     const session = await this.client.createSession(prepared.sdkConfig);
@@ -1500,6 +1505,7 @@ export class CopilotBackend implements AgentBackend {
   }
 
   async resumeSession(sessionId: string, { preserveModelOnResume, ...config }: AgentSessionConfig): Promise<AgentSession> {
+    if (!this.onWorker && isAnnexSession(sessionId)) throw new Error("Worker chats cannot open locally.");
     if (this.fenceRequested) throw new Error("Cannot resume a session on a fenced backend");
     const prepared = prepareCopilotSessionConfig(config, this.fusionTierNames);
     const session = await this.client.resumeSession(sessionId, prepared.sdkConfig);

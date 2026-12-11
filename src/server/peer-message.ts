@@ -115,6 +115,13 @@ export function readCoordination(event: unknown): CoordinationMessage | undefine
   if (event.type !== "user.message" || typeof data.source !== "string" || isCustomContinuationMessage(event)) return undefined;
   const content = typeof data.content === "string" ? data.content : data.prompt;
   if (typeof content !== "string" || !content.trim()) return undefined;
+  if (data.source === "automation-annex-peer" && content.startsWith(HEADER)) {
+    try {
+      const coordination = parsePeerDelivery(JSON.parse(content.slice(HEADER.length, content.indexOf("\n"))));
+      const body = content.indexOf("\n\n");
+      if (coordination && body >= 0) return { coordination, content: content.slice(body + 2) };
+    } catch { return undefined; }
+  }
   if (data.source.startsWith("automation-")) {
     const source = data.source.slice("automation-".length);
     const trigger = parseTriggerMessagePrompt(content);

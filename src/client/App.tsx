@@ -113,6 +113,8 @@ import ConfirmTaskDeleteDialog, { useTaskDeletionProgress } from "./components/C
 import ChatView from "./components/ChatView";
 import NewSessionLaunchPanel from "./components/NewSessionLaunchPanel";
 import SessionModelSummary from "./components/SessionModelSummary";
+import { AnnexLocation } from "./components/settings/Annex";
+import { isAnnexSession } from "../shared/annex";
 import SessionModelDialog from "./components/SessionModelDialog";
 import Dashboard from "./components/Dashboard";
 import FocusDashboardRedirect from "./components/FocusDashboardRedirect";
@@ -2809,7 +2811,7 @@ function SessionRoute({
   const activePresetSlot = selectedPresetSlot
     ?? modelPresetMemory.findSlotForModel(launchState.modelKey, launchState.availableModels);
   // During a model A/B test, a chat with no picked model lets the server choose the arm.
-  const abTestLaunch = isDraft && modelPresetMemory.abTest && !draftLaunch?.model && !draftLaunch?.presetSlot
+  const abTestLaunch = isDraft && !draftLaunch?.worker && modelPresetMemory.abTest && !draftLaunch?.model && !draftLaunch?.presetSlot
     && !draftLaunch?.reasoningEffort && !draftLaunch?.contextTier
     ? modelPresetMemory.abTest
     : undefined;
@@ -2820,13 +2822,16 @@ function SessionRoute({
   const playbooksQuery = usePlaybooksQuery({ enabled: isDraft });
   // Only an explicit choice is sent; else the agent picks a playbook or the task's pin applies.
   const launchPlaybookForCreate = draftLaunch?.playbook;
+  const worker = draftLaunch?.worker;
   const launchCreateOptions = useMemo(
     () => ({
+      ...(worker ? { worker } : {}),
       ...(abTestLaunch ? {} : buildNewSessionCreateOptions(launchState)),
       ...(launchPlaybookForCreate ? { playbook: launchPlaybookForCreate } : {}),
     }),
     [
       abTestLaunch,
+      worker,
       launchState.modelForCreate,
       launchState.selectedContextTier,
       launchState.selectedReasoningEffort,
@@ -2863,6 +2868,7 @@ function SessionRoute({
       contextTierSelection,
     });
     setDraftLaunchOptions(composerKey, (current) => ({
+      ...(current?.worker ? { worker: current.worker, playbook: current.playbook } : {}),
       model: selection.modelId,
       presetSlot: selection.slot,
       ...(reasoningEffortSelection ? { reasoningEffort: reasoningEffortSelection } : {}),
@@ -3141,6 +3147,11 @@ function SessionRoute({
 
   const draftEmptyState = isDraft ? (
     <NewSessionLaunchPanel
+      worker={worker}
+      onWorkerChange={value => {
+        setLaunchMode(DEFAULT_SEND_MODE);
+        setDraftLaunchOptions(composerKey, current => ({ ...current, worker: value || undefined }));
+      }}
       models={launchState.availableModels}
       modelsLoading={modelsQuery.isLoading || launchDefaultsLoading}
       modelsError={modelsQuery.error instanceof Error ? modelsQuery.error.message : undefined}
@@ -3185,6 +3196,7 @@ function SessionRoute({
       )}
       {leads && <CoordinatorBar key={`${taskId}:${sessionId}`} task={task} team={team}
         onTeam={() => navigate(`/tasks/${taskId}#team-outcomes`)} />}
+      {sessionId && isAnnexSession(sessionId) && <AnnexLocation id={sessionId} />}
       <ChatView
         // No key: a remount on draft-to-real switch would drop the pending first send.
         composerKey={composerKey}
