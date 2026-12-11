@@ -45,6 +45,14 @@ describe("helm layout", () => {
     const crowded = splitHelmGrid(open, { ...options, pins });
     expect(crowded.grid.map(({ sessionId }) => sessionId)).toEqual(["b", "d", "e", "f", "g"]);
     expect(crowded.automaticTarget?.sessionId).toBe("b");
+    const order = ["h", "g", "f", "e", "d", "c", "b", "a"];
+    const manual = splitHelmGrid(open, { ...options, order });
+    expect(manual.grid.map(pane => pane.sessionId)).toEqual(order.slice(0, 5));
+    expect(manual.overflow.map(pane => pane.sessionId)).toEqual(["c", "b", "a"]);
+    const larger = splitHelmGrid([...open, helm("new")], { ...options, order });
+    expect(larger.grid).toEqual(manual.grid);
+    const smaller = splitHelmGrid([...open.slice(0, 3), helm("new")], { ...options, order });
+    expect(smaller.grid.map(pane => pane.sessionId)).toEqual(["c", "b", "a", "new"]);
   });
 
   it("gives open Helms different colours, and opening another does not recolour the rest", () => {

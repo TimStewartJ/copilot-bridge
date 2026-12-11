@@ -1649,8 +1649,8 @@ function AppShell() {
     }
   };
 
-  const handleForkSession = async (sessionId: string, opts?: { toEventId?: string }) => {
-    const linkedTaskId = findTaskForSession(tasks, sessionId, sessions.find((s) => s.sessionId === sessionId))?.id;
+  const handleForkSession = async (sessionId: string, opts?: { toEventId?: string }, taskId?: string) => {
+    const linkedTaskId = taskId ?? findTaskForSession(tasks, sessionId, sessions.find((s) => s.sessionId === sessionId))?.id;
     try {
       const accepted = await startSessionFork(sessionId, opts);
       const toastId = `session-fork-${accepted.job.id}`;
@@ -1881,6 +1881,21 @@ function AppShell() {
       <HelmView
         sessions={activeSessions}
         onArchiveSession={handleArchiveSession}
+        onDeleteSession={handleDeleteSession}
+        onForkChat={(id, taskId) => handleForkSession(id, undefined, taskId)}
+        onReloadSession={handleReloadSession}
+        onMarkUnread={markUnreadAndHold}
+        isUnread={isUnread}
+        onLinkToTask={handleLinkToTask}
+        onTasksChanged={invalidateTasks}
+        onSelectChats={(chat, taskId) => {
+          if (!activeSessions.includes(chat)) {
+            queryClient.setQueryData<Session[]>(queryKeys.sessions({ includeArchived: false }), list =>
+              list && !list.some(row => row.sessionId === chat.sessionId) ? [chat, ...list] : list);
+          }
+          if (!taskId && !isMobile) setRailExpanded(true);
+          navigate(taskId ? `/tasks/${taskId}` : "/chats", { state: { selectChatId: chat.sessionId } });
+        }}
         exitingIds={exitingIds}
         tasks={tasks}
         externallyInUse={externallyInUseSessionIds}

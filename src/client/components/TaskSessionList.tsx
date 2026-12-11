@@ -8,6 +8,16 @@ import { getTaskPanelDisclosureExpanded, setTaskPanelDisclosureExpanded } from "
 import SessionList from "./SessionList";
 import { useTaskArchivedSessionsQuery } from "../hooks/queries/useTaskArchivedSessions";
 
+export function useUnlinkTaskChat(onTasksChanged?: () => void) {
+  const cache = useQueryClient();
+  return async (sessionId: string, taskId: string) => {
+    await unlinkResource(taskId, { type: "session", sessionId });
+    void cache.invalidateQueries({ queryKey: queryKeys.taskArchivedSessions(taskId) });
+    void cache.invalidateQueries({ queryKey: ["sessions"] });
+    onTasksChanged?.();
+  };
+}
+
 interface TaskSessionListProps {
   task: Task;
   coordinatorId?: string;
@@ -61,6 +71,7 @@ export default function TaskSessionList({
   activeLimit,
 }: TaskSessionListProps) {
   const queryClient = useQueryClient();
+  const unlink = useUnlinkTaskChat(onTasksChanged);
   const [archivedRequestedTaskId, setArchivedRequestedTaskId] = useState<string | null>(null);
   const [chatExpansion, setChatExpansion] = useState(() => ({
     taskId: task.id,
@@ -117,17 +128,7 @@ export default function TaskSessionList({
       taskContext={task}
       coordinatorId={coordinatorId}
       onChooseCoordinator={onChooseCoordinator}
-      onUnlinkFromTask={
-        onUnlinkFromTask
-          ?? (async (sessionId, taskId) => {
-            await unlinkResource(taskId, {
-              type: "session",
-              sessionId,
-            });
-            void queryClient.invalidateQueries({ queryKey: queryKeys.taskArchivedSessions(taskId) });
-            onTasksChanged?.();
-          })
-      }
+      onUnlinkFromTask={onUnlinkFromTask ?? unlink}
       onDeleteSession={onDeleteSession}
       onForkSession={onForkSession}
       onReloadSession={onReloadSession}

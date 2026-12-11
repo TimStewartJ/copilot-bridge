@@ -30,10 +30,11 @@ const apiMocks = vi.hoisted(() => ({
 }));
 const triggerSheetMock = vi.hoisted(() => vi.fn((_props: unknown) => null));
 const navigate = vi.hoisted(() => vi.fn());
+const listLocation = vi.hoisted(() => ({ key: "list", pathname: "/chats", state: {} as { selectChatId?: string } }));
 vi.mock("react-router-dom", async (original) => ({
   ...await original<typeof import("react-router-dom")>(),
   useNavigate: () => navigate,
-  useLocation: () => ({ key: "list" }),
+  useLocation: () => listLocation,
 }));
 
 vi.mock("../api", async () => {
@@ -445,6 +446,29 @@ describe("SessionList rows", () => {
       expect(button("Show fewer")).toBeUndefined();
       expect(findAllByTag(harness.dom.container, "BUTTON").find((candidate) => /^Show \d+ more$/.test(candidate.textContent ?? ""))).toBeUndefined();
     } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("consumes Helm selection once even when the router has not yet replaced the location", async () => {
+    const harness = await createReactDomHarness();
+    const { default: SessionList } = await import("./SessionList");
+    const render = () => harness.render(createElement(SessionList, {
+      variant: "compact", sessions: [createSession({ sessionId: "picked" })], activeSessionId: null,
+      onSelectSession: vi.fn(), onNewSession: vi.fn(), onBulkAction: vi.fn(), className: "chat-list",
+    }));
+    try {
+      await render();
+      const list = findAllByTag(harness.dom.container, "DIV").find(el => getReactProps(el)?.className === "chat-list")!;
+      Object.assign(list, { getClientRects: () => [{}], scrollIntoView: vi.fn() });
+      listLocation.state.selectChatId = "picked";
+      await render();
+      expect(list.textContent).toContain("1 selected");
+      const done = findAllByTag(list, "BUTTON").find(el => el.textContent === "Done");
+      await harness.act(() => getReactProps(done)!.onClick());
+      expect(list.textContent).not.toContain("1 selected");
+    } finally {
+      delete listLocation.state.selectChatId;
       await harness.cleanup();
     }
   });

@@ -5,8 +5,7 @@ import { HELM_DRAFT_COMPOSER_KEY } from "../lib/composer-key";
 import { createKeyEventDom } from "../test-modal-dialog-dom";
 import { createReactDomHarness, findAllByTag, getReactProps, waitUntilAct, type ReactDomHarness } from "../test-react-harness";
 import type { HelmConversation, HelmState } from "./helm-api";
-import type { Session } from "../api";
-import type { PaneTask } from "./helm-panes";
+import type { Session, Task } from "../api";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { queryClient, queryKeys } from "../queryClient";
 import { helmPinsQueryKey } from "./helm-pins";
@@ -110,6 +109,7 @@ vi.mock("../hooks/queries/useSessionModel", () => ({
   useSessionModelQuery: () => ({ data: { model: "gpt-5.6-luna" }, isLoading: false, isFetching: false, error: null, refetch: settings.refetchSessionModel }),
 }));
 vi.mock("../components/SessionModelSummary", () => ({ default: () => null }));
+vi.mock("../hooks/queries/useTaskTeam", () => ({ useTaskTeam: () => ({ data: undefined }) }));
 vi.mock("../components/ChatView", () => ({
   default: (props: Record<string, any>) => {
     state.chatViewProps = props;
@@ -151,8 +151,16 @@ function createProps() {
   return {
     sessions: [] as Session[],
     onArchiveSession: vi.fn(),
+    onDeleteSession: vi.fn(),
+    onForkChat: vi.fn(),
+    onReloadSession: vi.fn(),
+    onMarkUnread: vi.fn(),
+    onLinkToTask: vi.fn(),
+    onTasksChanged: vi.fn(),
+    onSelectChats: vi.fn(),
+    isUnread: () => false,
     exitingIds: new Set<string>(),
-    tasks: [] as PaneTask[],
+    tasks: [] as Task[],
     externallyInUse: new Set<string>(),
     onMessageSent: vi.fn(),
     getDraft: vi.fn((_key: string): typeof SENT_DRAFT | null => null),
@@ -393,7 +401,11 @@ describe("HelmView", () => {
     expect([a.hideVoiceInput, b.hideVoiceInput]).toEqual([false, true]);
 
     const paneB = findAllByTag(harness.dom.container, "SECTION").find((section) => getReactProps(section)?.["aria-label"] === "Dealer quotes")!;
-    await harness.act(() => getReactProps(paneB)!.onPointerDownCapture());
+    const bar = findAllByTag(paneB, "DIV").find(el => getReactProps(el)?.["data-helm-bar"])!;
+    const target = { closest: (selector: string) => selector === "[data-helm-bar]" ? bar : null };
+    await harness.act(() => getReactProps(paneB)!.onPointerDownCapture({ target }));
+    expect(state.chatViews[SESSION_A]!.urlOwner).toBe(true);
+    await harness.act(() => getReactProps(paneB)!.onClick({ target, type: "click" }));
     expect([state.chatViews[SESSION_A]!.urlOwner, state.chatViews[SESSION_B]!.urlOwner]).toEqual([false, true]);
 
     const close = findButton(paneB, (buttonProps) => String(buttonProps["aria-label"]).startsWith("Close this Helm"));
@@ -404,6 +416,8 @@ describe("HelmView", () => {
   });
 
   it("swaps only the chosen slot even when every pane is pinned and activity changes", async () => {
+    await harness.cleanup();
+    harness = await createReactDomHarness({ installDom: installDialogDom });
     const open = Array.from("ABCDEFG", (id) => conversation({ sessionId: id, title: id, preview: `Reply ${id}`, waiting: id === "G" }));
     state.helm = helmState({ open });
     const pins = open.map(({ sessionId }) => sessionId);
@@ -419,28 +433,29 @@ describe("HelmView", () => {
     const row = findAllByTag(list, "BUTTON")[0];
     expect(row.textContent).toContain("Reply G");
     const target = panes()[1];
-    const drop = async () => {
-      const types: string[] = [];
-      const dataTransfer = { types, setData: (type: string) => types.push(type) };
-      await harness.act(() => getReactProps(row)!.onDragStart({ dataTransfer }));
-      await harness.act(() => getReactProps(target)!.onDropCapture({ currentTarget: target, dataTransfer, preventDefault: vi.fn(), stopPropagation: vi.fn() }));
+    const drop = async (from = "G", to = "2B") => {
+      await harness.act(() => findButton(harness.dom.container, props => props["aria-label"] === `Rearrange ${from}`).onClick());
+      await harness.act(() => findButton(harness.dom.container, (_, text) => text === to).onClick());
     };
-    // The DOM shim has no selectors; simulate the outgoing composer's pending upload.
-    target.querySelector = vi.fn().mockReturnValueOnce({ dataset: { draftInFlight: "busy" } }).mockReturnValue(null);
+    const upload = vi.spyOn(target, "querySelector").mockReturnValue({ dataset: { draftInFlight: "busy" } });
     await drop();
+    await drop("B", "6G");
     expect(labels()[1]).toBe("B");
+    upload.mockRestore();
     await drop();
     state.helm = helmState({ open: open.map((pane) => ({ ...pane, waiting: pane.sessionId === "B" })) });
     await show();
     expect(labels()).toEqual(["A", "G", "C", "D", "E", "Overflow"]);
     expect(list.textContent).toContain("Reply B");
-    expect(state.chatViews.G!.urlOwner).toBe(true);
+    expect(state.chatViews.A!.urlOwner).toBe(true);
     expect(state.chatViewMounts).toBe(6);
-    panes()[4].querySelector = () => null;
     const next = findButton(list, (_, text) => text.includes("Reply B"));
     expect(next["aria-description"]).toBe("Replaces E");
     await harness.act(() => next.onClick());
     expect(labels()).toEqual(["A", "G", "C", "D", "B", "Overflow"]);
+    expect(state.chatViews.B!.urlOwner).toBe(true);
+    await drop("C", "1A");
+    expect(state.chatViewMounts).toBe(7);
     expect([...state.pins]).toEqual(pins);
   });
 
@@ -460,7 +475,9 @@ describe("HelmView", () => {
     state.helm = helmState({ current: conversation({}), recent: [recent] });
     props.sessions = [{ sessionId: SESSION_B, summary: "First estimate", runState: "idle",
       linkedTaskIds: ["survey"], triggerSummary: { count: 0, runningCount: 0, nextRunAt: null } }];
-    props.tasks = [{ id: "survey", title: "Roof repair", activeSessionIds: [] }];
+    props.tasks = [{ id: "survey", title: "Roof repair", kind: "task", status: "active", notes: "",
+      muted: false, deferred: false, priority: 0, order: 0, createdAt: "", updatedAt: "", activeSessionIds: [],
+      sessionCount: 1, archivedSessionCount: 0, sessionLinksRevision: "1", workItems: [], pullRequests: [] }];
     props.externallyInUse.add(SESSION_B);
     const root = harness.dom.container;
     const panes = () => findAllByTag(root, "SECTION").map((el) => getReactProps(el)?.["aria-label"]);
@@ -473,6 +490,12 @@ describe("HelmView", () => {
     handsFree.active = true;
     handsFree.sessionId = SESSION_B;
     await render();
+    const header = () => getReactProps(findAllByTag(root, "A").find(el => el.textContent?.includes("First estimate")))!;
+    expect(header().href).toBe(`/tasks/survey/sessions/${SESSION_B}`);
+    const openMenu = () => harness.act(() => header().onContextMenu({ preventDefault: vi.fn(), clientX: 90, clientY: 50 }));
+    await openMenu();
+    expect(root.textContent).toContain("Unlink from Task");
+    await harness.act(() => findButton(root, (_, text) => text === "Archive").onClick());
     await click(archive);
     expect(props.onArchiveSession).not.toHaveBeenCalled();
     handsFree.active = false;
@@ -540,7 +563,7 @@ describe("HelmView", () => {
     };
     expect(panes.map((pane) => monitor(pane)?.textContent)).toEqual(["1", "2"]);
     await open(panes[0]);
-    await harness.act(() => getReactProps(panes[1])!.onFocusCapture());
+    await harness.act(() => getReactProps(panes[1])!.onFocusCapture({ target: { closest: () => null } }));
     expect(root.textContent).not.toContain("Road active");
     await click("Pause");
     expect(triggers.act).toHaveBeenLastCalledWith({ action: "pause", id: "a" });

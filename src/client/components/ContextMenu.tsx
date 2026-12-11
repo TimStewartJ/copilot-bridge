@@ -71,7 +71,10 @@ export default function ContextMenu({ position, onClose, children, placement = "
       if (ref.current && !ref.current.contains(e.target as Node)) stableClose();
     };
     const esc = (e: KeyboardEvent) => {
-      if (e.key === "Escape") stableClose();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        stableClose();
+      }
     };
     document.addEventListener("mousedown", dismiss);
     document.addEventListener("touchstart", dismiss);

@@ -56,24 +56,25 @@ export function helmColors(open: readonly Pick<HelmConversation, "sessionId">[])
 /** Focus and pins reserve places before automatic panes compete on activity. */
 export function splitHelmGrid<T extends PaneActivity>(
   open: readonly T[],
-  options: { focusedId: string | null; pins: ReadonlySet<string>; isUnread: (conversation: T) => boolean; slots?: readonly string[] },
+  options: { focusedId: string | null; pins: ReadonlySet<string>; isUnread: (conversation: T) => boolean; order?: readonly string[]; phone?: boolean },
 ): { grid: T[]; overflow: T[]; automaticTarget?: T } {
-  if (open.length <= HELM_GRID_MAX) return { grid: [...open], overflow: [] };
+  const positions = new Map(options.order?.map((id, index) => [id, index]));
+  const position = (pane: T) => positions.get(pane.sessionId) ?? positions.size;
+  const ordered = [...open].sort((a, b) => position(a) - position(b));
+  if (options.phone || open.length <= HELM_GRID_MAX) return { grid: ordered, overflow: [] };
   const rank = (conversation: T): number => {
     if (conversation.sessionId === options.focusedId) return -1;
     if (options.pins.has(conversation.sessionId)) return 0;
     const status = helmPaneStatus(conversation, options.isUnread(conversation));
     return status === "waiting" ? 1 : status === "idle" ? 4 : status === "watching" ? 3 : 2;
   };
-  const slots = options.slots;
-  const chosen = slots ? new Set(slots) : new Set([...open]
-    .sort((a, b) => rank(a) - rank(b) || (options.pins.has(a.sessionId) ? 0 : Date.parse(b.lastActiveAt) - Date.parse(a.lastActiveAt)))
-    .slice(0, HELM_GRID_MAX - 1)
-    .map((conversation) => conversation.sessionId));
-  const grid = open.filter((conversation) => chosen.has(conversation.sessionId));
-  if (slots) grid.sort((a, b) => slots.indexOf(a.sessionId) - slots.indexOf(b.sessionId));
-  const overflow = open.filter((conversation) => !chosen.has(conversation.sessionId))
-    .sort((a, b) => Number(!!b.waiting) - Number(!!a.waiting));
+  const manual = open.some(pane => positions.has(pane.sessionId));
+  const priority = manual ? ordered : [...open].sort((a, b) =>
+    rank(a) - rank(b) || (options.pins.has(a.sessionId) ? 0 : Date.parse(b.lastActiveAt) - Date.parse(a.lastActiveAt)));
+  const chosen = new Set(priority.slice(0, HELM_GRID_MAX - 1));
+  const grid = ordered.filter(pane => chosen.has(pane));
+  const overflow = ordered.filter(pane => !chosen.has(pane));
+  if (!manual) overflow.sort((a, b) => Number(!!b.waiting) - Number(!!a.waiting));
   // Prefer an unpinned, unfocused, idle pane; on a tie use the slot beside the list.
   const replaceable = (pane: T) => {
     const status = helmPaneStatus(pane, options.isUnread(pane));
