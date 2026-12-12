@@ -43,7 +43,7 @@ describe("session_start", () => {
     const accepted = new Promise<void>((resolve) => { accept = resolve; });
     sessionManager.startWorkAndWaitForDelivery = vi.fn(() => accepted);
     let settled = false;
-    const result = call({ prompt: "  Prepare a proposal in this separate chat.  " }).then((value) => { settled = true; return value; });
+    const result = call({ taskId: "standalone", prompt: "  Prepare a proposal in this separate chat.  " }).then((value) => { settled = true; return value; });
     await vi.waitFor(() => expect(sessionManager.startWorkAndWaitForDelivery).toHaveBeenCalledOnce());
     expect(settled).toBe(false);
     accept();
@@ -62,8 +62,32 @@ describe("session_start", () => {
     });
   });
 
-  it("creates with full task context and links before sending the first prompt", async () => {
+  it.each([undefined, "auto"])('requires a task choice before launch and accepts a retry with "same" (worker: %s)', async (worker) => {
     const { call, taskStore, sessionManager } = createHarness();
+    const task = taskStore.createTask("Caller task");
+    taskStore.linkSession(task.id, CALLER_ID);
+    const args = { prompt: "Draft separately.", ...(worker ? { worker } : {}) };
+
+    const rejected = convertBridgeToolResultToSdk(await call(args));
+    expect(rejected.resultType).toBe("failure");
+    expect(rejected.textResultForLlm).toContain('"same", an exact task ID, or "standalone"');
+    expect(sessionManager.createSession).not.toHaveBeenCalled();
+    expect(sessionManager.createTaskSession).not.toHaveBeenCalled();
+    expect(sessionManager.startWorkAndWaitForDelivery).not.toHaveBeenCalled();
+
+    expect(await call({ ...args, taskId: "same" })).toMatchObject({ success: true, taskId: task.id, taskLinked: true });
+    expect(taskStore.getTask(task.id)?.sessionIds).toContain(SESSION_ID);
+    expect(sessionManager.createTaskSession).toHaveBeenCalledWith(
+      task.id, task.title, task.workItems, task.notes, task.cwd, undefined, worker ? expect.objectContaining({ worker }) : {},
+    );
+  });
+
+  it("never guesses which of the caller's tasks to share; an exact ID links before the first prompt", async () => {
+    const { call, taskStore, sessionManager } = createHarness();
+    taskStore.linkSession(taskStore.createTask("First").id, CALLER_ID);
+    taskStore.linkSession(taskStore.createTask("Second").id, CALLER_ID);
+    expect(await call({ taskId: "same", prompt: "Start the proposal." })).toMatchObject({ resultType: "failure" });
+    expect(sessionManager.createTaskSession).not.toHaveBeenCalled();
     const task = taskStore.createTask("Separate task conversation");
     taskStore.updateTask(task.id, { notes: "Proposal notes", instructions: "Follow task instructions." });
     const updated = taskStore.getTask(task.id)!;
@@ -108,6 +132,7 @@ describe("session_start", () => {
     { prompt: "  " },
     { prompt: 42 },
     { prompt: "x", taskId: " " },
+    { prompt: "x", taskId: "same" },
     { prompt: "x", taskId: "missing-task" },
     { prompt: "x", contextTier: "huge" },
   ])("rejects invalid arguments before creating a chat: %j", async (args) => {

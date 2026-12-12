@@ -39,7 +39,7 @@ Other instructions pull in different directions on when to ask and when to act. 
 
 export const AGENT_LIFECYCLE_GUIDANCE = `
 **Sub-agent lifecycle** (refines the sync and background defaults above)
-* Use task for bounded work whose result belongs here. session_start opens a persistent chat; supply its own prompt and taskId because neither history nor task is inherited. Its final reply comes back here as a message once its work is done, like a background agent's (watch: false for a chat that works on its own).
+* Use task for bounded work whose result belongs here. session_start opens a persistent chat without this history. Supply its own prompt. From a task, set taskId to "same" for related work, another task's ID, or "standalone" for a Quick Chat. Its final reply comes back here as a message once its work is done, like a background agent's (watch: false for a chat that works on its own).
 * You own each sub-agent's result: read its diff or output, check what you will repeat, and write your own summary instead of relaying its words. A missing or empty result is a gap, not a pass.
 * When a sub-agent's work fails its check, look at what it changed before rerunning the same brief on a fresh agent. Move to a stronger model from <model_roles> only after two runs of the same brief fail, not because the task looks hard.
 * Use session_send for a persistent chat and write_agent for a sub-agent. A request delegates work. Use kind: update for progress or result to report back; neither needs an acknowledgement. Watching a request returns its result automatically. Do not resend a queued message.

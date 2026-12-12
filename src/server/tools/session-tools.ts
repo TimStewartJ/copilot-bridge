@@ -52,6 +52,22 @@ function targetSessionId(args: { sessionId?: string }, invocation: SessionBridge
   return explicit || invocation.sessionId;
 }
 
+function resolveStartTaskId(ctx: AppContext, callerId: string, choice?: string): string | undefined {
+  const id = choice?.trim();
+  if (id === "") throw new Error("taskId must not be empty");
+  if (id === "standalone") return undefined;
+  if (id && id !== "same") return id;
+
+  const links = ctx.taskStore.listTaskLinksBySession([callerId]).get(callerId) ?? [];
+  if (!id && !links.length) return undefined;
+  if (links.length !== 1) {
+    const reason = links.length ? "multiple tasks" : "no task";
+    throw new Error(`This chat has ${reason}; retry with taskId set to an exact task ID or "standalone".`);
+  }
+  if (!id) throw new Error('This chat belongs to a task; retry with taskId set to "same", an exact task ID, or "standalone".');
+  return links[0].id;
+}
+
 export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinition[] {
   return [
   defineSessionBridgeTool("session_start", {
@@ -69,8 +85,8 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
       properties: {
         prompt: { type: "string", description: "First message for the new chat, including all context and instructions it needs." },
         watch: { type: "boolean", description: "Send its result back here when it finishes. Default true." },
-        worker: { type: "string", description: "Only when asked to run remotely: Annex device name, ID or auto for any ready worker. Copilot and shell run on the worker. Task context follows, but not the parent folder. Watch notifies you to read_session." },
-        taskId: { type: "string", description: "Exact task ID from task_list or task context. Links the new chat before its first prompt, with that task's instructions and workspace. Omit for an unlinked chat using the default workspace; the current task is not inherited." },
+        worker: { type: "string", description: "Only when asked to run remotely: Annex device name, ID or auto for any ready worker. Copilot and shell run on the worker. Only the selected task's context follows, not its folder. Watch notifies you to read_session." },
+        taskId: { type: "string", description: 'Required from a task: "same" for the caller\'s sole task, an exact ID from task_list, or "standalone" for a Quick Chat. Only Quick Chats can omit it. Linking shares task notes and instructions before the first prompt and uses the task workspace locally.' },
         model: { type: "string", description: "Model ID for the new chat. Omit to use the user's default model, not this chat's model." },
         reasoningEffort: { type: "string", description: "Optional reasoning effort supported by the selected model. Omit to use the configured default." },
         contextTier: { type: "string", enum: ["default", "long_context"], description: "Optional context tier supported by the selected model. Omit to use the configured default." },
@@ -81,12 +97,8 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
       const prompt = args.prompt.trim();
       if (!prompt) return toolFailure("prompt is required");
       if (parseSlashCommandPrompt(prompt)) return toolFailure("session_start sends requests, not slash commands");
-      const taskId = args.taskId?.trim();
-      if (args.taskId !== undefined && !taskId) return toolFailure("taskId must not be empty");
-      if (taskId && !ctx.taskStore.getTask(taskId)) {
-        return toolFailure(`Task ${taskId} was not found. Use task_list to find the right task ID.`);
-      }
 
+      let taskId: string | undefined;
       let sessionId: string | undefined;
       let taskLinked = false;
       let sending = false;
@@ -111,8 +123,9 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
         encodePeerMessage(peer, prompt);
         const creation = await resolveSessionCreationOptions(ctx, args);
         if (creation.error) return toolFailure(creation.error);
+        taskId = resolveStartTaskId(ctx, invocation.sessionId, args.taskId);
         const task = taskId ? ctx.taskStore.getTask(taskId) : undefined;
-        if (taskId && !task) return toolFailure(`Task ${taskId} was not found.`);
+        if (taskId && !task) return toolFailure(`Task ${taskId} was not found. Use task_list to find the right task ID.`);
         invocation.signal?.throwIfAborted();
         const options = creation.options?.worker
           ? { ...creation.options, workerRequestId: peer.deliveryId } : creation.options;
