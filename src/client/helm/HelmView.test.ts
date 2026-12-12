@@ -21,7 +21,6 @@ function conversation(overrides: Partial<HelmConversation>): HelmConversation {
     createdAt: "2026-09-18T08:00:00.000Z",
     lastActiveAt: "2026-09-18T09:00:00.000Z",
     turnCount: 4,
-    kept: false,
     busy: false,
     handsFree: false,
     lastReplyAt: null,
@@ -30,7 +29,7 @@ function conversation(overrides: Partial<HelmConversation>): HelmConversation {
   };
 }
 
-const POLICY = { freshAfterMs: 6 * 3_600_000, retainMs: 14 * 86_400_000, maxConversations: 25 };
+const POLICY = { maxOpen: 8 };
 const SENT_DRAFT = { text: "what needs me?" };
 
 const state = vi.hoisted(() => ({
@@ -52,9 +51,8 @@ const settings = vi.hoisted(() => ({
 const api = vi.hoisted(() => ({
   createHelmConversation: vi.fn(),
   startFreshHelm: vi.fn(),
-  closeHelmConversation: vi.fn(),
+  archiveHelmConversation: vi.fn(),
   resumeHelmConversation: vi.fn(),
-  setHelmConversationKept: vi.fn(),
   deleteHelmConversation: vi.fn(),
   sendChatMessage: vi.fn(),
   patchSettings: vi.fn(),
@@ -389,7 +387,7 @@ describe("HelmView", () => {
     const first = conversation({});
     const second = conversation({ sessionId: SESSION_B, title: "Dealer quotes", createdAt: "2026-09-18T08:30:00.000Z", lastActiveAt: "2026-09-18T08:45:00.000Z" });
     state.helm = helmState({ current: first, open: [first, second] });
-    api.closeHelmConversation.mockResolvedValue(helmState({ current: null, open: [first], recent: [second] }));
+    api.archiveHelmConversation.mockResolvedValue(helmState({ current: null, open: [first], recent: [second] }));
     await render();
 
     const a = state.chatViews[SESSION_A]!;
@@ -408,10 +406,10 @@ describe("HelmView", () => {
     await harness.act(() => getReactProps(paneB)!.onClick({ target, type: "click" }));
     expect([state.chatViews[SESSION_A]!.urlOwner, state.chatViews[SESSION_B]!.urlOwner]).toEqual([false, true]);
 
-    const close = findButton(paneB, (buttonProps) => String(buttonProps["aria-label"]).startsWith("Close this Helm"));
-    await harness.act(() => close.onClick());
+    const archive = findButton(paneB, (buttonProps) => buttonProps["aria-label"] === "Archive chat");
+    await harness.act(() => archive.onClick());
     await waitUntilAct(harness.act, () => (state.helm as HelmState).open.length === 1);
-    expect(api.closeHelmConversation).toHaveBeenCalledWith(SESSION_B);
+    expect(api.archiveHelmConversation).toHaveBeenCalledWith(SESSION_B);
     expect(api.deleteHelmConversation).not.toHaveBeenCalled();
   });
 
@@ -516,7 +514,7 @@ describe("HelmView", () => {
     expect(panes()).toHaveLength(2);
     await click("Unpin from Helm multi-view");
     expect(panes()).toEqual(["Morning triage"]);
-    await click("Recent conversations");
+    await click("Helm chat history");
     await click("Pin to Helm multi-view: Yesterday (cccccccc)");
     await harness.render(null);
     await render();
@@ -731,7 +729,6 @@ describe("HelmView", () => {
     device.phone = true;
     const current = conversation({});
     state.helm = helmState({ current, recent: [conversation({ sessionId: SESSION_B })] });
-    api.setHelmConversationKept.mockResolvedValue({ ...current, kept: true });
     await render();
 
     const header = findAllByTag(harness.dom.container, "HEADER")[0];
@@ -744,13 +741,10 @@ describe("HelmView", () => {
 
     await harness.act(() => menu.onClick());
     expect(state.chatViewProps!.statusLineTarget).not.toBeNull();
-    const keep = findButton(harness.dom.container, (buttonProps, text) => buttonProps["aria-pressed"] === false && text.startsWith("Keep this conversation"));
-    await harness.act(() => keep.onClick());
-    expect(api.setHelmConversationKept).toHaveBeenCalledWith(SESSION_A, true);
 
-    const recent = findButton(harness.dom.container, (_props, text) => text.startsWith("Recent conversations"));
+    const recent = findButton(harness.dom.container, (_props, text) => text.startsWith("Helm chat history"));
     await harness.act(() => recent.onClick());
     expect(state.chatViewProps!.statusLineTarget).toBeNull();
-    expect(findAllByTag(harness.dom.container, "DIV").some((div) => getReactProps(div)?.["aria-label"] === "Helm conversations")).toBe(true);
+    expect(findAllByTag(harness.dom.container, "DIV").some((div) => getReactProps(div)?.["aria-label"] === "Helm chat history")).toBe(true);
   });
 });

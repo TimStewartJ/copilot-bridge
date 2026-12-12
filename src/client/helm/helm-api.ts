@@ -10,7 +10,6 @@ export interface HelmConversation {
   createdAt: string;
   lastActiveAt: string;
   turnCount: number;
-  kept: boolean;
   busy: boolean;
   triggerActive?: boolean;
   replying: boolean;
@@ -23,8 +22,6 @@ export interface HelmConversation {
   waiting?: boolean;
   /** The start of Helm's latest reply, when the server has it. */
   preview?: string;
-  /** Idle archive deadline; absent while kept or protected by trigger work. */
-  expiresAt?: string;
 }
 
 export interface HelmState {
@@ -36,7 +33,7 @@ export interface HelmState {
   /** Offered when Helm opened fresh: the most recent conversation with history. */
   resumable: HelmConversation | null;
   recent: HelmConversation[];
-  policy: { freshAfterMs: number; retainMs: number; maxConversations: number; maxOpen?: number };
+  policy: { maxOpen?: number };
 }
 
 async function helmRequest<T>(path: string, init?: RequestInit): Promise<T> {
@@ -60,13 +57,11 @@ export const importHelmPins = (sessionIds: string[]) =>
 export const fetchHelmState = (signal?: AbortSignal) => helmRequest<HelmState>("", { signal });
 export const createHelmConversation = (options: { model?: string; card?: HelmCard } = {}) =>
   helmRequest<HelmConversation>("/conversations", { method: "POST", body: JSON.stringify(options) });
-export const closeHelmConversation = (sessionId: string) =>
-  helmRequest<HelmState>(`/conversations/${encodeURIComponent(sessionId)}/close`, { method: "POST" });
+export const archiveHelmConversation = (sessionId: string) =>
+  helmRequest<HelmState>(`/conversations/${encodeURIComponent(sessionId)}/archive`, { method: "POST" });
 export const startFreshHelm = () => helmRequest<HelmState>("/fresh", { method: "POST" });
 export const resumeHelmConversation = (sessionId: string) =>
   helmRequest<HelmConversation>(`/conversations/${encodeURIComponent(sessionId)}/resume`, { method: "POST" });
-export const setHelmConversationKept = (sessionId: string, kept: boolean) =>
-  helmRequest<HelmConversation>(`/conversations/${encodeURIComponent(sessionId)}`, { method: "PATCH", body: JSON.stringify({ kept }) });
 export const deleteHelmConversation = (sessionId: string) =>
   helmRequest<{ ok: true }>(`/conversations/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
 
@@ -97,23 +92,4 @@ export function useHelmStateQuery() {
 export function useInvalidateHelmState() {
   const queryClient = useQueryClient();
   return useCallback(() => queryClient.invalidateQueries({ queryKey: helmStateQueryKey }), [queryClient]);
-}
-
-/** Time left in Helm before an idle chat moves to Archived. */
-export function describeHelmExpiry(conversation: Pick<HelmConversation, "kept" | "expiresAt">, now = Date.now()): string {
-  if (conversation.kept) return "Kept";
-  if (!conversation.expiresAt) return "";
-  const remaining = Date.parse(conversation.expiresAt) - now;
-  if (!Number.isFinite(remaining)) return "";
-  const days = Math.floor(remaining / 86_400_000);
-  if (days >= 1) return `Archives in ${days}d`;
-  const hours = Math.floor(remaining / 3_600_000);
-  return hours >= 1 ? `Archives in ${hours}h` : "Archives soon";
-}
-
-export function describeDuration(ms: number): string {
-  const hours = Math.round(ms / 3_600_000);
-  if (hours < 48) return `${hours} hour${hours === 1 ? "" : "s"}`;
-  const days = Math.round(ms / 86_400_000);
-  return `${days} days`;
 }

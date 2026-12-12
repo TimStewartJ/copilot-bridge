@@ -137,12 +137,14 @@ function hydrateHandled(row: HelmHandledRow): HelmHandledRecord {
 
 export function createHelmThinkerStore(db: DatabaseSync, now: () => Date = () => new Date()) {
   const iso = () => now().toISOString();
-  const ownership = createHelmSessionOwnership(db, "SELECT sessionId FROM helm_runs WHERE sessionDeleted = 0",
+  const ownership = createHelmSessionOwnership(db, "SELECT sessionId FROM helm_runs WHERE sessionDeleted = 0");
+  function releaseSession(sessionId: string, archive?: () => void): boolean {
     // Older versions must skip destructive retention even after a restore.
-    (sessionId, archived) => db.prepare(`
+    return ownership.releaseSession(sessionId, () => db.prepare(`
       UPDATE helm_runs SET sessionDeleted = 1, sessionReleasedAt = ?
       WHERE sessionId = ? AND sessionDeleted = 0 AND status != 'running'
-    `).run(archived ? iso() : null, sessionId).changes);
+    `).run(archive ? iso() : null, sessionId).changes, archive);
+  }
 
   // ── Settings ──────────────────────────────────────────────
 
@@ -491,7 +493,7 @@ export function createHelmThinkerStore(db: DatabaseSync, now: () => Date = () =>
   return {
     getSettings, updateSettings,
     listMemory, getMemory, findByKey, countActive, addMemory, updateMemory, noteUse,
-    isRunSession: ownership.has, releaseSession: ownership.releaseSession,
+    isRunSession: ownership.has, releaseSession,
     createRun, getRun, getBriefStatus, listRuns, latestRun, latestBriefRun, latestNonEventRun, setRunContext, setRunSources, publishRun, publishQuietRun, publishMergedRun, finishRun, markRunSeen,
     getSourceCoverage, setSourceCoverage,
     listPendingEvents, appendPendingEvent, consumePendingEvents,

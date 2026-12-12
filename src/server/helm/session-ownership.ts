@@ -5,7 +5,6 @@ import { runImmediateTransaction } from "../db-transaction.js";
 export function createHelmSessionOwnership(
   db: DatabaseSync,
   selectIds: string,
-  releaseRow: (sessionId: string, archived: boolean) => number | bigint,
 ) {
   let ids: Set<string> | undefined;
   function ownedIds(): Set<string> {
@@ -16,11 +15,11 @@ export function createHelmSessionOwnership(
     return ids;
   }
 
-  function releaseSession(sessionId: string, archive?: () => void): boolean {
+  function releaseSession(sessionId: string, releaseRow: () => number | bigint, archive?: () => void): boolean {
     const released = runImmediateTransaction(db, () => {
       // Prime a cold cache after rejecting nested transactions but before changing ownership.
       ownedIds();
-      if (!releaseRow(sessionId, !!archive)) return false;
+      if (!releaseRow()) return false;
       archive?.();
       return true;
     });

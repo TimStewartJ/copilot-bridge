@@ -9,7 +9,7 @@ import { SessionManager, type SessionConfigProfile, type SessionManagerDeps } fr
 import { createTestBus, makeAgentSessionStub, makeTestRuntimePaths, setupTestDb } from "../../__tests__/helpers.js";
 import { applyHelmChatProfile, applyHelmSessionProfile } from "../helm-session-profile.js";
 import { createHelmThinkerStore } from "../thinker/store.js";
-import { expireHelmSession } from "../retention.js";
+import { archiveThinkerSession } from "../retention.js";
 import { retentionFixture } from "./retention-fixture.js";
 import type { AppContext } from "../../app-context.js";
 
@@ -214,7 +214,7 @@ describe("SessionManager with the Helm profile", () => {
       persist(lookId);
       looks.finishRun(run.id, { status: "done" });
       const ctx = { ...history, sessionManager: manager, globalBus: createTestBus() } as AppContext;
-      expect(await expireHelmSession(ctx, looks, {
+      expect(await archiveThinkerSession(ctx, looks, {
         sessionId: lookId, activityAt: run.startedAt, expectsHistory: true, stillEligible: () => true,
       })).toBe(true);
       history.sessionMetaStore.setArchived(lookId, false);

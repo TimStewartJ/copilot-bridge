@@ -16,7 +16,7 @@ export function paneTitle(pane: HelmPane): string {
 }
 
 export function paneSource(pane: HelmPane): string {
-  if (pane.kind === "helm") return pane.open ? "Open Helm" : "Recent Helm";
+  if (pane.kind === "helm") return pane.open ? "Open Helm" : "Archived Helm";
   if (pane.kind === "missing") return pane.sessionId.slice(0, 8);
   return pane.session.archived ? `Archived · ${pane.source}` : pane.source;
 }

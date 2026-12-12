@@ -7,6 +7,7 @@ import { CHAT_WORK_WATCHDOG_INTERVAL_MS, LEASE_EXPIRED_ERROR, LEASE_MS, MAX_ATTE
 import { createDeferredPromptStore } from "../../deferred-prompt-store.js";
 import type { DatabaseSync } from "../../db.js";
 import { createGlobalBus } from "../../global-bus.js";
+import { createSessionMetaStore } from "../../session-meta-store.js";
 import { createHelmStore } from "../../helm/helm-store.js";
 import { getProcessHost, HostExecError } from "../../process-host.js";
 import { createTriggerChatRunner } from "../chat-runner.js";
@@ -61,7 +62,7 @@ function setup(input: Partial<TriggerCreate> = {}) {
 }
 
 describe("trigger chat runner", () => {
-  it("ignores a worker result after its Helm chat closes, even if reopened before it returns", async () => {
+  it("ignores a worker result after its Helm chat is archived, even if restored before it returns", async () => {
     const helm = createHelmStore(db);
     helm.create("session-1");
     const { store, trigger, outbox, sm, runner } = setup();
@@ -71,8 +72,9 @@ describe("trigger chat runner", () => {
     });
     runner.start();
     await vi.advanceTimersByTimeAsync(0);
-    helm.close("session-1");
-    helm.open("session-1");
+    const meta = createSessionMetaStore(db);
+    meta.setArchived("session-1", true);
+    meta.setArchived("session-1", false);
     finish();
     await vi.advanceTimersByTimeAsync(0);
     expect(store.get(trigger.id)).toMatchObject({ status: "cancelled", runCount: 0 });

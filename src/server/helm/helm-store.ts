@@ -1,4 +1,4 @@
-// Helm conversations: which are open, which is current, and activity for retention.
+// Helm conversations: which are open, which is current, and their history.
 import type { DatabaseSync } from "../db.js";
 import type { HelmCard } from "../../shared/helm-card.js";
 import { runImmediateTransaction } from "../db-transaction.js";
@@ -15,8 +15,6 @@ export interface HelmConversationRecord {
   isCurrent: boolean;
   /** Shown side by side in Helm on the web; several can be open at once. */
   isOpen: boolean;
-  /** Kept conversations are exempt from retention. */
-  kept: boolean;
   /** The visible activity time of Helm's latest finished reply; null until it has replied. */
   lastReplyAt: string | null;
 }
@@ -29,7 +27,6 @@ interface HelmConversationRow {
   turnCount: number;
   isCurrent: number;
   isOpen: number;
-  kept: number;
   lastReplyAt: string | null;
 }
 
@@ -42,20 +39,43 @@ function hydrate(row: HelmConversationRow): HelmConversationRecord {
     turnCount: Number(row.turnCount) || 0,
     isCurrent: Number(row.isCurrent) === 1,
     isOpen: Number(row.isOpen) === 1,
-    kept: Number(row.kept) === 1,
     lastReplyAt: row.lastReplyAt ?? null,
   };
 }
 
-/** Keep the unpin so an old browser import cannot bring the chat back. */
-export function clearExistingHelmPin(db: DatabaseSync, sessionId: string): void {
-  db.prepare("UPDATE helm_pins SET state = 'unpinned' WHERE sessionId = ? AND state = 'pinned'").run(sessionId);
+export const HELM_MAX_OPEN = 8;
+
+export class HelmCapacityError extends Error {
+  readonly status = 409;
+  constructor() {
+    super(`${HELM_MAX_OPEN} Helm chats are open. Archive one to open another.`);
+  }
+}
+
+function writeCurrent(db: DatabaseSync, sessionId: string | null): void {
+  db.prepare("UPDATE helm_conversations SET isCurrent = 0 WHERE isCurrent = 1").run();
+  if (sessionId) db.prepare("UPDATE helm_conversations SET isCurrent = 1 WHERE sessionId = ? AND isOpen = 1").run(sessionId);
+}
+
+function openCount(db: DatabaseSync): number {
+  return Number((db.prepare("SELECT COUNT(*) AS count FROM helm_conversations WHERE isOpen = 1").get() as { count: number }).count);
+}
+
+/** Runs in the session archive transaction, after the trigger retirement reason is set. */
+export function syncHelmArchive(db: DatabaseSync, sessionId: string, archived: boolean): void {
+  if (archived) {
+    // Keep the unpin so an old browser import cannot bring the chat back.
+    db.prepare("UPDATE helm_pins SET state = 'unpinned' WHERE sessionId = ? AND state = 'pinned'").run(sessionId);
+    db.prepare("UPDATE helm_conversations SET isOpen = 0, isCurrent = 0 WHERE sessionId = ? AND isOpen = 1").run(sessionId);
+  } else if (db.prepare("SELECT 1 FROM helm_conversations WHERE sessionId = ? AND isOpen = 0").get(sessionId)) {
+    if (openCount(db) >= HELM_MAX_OPEN) throw new HelmCapacityError();
+    db.prepare("UPDATE helm_conversations SET isOpen = 1 WHERE sessionId = ?").run(sessionId);
+    writeCurrent(db, sessionId);
+  }
 }
 
 export function createHelmStore(db: DatabaseSync) {
-  const ownership = createHelmSessionOwnership(db, "SELECT sessionId FROM helm_conversations", (sessionId) =>
-    db.prepare("DELETE FROM helm_conversations WHERE sessionId = ? AND kept = 0 AND isOpen = 0 AND isCurrent = 0")
-      .run(sessionId).changes);
+  const ownership = createHelmSessionOwnership(db, "SELECT sessionId FROM helm_conversations");
 
   function get(sessionId: string): HelmConversationRecord | undefined {
     const row = db.prepare("SELECT * FROM helm_conversations WHERE sessionId = ?").get(sessionId) as HelmConversationRow | undefined;
@@ -113,50 +133,24 @@ export function createHelmStore(db: DatabaseSync) {
     });
   }
 
-  function writeCurrent(sessionId: string | null): void {
-    db.prepare("UPDATE helm_conversations SET isCurrent = 0 WHERE isCurrent = 1").run();
-    if (sessionId) db.prepare("UPDATE helm_conversations SET isCurrent = 1 WHERE sessionId = ?").run(sessionId);
-  }
-
-  function openCount(): number {
-    return Number((db.prepare("SELECT COUNT(*) AS count FROM helm_conversations WHERE isOpen = 1").get() as { count: number }).count);
-  }
-
   function setCurrent(sessionId: string | null): void {
-    runImmediateTransaction(db, () => writeCurrent(sessionId));
+    runImmediateTransaction(db, () => writeCurrent(db, sessionId));
   }
 
   /** Records a new open conversation and makes it current; undefined when maxOpen are open. */
   function create(sessionId: string, now = new Date().toISOString(), maxOpen = Infinity, card?: HelmCard): HelmConversationRecord | undefined {
     const created = runImmediateTransaction(db, () => {
-      if (openCount() >= maxOpen) return false;
+      if (openCount(db) >= maxOpen) return false;
       db.prepare(
-        `INSERT INTO helm_conversations (sessionId, createdAt, lastActiveAt, turnCount, isCurrent, isOpen, kept, cardJson)
-         VALUES (?, ?, ?, 0, 0, 1, 0, ?)`,
+        `INSERT INTO helm_conversations (sessionId, createdAt, lastActiveAt, turnCount, isCurrent, isOpen, cardJson)
+         VALUES (?, ?, ?, 0, 0, 1, ?)`,
       ).run(sessionId, now, now, card ? JSON.stringify(card) : null);
-      writeCurrent(sessionId);
+      writeCurrent(db, sessionId);
       return true;
     });
     if (!created) return undefined;
     ownership.added(sessionId);
     return get(sessionId);
-  }
-
-  /** Opens a conversation and makes it current; false when maxOpen others are already open. */
-  function open(sessionId: string, maxOpen = Infinity): boolean {
-    return runImmediateTransaction(db, () => {
-      const row = db.prepare("SELECT isOpen FROM helm_conversations WHERE sessionId = ?").get(sessionId) as { isOpen: number } | undefined;
-      if (!row) return false;
-      if (Number(row.isOpen) !== 1 && openCount() >= maxOpen) return false;
-      db.prepare("UPDATE helm_conversations SET isOpen = 1 WHERE sessionId = ?").run(sessionId);
-      writeCurrent(sessionId);
-      return true;
-    });
-  }
-
-  /** Takes a conversation out of the open set (and off the phone app); it stays in history. */
-  function close(sessionId: string): void {
-    db.prepare("UPDATE helm_conversations SET isOpen = 0, isCurrent = 0 WHERE sessionId = ?").run(sessionId);
   }
 
   function recordTurn(sessionId: string, now = new Date().toISOString()): void {
@@ -185,11 +179,6 @@ export function createHelmStore(db: DatabaseSync) {
     return Number((result as { changes?: number | bigint }).changes ?? 0) > 0;
   }
 
-  function setKept(sessionId: string, kept: boolean): HelmConversationRecord | undefined {
-    db.prepare("UPDATE helm_conversations SET kept = ? WHERE sessionId = ?").run(kept ? 1 : 0, sessionId);
-    return get(sessionId);
-  }
-
   function remove(sessionId: string): boolean {
     const result = db.prepare("DELETE FROM helm_conversations WHERE sessionId = ?").run(sessionId);
     ownership.removed(sessionId);
@@ -197,9 +186,13 @@ export function createHelmStore(db: DatabaseSync) {
   }
 
   return {
-    isHelmSession: ownership.has, releaseSession: ownership.releaseSession,
+    isHelmSession: ownership.has,
     listPins, setPin, importPins,
-    get, list, listOpen, getCurrent, setCurrent, create, open, close, recordTurn, touch, recordReply, clampReply, setKept, remove,
+    legacyArchiveIds: () => (db.prepare(`
+      SELECT h.sessionId FROM helm_conversations h LEFT JOIN bridge_session_state s USING (sessionId)
+      WHERE h.isOpen = COALESCE(s.archived, 0)
+    `).all() as { sessionId: string }[]).map((row) => row.sessionId),
+    get, list, listOpen, getCurrent, setCurrent, create, recordTurn, touch, recordReply, clampReply, remove,
   };
 }
 

@@ -9,8 +9,8 @@ import { HELM_SETTINGS_DEFAULTS } from "../../../shared/helm-settings.js";
 import { createHelmRouter } from "../helm-router.js";
 import type { AppContext } from "../../app-context.js";
 import { createTestBus, makeTestDir, setupTestDb } from "../../__tests__/helpers.js";
-import { HELM_POLICY, HelmError, HelmService } from "../helm-service.js";
-import { createHelmStore } from "../helm-store.js";
+import { HelmError, HelmService } from "../helm-service.js";
+import { HELM_MAX_OPEN, createHelmStore } from "../helm-store.js";
 import { retentionFixture } from "./retention-fixture.js";
 import { applyHelmSessionProfile } from "../helm-session-profile.js";
 import { defineBridgeTool } from "../../agent-tools-mcp/adapter.js";
@@ -177,7 +177,7 @@ describe("HelmService conversations", () => {
       model: "claude-opus-5",
       reasoningEffort: "high",
     });
-    expect(conversation).toMatchObject({ turnCount: 0, kept: false, busy: false, handsFree: false, title: null });
+    expect(conversation).toMatchObject({ turnCount: 0, busy: false, handsFree: false, title: null });
     expect((await helm.getState()).current?.sessionId).toBe(conversation.sessionId);
     helm.recordTurn(conversation.sessionId);
     const fresh = await helm.startFresh();
@@ -206,20 +206,20 @@ describe("HelmService conversations", () => {
     expect(store.getCurrent()?.sessionId).toBe(first.sessionId);
   });
 
-  it("opens new conversations beside the others, up to the limit, and closing deletes nothing", async () => {
+  it("opens new conversations beside the others, up to the limit, and archiving deletes nothing", async () => {
     const { helm, deleted } = createHarness();
     const first = await helm.createConversation();
     const opened = [first.sessionId];
-    for (let index = 1; index < HELM_POLICY.maxOpen; index++) opened.push((await helm.createConversation()).sessionId);
+    for (let index = 1; index < HELM_MAX_OPEN; index++) opened.push((await helm.createConversation()).sessionId);
     const state = await helm.getState();
     expect(state.open.map((conversation) => conversation.sessionId)).toEqual(opened);
     expect(state.current?.sessionId).toBe(opened.at(-1));
     expect(state.recent).toEqual([]);
     await expect(helm.createConversation()).rejects.toMatchObject({ status: 409 });
 
-    const closed = await helm.closeConversation(first.sessionId);
-    expect(closed.open.map((conversation) => conversation.sessionId)).toEqual(opened.slice(1));
-    expect(closed.recent.map((conversation) => conversation.sessionId)).toEqual([first.sessionId]);
+    const archived = await helm.archiveConversation(first.sessionId);
+    expect(archived.open.map((conversation) => conversation.sessionId)).toEqual(opened.slice(1));
+    expect(archived.recent.map((conversation) => conversation.sessionId)).toEqual([first.sessionId]);
     // Resuming reopens it in its old place, and an open one can be resumed at the limit.
     await helm.createConversation();
     await expect(helm.resumeConversation(first.sessionId)).rejects.toMatchObject({ status: 409 });
@@ -227,7 +227,7 @@ describe("HelmService conversations", () => {
     expect(deleted).toEqual([]);
   });
 
-  it("the phone app's reset drops a conversation nobody spoke in and leaves the others open", async () => {
+  it("the phone app's reset archives a conversation nobody spoke in and leaves the others open", async () => {
     const { helm, deleted, store, persist, ctx } = createHarness();
     const spoken = await helm.createConversation();
     helm.recordTurn(spoken.sessionId);
@@ -243,33 +243,37 @@ describe("HelmService conversations", () => {
     expect(state.current).toBeNull();
     expect(state.open.map((conversation) => conversation.sessionId)).toEqual([spoken.sessionId]);
     expect(deleted).toEqual([]);
-    expect(ctx.sessionMetaStore.isArchived(empty.sessionId)).toBe(false);
-    expect(store.list().map((record) => record.sessionId)).toEqual([spoken.sessionId]);
+    expect(ctx.sessionMetaStore.isArchived(empty.sessionId)).toBe(true);
+    expect(store.get(empty.sessionId)?.isOpen).toBe(false);
+    expect(state.recent.map((entry) => entry.sessionId)).toEqual([empty.sessionId]);
   });
 
-  it("opens fresh after a long idle but never while the conversation is in use", async () => {
-    const { helm, advance, busy } = createHarness();
-    const conversation = await helm.createConversation();
-    helm.recordTurn(conversation.sessionId);
-
-    advance(HELM_POLICY.freshAfterMs - HOUR);
-    expect((await helm.getState()).current?.sessionId).toBe(conversation.sessionId);
-
-    advance(2 * HOUR);
-    busy.add(conversation.sessionId);
-    expect((await helm.getState()).current?.sessionId).toBe(conversation.sessionId);
-    busy.clear();
-
-    const unbind = helm.bindHandsFree(conversation.sessionId);
-    expect((await helm.getState()).current).toMatchObject({ sessionId: conversation.sessionId, handsFree: true });
-    unbind();
-
+  it("keeps an idle pane and every archived Helm regardless of age or history length", async () => {
+    const { helm, store, ctx, advance } = createHarness();
+    const first = await helm.createConversation();
+    helm.recordTurn(first.sessionId);
+    helm.setPin(first.sessionId, true);
+    await helm.archiveConversation(first.sessionId);
+    expect(helm.listPins()).toEqual([]);
+    for (let i = 0; i < 30; i++) {
+      advance(DAY);
+      const { sessionId } = await helm.createConversation();
+      ctx.sessionMetaStore.setArchived(sessionId, true);
+    }
+    const active = await helm.createConversation();
+    advance(365 * DAY);
     const state = await helm.getState();
-    expect(state.current).toBeNull();
-    expect(state.resumable?.sessionId).toBe(conversation.sessionId);
+    expect(state.current?.sessionId).toBe(active.sessionId);
+    expect(state.recent).toHaveLength(31);
+    expect(state.recent.at(-1)).toMatchObject({ sessionId: first.sessionId, turnCount: 1 });
+    expect(store.isHelmSession(first.sessionId)).toBe(true);
+    await helm.resumeConversation(first.sessionId);
+    expect(ctx.sessionMetaStore.isArchived(first.sessionId)).toBe(false);
+    expect(helm.listPins()).toEqual([]);
+    expect((await helm.getState()).open.map((entry) => entry.sessionId)).toEqual([first.sessionId, active.sessionId]);
   });
 
-  it("keeps a quiet Helm open through the last trigger run and its queued result", async () => {
+  it("shows a quiet Helm as watching through the last trigger run and its queued result", async () => {
     const { helm, advance, ctx } = createHarness();
     const { sessionId, lastActiveAt } = await helm.createConversation();
     const triggers = ctx.triggerStore!;
@@ -278,14 +282,14 @@ describe("HelmService conversations", () => {
       action: { kind: "chat", via: "message" }, nextRunAt: lastActiveAt,
     });
     const claim = triggers.claimDue(trigger.id, 60_000, lastActiveAt)!;
-    advance(HELM_POLICY.freshAfterMs + HOUR);
+    advance(DAY);
     expect((await helm.getState()).current?.triggerActive).toBe(true);
     const delivery = { sessionId, id: "result", sourceId: `trigger:${trigger.id}`, prompt: "Ready" };
     triggers.settleOccurrence(trigger.id, claim.claimToken, { delivery });
     expect(triggers.get(trigger.id)?.status).toBe("completed");
     expect((await helm.getState()).current?.triggerActive).toBe(true);
     ctx.deferredPromptStore!.complete(delivery.id);
-    expect((await helm.getState()).current).toBeNull();
+    expect((await helm.getState()).current).toMatchObject({ sessionId, triggerActive: false });
   });
 
   it("tracks activity and reply time separately when Helm’s turn ends", async () => {
@@ -361,109 +365,6 @@ describe("HelmService conversations", () => {
     await helm.deleteConversation(conversation.sessionId);
     expect(deleted).toEqual([conversation.sessionId]);
     await expect(helm.deleteConversation(conversation.sessionId)).rejects.toMatchObject({ status: 404 });
-  });
-});
-
-describe("HelmService retention", () => {
-  it("expires idle conversations but spares kept, open, in-use and waiting ones", async () => {
-    const { helm, advance, deleted, busy, store, ctx, persist } = createHarness();
-    const old = await helm.createConversation();
-    helm.recordTurn(old.sessionId);
-    const keeper = await helm.createConversation();
-    helm.recordTurn(keeper.sessionId);
-    await helm.setKept(keeper.sessionId, true);
-    const working = await helm.createConversation();
-    helm.recordTurn(working.sessionId);
-    busy.add(working.sessionId);
-    const trigger = ctx.triggerStore!.create({
-      sessionId: old.sessionId, prompt: "Update", when: { kind: "every", seconds: 600 },
-      action: { kind: "chat", via: "worker" }, nextRunAt: old.lastActiveAt,
-    });
-    const awaitingResult = await helm.createConversation();
-    helm.recordTurn(awaitingResult.sessionId);
-    ctx.deferredPromptStore!.enqueueDelivery({
-      sessionId: awaitingResult.sessionId, id: "chat-message:1", sourceId: "chat-message:1", prompt: "Hello",
-    });
-    for (const entry of [keeper, working, awaitingResult]) await helm.closeConversation(entry.sessionId);
-    const stillOpen = await helm.createConversation();
-    helm.recordTurn(stillOpen.sessionId);
-    const current = await helm.createConversation();
-    helm.recordTurn(current.sessionId);
-
-    for (const record of store.list()) persist(record.sessionId);
-    advance(HELM_POLICY.retainMs + DAY);
-    helm.recordTurn(stillOpen.sessionId);
-    helm.recordTurn(current.sessionId);
-    expect(await helm.prune()).toBe(0);
-    const protectedChat = (await helm.getState()).open.find(row => row.sessionId === old.sessionId);
-    expect(protectedChat).toMatchObject({ triggerActive: true, busy: false, replying: false, lastActiveAt: old.lastActiveAt });
-    expect(protectedChat?.expiresAt).toBeUndefined();
-    expect(ctx.triggerStore!.pause(trigger.id)).toBe(true);
-    expect(await helm.prune()).toBe(1);
-    expect(deleted).toEqual([]);
-    expect(ctx.sessionMetaStore.listArchivedSessionIds()).toEqual([old.sessionId]);
-    expect(store.list().map((record) => record.sessionId).sort())
-      .toEqual([keeper.sessionId, working.sessionId, awaitingResult.sessionId, stillOpen.sessionId, current.sessionId].sort());
-    expect(ctx.triggerStore!.reactivate(trigger.id, old.lastActiveAt)).toBe(false);
-    ctx.sessionMetaStore.setArchived(old.sessionId, false);
-    expect(ctx.triggerStore!.get(trigger.id)?.status).toBe("cancelled");
-    expect(ctx.triggerStore!.reactivate(trigger.id, old.lastActiveAt)).toBe(true);
-    expect((await helm.getConversation(keeper.sessionId))?.expiresAt).toBeUndefined();
-    expect((await helm.getConversation(working.sessionId))?.expiresAt).toEqual(expect.any(String));
-  });
-
-  it("protects uncounted history on reset and retries a blocked or failed archive without losing ownership", async () => {
-    const { helm, advance, store, ctx, persist, deleted, copilotHome } = createHarness();
-    const { sessionId } = await helm.createConversation();
-    // Don't forget a session whose folder exists but whose log isn't available yet.
-    mkdirSync(join(copilotHome, "session-state", sessionId), { recursive: true });
-    await helm.startFresh();
-    await helm.resumeConversation(sessionId);
-    persist(sessionId);
-    await helm.startFresh();
-    advance(HOUR);
-    expect(await helm.prune()).toBe(0);
-    expect(store.isHelmSession(sessionId)).toBe(true);
-    advance(HELM_POLICY.retainMs);
-    const events: unknown[] = [];
-    ctx.globalBus.subscribe((event) => {
-      if (event.type === "session:archived") events.push([event.sessionId, event.archived, store.isHelmSession(sessionId)]);
-    });
-    const held = vi.spyOn(ctx.voiceJobManager, "hasOpenJobForSession").mockReturnValue(true);
-    expect(await helm.prune()).toBe(0);
-    held.mockRestore();
-    const pruning = helm.prune();
-    await helm.setKept(sessionId, true);
-    expect(await pruning).toBe(0);
-    await helm.setKept(sessionId, false);
-    vi.spyOn(ctx.sessionMetaStore, "setArchived").mockImplementationOnce(() => { throw new Error("Write failed"); });
-    expect(await helm.prune()).toBe(0);
-    expect(store.get(sessionId)).toBeDefined();
-    expect(store.isHelmSession(sessionId)).toBe(true);
-    expect(ctx.sessionMetaStore.getMeta(sessionId)).toBeUndefined();
-    expect(events).toEqual([]);
-    expect(await helm.prune()).toBe(1);
-    expect(events).toEqual([[sessionId, true, false]]);
-    ctx.sessionMetaStore.setArchived(sessionId, false);
-    expect(await helm.prune()).toBe(0);
-    expect(ctx.sessionMetaStore.getMeta(sessionId)?.lastVisibleActivityAt).toBeTruthy();
-    expect(deleted).toEqual([]);
-  });
-
-  it("caps how many conversations are retained, oldest first", async () => {
-    const { helm, advance, ctx, persist } = createHarness();
-    const created: string[] = [];
-    for (let index = 0; index < HELM_POLICY.maxConversations + 3; index++) {
-      const conversation = await helm.createConversation();
-      helm.recordTurn(conversation.sessionId);
-      // The newest stays open, and open conversations are never pruned.
-      if (index < HELM_POLICY.maxConversations + 2) await helm.closeConversation(conversation.sessionId);
-      persist(conversation.sessionId);
-      created.push(conversation.sessionId);
-      advance(60_000);
-    }
-    expect(await helm.prune()).toBe(2);
-    expect(ctx.sessionMetaStore.listArchivedSessionIds().sort()).toEqual(created.slice(0, 2).sort());
   });
 
   it("tracks what a conversation dispatched so hands-free can announce it", async () => {

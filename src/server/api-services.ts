@@ -193,7 +193,7 @@ export function createApiServices(ctx: AppContext, options: ApiServiceOptions = 
       },
     });
     ctx.helm.moveLegacyWorkspaces();
-    ctx.helm.startRetention();
+    ctx.helm.reconcileArchives();
   }
   if (ctx.helm && ctx.helmThinkerStore && !ctx.helmThinker) {
     ctx.helmThinker = new HelmThinker({

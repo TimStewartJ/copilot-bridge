@@ -1,4 +1,4 @@
-/** Job results are withdrawn on archive, not on Helm close. */
+/** Archiving the chat withdraws pending management job results. */
 export const MANAGEMENT_JOB_DELIVERY_ID_PREFIX = "management-job:";
 
 /** Session id prefix of trigger workers' temporary sessions, deleted after each run. */

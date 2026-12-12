@@ -1,11 +1,12 @@
 // Helm conversation routes under /api/helm; messages use the ordinary chat routes.
+import { HelmCapacityError } from "./helm-store.js";
 import express from "express";
 import { parseHelmCard } from "../../shared/helm-card.js";
 import { HELM_PIN_IMPORT_BATCH, isHelmPinId } from "../../shared/helm-pins.js";
 import { HelmError, type HelmService } from "./helm-service.js";
 
 function sendError(res: express.Response, error: unknown): void {
-  if (error instanceof HelmError) {
+  if (error instanceof HelmError || error instanceof HelmCapacityError) {
     res.status(error.status).json({ error: error.message });
     return;
   }
@@ -110,20 +111,10 @@ export function createHelmRouter(helm: HelmService): express.Router {
     }
   });
 
-  /** Takes a conversation off the web's open set; nothing is deleted. */
-  router.post("/conversations/:id/close", async (req, res) => {
+  // Older clients use the second path for the same archive operation.
+  router.post<{ id: string }>(["/conversations/:id/archive", "/conversations/:id/close"], async (req, res) => {
     try {
-      res.json(await helm.closeConversation(req.params.id));
-    } catch (error) {
-      sendError(res, error);
-    }
-  });
-
-  router.patch("/conversations/:id", async (req, res) => {
-    const kept = (req.body as { kept?: unknown } | undefined)?.kept;
-    if (typeof kept !== "boolean") return res.status(400).json({ error: "kept must be a boolean" });
-    try {
-      res.json(await helm.setKept(req.params.id, kept));
+      res.json(await helm.archiveConversation(req.params.id));
     } catch (error) {
       sendError(res, error);
     }

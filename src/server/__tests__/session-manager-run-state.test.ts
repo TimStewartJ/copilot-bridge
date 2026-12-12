@@ -4159,11 +4159,11 @@ describe("SessionManager run state", () => {
     expect(target.send).not.toHaveBeenCalled();
   });
 
-  it.each(["close", "archive"])("revokes an outbox send during %s even if the chat reopens", async (action) => {
+  it.each(["Helm", "ordinary"])("revokes an outbox send when a %s chat is archived even if restored", async (kind) => {
     const { manager, db, globalBus, sessionMetaStore } = createManager();
     const sessionId = "session-1";
     const helm = createHelmStore(db);
-    if (action === "close") helm.create(sessionId);
+    if (kind === "Helm") helm.create(sessionId);
     const outbox = createDeferredPromptStore(db);
     const message = outbox.enqueueDelivery({ id: "reply", sessionId, sourceId: "interval_check", prompt: "Result" });
     const send = vi.fn();
@@ -4178,13 +4178,8 @@ describe("SessionManager run state", () => {
     runner.start();
     try {
       await vi.waitFor(() => expect(setSendMode).toHaveBeenCalled());
-      if (action === "close") {
-        helm.close(sessionId);
-        helm.open(sessionId);
-      } else {
-        sessionMetaStore.setArchived(sessionId, true);
-        sessionMetaStore.setArchived(sessionId, false);
-      }
+      sessionMetaStore.setArchived(sessionId, true);
+      sessionMetaStore.setArchived(sessionId, false);
       expect(manager.isAutomationTurnCurrent(sessionId)).toBe(false);
       finish();
       await vi.waitFor(() => expect(manager.isSessionBusy(sessionId)).toBe(false));

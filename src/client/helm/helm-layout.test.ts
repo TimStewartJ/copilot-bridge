@@ -9,7 +9,6 @@ function helm(id: string, overrides: Partial<HelmConversation> = {}): HelmConver
     createdAt: "2026-09-18T08:00:00.000Z",
     lastActiveAt: "2026-09-18T08:00:00.000Z",
     turnCount: 1,
-    kept: false,
     busy: false,
     replying: false,
     handsFree: false,

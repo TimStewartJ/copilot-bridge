@@ -10,7 +10,7 @@ interface HelmSessionOwner {
   releaseSession(sessionId: string, archive?: () => void): boolean;
 }
 
-export function helmRetentionBlocked(ctx: AppContext, sessionId: string): boolean {
+function helmRetentionBlocked(ctx: AppContext, sessionId: string): boolean {
   return ctx.sessionManager.isSessionCreatingOrDeleting(sessionId) || !!sessionArchiveBlocker(ctx, sessionId)
     || ctx.voiceJobManager.hasOpenJobForSession(sessionId);
 }
@@ -39,11 +39,10 @@ async function sessionHistory(ctx: AppContext, sessionId: string): Promise<"save
   return (await ctx.cliSessionCatalog?.listSessions({ ids: [sessionId] }))?.length ? "unavailable" : "empty";
 }
 
-export async function expireHelmSession(ctx: AppContext, owner: HelmSessionOwner, session: {
+export async function archiveThinkerSession(ctx: AppContext, owner: HelmSessionOwner, session: {
   sessionId: string;
   activityAt: string;
   expectsHistory: boolean;
-  draftOnly?: boolean;
   stillEligible(): boolean;
 }): Promise<boolean> {
   const { sessionId } = session;
@@ -53,7 +52,6 @@ export async function expireHelmSession(ctx: AppContext, owner: HelmSessionOwner
   if (history === "unavailable") return false;
   const saved = history === "saved";
   if (saved) {
-    if (session.draftOnly) return false;
     // An orphan log with neither a workspace nor a catalog row can't be listed or restored.
     const rows = await ctx.sessionManager.readSessionsFromDisk([sessionId], { failOnReadError: true });
     if (!rows.length && !(await ctx.cliSessionCatalog?.listSessions({ ids: [sessionId] }))?.length) return false;

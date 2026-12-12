@@ -140,6 +140,7 @@ import {
 } from "./device-hibernate.js";
 import { SESSION_HOLD_INTENT } from "./session-holds.js";
 import { createHelmRouter } from "./helm/helm-router.js";
+import { HelmCapacityError } from "./helm/helm-store.js";
 import { describeModelRoles } from "./model-roles.js";
 import { CHAT_GRADES_MAX_EXCERPT_CHATS, parseChatGradesFilters } from "./chat-grading.js";
 import { MODEL_ROLES, isTierChoice } from "../shared/model-roles.js";
@@ -424,7 +425,7 @@ function truncateAgentTaskText(task: SessionAgentTask, maxLength = AGENT_TEXT_MA
 
 function getChatDeliveryErrorStatus(error: unknown): number {
   if (isBridgeRestartingError(error)) return 503;
-  if (error instanceof ChatMessageIdConflictError) return 409;
+  if (error instanceof ChatMessageIdConflictError || error instanceof HelmCapacityError) return 409;
   const message = error instanceof Error ? error.message : String(error);
   // agent-text-audit: error (the Bridge's own error messages)
   if (/stalled|not accepting steering|\breconnecting\b|not busy|ended before steering/i.test(message)) return 409;
@@ -2628,17 +2629,17 @@ export function createApiRouter(
       return res.status(400).json({ error: "clientMessageId must be a non-empty string of at most 200 characters" });
     }
 
-    // Auto-unarchive if user sends a message to an archived session
-    const meta = ctx.sessionMetaStore.getMeta(sessionId);
-    if (meta?.archived) {
-      setSessionArchived(sessionId, false);
-      console.log(`[web] [${sessionId.slice(0, 8)}] auto-unarchived (user sent message)`);
-    }
-
-    const attachCount = Array.isArray(attachments) ? attachments.length : 0;
-    console.log(`[web] [${sessionId.slice(0, 8)}] "${prompt.slice(0, 80)}"${attachCount ? ` (+${attachCount} attachment${attachCount > 1 ? "s" : ""})` : ""}`);
-
     try {
+      // Auto-unarchive if user sends a message to an archived session
+      const meta = ctx.sessionMetaStore.getMeta(sessionId);
+      if (meta?.archived) {
+        setSessionArchived(sessionId, false);
+        console.log(`[web] [${sessionId.slice(0, 8)}] auto-unarchived (user sent message)`);
+      }
+
+      const attachCount = Array.isArray(attachments) ? attachments.length : 0;
+      console.log(`[web] [${sessionId.slice(0, 8)}] "${prompt.slice(0, 80)}"${attachCount ? ` (+${attachCount} attachment${attachCount > 1 ? "s" : ""})` : ""}`);
+
       const { delivery } = await sendChatMessage(ctx, sessionId, prompt, {
         attachments, mode, waitForDelivery, clientMessageId,
         directChat: req.get("Sec-Fetch-Site") === "same-origin" && !meta?.archived,
@@ -2734,6 +2735,7 @@ export function createApiRouter(
       return res.status(409).json({ error: "This chat is already working. Wait for it to finish before retrying." });
     }
     try {
+      if (ctx.sessionMetaStore.getMeta(sessionId)?.archived) setSessionArchived(sessionId, false);
       // No await between checking the failure and claiming the new run.
       ctx.sessionManager.startWork(
         sessionId,
@@ -2743,7 +2745,6 @@ export function createApiRouter(
         undefined,
         { mode: "interactive", promptSource: "system" },
       );
-      if (ctx.sessionMetaStore.getMeta(sessionId)?.archived) setSessionArchived(sessionId, false);
       noteUserMessage(sessionId);
       console.log(`[web] [${sessionId.slice(0, 8)}] Retrying failed run ${runId}`);
       return res.status(202).json({ status: "accepted" });
@@ -3127,7 +3128,7 @@ export function createApiRouter(
       setSessionArchived(req.params.id, archived);
       res.json({ ok: true, archived });
     } catch (err) {
-      res.status(500).json({ error: String(err) });
+      res.status(err instanceof HelmCapacityError ? 409 : 500).json({ error: String(err) });
     }
   });
 

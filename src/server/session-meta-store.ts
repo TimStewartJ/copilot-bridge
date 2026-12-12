@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "./db.js";
 import { runInOwnOrOuterTransaction } from "./db-transaction.js";
-import { clearExistingHelmPin } from "./helm/helm-store.js";
+import { syncHelmArchive } from "./helm/helm-store.js";
 import { createBridgeSessionStateStore, type BridgeSessionState } from "./bridge-session-state-store.js";
 import type { SyntheticTerminalOverlay } from "../shared/session-stream.js";
 
@@ -96,7 +96,7 @@ export function createSessionMetaStore(db: DatabaseSync) {
   function setArchived(sessionId: string, archived: boolean): SessionMeta {
     return runInOwnOrOuterTransaction(db, () => {
       bridgeSessionStateStore.setArchived(sessionId, archived);
-      if (archived) clearExistingHelmPin(db, sessionId);
+      syncHelmArchive(db, sessionId, archived);
       return getMeta(sessionId) ?? { archived: false, archivedAt: "" };
     });
   }

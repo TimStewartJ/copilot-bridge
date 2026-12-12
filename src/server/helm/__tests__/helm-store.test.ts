@@ -13,7 +13,7 @@ describe("helm store", () => {
 
     store.create(A, "2026-09-18T10:00:00.000Z");
     expect(store.isHelmSession(A)).toBe(true);
-    expect(store.getCurrent()).toMatchObject({ sessionId: A, isCurrent: true, turnCount: 0, kept: false });
+    expect(store.getCurrent()).toMatchObject({ sessionId: A, isCurrent: true, turnCount: 0 });
 
     store.create(B, "2026-09-18T11:00:00.000Z");
     expect(store.getCurrent()?.sessionId).toBe(B);
@@ -35,12 +35,10 @@ describe("helm store", () => {
     store.touch(A, "2026-09-18T10:01:00.000Z");
     expect(store.get(A)).toMatchObject({ turnCount: 2, lastActiveAt: "2026-09-18T10:06:00.000Z" });
     store.touch(A, "2026-09-18T10:09:00.000Z");
-    expect(store.setKept(A, true)?.kept).toBe(true);
-    expect(store.setKept(B, true)).toBeUndefined();
 
     const reopened = createHelmStore(db);
     expect(reopened.isHelmSession(A)).toBe(true);
-    expect(reopened.get(A)).toMatchObject({ kept: true, isCurrent: true, turnCount: 2, lastActiveAt: "2026-09-18T10:09:00.000Z" });
+    expect(reopened.get(A)).toMatchObject({ isCurrent: true, turnCount: 2, lastActiveAt: "2026-09-18T10:09:00.000Z" });
 
     expect(store.remove(A)).toBe(true);
     expect(store.remove(A)).toBe(false);
@@ -70,10 +68,5 @@ describe("helm store", () => {
     expect(store.create(A, "2026-09-18T10:00:00.000Z", 1)?.isOpen).toBe(true);
     expect(store.create(B, "2026-09-18T11:00:00.000Z", 1)).toBeUndefined();
     expect(store.isHelmSession(B)).toBe(false);
-    store.close(A);
-    expect(store.getCurrent()).toBeUndefined();
-    expect(store.create(B, "2026-09-18T11:00:00.000Z", 1)?.isOpen).toBe(true);
-    expect(store.open(A, 1)).toBe(false);
-    expect(store.open(B, 1)).toBe(true);
   });
 });

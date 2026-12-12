@@ -116,6 +116,7 @@ export function projectSessionEvent(
     case "session:archived": {
       const ids = archivedEventSessionIds(event);
       if (ids.length > 0 && typeof event.archived === "boolean") {
+        if (ids.some((id) => effects.isHelmSession(id))) refetch(helmStateQueryKey);
         effects.onArchived(ids, event.archived);
         patchSessionQueryData(queryClient, ids, { archived: event.archived });
       }

@@ -38,12 +38,12 @@ const check = { command: ["status-cli"] };
 const decision = { question: "Is a review requested?", notifyMessage: "Review requested." };
 
 describe("Helm trigger ownership", () => {
-  it("retires a kept chat, not its neighbors or schedules it authored, and requires explicit restart", () => {
+  it("retires an archived Helm, not its neighbors or schedules it authored, and requires explicit restart", () => {
     const { service, store, outbox, task } = setup();
     const helm = createHelmStore(db);
     const sessionId = "helm-a";
     helm.create(sessionId);
-    helm.setKept(sessionId, true);
+    const meta = createSessionMetaStore(db);
     const create = (input: Parameters<typeof service.create>[0]) => {
       const result = service.create({ prompt: "Check", intervalSeconds: 600, ...input }, { sessionId, allowHelm: true }, NOW);
       if (!result.ok) throw new Error(result.error);
@@ -63,7 +63,7 @@ describe("Helm trigger ownership", () => {
     const controls = [create({ sessionId: "helm-b" }), create({ sessionId: "ordinary" }),
       create({ taskId: task.id, then: "new_chat" }), create({ then: "helm", check })];
     expect(store.get(message)?.status).toBe("running");
-    helm.close(sessionId);
+    meta.setArchived(sessionId, true);
     expect(store.get(worker)?.status).toBe("cancelled");
     expect(store.get(message)).toMatchObject({ status: "cancelled", runNow: false });
     expect(outbox.get(result.id)?.status).toBe("cancelled");
@@ -74,17 +74,11 @@ describe("Helm trigger ownership", () => {
     expect(service.runNow(message)).toMatchObject({ status: 409 });
     for (const id of controls) expect(store.get(id)?.status).toBe("active");
 
-    helm.open(sessionId);
+    meta.setArchived(sessionId, false);
     expect(store.hasActiveForSession(sessionId)).toBe(false);
     expect(service.reactivate(message).ok).toBe(true);
     expect(store.get(message)?.checkPending).toBeUndefined();
     expect(store.settleOccurrence(message, claim.claimToken, { delivery: result })).toBeUndefined();
-    const meta = createSessionMetaStore(db);
-    meta.setArchived(sessionId, true);
-    helm.open(sessionId);
-    expect(service.reactivate(message)).toMatchObject({ status: 409 });
-    meta.setArchived(sessionId, false);
-    expect(store.hasActiveForSession(sessionId)).toBe(false);
   });
 });
 

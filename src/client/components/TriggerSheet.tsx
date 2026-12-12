@@ -142,7 +142,7 @@ function DeliveriesRow({ sessionId, deliveries, labels }: { sessionId: string; d
             label={<>
               <span className="block truncate text-text-primary">{labels.get(delivery.triggerId) ?? "Removed trigger"}</span>
               <span className="block whitespace-normal text-xs">
-                {delivery.unconfirmed ? "Delivery unconfirmed" : "Not delivered"}: chat {delivery.retirementReason}
+                {delivery.unconfirmed ? "Delivery unconfirmed" : "Not delivered"}: chat archived
               </span>
             </>}
             meta={timeAgo(delivery.updatedAt)}

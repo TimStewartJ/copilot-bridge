@@ -1,7 +1,7 @@
 // Helm's looks share the ordinary Bridge handlers for routine local task updates.
 import { isRecord } from "../../../shared/is-record.js";
 import { createListedSessionId } from "../../unlisted-sessions.js";
-import { expireHelmSession } from "../retention.js";
+import { archiveThinkerSession } from "../retention.js";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { AppContext } from "../../app-context.js";
@@ -956,7 +956,7 @@ export class HelmThinker {
     let changed = false;
     for (const run of this.store.expiredSessions(cutoff, KEEP_RECENT_SESSIONS)) {
       try {
-        if (await expireHelmSession(this.ctx, this.store, {
+        if (await archiveThinkerSession(this.ctx, this.store, {
           sessionId: run.sessionId, activityAt: run.finishedAt ?? run.startedAt,
           expectsHistory: run.status === "done",
           stillEligible: () => this.store.isRunSession(run.sessionId) && this.active?.sessionId !== run.sessionId,

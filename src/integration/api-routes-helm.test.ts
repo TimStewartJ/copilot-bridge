@@ -37,12 +37,12 @@ describe("Helm routes", () => {
     expect(ctx.deferredPromptStore?.listDeliveriesForSession(targetId)).toEqual([]);
   });
 
-  it("starts empty and explains its retention policy", async () => {
+  it("starts empty and reports the active pane limit", async () => {
     const { app } = createTestApp();
     const res = await request(app).get("/api/helm");
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ current: null, open: [], resumable: null, recent: [] });
-    expect(res.body.policy).toEqual({ freshAfterMs: 6 * 3_600_000, retainMs: 14 * 86_400_000, maxConversations: 25, maxOpen: 8 });
+    expect(res.body.policy).toEqual({ maxOpen: 8 });
   });
 
   it("shares archived chat pins, rejects invalid writes and unpins on permanent deletion", async () => {
@@ -74,7 +74,7 @@ describe("Helm routes", () => {
     await request(app).patch("/api/settings").send({ modelRoles: { reviewers: { model: "claude-opus-5" } } }).expect(400);
   });
 
-  it("creates, resets, resumes, keeps and deletes conversations", async () => {
+  it("creates, resets, resumes and deletes conversations", async () => {
     const sessionManager = createMockSessionManager();
     sessionManager.createSession = vi.fn(async (options: { expectedSessionId?: string }) => ({ sessionId: options.expectedSessionId! }));
     sessionManager.deleteSession = vi.fn(async () => undefined);
@@ -86,7 +86,7 @@ describe("Helm routes", () => {
     const sessionId: string = created.body.sessionId;
     expect(sessionManager.createSession).toHaveBeenCalledWith({ expectedSessionId: sessionId, model: "gpt-5-mini" });
     expect(ctx.helmStore!.isHelmSession(sessionId)).toBe(true);
-    expect((await request(app).get("/api/helm")).body.current).toMatchObject({ sessionId, turnCount: 0, kept: false });
+    expect((await request(app).get("/api/helm")).body.current).toMatchObject({ sessionId, turnCount: 0 });
 
     // The session manager reports user prompts; here the mock stands in for it.
     ctx.helm!.recordTurn(sessionId);
@@ -101,11 +101,6 @@ describe("Helm routes", () => {
     expect(resumed.status).toBe(200);
     expect((await request(app).get("/api/helm")).body.current.sessionId).toBe(sessionId);
 
-    const kept = await request(app).patch(`/api/helm/conversations/${sessionId}`).send({ kept: true });
-    expect(kept.body).toMatchObject({ kept: true });
-    expect(kept.body.expiresAt).toBeUndefined();
-    await request(app).patch(`/api/helm/conversations/${sessionId}`).send({ kept: "yes" }).expect(400);
-
     await request(app).delete(`/api/helm/conversations/${sessionId}`).expect(200);
     expect(sessionManager.deleteSession).toHaveBeenCalledWith(sessionId);
     expect(ctx.helmStore!.isHelmSession(sessionId)).toBe(false);
@@ -113,7 +108,7 @@ describe("Helm routes", () => {
     await request(app).post("/api/helm/conversations/missing/resume").expect(404);
   });
 
-  it("keeps each card with its own empty Helm, including after closing and resuming", async () => {
+  it("keeps each card with its own empty Helm, including after archiving and resuming", async () => {
     const sessionManager = createMockSessionManager();
     sessionManager.createSession = vi.fn(async (options: { expectedSessionId?: string }) => ({ sessionId: options.expectedSessionId! }));
     const { app, ctx } = createTestApp({ sessionManager });
@@ -129,7 +124,7 @@ describe("Helm routes", () => {
     expect(new Set(ids).size).toBe(2);
     const profile = ctx.helm!.getSessionProfile();
     for (const [index, id] of ids.entries()) {
-      await request(app).post(`/api/helm/conversations/${id}/close`).expect(200);
+      await request(app).post(`/api/helm/conversations/${id}/archive`).expect(200);
       const resumed = await request(app).post(`/api/helm/conversations/${id}/resume`).expect(200);
       expect(resumed.body).toMatchObject({ card: cards[index], turnCount: 0 });
       const block = profile.conversationContext!(id, { afterLoss: false })!;
@@ -164,13 +159,26 @@ describe("Helm routes", () => {
     expect(res.body.sessions.map((session: { summary: string }) => session.summary)).toEqual(["Ordinary chat"]);
   });
 
-  it("delivers a typed Helm message as plain chat when hands-free is off", async () => {
+  it("restores a pinned legacy Helm on send, but never starts work if every pane is taken", async () => {
     const sessionManager = createMockSessionManager();
     sessionManager.createSession = vi.fn(async (options: { expectedSessionId?: string }) => ({ sessionId: options.expectedSessionId! }));
     sessionManager.startWork = vi.fn();
-    const { app } = createTestApp({ sessionManager });
+    const { app, ctx, db } = createTestApp({ sessionManager });
     const { body } = await request(app).post("/api/helm/conversations").send({});
-    const res = await request(app).post("/api/chat").send({ sessionId: body.sessionId, prompt: "what needs me?", clientMessageId: "client-1" });
+    db.prepare("UPDATE helm_conversations SET isOpen = 0, isCurrent = 0, kept = 1 WHERE sessionId = ?").run(body.sessionId);
+    ctx.helm!.reconcileArchives();
+    ctx.helm!.setPin(body.sessionId, true);
+    ctx.helm!.reconcileArchives();
+    expect(ctx.helm!.listPins()).toContain(body.sessionId);
+    const { policy } = await ctx.helm!.getState();
+    for (let i = 0; i < policy.maxOpen; i++) ctx.helmStore!.create(`pane-${i}`);
+    const send = () => request(app).post("/api/chat").send({ sessionId: body.sessionId, prompt: "what needs me?", clientMessageId: "client-1" });
+    await send().expect(409);
+    expect(sessionManager.startWork).not.toHaveBeenCalled();
+    expect(ctx.sessionMetaStore.isArchived(body.sessionId)).toBe(true);
+    await request(app).patch("/api/sessions/pane-0").send({ archived: true }).expect(200);
+    const res = await send();
+    expect(ctx.helmStore!.getCurrent()?.sessionId).toBe(body.sessionId);
     expect(res.status).toBe(202);
     expect(res.body).toEqual({ status: "accepted" });
     expect(sessionManager.startWork).toHaveBeenCalledWith(body.sessionId, "what needs me?", undefined, {

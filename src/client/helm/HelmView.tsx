@@ -6,7 +6,6 @@ import {
   Archive,
   ArchiveRestore,
   AudioLines,
-  Bookmark,
   Brain,
   History,
   Layers,
@@ -50,14 +49,11 @@ import { useIsMobile } from "../useIsMobile";
 import { useToast } from "../useToast";
 import { DEFAULT_SEND_MODE } from "../../shared/send-mode.js";
 import {
-  closeHelmConversation,
+  archiveHelmConversation,
   createHelmConversation,
   deleteHelmConversation,
-  describeDuration,
-  describeHelmExpiry,
   helmStateQueryKey,
   resumeHelmConversation,
-  setHelmConversationKept,
   upsertOpen,
   useHelmStateQuery,
   type HelmConversation,
@@ -124,7 +120,6 @@ function describeConversation(conversation: HelmConversation): string {
   return [
     `${conversation.turnCount} turn${conversation.turnCount === 1 ? "" : "s"}`,
     timeAgo(conversation.lastActiveAt),
-    describeHelmExpiry(conversation),
   ].filter(Boolean).join(" · ");
 }
 
@@ -135,7 +130,6 @@ function HistoryPanel({
   pins,
   busyId,
   onResume,
-  onKeep,
   onDelete,
   onClose,
 }: {
@@ -143,7 +137,6 @@ function HistoryPanel({
   pins: ReturnType<typeof useHelmPins>;
   busyId: string | null;
   onResume(conversation: HelmConversation): void;
-  onKeep(conversation: HelmConversation, kept: boolean): void;
   onDelete(conversation: HelmConversation): void;
   onClose(): void;
 }) {
@@ -160,13 +153,13 @@ function HistoryPanel({
     <div className="fixed inset-0 z-[65]" onClick={onClose}>
       <div
         role="dialog"
-        aria-label="Helm conversations"
+        aria-label="Helm chat history"
         onClick={(event) => event.stopPropagation()}
         className={cx(DS.surface.floating, "absolute inset-x-2 top-14 mx-auto flex max-h-[70dvh] max-w-md flex-col overflow-hidden md:inset-x-auto md:right-4")}
         style={{ marginTop: "env(safe-area-inset-top)" }}
       >
         <div className="flex shrink-0 items-center justify-between border-b border-border px-3 py-2">
-          <div className="text-xs font-semibold text-text-primary">Recent conversations</div>
+          <div className="text-xs font-semibold text-text-primary">Helm chat history</div>
           <button type="button" onClick={onClose} aria-label="Close history" className={cx(DS.button.base, DS.button.icon.sm, DS.button.variant.ghost)}>
             <X size={14} />
           </button>
@@ -174,17 +167,18 @@ function HistoryPanel({
         {(pinError || pins.error) && <div role="alert" className="px-3 py-2 text-xs text-error">{pinError ?? pins.error}</div>}
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5">
           {state.recent.length === 0 ? (
-            <div className="px-3 py-6 text-center text-xs text-text-muted">No earlier conversations yet.</div>
+            <div className="px-3 py-6 text-center text-xs text-text-muted">No archived Helm chats.</div>
           ) : state.recent.map((conversation) => (
             <div key={conversation.sessionId} className="group flex items-center gap-1 rounded-lg hover:bg-bg-hover">
               <button
                 type="button"
+                title="Unarchive chat"
+                aria-label={`Unarchive ${conversationLabel(conversation)}`}
                 onClick={() => onResume(conversation)}
                 disabled={busyId !== null}
                 className={cx(DS.row.stacked, "min-w-0 flex-1 disabled:opacity-60")}
               >
                 <span className="flex items-center gap-1.5">
-                  {conversation.kept && <Bookmark size={11} aria-hidden="true" className="shrink-0 text-accent" />}
                   <span className="truncate text-sm text-text-primary">{conversationLabel(conversation)}</span>
                 </span>
                 <span className="mt-0.5 block truncate text-[11px] text-text-faint">{describeConversation(conversation)}</span>
@@ -203,15 +197,6 @@ function HistoryPanel({
                   }} />
                   <button
                     type="button"
-                    onClick={() => onKeep(conversation, !conversation.kept)}
-                    aria-label={conversation.kept ? `Stop keeping ${conversationLabel(conversation)}` : `Keep ${conversationLabel(conversation)}`}
-                    title={conversation.kept ? "Allow automatic archiving" : "Keep in Helm"}
-                    className={cx(DS.button.base, DS.button.icon.sm, DS.button.variant.ghost, "text-text-faint")}
-                  >
-                    <Bookmark size={13} fill={conversation.kept ? "currentColor" : "none"} />
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => onDelete(conversation)}
                     aria-label={`Delete ${conversationLabel(conversation)}`}
                     title="Delete now"
@@ -223,10 +208,6 @@ function HistoryPanel({
               )}
             </div>
           ))}
-        </div>
-        <div className="shrink-0 border-t border-border px-3 py-2 text-[11px] leading-relaxed text-text-faint">
-          {/* copy-ok: when chats leave Helm and where to restore them */}
-          Idle chats close after {describeDuration(state.policy.freshAfterMs)}. An active trigger keeps its chat open. Unless kept, they move to Archived after {describeDuration(state.policy.retainMs)} or when Recent exceeds {state.policy.maxConversations} chats. Restore them as regular chats.
         </div>
       </div>
     </div>
@@ -474,14 +455,11 @@ function HelmPaneHeader({
   status,
   zoomed,
   focused,
-  closing,
   pinned,
   pinDisabled,
   archiveAction,
   onPin,
   onZoom,
-  onKeep,
-  onClose,
 }: {
   conversation: HelmPane;
   paneActions: ReactNode;
@@ -490,15 +468,12 @@ function HelmPaneHeader({
   status: HelmPaneStatus;
   zoomed: boolean;
   focused: boolean;
-  closing: boolean;
   pinned: boolean;
   pinDisabled: boolean;
   renderTitle: ReturnType<typeof usePinnedChatHeaders>["title"];
   archiveAction: ReactNode;
   onPin(): void;
   onZoom(): void;
-  onKeep(conversation: HelmConversation): void;
-  onClose(conversation: HelmConversation): void;
 }) {
   const title = paneTitle(conversation);
   const compact = conversation.kind === "helm" && !!conversation.card;
@@ -527,18 +502,10 @@ function HelmPaneHeader({
       </>, `${title} · ${paneSource(conversation)}${number <= 9 ? ` (Alt+${number})` : ""}`)}
       {paneActions}
       <PinToggle pinned={pinned} disabled={pinDisabled} onClick={onPin} />
-      {conversation.kind === "helm" && conversation.turnCount > 0 && (
-        <IconButton label={conversation.kept ? "Stop keeping this Helm" : "Keep this Helm"} aria-pressed={conversation.kept} onClick={() => onKeep(conversation)}>
-          <Bookmark size={13} fill={conversation.kept ? "currentColor" : "none"} />
-        </IconButton>
-      )}
       <IconButton label={zoomed ? "Back to the grid (Esc)" : "Zoom"} onClick={onZoom}>
         {zoomed ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
       </IconButton>
       {archiveAction}
-      {conversation.kind === "helm" && conversation.open && <IconButton label={pinned ? "Close this Helm. It stays pinned." : "Close this Helm. It stays in history."} disabled={closing} onClick={() => onClose(conversation)}>
-        {closing ? <Loader2 size={13} className="animate-spin" /> : <X size={14} />}
-      </IconButton>}
     </div>
   );
 }
@@ -826,12 +793,12 @@ export default function HelmView(props: HelmViewProps) {
     }
   }, [navigate, open.length, phone, readDraft, releaseDraft, restoreDraft, setHelmState, state?.open.length]);
 
-  const handleClose = useCallback(async (conversation: HelmConversation) => {
+  const handleArchive = useCallback(async (conversation: HelmConversation) => {
     setActionError(null);
     setPendingId(conversation.sessionId);
     try {
       if (handsFree.active && handsFree.sessionId === conversation.sessionId) await handsFree.stop();
-      queryClient.setQueryData<HelmState>(helmStateQueryKey, await closeHelmConversation(conversation.sessionId));
+      queryClient.setQueryData<HelmState>(helmStateQueryKey, await archiveHelmConversation(conversation.sessionId));
       if (zoomedId === conversation.sessionId) setZoomedId(null);
       if (draftOwnerId === conversation.sessionId) setDraftOwnerId(null);
       if (phoneZoomedId === conversation.sessionId) navigate("/helm", { replace: true });
@@ -849,6 +816,7 @@ export default function HelmView(props: HelmViewProps) {
     try {
       const resumed = await resumeHelmConversation(conversation.sessionId);
       setHelmState((previous) => upsertOpen(previous, resumed));
+      setZoomedId(null);
       setOpenedId(resumed.sessionId);
       if (phone && open.length > 0) navigate(`/helm?c=${encodeURIComponent(resumed.sessionId)}`);
     } catch (error) {
@@ -858,22 +826,6 @@ export default function HelmView(props: HelmViewProps) {
       void refreshHelm();
     }
   }, [navigate, open.length, phone, refreshHelm, setHelmState]);
-
-  const handleKeep = useCallback(async (conversation: HelmConversation, kept: boolean) => {
-    setActionError(null);
-    try {
-      const updated = await setHelmConversationKept(conversation.sessionId, kept);
-      const swap = (entry: HelmConversation) => (entry.sessionId === updated.sessionId ? updated : entry);
-      setHelmState((previous) => ({
-        ...previous,
-        current: previous.current ? swap(previous.current) : previous.current,
-        open: previous.open.map(swap),
-        recent: previous.recent.map(swap),
-      }));
-    } catch (error) {
-      reportError(error);
-    }
-  }, [setHelmState]);
 
   const handleDelete = useCallback(async (conversation: HelmConversation) => {
     if (!window.confirm(`Delete "${conversationLabel(conversation)}"? This can't be undone.`)) return;
@@ -1131,12 +1083,18 @@ export default function HelmView(props: HelmViewProps) {
   const statusOf = (conversation: HelmPane) => helmPaneStatus(conversation, unread(conversation));
 
   const archiveAction = (pane: HelmPane | null) => {
-    if (pane?.kind !== "chat") return null;
-    const { archived, sessionId } = pane.session;
-    const label = archived ? "Unarchive chat" : "Archive and unpin chat";
+    if (!pane || pane.kind === "missing") return null;
+    const { sessionId } = pane;
+    const archived = pane.kind === "chat" ? pane.session.archived : !pane.open;
+    const label = archived ? "Unarchive chat" : pins.has(sessionId) ? "Archive and unpin chat" : "Archive chat";
     const Icon = archived ? ArchiveRestore : Archive;
-    const disabled = props.exitingIds.has(sessionId);
-    const onClick = () => archiveChat(sessionId, !archived);
+    const disabled = props.exitingIds.has(sessionId) || pendingId === sessionId;
+    const onClick = () => {
+      setMenuOpen(false);
+      if (pane.kind === "chat") archiveChat(sessionId, !archived);
+      else if (archived) void handleResume(pane);
+      else void handleArchive(pane);
+    };
     return phone ? (
       <button type="button" className={DS.menu.item} disabled={disabled} onClick={onClick}>
         <Icon size={16} aria-hidden="true" />
@@ -1152,7 +1110,7 @@ export default function HelmView(props: HelmViewProps) {
   const openIds = new Set(state?.open.map((conversation) => conversation.sessionId));
   const history = state ? { ...state, recent: state.recent.filter((conversation) => !openIds.has(conversation.sessionId)) } : undefined;
   const historyButton = (
-    <button type="button" disabled={sendingSuggestion} onClick={() => setHistoryOpen(true)} aria-label="Recent conversations" title="Recent conversations" className={HEADER_BUTTON}>
+    <button type="button" disabled={sendingSuggestion} onClick={() => setHistoryOpen(true)} aria-label="Helm chat history" title="Helm chat history" className={HEADER_BUTTON}>
       <History size={15} />
       {history && history.recent.length > 0 && <span className="tabular-nums text-text-faint">{history.recent.length}</span>}
     </button>
@@ -1169,7 +1127,6 @@ export default function HelmView(props: HelmViewProps) {
       pins={pinState}
       busyId={pendingId}
       onResume={(conversation) => void handleResume(conversation)}
-      onKeep={(conversation, kept) => void handleKeep(conversation, kept)}
       onDelete={(conversation) => void handleDelete(conversation)}
       onClose={() => setHistoryOpen(false)}
     />
@@ -1189,7 +1146,7 @@ export default function HelmView(props: HelmViewProps) {
             <IconButton label="New Helm" disabled={newWorkDisabled} onClick={() => void handleNewHelm()}>
               {creating ? <StatusIcon kind="working" /> : <Plus size={18} aria-hidden="true" />}
             </IconButton>
-            <IconButton label="Recent conversations" onClick={() => setHistoryOpen(true)}><History size={18} aria-hidden="true" /></IconButton>
+            <IconButton label="Helm chat history" onClick={() => setHistoryOpen(true)}><History size={18} aria-hidden="true" /></IconButton>
           </header>
           {errorBar}
           <HelmReorder panes={open} swap={swap} reset={reset}>
@@ -1298,29 +1255,9 @@ export default function HelmView(props: HelmViewProps) {
               }}
             >
               <History size={16} aria-hidden="true" />
-              <span className="flex-1">Recent conversations</span>
+              <span className="flex-1">Helm chat history</span>
               {history && history.recent.length > 0 && <span className={DS.row.trailing}>{history.recent.length}</span>}
             </button>
-            {shown?.kind === "helm" && shown.turnCount > 0 && (
-              <button type="button" className={DS.menu.item} aria-pressed={shown.kept} onClick={() => void handleKeep(shown, !shown.kept)}>
-                <Bookmark size={16} aria-hidden="true" />
-                <span className="flex-1">Keep this conversation</span>
-                <span className={DS.row.trailing}>{shown.kept ? "On" : "Off"}</span>
-              </button>
-            )}
-            {shown?.kind === "helm" && shown.open && (
-              <button
-                type="button"
-                className={DS.menu.item}
-                onClick={() => {
-                  setMenuOpen(false);
-                  void handleClose(shown);
-                }}
-              >
-                <X size={16} aria-hidden="true" />
-                <span className="flex-1">{pinned ? "Close Helm but keep pinned" : "Close this Helm"}</span>
-              </button>
-            )}
             <div ref={setStatusLineTarget} className="-mx-2 my-1 border-t border-border" />
             <Link to="/helm/memory" className={DS.menu.item} onClick={() => setMenuOpen(false)}>
               <Brain size={16} aria-hidden="true" />What Helm knows
@@ -1356,25 +1293,8 @@ export default function HelmView(props: HelmViewProps) {
         {single && actionsFor(single)}
         {single && <PinToggle pinned={pins.has(single.sessionId)} disabled={pinState.disabled} onClick={() => togglePin(single)} />}
         {archiveAction(single)}
-        {single?.kind === "helm" && single.turnCount > 0 && (
-          <button
-            type="button"
-            onClick={() => void handleKeep(single, !single.kept)}
-            aria-pressed={single.kept}
-            aria-label={single.kept ? "Stop keeping this conversation" : "Keep this conversation"}
-            title={single.kept ? "Allow automatic archiving" : "Keep in Helm"}
-            className={cx(HEADER_BUTTON, single.kept ? cx(DS.button.base, DS.button.size.sm, DS.segmented.option, DS.segmented.selected) : "")}
-          >
-            <Bookmark size={15} fill={single.kept ? "currentColor" : "none"} />
-          </button>
-        )}
         {newButton("New Helm")}
         {historyButton}
-        {single?.kind === "helm" && single.open && (
-          <button type="button" onClick={() => void handleClose(single)} disabled={pendingId === single.sessionId} aria-label="Close this Helm" title={pins.has(single.sessionId) ? "Close this Helm. It stays pinned." : "Close this Helm. It stays in history."} className={HEADER_BUTTON}>
-            <X size={15} />
-          </button>
-        )}
         <Link to="/settings?group=helm" aria-label="Helm settings" title="Helm settings" className={HEADER_BUTTON}>
           <Settings2 size={15} />
         </Link>
@@ -1430,14 +1350,11 @@ export default function HelmView(props: HelmViewProps) {
                     status={statusOf(conversation)}
                     zoomed={zoomed === conversation.sessionId}
                     focused={focused}
-                    closing={pendingId === conversation.sessionId}
                     pinned={pins.has(conversation.sessionId)}
                     pinDisabled={pinState.disabled}
                     archiveAction={archiveAction(conversation)}
                     onPin={() => togglePin(conversation)}
                     onZoom={() => setZoomedId(zoomed === conversation.sessionId ? null : conversation.sessionId)}
-                    onKeep={(helm) => void handleKeep(helm, !helm.kept)}
-                    onClose={(helm) => void handleClose(helm)}
                   />
                 )}
                 {paneFor(conversation, { focused, hideStatusLine: !zoomed && grid.length >= 3 })}
