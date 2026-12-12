@@ -4,6 +4,7 @@ import { getBridgeToolDefinitions } from "../agent-tools-mcp/register.js";
 import { NATIVE_INVOCATION } from "../agent-tools-mcp/adapter.js";
 import { queueBootRecoveryPrompts, queueRestartRecoveryPrompts } from "../restart-resume.js";
 import { createTeamRunService } from "../team-run-service.js";
+import { buildBridgeContextSections } from "../session-context-block.js";
 import { createTestApp } from "./test-app.js";
 
 const failure = { resultType: "failure" };
@@ -49,7 +50,7 @@ function fixture() {
   const run = () => runs.latest(taskId);
   // Started, with one brief assigned to the worker in the start turn.
   const started = async () => {
-    await team(lead, "start", { goal: "Parse quoted CSV fields." });
+    await team(lead, "start", { goal: "Parse quoted CSV fields.", done: "Quoted fields parse in the test suite." });
     await team(lead, "assign", { key: "parse", ownerId: worker, title: "Quoted fields parse", next: "Add a test" });
     await vi.waitFor(() => expect(turns(worker)).toHaveLength(1));
   };
@@ -58,7 +59,7 @@ function fixture() {
 
 it("starts one run per task, only from the coordinator chat's own native turn", async () => {
   const f = fixture();
-  const goal = { goal: "Parse quoted CSV fields." };
+  const goal = { goal: "Parse quoted CSV fields.", done: "Quoted fields parse." };
   for (const [id, extra] of [[f.worker, { [NATIVE_INVOCATION]: true }], [f.lead, {}],
     [f.lead, { [NATIVE_INVOCATION]: true, agentId: "helper" }]] as const) {
     expect(await f.team(id, "start", goal, extra)).toMatchObject(failure);
@@ -66,6 +67,16 @@ it("starts one run per task, only from the coordinator chat's own native turn", 
   expect(f.run()).toBeUndefined();
   expect(await f.team(f.lead, "start", goal)).toMatchObject({ started: true });
   expect(await f.team(f.lead, "start", goal)).toMatchObject(failure);
+});
+
+it("needs a done condition to start, falls back to the task's, and shows it to the coordinator", async () => {
+  const f = fixture();
+  expect(await f.team(f.lead, "start", { goal: "Parse quoted CSV fields." })).toMatchObject(failure);
+  f.ctx.taskStore.updateTask(f.taskId, { doneWhen: "All parser tests pass." });
+  expect(await f.team(f.lead, "start", { goal: "Parse quoted CSV fields." })).toMatchObject({ started: true });
+  expect(f.run()?.done).toBe("All parser tests pass.");
+  f.idle(f.lead);
+  await vi.waitFor(() => expect(f.turns(f.lead).at(-1)?.prompt).toContain("Done when: All parser tests pass."));
 });
 
 it("sends work assigned in the start turn at once and brings proof back for review and conclusion", async () => {
@@ -94,6 +105,68 @@ it("sends work assigned in the start turn at once and brings proof back for revi
   expect(f.ctx.taskHistoryStore!.listEntries(f.taskId).map(e => e.text)).toContain("Team run complete. 1/1 briefs accepted. Quoting works.");
 });
 
+it("runs a check in a fresh chat that sees none of the task's notes, history or the worker's claims", async () => {
+  const f = fixture();
+  await f.started();
+  f.idle(f.worker, f.lead);
+  await f.prove(f.worker, "parse");
+  expect(await f.team(f.lead, "assign", { key: "recheck", ownerId: f.worker, verifies: "parse", title: "Recheck", next: "Rerun it." }))
+    .toMatchObject(failure);
+  f.ctx.taskStore.updateTask(f.taskId, { notes: "Worker says the live test passed." });
+  const checker = (await f.team(f.lead, "assign", { key: "recheck", verifies: "parse", title: "Recheck", next: "Rerun it." })).brief.ownerId;
+  expect(checker).toMatch(/^recruit-/);
+  expect(await f.team(f.lead, "assign", { key: "other", ownerId: checker, title: "More", next: "Go." })).toMatchObject(failure);
+  const block = buildBridgeContextSections(f.ctx, f.ctx.taskStore.getTask(f.taskId), null, undefined, [], checker)
+    .map(s => s.content).join("\n");
+  expect(block).not.toContain("live test passed");
+  await vi.waitFor(() => expect(f.turns(checker).at(-1)?.prompt).toContain("independent checker"));
+  expect(f.turns(checker).at(-1)?.prompt).not.toContain("live test passed");
+});
+
+it("flags a worker turn running 45+ minutes for review and stops it when the brief is withdrawn", async () => {
+  const f = fixture();
+  const abort = f.ctx.sessionManager.abortSession = vi.fn(async () => true);
+  await f.started();
+  f.idle(f.lead);
+  expect(f.turns(f.lead)).toHaveLength(0);
+  vi.setSystemTime(Date.now() + 46 * 60_000);
+  onTestFinished(() => { vi.useRealTimers(); });
+  f.ctx.globalBus.emit({ type: "task:changed", taskId: f.taskId });
+  await vi.waitFor(() => expect(f.brief("parse")?.note).toContain("Running 45+ min"));
+  await vi.waitFor(() => expect(f.turns(f.lead).at(-1)?.prompt).toContain("Running 45+ min"));
+  await f.team(f.lead, "withdraw", { key: "parse" });
+  expect(abort).toHaveBeenCalledWith(f.worker);
+  expect(f.brief("parse")?.state).toBe("dropped");
+});
+
+it("marks only Bridge worker turns read and preserves user replies across turns", async () => {
+  const f = fixture();
+  const { sessionMetaStore: meta, readStateStore: reads } = f.ctx;
+  const first = "2026-05-01T12:00:00.000Z", later = "2026-05-01T12:01:00.000Z";
+  await f.started();
+  meta.setLastVisibleActivityAt(f.worker, first);
+  f.idle(f.worker, f.lead);
+  await vi.waitFor(() => expect(f.turns(f.lead)).toHaveLength(1));
+  expect(reads.getReadState()[f.worker]).toBe(first);
+
+  await f.team(f.lead, "assign", { key: "parse", next: "Retry." });
+  meta.setLastVisibleActivityAt(f.lead, later);
+  f.idle(f.lead);
+  await vi.waitFor(() => expect(f.turns(f.worker)).toHaveLength(2));
+  expect(reads.isUnread(f.lead, later)).toBe(true);
+  f.runs.onUserPrompt(f.worker);
+  meta.setLastVisibleActivityAt(f.worker, later);
+  f.idle(f.worker);
+  await vi.waitFor(() => expect(f.turns(f.lead)).toHaveLength(2));
+  expect(reads.isUnread(f.worker, later)).toBe(true);
+
+  await f.team(f.lead, "assign", { key: "parse", next: "Check again." });
+  await vi.waitFor(() => expect(f.turns(f.worker)).toHaveLength(3));
+  f.idle(f.worker);
+  await vi.waitFor(() => expect(f.brief("parse")?.state).toBe("returned"));
+  expect(reads.isUnread(f.worker, later)).toBe(true);
+});
+
 it("archives a recruited chat that is still busy when the run ends once its turn finishes", async () => {
   const f = fixture();
   await f.started();
@@ -106,17 +179,40 @@ it("archives a recruited chat that is still busy when the run ends once its turn
   expect(f.ctx.sessionMetaStore.isArchived(f.worker)).toBe(false);
 });
 
-it("returns a blocked brief to the coordinator and resumes it with the answer", async () => {
+it("reviews a mid-turn block once and resumes with the answer when the worker is free", async () => {
   const f = fixture();
   await f.started();
+  await f.team(f.lead, "assign", { key: "docs", title: "Quoting is documented", next: "Write it up" });
   expect(await f.team(f.lead, "block", { key: "parse", question: "Which dialect?" })).toMatchObject(failure);
   await f.team(f.worker, "block", { key: "parse", question: "Which dialect?" });
-  f.idle(f.worker, f.lead);
+  f.idle(f.lead);
   await vi.waitFor(() => expect(f.turns(f.lead)).toHaveLength(1));
-  expect(f.turns(f.lead)[0].prompt).toContain("Which dialect?");
+  expect(f.turns(f.lead)[0].prompt).toMatch(/^Team review .*Which dialect\?/s);
   await f.team(f.lead, "assign", { key: "parse", next: "Use RFC 4180." });
+  f.idle(f.worker, f.lead);
   await vi.waitFor(() => expect(f.turns(f.worker)).toHaveLength(2));
   expect(f.turns(f.worker)[1].prompt).toContain("Use RFC 4180.");
+  expect(f.turns(f.lead)).toHaveLength(1);
+});
+
+it("waits for a busy or asking owner but returns an open brief when its owner is archived", async () => {
+  const f = fixture();
+  f.busy.add(f.worker);
+  await f.team(f.lead, "start", { goal: "Check quoting.", done: "Quoting checked." });
+  await f.team(f.lead, "assign", { key: "parse", ownerId: f.worker, title: "Check quoting", next: "Run tests." });
+  f.idle(f.lead);
+  await vi.waitFor(() => expect(f.run()?.waiting).toBe(f.worker));
+  vi.spyOn(f.ctx.sessionManager, "getPendingUserInputCount").mockImplementation(id => id === f.worker ? 1 : 0);
+  f.idle(f.worker);
+  await new Promise(resolve => setImmediate(resolve));
+  expect(f.brief("parse")?.state).toBe("open");
+  expect(f.sent).toEqual([]);
+  f.ctx.sessionMetaStore.setArchived(f.worker, true);
+  f.ctx.globalBus.emit({ type: "session:archived", sessionId: f.worker });
+  await vi.waitFor(() => expect(f.turns(f.lead)).toHaveLength(1));
+  expect(f.brief("parse")?.state).toBe("returned");
+  expect(f.turns(f.lead)[0].prompt).toMatch(/^Team review .*unavailable.*another chat.*withdraw/s);
+  expect(f.run()?.waiting).toBeUndefined();
 });
 
 it("hands a job that ended without proof to the coordinator, checks in once, then waits without resending", async () => {
@@ -195,7 +291,7 @@ it("loads briefs and runs saved by the earlier design and edits them in place", 
   expect(view.run).toMatchObject({ id: "old", goal: "Old goal" });
   f.runs.resumeAfterRestart();
   expect(f.run()?.report?.status).toBe("interrupted");
-  await f.team(f.lead, "start", { goal: "Finish the checks." });
+  await f.team(f.lead, "start", { goal: "Finish the checks.", done: "Checks pass." });
   await f.team(f.lead, "assign", { key: "todo", next: "Run it again" });
   await vi.waitFor(() => expect(f.sent.map(s => s.id)).toEqual([f.worker]));
   expect(f.db.prepare("SELECT COUNT(*) AS n FROM team_outcomes WHERE key='todo'").get()).toEqual({ n: 1 });

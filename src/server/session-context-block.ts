@@ -25,7 +25,7 @@ export interface BridgeContextDeps {
   docsIndex?: Pick<DocsIndex, "findDocsByTagNames">;
   docsStore?: Pick<DocsStore, "readPage">;
   taskHistoryStore?: Pick<TaskHistoryStore, "listEntries" | "countEntries">;
-  teamStore?: Pick<import("./team-store.js").TeamStore, "context">;
+  teamStore?: Pick<import("./team-store.js").TeamStore, "context" | "checker">;
 }
 
 export const BRIDGE_CONTEXT_HISTORY_ENTRIES = 3;
@@ -60,6 +60,8 @@ function buildTaskState(deps: BridgeContextDeps, task: Task | null | undefined, 
   if (momentum) lines.push(momentum);
   const team = sessionId && task.status === "active" ? deps.teamStore?.context(sessionId, task.id) : undefined;
   if (team) lines.push(team);
+  // An independent checker gets no notes, history or checklist: nothing of how the work went.
+  if (sessionId && deps.teamStore?.checker(sessionId, task.id)) return section("task_state", lines, "");
   const checklist = deps.checklistStore?.listChecklistItems(task.id) ?? [];
   if (checklist.length > 0) {
     const open = checklist.filter((item) => !item.done);
@@ -192,7 +194,7 @@ export function buildBridgeContextSections(
 ): BridgeContextSection[] {
   return [
     buildTaskState(deps, task, sessionId),
-    buildTaskNotes(task, groupNotes),
+    sessionId && task && deps.teamStore?.checker(sessionId, task.id) ? buildTaskNotes(null, null) : buildTaskNotes(task, groupNotes),
     buildKnowledgeBase(deps, task),
     buildPlaybook(playbook, playbookChoices),
   ];

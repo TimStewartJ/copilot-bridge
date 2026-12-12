@@ -70,6 +70,7 @@ export function TeamCard({ taskId, team, sessions, onSelect, manage }: {
       {!!briefs.length && <div role="img" aria-label={`${accepted} of ${briefs.length} accepted`} className={DS.meter.track}>
         <div className={DS.meter.fill} style={{ width: `${(accepted / briefs.length) * 100}%` }} />
       </div>}
+      {run?.done && <p className={cx(DS.text.rowDetail, "[overflow-wrap:anywhere]")}>Done when: {run.done}</p>}
       {run?.report && <Summary text={run.report.summary} />}
       {!run && !briefs.length && <p className={DS.text.prose}>Tell the coordinator to start the team.</p>}
       {!!briefs.length && <div className={cx(DS.surface.divided, "border-t border-surface-edge")}>

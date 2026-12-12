@@ -66,7 +66,10 @@ export function createTeamStore(db: DatabaseSync, reports: CompletionReportStore
     return `Team briefs: ${JSON.stringify(shown)}. ${TEAM_ROLE_GUIDANCE[coordinating ? "coordinator" : "owner"]}`;
   }
 
-  return { coordinator, available, list, get, save, setCoordinator, view, context };
+  /** Whether this chat is an independent checker, which sees no task notes or history. */
+  const checker = (sessionId: string, taskId: string) => list(taskId).some(b => b.verifies && b.ownerId === sessionId);
+
+  return { coordinator, available, list, get, save, setCoordinator, view, context, checker };
 }
 
 export type TeamStore = ReturnType<typeof createTeamStore>;

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { maxIsoTime } from "../shared/session-activity.js";
 import type { Brief, TeamRun } from "../shared/team.js";
 import type { AppContext } from "./app-context.js";
 import type { DatabaseSync } from "./db.js";
@@ -8,13 +9,15 @@ import { TeamConflict } from "./team-store.js";
 
 export type TeamArgs = {
   taskId: string; action: "list" | "start" | "assign" | "accept" | "withdraw" | "conclude" | "block";
-  key?: string; goal?: string; newChats?: number; ownerId?: string; title?: string; next?: string;
+  key?: string; goal?: string; done?: string; newChats?: number; ownerId?: string; title?: string; next?: string;
+  verifies?: string;
   question?: string; summary?: string; coverage?: "complete" | "gap";
 };
 type Stored = TeamRun & { mode?: string };
-type Turn = { runId: string; key?: string };
+type Turn = { runId: string; key?: string; priorActivity?: string; userPrompt?: boolean; startedAt: number; slow?: boolean };
 
 const RECHECK_MS = 30_000;
+const SLOW_MS = 45 * 60_000;
 const WAKE = new Set(["session:idle", "session:user-input", "session:archived", "sessions:changed", "task:changed", "backend:status"]);
 const text = (value?: string) => {
   if (!value?.trim()) throw new TeamConflict("A required field was blank. Supply a value.");
@@ -23,18 +26,25 @@ const text = (value?: string) => {
 
 function workerPrompt(run: TeamRun, b: Brief) {
   return `Team brief "${b.key}" on task ${run.taskId}. Goal: ${run.goal}\nYour brief: ${b.title}\nNext: ${b.next}`
-    + `${b.note ? `\nNote: ${b.note}` : ""}\nDo only this brief and check current artifacts first. Decide routine choices yourself. `
-    + `When it is done, prove it with verify_complete and outcome {taskId: "${run.taskId}", key: "${b.key}"}. If only the `
-    + "coordinator or the user can decide something, task_outcomes block with your question. End with task_complete.";
+    + `${b.note ? `\nNote: ${b.note}` : ""}${b.verifies ? "\nYou are an independent checker with no knowledge of how this was built. "
+      + "Try to prove it wrong: observe it yourself and report what you saw, pass or fail. Don't read team chats, reports or task history." : ""}`
+    + "\nCheck current artifacts first. Do only this brief: it is the whole bar, so add no "
+    + "scope, checks or gates beyond it. Decide routine choices yourself. "
+    + `Prove it with verify_complete and outcome {taskId: "${run.taskId}", key: "${b.key}"}, or ask via task_outcomes block. `
+    + "End with task_complete.";
 }
 
 function leadPrompt(run: TeamRun, briefs: Brief[], nudge: boolean) {
   const lines = briefs.filter(b => b.state !== "dropped").map(b => `- ${b.key} (${b.state}, owner ${b.ownerId}): ${b.title}`
+    + `${b.verifies ? ` [checks ${b.verifies}]` : ""}`
     + `${b.question ? ` Question: ${b.question}` : ""}${b.reportId ? ` Report: ${b.reportId}` : ""}${b.note ? ` ${b.note}` : ""}`);
-  return `Team ${nudge ? "check-in" : "review"} for task ${run.taskId}. Goal: ${run.goal}\n${lines.join("\n") || "No briefs yet."}\n`
+  return `Team ${nudge ? "check-in" : "review"} for task ${run.taskId}. Goal: ${run.goal}\n`
+    + `${run.done ? `Done when: ${run.done}\n` : ""}${lines.join("\n") || "No briefs yet."}\n`
     + (nudge ? "Nothing is open or running and the run is not concluded. Assign the remaining work or conclude.\n" : "")
-    + "Check submitted work, then accept it or assign it again with corrections. Answer a blocked brief by assigning it with "
-    + "the answer in next. Assign or withdraw returned briefs. When the goal is met, conclude and report to the user here.";
+    + "Check submitted work. For anything that matters, assign a fresh-context check with verifies before you accept. Then accept "
+    + "it or assign it again with corrections. Answer a blocked brief by assigning it with "
+    + "the answer in next. Assign or withdraw returned briefs. Add no scope beyond the goal. "
+    + "When the done condition holds, conclude and report to the user here.";
 }
 
 export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
@@ -52,7 +62,17 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
   const current = (taskId: string) => decode(db.prepare("SELECT data FROM team_runs WHERE taskId=? AND active=1").get(taskId));
   const write = (run: TeamRun) => db.prepare("UPDATE team_runs SET active=?, data=? WHERE id=?")
     .run(run.report ? 0 : 1, JSON.stringify(run), run.id);
-  const asking = (taskId: string, id: string) => m().getPendingUserInputCount(id) > 0 || !store.available(taskId).includes(id);
+  const asking = (id: string) => m().getPendingUserInputCount(id) > 0;
+
+  function activity(sid: string) {
+    const meta = ctx.sessionMetaStore.getMeta(sid);
+    return maxIsoTime(meta?.lastVisibleActivityAt, meta?.lastAttentionAt);
+  }
+
+  function onUserPrompt(sid: string) {
+    const turn = turns.get(sid);
+    if (turn) turn.userPrompt = true;
+  }
 
   function schedule() {
     if (scheduled || stopping) return;
@@ -71,7 +91,6 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
     delete run.waiting;
     write(run);
     review.delete(run.id);
-    for (const [sid, turn] of turns) if (turn.runId === run.id) turns.delete(sid);
     const briefs = store.list(run.taskId).filter(b => b.state !== "dropped");
     ctx.taskHistoryStore?.addEntry(run.taskId, `Team run ${status}. ${briefs.filter(b => b.state === "accepted").length}/`
       + `${briefs.length} briefs accepted. ${summary}`, { source: "system", sessionId: run.coordinatorId });
@@ -87,6 +106,7 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
   }
 
   function send(run: TeamRun, sid: string, prompt: string, displayPrompt: string, key?: string) {
+    const priorActivity = key ? activity(sid) : undefined;
     try {
       m().startWork(sid, prompt, undefined, { promptSource: "automation-team", attentionMode: "quiet", displayPrompt,
         clientMessageId: randomUUID(), mode: key ? "autopilot" : "interactive" });
@@ -94,38 +114,57 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
       console.warn(`[team-run] [${sid.slice(0, 8)}] Turn not sent; waiting`, err);
       return false;
     }
-    turns.set(sid, { runId: run.id, key });
+    turns.set(sid, { runId: run.id, key, priorActivity, startedAt: Date.now() });
     return true;
   }
 
-  // A worker turn that ended without proof or a block goes back to the coordinator, never resent.
-  function settle(sid: string, { runId, key }: Turn) {
+  function settle(sid: string, { runId, key, priorActivity, userPrompt }: Turn) {
     turns.delete(sid);
+    if (!key) return;
+    // A chat has one read point: don't hide earlier unread replies or a user's steering turn.
+    if (!userPrompt && !ctx.readStateStore.isUnread(sid, priorActivity)) {
+      // Quiet turns may leave the previous activity timestamp unchanged until a disk read.
+      const latest = activity(sid);
+      ctx.readStateStore.markRead(sid, latest === priorActivity ? undefined : latest);
+      ctx.globalBus.emit({ type: "readstate:changed", readState: ctx.readStateStore.getReadState() });
+    }
     const run = active().find(r => r.id === runId);
-    const b = run && key ? store.get(run.taskId, key) : undefined;
-    if (!run || !b) return;
-    if (b.state === "working") store.save(run.taskId, { ...b, state: "returned", note: "Turn ended without proof or a block." });
-    if (b.state !== "accepted" && b.state !== "dropped") review.add(run.id);
-    notify(run.taskId);
+    const b = run && store.get(run.taskId, key);
+    if (!run || b?.ownerId !== sid) return;
+    if (b.state === "working") change(run.taskId, { ...b, state: "returned", note: "Turn ended without proof or a block." });
+    if (b.state === "submitted") review.add(run.id);
   }
 
   function pump(run: TeamRun) {
     const before = JSON.stringify(run);
+    const available = new Set(store.available(run.taskId));
     let waiting: string | undefined;
     for (const b of store.list(run.taskId)) {
-      if (b.state !== "open" || turns.has(b.ownerId)) continue;
-      if (m().isSessionBusy(b.ownerId) || asking(run.taskId, b.ownerId)
+      if (b.state !== "open") continue;
+      if (!available.has(b.ownerId)) {
+        change(run.taskId, { ...b, state: "returned", note: "Owner chat is unavailable. Assign to another chat or withdraw." });
+        continue;
+      }
+      if (turns.has(b.ownerId)) continue;
+      if (m().isSessionBusy(b.ownerId) || asking(b.ownerId)
         || !send(run, b.ownerId, workerPrompt(run, b), `Team brief · ${b.title}`, b.key)) waiting ??= b.ownerId;
       else store.save(run.taskId, { ...b, state: "working" });
     }
+    for (const [sid, turn] of turns) {
+      const b = turn.runId === run.id && !turn.slow && turn.key && Date.now() - turn.startedAt > SLOW_MS && store.get(run.taskId, turn.key);
+      if (!b || b.ownerId !== sid || b.state !== "working") continue;
+      turn.slow = true;
+      change(run.taskId, { ...b, note: "Running 45+ min. Check it with read_session; withdraw or reassign to stop it." });
+    }
     const briefs = store.list(run.taskId);
-    const busy = briefs.some(b => b.state === "open" || b.state === "working");
+    const busy = briefs.some(b => b.state === "open" || b.state === "working")
+      || [...turns.values()].some(t => t.runId === run.id && t.key);
     if (busy) run.nudged = false;
     const lead = run.coordinatorId;
     if (!turns.has(lead) && (review.has(run.id) || !busy)) {
       const nudge = !review.has(run.id);
       // One check-in when the coordinator yields with nothing running; then the run waits for it.
-      if (asking(run.taskId, lead) || (nudge && run.nudged)) waiting ??= lead;
+      if (!available.has(lead) || asking(lead) || (nudge && run.nudged)) waiting ??= lead;
       else if (!m().isSessionBusy(lead) && send(run, lead, leadPrompt(run, briefs, nudge), nudge ? "Team check-in" : "Team review")) {
         review.delete(run.id);
         run.nudged = nudge;
@@ -148,13 +187,13 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
     }
   }
 
-  async function recruit(id: string, count: number) {
+  async function recruit(id: string, count: number, blind = false) {
     const ids: string[] = [];
     for (let i = 0; i < count; i++) {
       const run = active().find(r => r.id === id);
       const task = run && ctx.taskStore.getTask(run.taskId);
       if (!run || !task) break;
-      const { sessionId } = await m().createTaskSession(task.id, task.title, task.workItems, task.notes,
+      const { sessionId } = await m().createTaskSession(task.id, task.title, task.workItems, blind ? "" : task.notes,
         m().getEffectiveSessionCwd(run.coordinatorId));
       ctx.taskStore.linkSession(task.id, sessionId);
       const live = active().find(r => r.id === id) ?? run;
@@ -172,9 +211,11 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
     return current(taskId);
   }
 
-  async function start(sessionId: string, taskId: string, goal?: string, newChats = 0) {
+  async function start(sessionId: string, taskId: string, goal?: string, newChats = 0, done?: string) {
     if (lead(sessionId, taskId)) throw new TeamConflict("A team run is already active for this task.");
-    const run: TeamRun = { id: randomUUID(), taskId, coordinatorId: sessionId, goal: text(goal), startedAt: Date.now() };
+    const when = done?.trim() || ctx.taskStore.getTask(taskId)?.doneWhen?.trim();
+    if (!when) throw new TeamConflict("Give a pass/fail done condition: what must be true to conclude complete.");
+    const run: TeamRun = { id: randomUUID(), taskId, coordinatorId: sessionId, goal: text(goal), done: when, startedAt: Date.now() };
     db.prepare("INSERT INTO team_runs(id,taskId,coordinatorId,active,data) VALUES(?,?,?,1,?)").run(run.id, taskId, sessionId, JSON.stringify(run));
     const recruited = await recruit(run.id, newChats);
     notify(taskId);
@@ -182,11 +223,13 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
     return { started: true, recruited, next: "Assign briefs now. Bridge sends each one when its owner is free and returns to you." };
   }
 
-  // An owner's report outside a Bridge turn reaches the coordinator now, else when its turn ends.
-  function change(taskId: string, b: Brief, owner?: string) {
+  // Only proof from the running brief waits for its turn to end.
+  function change(taskId: string, b: Brief) {
     store.save(taskId, b);
     const run = current(taskId);
-    if (run && owner && !turns.has(owner)) review.add(run.id);
+    const turn = turns.get(b.ownerId);
+    if (run && (b.state === "blocked" || b.state === "returned" || (b.state === "working" && b.note) || (b.state === "submitted"
+      && (turn?.runId !== run.id || turn.key !== b.key)))) review.add(run.id);
     notify(taskId);
     schedule();
     return { success: true, brief: b };
@@ -201,7 +244,7 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
 
   async function act(sessionId: string, a: TeamArgs) {
     const { taskId } = a;
-    if (a.action === "block") return change(taskId, { ...owned(sessionId, taskId, a.key), state: "blocked", question: text(a.question) }, sessionId);
+    if (a.action === "block") return change(taskId, { ...owned(sessionId, taskId, a.key), state: "blocked", question: text(a.question) });
     const run = lead(sessionId, taskId);
     const b = a.key ? store.get(taskId, a.key) : undefined;
     if (a.action === "conclude") {
@@ -217,22 +260,33 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
     if (a.action === "assign") {
       const key = text(a.key);
       if (!/^[a-z][a-z0-9-]{0,39}$/.test(key)) throw new TeamConflict("Use a short lowercase key starting with a letter.");
-      if (b?.state === "working") throw new TeamConflict("This brief is running. Bridge returns when it ends.");
-      const ownerId = a.ownerId ?? b?.ownerId ?? (run ? (await recruit(run.id, 1))[0] : undefined);
-      if (!ownerId || ownerId === sessionId || !store.available(taskId).includes(ownerId)) {
-        throw new TeamConflict("Choose an owner chat linked to this task, other than yours.");
+      const target = a.verifies ? store.get(taskId, a.verifies) : undefined;
+      if (a.verifies && (target?.state !== "submitted" || a.ownerId || !run)) {
+        throw new TeamConflict("A check verifies a submitted brief in a fresh chat Bridge recruits; omit ownerId.");
       }
-      return change(taskId, { key, ownerId, title: text(a.title ?? b?.title), next: text(a.next), state: "open" });
+      // A checker starts with no context of the work: always a new chat, never reused.
+      const ownerId = target ? b?.ownerId ?? (await recruit(run!.id, 1, true))[0]
+        : a.ownerId ?? b?.ownerId ?? (run ? (await recruit(run.id, 1))[0] : undefined);
+      if (!ownerId || ownerId === sessionId || !store.available(taskId).includes(ownerId)
+        || store.list(taskId).some(x => x.verifies && x.ownerId === ownerId && x.key !== key)) {
+        throw new TeamConflict("Choose an owner chat linked to this task, other than yours or a checker's.");
+      }
+      const result = change(taskId, { key, ownerId, title: text(a.title ?? b?.title), next: text(a.next), state: "open",
+        ...(target ? { verifies: target.key } : {}) });
+      // Reassigning a running brief stops its turn, so a stuck worker can be replaced.
+      if (b?.state === "working") void m().abortSession(b.ownerId).catch(() => undefined);
+      return result;
     }
     if (!b) throw new TeamConflict("No such brief. List briefs first.");
     if (a.action === "accept" && b.state !== "submitted") throw new TeamConflict("Only submitted proof can be accepted.");
+    if (a.action === "withdraw" && b.state === "working") void m().abortSession(b.ownerId).catch(() => undefined);
     return change(taskId, { ...b, state: a.action === "accept" ? "accepted" : "dropped" });
   }
 
   function submit<T extends { report: { id: string } }>(sessionId: string, proof: { taskId: string; key: string }, record: () => T) {
     const b = owned(sessionId, proof.taskId, proof.key);
     const result = record();
-    change(proof.taskId, { ...b, state: "submitted", reportId: result.report.id, question: undefined, note: undefined }, sessionId);
+    change(proof.taskId, { ...b, state: "submitted", reportId: result.report.id, question: undefined, note: undefined });
     return result;
   }
 
@@ -287,7 +341,7 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
     clearInterval(timer);
   }
 
-  return { latest, list, start, act, submit, stop, stopForSession, resumeAfterRestart, shutdown };
+  return { latest, list, start, act, submit, stop, stopForSession, onUserPrompt, resumeAfterRestart, shutdown };
 }
 
 export type TeamRunService = ReturnType<typeof createTeamRunService>;

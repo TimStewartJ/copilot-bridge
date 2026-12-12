@@ -147,7 +147,8 @@ function validateValue(schema: unknown, value: unknown, path: string): string | 
       return at(path, `must be at least ${schema.minLength} characters`);
     }
     if (typeof schema.maxLength === "number" && value.length > schema.maxLength) {
-      return at(path, `must be at most ${schema.maxLength} characters`);
+      const hint = typeof schema.description === "string" ? ` ${schema.description}` : "";
+      return at(path, `must be at most ${schema.maxLength} characters (got ${value.length}).${hint}`);
     }
   }
 

@@ -52,7 +52,7 @@ export async function proveProjectTeam(f: {
     const task = ctx.taskStore.createTask("Double an integer");
     const taskId = task.id;
     await ctx.skillCatalog!.refresh();
-    ctx.taskStore.updateTask(taskId, { cwd, playbook: "coordination" });
+    ctx.taskStore.updateTask(taskId, { cwd, playbook: "coordination", doneWhen: "Doubling -7, 0 and 7 checks out together." });
     const chat = async (title: string) => {
       const { sessionId } = await manager.createTaskSession(taskId, task.title, [], "", cwd, undefined, { model: "gpt-5-mini" });
       ctx.taskStore.linkSession(taskId, sessionId);
@@ -129,6 +129,7 @@ export async function proveProjectTeam(f: {
       if (!scripts.has(id)) {
         // The recruited chat exists only once start has returned.
         scripts.set(id, turn.kind === kickoff ? [team("list"), team("start", { goal, newChats: 1 }),
+          team("assign", { key: "impl", title: "Implement double", next: "x".repeat(2001) }),
           () => team("assign", { key: "impl", ownerId: runs.latest(taskId)!.recruited![0], title: "Implement double", next: "Create it." }),
           team("assign", { key: "tests", ownerId: tests, title: "Test negative input", next: "Write the check." })]
           : turn.kind === recheck ? [team("start", { goal: "Recheck zero." })]
@@ -154,6 +155,8 @@ export async function proveProjectTeam(f: {
     const run = runs.latest(taskId)!;
     expect(run.report, JSON.stringify(ctx.teamStore!.list(taskId))).toMatchObject({ status: "complete", summary: result });
     expect(run.goal).toBe(goal);
+    const toolResults = f.requests.flatMap(r => Array.isArray(r.messages) ? r.messages.filter(m => m.role === "tool") : []);
+    expect(toolResults.some(m => /next.*2000.*2001.*don't move it into a file/.test(JSON.stringify(m.content)))).toBe(true);
     const briefs = ctx.teamStore!.list(taskId);
     expect(briefs.map(b => [b.key, b.state])).toEqual([["impl", "accepted"], ["positive", "accepted"], ["tests", "accepted"], ["zero", "accepted"]]);
     const [implOwner, zeroOwner] = [brief("impl")!.ownerId, brief("zero")!.ownerId];
@@ -169,6 +172,13 @@ export async function proveProjectTeam(f: {
     expect(ctx.taskHistoryStore!.countEntries(other.id)).toBe(0);
     expect(manager.getSessionRunState(untouched)).toBe("idle");
     await vi.waitFor(() => expect(ctx.interruptedRunStore!.list()).toEqual([]));
+    for (const sid of [tests, implOwner, zeroOwner]) {
+      await vi.waitFor(() => expect(manager.getSessionRunState(sid)).toBe("idle"));
+      const { messages } = (await request(app).get(`/api/sessions/${sid}/messages-fast`).expect(200)).body;
+      const reply = messages.findLast((m: { role: string }) => m.role === "assistant");
+      expect(reply?.timestamp).toBeTruthy();
+      await vi.waitFor(() => expect(ctx.readStateStore.isUnread(sid, reply.timestamp)).toBe(false));
+    }
     const panel = (await request(app).get(`/api/tasks/${taskId}/team`).expect(200)).body;
     expect(panel.run).toEqual(run);
     expect(panel.briefs.find((b: { key: string }) => b.key === "positive").claim).toBe("Checked 7");

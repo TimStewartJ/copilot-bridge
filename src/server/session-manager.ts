@@ -581,7 +581,7 @@ export interface SessionManagerDeps {
   resolveCuaDriver?: () => CuaDriverStatus;
   unattendedRunStore?: Pick<UnattendedRunStore, "noteTurn" | "clear">;
   taskHistoryStore?: TaskHistoryStore;
-  teamStore?: Pick<import("./team-store.js").TeamStore, "context">;
+  teamStore?: Pick<import("./team-store.js").TeamStore, "context" | "checker">;
   sessionMetaStore?: SessionMetaStore;
   interruptedRunStore?: Pick<InterruptedRunStore, "markAccepted" | "clear">;
   chatGeneration?(sessionId: string): number | null;
@@ -820,7 +820,10 @@ export function createSessionManager(ctx: AppContext, opts: CreateSessionManager
       if (!ctx.helm) throw new Error("Helm is still starting; try again in a moment");
       return ctx.helm.getSessionProfile();
     },
-    onUserPrompt: (sessionId) => ctx.helm?.recordTurn(sessionId),
+    onUserPrompt: (sessionId) => {
+      ctx.teamRuns?.onUserPrompt(sessionId);
+      ctx.helm?.recordTurn(sessionId);
+    },
   });
   return ctx.annex ? routeAnnexSessions(manager, ctx.annex) : manager;
 }

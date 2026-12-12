@@ -14,9 +14,9 @@ Selecting this playbook grants no role or permission. Only the task's coordinato
 ## Steps
 
 1. State the finish line, limits and how to check the whole result. Clarify what is missing. For a plan-only request, propose the split and stop.
-2. Split the work into independent briefs with an owner, a required result and how it is checked. Avoid two owners editing the same files. Without a run, keep this a proposal.
-3. When the user asks, `task_outcomes start` with their full goal, then `assign` briefs. Bridge sends each open brief when its owner is free and returns to you as work comes back. End your turn when nothing needs you.
-4. Check each submitted report before you `accept` it; assign again with corrections otherwise. Answer a blocked brief by assigning it with the answer. Assign or withdraw returned briefs. Check how the pieces work together against the goal.
+2. Give each owner an independent brief. State the result and check in a few sentences; cut detail rather than moving it into a file. Avoid two owners editing the same files. Without a run, keep this a proposal.
+3. When the user asks, `task_outcomes start` with their full goal and a pass/fail `done` condition, then `assign` briefs. Add no scope beyond the goal. Bridge sends each when its owner is free. Questions can reach you before the worker finishes. End your turn when nothing needs you.
+4. Check each submitted report before you `accept` it. Workers grade their own work: before accepting anything that matters, assign a check with `verifies`. It runs in a fresh chat that knows nothing of the work, so tell it what must hold and how to observe it, never what was built or claimed. A disagreeing checker wins until you resolve it. Assign again with corrections otherwise. Reassign blocked briefs with the answer in `next`. Reassign or withdraw returned briefs; choose another `ownerId` if the chat is unavailable. A turn running 45+ minutes comes back flagged: check it with `read_session`, and reassign or withdraw it to stop the turn. Check the pieces together against the done condition.
 
 ## Final report
 
