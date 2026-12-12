@@ -30,6 +30,7 @@ import type { Attachment } from "../api";
 import { fetchMessagesFast, sendChatMessage } from "../api";
 import { formatSearchExcerpt } from "../lib/search-text";
 import ChatView from "../components/ChatView";
+import SessionModelDialog from "../components/SessionModelDialog";
 import SessionModelSummary from "../components/SessionModelSummary";
 import TriggerSheet from "../components/TriggerSheet";
 import { useSessionTriggersQuery } from "../hooks/queries/useTriggers";
@@ -304,6 +305,7 @@ function HelmStatus({ status, wordless = false, compact = false }: { status: Hel
 
 interface HelmChatPaneProps {
   wiring: HelmViewProps;
+  onEditModel?: () => void;
   conversation: Exclude<HelmPane, { kind: "missing" }> | null;
   warmOnOpen: boolean;
   focused: boolean;
@@ -324,6 +326,7 @@ interface HelmChatPaneProps {
 /** One Helm conversation's chat, or the fresh composer that starts one. */
 function HelmChatPane({
   wiring,
+  onEditModel,
   conversation,
   warmOnOpen,
   focused,
@@ -368,6 +371,9 @@ function HelmChatPane({
       sessionModelSummary={sessionId ? (
         <SessionModelSummary
           modelHidden={modelHidden}
+          modelOnly
+          onEdit={onEditModel}
+          editDisabledReason={helm?.busy ? "This session is busy" : undefined}
           state={sessionModelQuery.data}
           models={modelsQuery.data}
           loading={sessionModelQuery.isLoading || sessionModelQuery.isFetching}
@@ -443,7 +449,7 @@ function HelmMonitoring({ conversation, expanded, onOpen }: {
 }
 
 type PaneSheet =
-  | { kind: "card"; sessionId: string }
+  | { kind: "card" | "model"; sessionId: string }
   | { kind: "triggers"; sessionId: string; button: HTMLButtonElement };
 
 function HelmPaneHeader({
@@ -935,7 +941,10 @@ export default function HelmView(props: HelmViewProps) {
     </Fragment>;
   };
   // Outside the grid so the dialog spans the screen, keyed to the opener rather than focus.
-  const paneSheet = managing && (sheetTarget?.kind === "triggers" ? (
+  const paneSheet = managing && (sheetTarget?.kind === "model" ? (
+    <SessionModelDialog key={`model:${managing.sessionId}`} sessionId={managing.sessionId} modelOnly
+      sessionSummary={paneTitle(managing)} busy={managing.busy} onSwitchSettled={refreshHelm} onClose={() => setSheetTarget(null)} />
+  ) : sheetTarget?.kind === "triggers" ? (
     <TriggerSheet key={`triggers:${managing.sessionId}`} manageAll session={{ sessionId: managing.sessionId, summary: paneTitle(managing) }}
       restoreFocusTo={sheetTarget.button} onClose={() => setSheetTarget(null)} />
   ) : managing.card && (
@@ -1061,6 +1070,10 @@ export default function HelmView(props: HelmViewProps) {
       <HelmChatPane
         wiring={props}
         conversation={conversation}
+        onEditModel={conversation?.kind === "helm" ? () => {
+          setMenuOpen(false);
+          setSheetTarget({ kind: "model", sessionId: conversation.sessionId });
+        } : undefined}
         warmOnOpen={pinState.ready && (!sessionId || !pins.has(sessionId))}
         focused={options.focused}
         focusRequest={focusRequests[sessionId ?? HELM_DRAFT_COMPOSER_KEY] ?? 0}

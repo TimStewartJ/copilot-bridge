@@ -106,7 +106,10 @@ vi.mock("../hooks/queries/useModels", () => ({ useModelsQuery: () => ({ data: []
 vi.mock("../hooks/queries/useSessionModel", () => ({
   useSessionModelQuery: () => ({ data: { model: "gpt-5.6-luna" }, isLoading: false, isFetching: false, error: null, refetch: settings.refetchSessionModel }),
 }));
-vi.mock("../components/SessionModelSummary", () => ({ default: () => null }));
+vi.mock("../components/SessionModelDialog", () => ({
+  default: ({ sessionId, modelOnly, onClose }: { sessionId: string; modelOnly: boolean; onClose(): void }) =>
+    createElement("button", { onClick: onClose }, modelOnly ? `Editing ${sessionId}` : "Editing chat settings"),
+}));
 vi.mock("../hooks/queries/useTaskTeam", () => ({ useTaskTeam: () => ({ data: undefined }) }));
 vi.mock("../components/ChatView", () => ({
   default: (props: Record<string, any>) => {
@@ -742,6 +745,11 @@ describe("HelmView", () => {
     await harness.act(() => menu.onClick());
     expect(state.chatViewProps!.statusLineTarget).not.toBeNull();
 
+    await harness.act(() => state.chatViewProps!.sessionModelSummary.props.onEdit());
+    expect(state.chatViewProps!.statusLineTarget).toBeNull();
+    const dialog = findButton(harness.dom.container, (_props, text) => text === `Editing ${SESSION_A}`);
+    await harness.act(() => dialog.onClick());
+    await harness.act(() => menu.onClick());
     const recent = findButton(harness.dom.container, (_props, text) => text.startsWith("Helm chat history"));
     await harness.act(() => recent.onClick());
     expect(state.chatViewProps!.statusLineTarget).toBeNull();

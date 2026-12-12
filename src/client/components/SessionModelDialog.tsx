@@ -17,7 +17,7 @@ import { queryClient, queryKeys } from "../queryClient";
 import { DS } from "../design/tokens";
 import { FormRow } from "../design/primitives";
 import { useModalDialog } from "./shared/useModalDialog";
-import { LaunchOptionRow } from "./shared/LaunchOptionControls";
+import { LaunchModelSelect, LaunchOptionRow } from "./shared/LaunchOptionControls";
 import ModelPresetPicker from "./shared/ModelPresetPicker";
 import PlaybookSelect from "./shared/PlaybookSelect";
 import {
@@ -89,9 +89,14 @@ export default function SessionModelDialog({
   sessionSummary,
   busy,
   inTask = false,
+  modelOnly = false,
+  onSwitchSettled,
   onClose,
 }: {
   sessionId: string;
+  /** Change just this conversation, without playbooks or shared preset memory. */
+  modelOnly?: boolean;
+  onSwitchSettled?: () => void;
   /** Shown after the dialog's explanation so the user can tell which chat they are changing. */
   sessionSummary?: string;
   /** A working session cannot switch models; Save stays disabled until it is idle. */
@@ -124,10 +129,10 @@ export default function SessionModelDialog({
   }, []);
 
   const modelDialogQuery = useSessionModelQuery(sessionId);
-  const playbooksQuery = usePlaybooksQuery();
+  const playbooksQuery = usePlaybooksQuery({ enabled: !modelOnly });
   const currentPlaybookView = modelDialogQuery.data?.playbook ?? initialState?.playbook;
   const currentPlaybookDraft = playbookDraftFromView(currentPlaybookView);
-  const playbookChanged = playbookDraft !== currentPlaybookDraft;
+  const playbookChanged = !modelOnly && playbookDraft !== currentPlaybookDraft;
   const inheritedPlaybookLabel = !canClearChatPlaybook(currentPlaybookView)
     ? playbookViewLabel(currentPlaybookView, playbooksQuery.data)
     : undefined;
@@ -171,7 +176,7 @@ export default function SessionModelDialog({
     !!reasoningDraft
     && (!supportedReasoningEfforts || supportedReasoningEfforts.includes(reasoningDraft));
   // Memory is shared with the new-chat picker.
-  const modelPresetMemory = useModelPresets({ enabled: true });
+  const modelPresetMemory = useModelPresets({ enabled: !modelOnly });
   const dialogPresetSlot = modelPresetDraft
     ?? modelPresetMemory.findSlotForModel(modelDraft, availableModels);
   /** Applies a pick to the drafts; keeps remembered effort/context the model still supports. */
@@ -323,8 +328,7 @@ export default function SessionModelDialog({
         current?.playbook ? { ...nextState, playbook: current.playbook } : nextState
       ));
       void queryClient.invalidateQueries({ queryKey: queryKeys.sessionUsageMetrics(sessionId), exact: true });
-      // A saved switch is a committed choice, so it feeds the memory the new-chat picker reads.
-      if (dialogPresetSlot) {
+      if (!modelOnly && dialogPresetSlot) {
         modelPresetMemory.remember({
           slot: dialogPresetSlot,
           modelId: savedModelId,
@@ -342,6 +346,7 @@ export default function SessionModelDialog({
       // A long compaction can outlive the request, so re-read what the session is actually on.
       if (compactionDecision) void queryClient.invalidateQueries({ queryKey: queryKeys.sessionModel(sessionId) });
     } finally {
+      onSwitchSettled?.();
       if (mountedRef.current) setModelSwitchSaving(false);
     }
     if (closeAfterSave && mountedRef.current) onClose();
@@ -350,6 +355,8 @@ export default function SessionModelDialog({
     modelDialogQuery.data?.reasoningEffort,
     dialogPresetSlot,
     modelPresetMemory,
+    modelOnly,
+    onSwitchSettled,
     onClose,
     playbookChanged,
     playbookDraft,
@@ -446,7 +453,7 @@ export default function SessionModelDialog({
       onClick={closeModelDialog}
     >
       <div
-        className={`${DS.surface.dialog} w-full max-w-md space-y-4 p-5`}
+        className={`${DS.surface.dialog} w-full max-w-md space-y-4 p-5 ${modelOnly ? "max-h-full overflow-y-auto" : ""}`}
         onClick={(event) => event.stopPropagation()}
       >
         <div>
@@ -485,6 +492,16 @@ export default function SessionModelDialog({
               <div className={`flex h-10 items-center text-[13px] md:h-9 ${DS.motion.live}`} role="status">
                 Loading models...
               </div>
+            ) : modelOnly ? (
+              <LaunchModelSelect id="session-model" ariaLabel="Model for this chat" models={availableModels}
+                value={modelDraft} placeholderLabel="Choose a model" placeholderDisabled disabled={modelSwitchSaving}
+                unlistedModelId={availableModels.some((entry) => entry.id === modelDraft) ? undefined : modelDraft}
+                onChange={(id) => {
+                  modelDialogTouchedRef.current = true;
+                  setModelDraft(id);
+                  const efforts = availableModels.find((entry) => entry.id === id)?.supportedReasoningEfforts;
+                  setReasoningDraft(efforts?.find((effort) => effort === dialogSelectedReasoningEffort) ?? "");
+                }} />
             ) : (
               <ModelPresetPicker
                 idPrefix="session-model"
@@ -546,7 +563,7 @@ export default function SessionModelDialog({
             />
           )}
 
-          <FormRow
+          {!modelOnly && <FormRow
             label="Playbook"
             htmlFor="session-playbook"
             help={!playbookChanged && playbookSourceLabel ? `Set by ${playbookSourceLabel}` : undefined}
@@ -564,7 +581,7 @@ export default function SessionModelDialog({
                 setPlaybookDraft(value);
               }}
             />
-          </FormRow>
+          </FormRow>}
         </div>
 
         {modelSwitchError && (

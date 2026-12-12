@@ -719,11 +719,16 @@ describe("SessionList change model dialog", () => {
     billing: { tokenPrices: { contextMax: 272_000, longContext: { contextMax: 922_000 } } },
   };
 
-  async function openModelDialog(modelState: SessionModelState, models: ModelInfo[]) {
+  async function openModelDialog(modelState: SessionModelState, models: ModelInfo[], modelOnly = false) {
     apiMocks.fetchSessionModelState.mockResolvedValue(modelState);
     apiMocks.fetchModels.mockResolvedValue(models);
 
     const harness = await createReactDomHarness({ installDom: installSelectAwareDomShim });
+    if (modelOnly) {
+      const { default: SessionModelDialog } = await import("./SessionModelDialog");
+      await harness.render(createElement(SessionModelDialog, { sessionId: "session-1", busy: false, modelOnly, onClose: vi.fn() }));
+      return harness;
+    }
     const { default: SessionList } = await import("./SessionList");
     await harness.render(createElement(SessionList, {
       variant: "global",
@@ -1088,7 +1093,7 @@ describe("SessionList change model dialog", () => {
       return tile;
     }
 
-    it("restores a remembered preset for this switch and remembers only its tier after saving", async () => {
+    it.each([false, true])("only ordinary chat switches apply and remember the preset (modelOnly: %s)", async (modelOnly) => {
       seedSettings({
         model: "gpt-5.6",
         modelPresets: {
@@ -1099,6 +1104,7 @@ describe("SessionList change model dialog", () => {
       const harness = await openModelDialog(
         { model: "gpt-5.6", reasoningEffort: "low", contextTier: "default", source: "live" },
         [TIERED_MODEL, CLAUDE_SONNET, CLAUDE_OPUS],
+        modelOnly,
       );
       try {
         await waitUntilAct(
@@ -1107,20 +1113,25 @@ describe("SessionList change model dialog", () => {
           { label: "model metadata" },
         );
 
-        expect(findTile(harness, "Standard").textContent).toContain("Claude Opus 5");
-
-        await clickPresetTile(harness, "Standard");
+        if (modelOnly) {
+          const [select] = findAllByTag(harness.dom.container, "SELECT");
+          await harness.act(() => getReactProps(select)!.onChange({ target: { value: "claude-opus-5" } }));
+        } else {
+          expect(findTile(harness, "Standard").textContent).toContain("Claude Opus 5");
+          await clickPresetTile(harness, "Standard");
+        }
         await clickButton(harness, "Save");
         await waitUntilAct(harness.act, () => apiMocks.patchSessionModel.mock.calls.length > 0, {
           label: "session model patch",
         });
 
-        expect(apiMocks.patchSessionModel).toHaveBeenCalledWith(
-          "session-1",
-          "claude-opus-5",
-          "high",
-          "long_context",
-        );
+        if (modelOnly) {
+          expect(apiMocks.patchSessionModel).toHaveBeenCalledWith("session-1", "claude-opus-5", "low", "default");
+          expect(apiMocks.patchSettings).not.toHaveBeenCalled();
+          expect(queryClient.getQueryData<AppSettings>(queryKeys.settings)?.lastModelPreset).toBe("preset1");
+          return;
+        }
+        expect(apiMocks.patchSessionModel).toHaveBeenCalledWith("session-1", "claude-opus-5", "high", "long_context");
         await waitUntilAct(harness.act, () => apiMocks.patchSettings.mock.calls.length > 0, {
           label: "settings patch",
         });
