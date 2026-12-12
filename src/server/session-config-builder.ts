@@ -39,6 +39,7 @@ import {
   applyConciseReplyDirective,
   createCodingModeStatementRemover,
   removeCliOutputSurfaceNote,
+  rewriteRuntimeWorkGuidance,
   removeConciseReplyDirective,
   RESEARCH_GUIDANCE,
   RESPONSE_QUALITY_GUIDANCE,
@@ -259,6 +260,7 @@ export type BuiltSystemMessageSections = {
   tone: TextSection<"replace">;
   guidelines: TextSection<"append">;
   tool_efficiency: TransformSection;
+  runtime_instructions: TransformSection;
   last_instructions: TransformSection;
   tool_instructions: TextSection<"append">;
   environment_context: TextSection<"append">;
@@ -526,6 +528,7 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
     },
     guidelines: { action: "append", content: BASE_METHOD },
     tool_efficiency: { action: removeCliOutputSurfaceNote },
+    runtime_instructions: { action: rewriteRuntimeWorkGuidance },
     last_instructions: {
       action: resolvedStyle.detail === "concise"
         ? applyConciseReplyDirective

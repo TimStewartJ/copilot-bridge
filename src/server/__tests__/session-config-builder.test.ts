@@ -13,6 +13,7 @@ import {
   ASK_OR_PROCEED_GUIDANCE,
   HOME_GUIDANCE,
   removeCliOutputSurfaceNote,
+  rewriteRuntimeWorkGuidance,
   removeConciseReplyDirective,
   RESPONSE_QUALITY_GUIDANCE,
   STAGING_INSTRUCTIONS,
@@ -304,6 +305,7 @@ describe("session-config-builder", () => {
       `Custom Bridge identity\n\n${engineerRole}\n\nYou are an interactive tool that helps users with software engineering tasks.\n\nNext`,
     )).toBe(`Custom Bridge identity\n\n${engineerRole}\n\nNext`);
     expect(cfg.systemMessage.sections.tool_efficiency).toEqual({ action: removeCliOutputSurfaceNote });
+    expect(cfg.systemMessage.sections.runtime_instructions).toEqual({ action: rewriteRuntimeWorkGuidance });
     expect(cfg.systemMessage.sections.last_instructions).toEqual({ action: applyAdaptiveReplyDirective });
     expect(cfg.systemMessage.sections.environment_context.content).toContain("Server timezone:");
     expect(cfg.systemMessage.sections.tool_instructions).toMatchObject({

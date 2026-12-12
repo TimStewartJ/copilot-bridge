@@ -11,7 +11,7 @@ import type { AgentSessionConfig } from "../agent-backend/types.js";
 import { fixtureClientOptions, fixtureProvider } from "./copilot-fixture-options.js";
 import { buildSessionConfig } from "../session-config-builder.js";
 import { createSettingsStore } from "../settings-store.js";
-import { DEFAULT_IDENTITY } from "../session-instructions.js";
+import { DEFAULT_IDENTITY, rewriteRuntimeWorkGuidance } from "../session-instructions.js";
 import { BASE_METHOD_ROLE } from "../base-method.js";
 import { buildBridgeContextSections, renderBridgeContextBlock } from "../session-context-block.js";
 import type { Task } from "../task-store.js";
@@ -168,6 +168,9 @@ const MODEL_TOOL_GUIDANCE: Record<string, string> = {
   "claude-sonnet-4.5": "use grep, glob, view, edit yourself",
   "gpt-6-astra": "use rg, glob, view, apply_patch yourself",
 };
+const WORK_STYLE_FAMILIES = new Set(["gpt-6-astra"]);
+const WORK_STYLE_TAGS = ["preamble_messages", "autonomy_and_persistence", "subagent_usage"];
+const tagBlock = (tag: string) => new RegExp(`<${tag}>[\\s\\S]*?<\\/${tag}>`);
 
 function assertBaseMethod(prompt: string, projectFolder: boolean) {
   expect(prompt.startsWith(`${DEFAULT_IDENTITY}\n\n${BASE_METHOD_ROLE}\n\n<response_style>`)).toBe(true);
@@ -230,6 +233,11 @@ function assertBridgePrompt(prompt: string, model: string, projectFolder = true)
   expect(prompt.split("<asking_and_proceeding>").length - 1).toBe(1);
   expect(prompt).toContain("<task_completion>");
   expect(prompt).toContain("<response_quality>");
+
+  expect(prompt).not.toContain("<subagent_usage>");
+  const bridgePreamble = rewriteRuntimeWorkGuidance("<preamble_messages></preamble_messages>");
+  expect(prompt.split(bridgePreamble).length - 1).toBe(WORK_STYLE_FAMILIES.has(model) ? 1 : 0);
+  expect(prompt.split("<preamble_messages>").length - 1).toBe(WORK_STYLE_FAMILIES.has(model) ? 1 : 0);
 }
 
 describe("native Bridge system prompt", () => {
@@ -319,6 +327,35 @@ describe("native Bridge system prompt", () => {
         "Finish the Autopilot fixture.",
         "Return the interactive fixture response.",
       ]);
+    } finally { await cleanup(); }
+  });
+
+  it("rewrites the runtime work-style blocks only for families that get them, leaving the rest", async ({ signal }) => {
+    const { backend, configFor, requests, cleanup } = await fixture(signal);
+    try {
+      for (const model of Object.keys(MODEL_TOOL_GUIDANCE)) {
+        const { systemMessage: _systemMessage, ...nativeConfig } = configFor(model);
+        const native = await backend.createSession(nativeConfig);
+        await native.sendAndWait({ prompt: "Return the fixture response." }, null);
+        const nativePrompt = systemPromptOf(requests.at(-1));
+        await native.release();
+        const bridge = await backend.createSession(configFor(model));
+        await bridge.sendAndWait({ prompt: "Return the fixture response." }, null);
+        const bridgePrompt = systemPromptOf(requests.at(-1));
+        await bridge.release();
+
+        // A CLI that renames one of these tags would otherwise leave its old wording in place.
+        const present = WORK_STYLE_TAGS.filter(tag => tagBlock(tag).test(nativePrompt));
+        expect(present, model).toEqual(WORK_STYLE_FAMILIES.has(model) ? WORK_STYLE_TAGS : []);
+        for (const tag of ["editing_constraints", "destructive_actions", "tool_use_guidelines"]) {
+          expect(bridgePrompt.match(tagBlock(tag))?.[0], `${model} ${tag}`).toBe(nativePrompt.match(tagBlock(tag))?.[0]);
+        }
+        expect(bridgePrompt, model).toMatch(tagBlock("session_context"));
+        if (WORK_STYLE_FAMILIES.has(model)) {
+          expect(bridgePrompt).toContain(rewriteRuntimeWorkGuidance("<autonomy_and_persistence></autonomy_and_persistence>"));
+          expect(bridgePrompt).not.toContain(nativePrompt.match(tagBlock("preamble_messages"))![0]);
+        }
+      }
     } finally { await cleanup(); }
   });
 

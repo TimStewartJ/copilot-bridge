@@ -5,7 +5,7 @@ import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type WebSocket from "ws";
 import { applyAdaptiveReplyDirective, applyConciseReplyDirective, removeConciseReplyDirective,
-  createCodingModeStatementRemover, removeCliOutputSurfaceNote } from "../server/session-instructions.js";
+  createCodingModeStatementRemover, removeCliOutputSurfaceNote, rewriteRuntimeWorkGuidance } from "../server/session-instructions.js";
 import { buildCopilotClientOptions } from "../server/copilot-client-options.js";
 import { CopilotBackend } from "../server/agent-backend/copilot-backend.js";
 import { RUNTIME_FENCE_BUDGET_MS } from "../server/agent-backend/runtime-fence.js";
@@ -56,6 +56,7 @@ function sessionConfig(home: string, dir: string, channel: Channel, handle: stri
   if (isRecord(sections) && isRecord(sections.preamble)) {
     sections.identity = { action: createCodingModeStatementRemover(String(sections.preamble.content)) };
     sections.tool_efficiency = { action: removeCliOutputSurfaceNote };
+    sections.runtime_instructions = { action: rewriteRuntimeWorkGuidance };
     sections.last_instructions = { action: config.detail === "concise" ? applyConciseReplyDirective
       : config.detail === "adaptive" ? applyAdaptiveReplyDirective : removeConciseReplyDirective };
   }

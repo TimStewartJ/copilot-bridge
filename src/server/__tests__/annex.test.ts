@@ -5,6 +5,7 @@ import WebSocket from "ws";
 import request from "supertest";
 import { createChannel } from "../../annex/channel.js";
 import { ANNEX_PROTOCOL } from "../../shared/annex.js";
+import { isRecord } from "../../shared/is-record.js";
 import { createAnnexService } from "../annex-service.js";
 import { createSessionManager } from "../session-manager.js";
 import { createTestApp } from "./test-app.js";
@@ -37,12 +38,15 @@ it("keeps two native sessions on one device, their journals and authority separa
     const ws = connect();
     await once(ws, "open");
     const handles = new Map<string, string>();
+    const sentSections: unknown[] = [];
     const logs = new Map<string, Buffer>();
     const wire = createChannel(ws, async (method, data) => {
       const s = String(data.id);
       if (method === "models") return [{ id: "example" }];
       if (method === "create") {
         handles.set(s, String(data.handle));
+        const config = isRecord(data.config) ? data.config : {};
+        if (isRecord(config.systemMessage)) sentSections.push(config.systemMessage.sections);
         logs.set(s, Buffer.from(JSON.stringify({ id: randomUUID(), type: "user.message",
           timestamp: new Date().toISOString(), data: { content: s } }) + "\n"));
         return { excluded: [] };
@@ -57,6 +61,12 @@ it("keeps two native sessions on one device, their journals and authority separa
     const create = () => manager.createSession({ worker: "auto", model: "example" });
     const [a, b] = (await Promise.all([create(), create()])).map(c => c.sessionId);
     expect(handles.get(a)).not.toEqual(handles.get(b));
+    // An older worker would apply an override whose function was lost in transit.
+    expect(sentSections).toHaveLength(2);
+    for (const sections of sentSections) {
+      expect(isRecord(sections) && Object.values(sections).every(s => isRecord(s) && typeof s.action === "string")).toBe(true);
+      expect(sections).not.toHaveProperty("runtime_instructions");
+    }
     expect(manager.isSessionWarm(a)).toBe(true);
     expect(manager.isSessionWarm(b)).toBe(true);
     await expect(wire.call("tool", { handle: handles.get(a), name: "self_restart", args: {}, toolCallId: "one" })).rejects.toThrow();

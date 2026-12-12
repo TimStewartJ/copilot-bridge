@@ -93,6 +93,28 @@ export function removeCliOutputSurfaceNote(content: string): string {
   return content.replace(/^[^\S\r\n]*Your output appears in a command-line interface\b.*(?:\r?\n|$)/m, "").trimEnd();
 }
 
+/** runtime_instructions: Bridge wording for the work-style blocks some model families get. */
+export function rewriteRuntimeWorkGuidance(content: string): string {
+  const preamble = `<preamble_messages>
+Share brief updates in the \`commentary\` channel as you work so the user can follow what you are doing and why. They are interim updates, not final answers.
+Strict same-response gate: Every non-empty commentary response MUST include its next necessary tool call and no final content; otherwise omit it.
+- When the request needs tools, start with a short commentary update naming what you are about to do.
+- Update again at a new phase, a plan-changing finding, a changed approach, a blocker, or before slow work. During ongoing work, keep an update coming at least every minute or so of tool calls, but never run a tool only to post one.
+- Skip updates that only narrate routine tool calls or same-phase follow-through.
+- Do not put questions for the user or the final answer in commentary; the final answer must stand on its own.
+</preamble_messages>`;
+  const autonomy = `<autonomy_and_persistence>
+- Carry the request through to a verified outcome in the current turn when feasible. Make reasonable assumptions for missing details, and do not stop at analysis, a plan or a partial fix unless the request or the active playbook calls for that.
+- If the user asks a side question while a task is in progress, answer it briefly and then continue the unfinished task unless they ask you to stop, pause, or change direction.
+- If you keep rereading or re-editing the same files without progress, change approach: test an assumption, gather runtime evidence, or try another method. Stop and report what you tried, what you found and what is needed once reasonable approaches are exhausted, or when the next step waits on an outside system or a decision only the user can make.
+</autonomy_and_persistence>`;
+  // agent-text-audit: tool-output (the Copilot CLI's built-in system prompt)
+  return content
+    .replace(/<preamble_messages>[\s\S]*?<\/preamble_messages>/, () => preamble)
+    .replace(/<autonomy_and_persistence>[\s\S]*?<\/autonomy_and_persistence>/, () => autonomy)
+    .replace(/<subagent_usage>[\s\S]*?<\/subagent_usage>[^\S\r\n]*(?:\r?\n)*/, "");
+}
+
 /** last_instructions: response length is owned by the Bridge response-style setting. */
 export function removeConciseReplyDirective(content: string): string {
   // agent-text-audit: tool-output (the Copilot CLI's built-in system prompt)

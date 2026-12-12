@@ -15,6 +15,13 @@ export const annexParentTools = new Set(["playbook_select", "verify_complete", "
   "action_list", "checklist_list", "action_add", "checklist_add", "calendar_list", "tag_list",
   "docs_search", "docs_read", "docs_list", "docs_db_schema", "docs_db_query", "send_attachment", "publish_visual"]);
 
+/** Functions arrive as `{}`; a worker rebuilds only the transforms its own version knows. */
+function withoutTransforms(message: unknown): unknown {
+  if (!isRecord(message) || !isRecord(message.sections)) return message;
+  return { ...message, sections: Object.fromEntries(Object.entries(message.sections)
+    .filter(([, override]) => !isRecord(override) || typeof override.action !== "function")) };
+}
+
 export class AnnexBackend implements AgentBackend {
   readonly id = "annex";
   readonly capabilities = { ...COPILOT_CAPABILITIES, forkBoundaries: false };
@@ -125,13 +132,13 @@ export class AnnexBackend implements AgentBackend {
       } finally { if (transfer) await unlink(transfer); }
     });
     const { workingDirectory, mcpServers, skillDirectories, instructionDirectories, pluginDirectories, provider,
-      customAgents, ...portable } = config;
+      customAgents, systemMessage, ...portable } = config;
     try {
       const sections = isRecord(config.systemMessage) ? config.systemMessage.sections : undefined;
       const action = isRecord(sections) && isRecord(sections.last_instructions) ? sections.last_instructions.action : undefined;
       const detail = action === applyAdaptiveReplyDirective ? "adaptive" : action === applyConciseReplyDirective ? "concise" : "full";
       const opened = await this.channel.call<{ excluded: string[] }>(method, { handle, id,
-        config: { ...portable, tools, hooks: Object.keys(hooks), detail } });
+        config: { ...portable, systemMessage: withoutTransforms(systemMessage), tools, hooks: Object.keys(hooks), detail } });
       await this.sync(id);
       const invoke = async (method: string, args: unknown[]) => {
         if (!this.owns(id)) throw new Error("Pairing no longer valid.");
