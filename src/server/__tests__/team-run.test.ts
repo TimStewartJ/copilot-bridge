@@ -94,6 +94,18 @@ it("sends work assigned in the start turn at once and brings proof back for revi
   expect(f.ctx.taskHistoryStore!.listEntries(f.taskId).map(e => e.text)).toContain("Team run complete. 1/1 briefs accepted. Quoting works.");
 });
 
+it("archives a recruited chat that is still busy when the run ends once its turn finishes", async () => {
+  const f = fixture();
+  await f.started();
+  const recruit = (await f.team(f.lead, "assign", { key: "docs", title: "Quoting is documented", next: "Write it up" })).brief.ownerId;
+  await vi.waitFor(() => expect(f.turns(recruit)).toHaveLength(1));
+  f.runs.stop(f.taskId);
+  expect(f.ctx.sessionMetaStore.isArchived(recruit)).toBe(false);
+  f.idle(recruit, f.worker);
+  await vi.waitFor(() => expect(f.ctx.sessionMetaStore.isArchived(recruit)).toBe(true));
+  expect(f.ctx.sessionMetaStore.isArchived(f.worker)).toBe(false);
+});
+
 it("returns a blocked brief to the coordinator and resumes it with the answer", async () => {
   const f = fixture();
   await f.started();

@@ -41,6 +41,8 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
   const store = ctx.teamStore!;
   const turns = new Map<string, Turn>();
   const review = new Set<string>();
+  // Recruited chats still busy or asking when their run ended; archived once they are free.
+  const archiveWhenFree = new Set<string>();
   let stopping = false, scheduled = false;
   const m = () => ctx.sessionManager;
   const notify = (taskId: string) => ctx.globalBus.emit({ type: "task:changed", taskId });
@@ -73,9 +75,15 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
     const briefs = store.list(run.taskId).filter(b => b.state !== "dropped");
     ctx.taskHistoryStore?.addEntry(run.taskId, `Team run ${status}. ${briefs.filter(b => b.state === "accepted").length}/`
       + `${briefs.length} briefs accepted. ${summary}`, { source: "system", sessionId: run.coordinatorId });
-    const idle = (run.recruited ?? []).filter(id => !m().isSessionBusy(id) && m().getPendingUserInputCount(id) === 0);
-    if (idle.length) setSessionsArchived(ctx, idle, true);
+    for (const id of run.recruited ?? []) archiveWhenFree.add(id);
+    archiveFreeChats();
     notify(run.taskId);
+  }
+
+  function archiveFreeChats() {
+    const free = [...archiveWhenFree].filter(id => !m().isSessionBusy(id) && m().getPendingUserInputCount(id) === 0);
+    for (const id of free) archiveWhenFree.delete(id);
+    if (free.length) setSessionsArchived(ctx, free, true);
   }
 
   function send(run: TeamRun, sid: string, prompt: string, displayPrompt: string, key?: string) {
@@ -132,6 +140,7 @@ export function createTeamRunService(db: DatabaseSync, ctx: AppContext) {
   function pass() {
     if (stopping || m().getBackendUnavailableReason()) return;
     for (const [sid, turn] of [...turns]) if (!m().isSessionBusy(sid)) settle(sid, turn);
+    archiveFreeChats();
     for (const run of active()) {
       if (ctx.taskStore.getTask(run.taskId)?.status !== "active") finish(run, "stopped", "The task was closed.");
       else if (store.coordinator(run.taskId) !== run.coordinatorId) finish(run, "stopped", "Coordination was turned off or moved.");
