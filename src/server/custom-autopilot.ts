@@ -20,7 +20,16 @@ export function isCustomContinuationMessage(event: unknown): boolean {
   return typeof turnId === "string" && turnId.startsWith(CONTINUATION_TURN_PREFIX);
 }
 
-/** Keep-going prompts, sent in turn; none mentions time, spend or that a minimum exists. */
+/** Framed on the request, not on the session shared by later interactive turns. */
+export const PERSISTENT_GUIDANCE = `<bridge_persistent>
+Persistent Autopilot is on for this run only. Work toward the user's actual outcome and verify it against their criteria. Treat a first satisfactory result as a starting point. Look for concrete weaknesses, test assumptions, and change approach when one stalls.
+Before finishing, ask what you would do if the user said "keep going". If it would meaningfully improve, complete or verify the result within scope, do it now, evaluate it and repeat. Don't invent work or repeat checks without a reason.
+Share important results and answer steering questions as you go, then return to unfinished work unless the user changes direction. Follow pending work through to its outcome. Do independent work first, then use available wait or completion tools; keep the run open between useful checks instead of creating an automation. Respect the user's stopping conditions. Don't wait for something that requires this run to end.
+The UTC planning deadline rolls forward: 24 hours ahead, refreshed after 12 hours as you work. If a timestamp is stale when you resume a step, plan from the current time with a fresh 24-hour horizon. Any deadline or time limit the user gives takes precedence. This is room to try better approaches, not a quota or a cutoff. Finish early when verified; never wait for a refresh or rush because of the clock.
+Use task_complete only when no useful work remains. State the result, evidence and any genuine blocker without claiming unfinished work succeeded.
+</bridge_persistent>`;
+
+/** Keep-going prompts for older clients that explicitly requested minimums. */
 export const CUSTOM_CONTINUATION_PROMPTS = [
   "Go back over your work from the start and check it against the original request. Fix anything that's wrong or missing.",
   "Investigate further. Look more closely at the parts you went through quickly, and go deeper where it would improve the result.",
@@ -37,6 +46,7 @@ export function customContinuationPrompt(index: number): string {
   return `${CUSTOM_CONTINUATION_PROMPTS[index % CUSTOM_CONTINUATION_PROMPTS.length]}\n\n${PROMPT_CLOSING}`;
 }
 
+const REFRESH_MS = 12 * 60 * 60_000;
 const NANO_AIU_PER_CREDIT = 1_000_000_000;
 /** The window of a charge first seen before the run's prompt went out: an earlier prompt's. */
 const BEFORE_START = -1;
@@ -46,10 +56,10 @@ export type CustomAutopilotDecision =
   | { kind: "continue"; prompt: string; promptIndex: number }
   | { kind: "error"; error: string };
 
-/** A run can't take minimums: it has ended, was stopped, or isn't an Autopilot run. */
+/** A run cannot be upgraded: it has ended, was stopped, or isn't an Autopilot run. */
 export class CustomAutopilotApplyError extends Error {}
 
-/** One run's time and spend, and any minimums; earlier prompts in the chat never count. */
+/** Persistent skips the legacy meter and asks the agent to judge completion. */
 export class CustomAutopilotRun {
   private readonly receipts = new Set<string>();
   /** Unpriced charges by the window they were first seen in, which their price later counts to. */
@@ -72,16 +82,76 @@ export class CustomAutopilotRun {
   continuations = 0;
   cancelled = false;
 
-  constructor(private minimums?: CustomAutopilot) {}
+  requestId?: string;
+  readonly rootTools = new Set<string>();
+  private planningStart?: number;
+  private update?: { start: number; context: string };
+  private switching?: Promise<number>;
+  private commitSwitch?: () => void;
+  constructor(private policy?: CustomAutopilot) {}
 
-  /** The minimums in force; none means the run ends as plain Autopilot or interactive would. */
   get mode(): CustomAutopilot | undefined {
-    return this.minimums;
+    return this.policy;
+  }
+
+  get persistent(): boolean {
+    return this.policy?.kind === "persistent";
+  }
+
+  private planningContext(start: number): string {
+    const timestamp = new Date(start + 24 * 60 * 60_000).toISOString();
+    return `${PERSISTENT_GUIDANCE}\nPersistent planning deadline (UTC): ${timestamp}`;
+  }
+
+  /** Only the initial send and an existing provider retry need full framing. */
+  guidance(now = Date.now()): string | undefined {
+    if (!this.persistent) return;
+    if (this.planningStart === undefined || now - this.planningStart >= REFRESH_MS) this.planningStart = now;
+    return this.planningContext(this.planningStart);
+  }
+
+  /** Never use immediate send here: an idle CLI can turn it into a new request. */
+  requestSwitch(commit: () => number, ended: Promise<unknown>): Promise<number> {
+    return this.switching ??= new Promise<number>((resolve, reject) => {
+      this.commitSwitch = () => resolve(commit());
+      void ended.then(() => {
+        if (!this.commitSwitch) return;
+        this.commitSwitch = undefined;
+        reject(new CustomAutopilotApplyError("This run ended before Persistent could switch on."));
+      });
+    });
+  }
+
+  /** Called inside a root CLI hook. No timers, sends, or idle wake-ups. */
+  nextContext(now = Date.now()): string | undefined {
+    if (this.cancelled || this.update) return;
+    if (!this.switching && !(this.persistent && this.planningStart !== undefined && now - this.planningStart >= REFRESH_MS)) return;
+    const context = this.planningContext(now);
+    this.update = { start: now, context };
+    return context;
+  }
+
+  /** An unconfirmed hook response must not prevent another attempt on the next CLI step. */
+  startStep(): void {
+    this.update = undefined;
+  }
+
+  acknowledgeContext(output: unknown): void {
+    if (this.cancelled || !this.update || !isRecord(output)) return;
+    const { context, start } = this.update;
+    if (output.additionalContext !== context && !(typeof output.modifiedTransformedPrompt === "string"
+      && output.modifiedTransformedPrompt.startsWith(context + "\n\n"))) return;
+    this.planningStart = start;
+    this.update = undefined;
+    this.commitSwitch?.();
+    this.commitSwitch = undefined;
+    this.switching = undefined;
   }
 
   /** Marks the run's prompt going out; a resend after a stale session keeps the first time. */
   begin(now = Date.now()): void {
     this.startedAt ??= now;
+    if (this.persistent) return;
     this.windowStartedAt ??= now;
     this.startPass(now);
   }
@@ -91,12 +161,21 @@ export class CustomAutopilotRun {
     return this.startedAt;
   }
 
-  /** New minimums counted from now; refused until the prompt has gone out. */
+  /** Upgrade this pass or restart legacy minimums once the prompt has gone out. */
   apply(mode: CustomAutopilot, now = Date.now()): void {
     if (this.startedAt === undefined) {
       throw new CustomAutopilotApplyError("The run is still starting. Try again in a moment.");
     }
-    this.minimums = mode;
+    if (this.persistent) {
+      if (mode.kind !== "persistent") throw new CustomAutopilotApplyError("Persistent runs cannot take minimums.");
+      return;
+    }
+    this.policy = mode;
+    if (this.persistent) {
+      this.receipts.clear();
+      this.firstSeen.clear();
+      return;
+    }
     this.window++;
     this.windowStartedAt = now;
     this.windowNanoAiu = 0;
@@ -111,6 +190,7 @@ export class CustomAutopilotRun {
 
   /** Counts each charge once, and each tool the main agent (not a `child`) runs. */
   observe(event: SessionEvent, child = false): void {
+    if (this.persistent) return;
     const begun = this.startedAt !== undefined && !this.replaying;
     if (begun && !child && event.type === "tool.execution_start" && event.data?.toolName !== COMPLETION_TOOL) {
       this.passTools++;
@@ -148,9 +228,10 @@ export class CustomAutopilotRun {
 
   /** Judged where the run would end. */
   decide(now = Date.now()): CustomAutopilotDecision {
+    if (this.policy?.kind === "persistent") throw new Error("Persistent completion belongs to the CLI.");
     if (this.windowStartedAt === undefined) return { kind: "error", error: "Custom Autopilot did not start." };
-    if (!this.minimums) return { kind: "done" };
-    const { minMinutes, minAiCredits } = this.minimums;
+    if (!this.policy) return { kind: "done" };
+    const { minMinutes, minAiCredits } = this.policy;
     const timeLeft = minMinutes === undefined ? 0 : this.windowStartedAt + minMinutes * 60_000 - now;
     const needsSpend = minAiCredits !== undefined && this.windowNanoAiu < minAiCredits * NANO_AIU_PER_CREDIT;
     if (timeLeft <= 0 && !needsSpend) return { kind: "done" };
@@ -177,15 +258,16 @@ export class CustomAutopilotRun {
   }
 
   progress(): CustomAutopilotProgress | undefined {
-    if (this.windowStartedAt === undefined) return undefined;
+    if (this.persistent || this.windowStartedAt === undefined) return undefined;
     return { startedAt: new Date(this.windowStartedAt).toISOString(), continuations: this.continuations };
   }
 
   /** The finished pass and the run so far, for spans and logs. */
   describe(now = Date.now()): Record<string, unknown> {
+    if (this.policy?.kind === "persistent") return { mode: this.policy.kind };
     return {
-      minMinutes: this.minimums?.minMinutes,
-      minAiCredits: this.minimums?.minAiCredits,
+      minMinutes: this.policy?.minMinutes,
+      minAiCredits: this.policy?.minAiCredits,
       elapsedMs: this.windowStartedAt === undefined ? 0 : now - this.windowStartedAt,
       spentCredits: this.windowNanoAiu / NANO_AIU_PER_CREDIT,
       runSpentCredits: this.nanoAiu / NANO_AIU_PER_CREDIT,

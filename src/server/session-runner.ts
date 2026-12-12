@@ -14,7 +14,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { ConnectionError, ConnectionErrors } from "vscode-jsonrpc/node";
 
-import { getGeneratedImageVisuals, getTranscriptCompletion, getVisibleEventTimestamp } from "./event-transform.js";
+import { getGeneratedImageVisuals, getVisibleEventTimestamp } from "./event-transform.js";
 import { isToolAccompanyingProgress } from "../shared/progress-update.js";
 import type { EventBusRegistry, SessionEventBus } from "./event-bus.js";
 import { createFusionProgress, FUSION_PROGRESS_EVENT_TYPES } from "./fusion-progress.js";
@@ -68,10 +68,7 @@ import {
 } from "./custom-autopilot.js";
 import type { AutomaticAnswerReason } from "../shared/automatic-answer.js";
 import { isRecord } from "../shared/is-record.js";
-import {
-  extractTerminalCompletionFromToolCall,
-  type TerminalCompletion,
-} from "../shared/terminal-completion.js";
+import type { TerminalCompletion } from "../shared/terminal-completion.js";
 import {
   getProviderTurnIdFromEvent,
   normalizeLiveSessionContextEvent,
@@ -370,7 +367,7 @@ function commandForPrompt(prompt: string, { peer, promptSource }: StartWorkOptio
   return parseSlashCommandPrompt(prompt);
 }
 
-/** The CLI mode a send runs in: Custom Autopilot is Autopilot with Bridge's minimums on top. */
+/** The CLI mode a send runs in: Extended modes use native Autopilot. */
 function agentModeOf(mode: SendMode | undefined): AgentMode {
   if (mode === undefined) return DEFAULT_SEND_MODE;
   return typeof mode === "object" ? "autopilot" : mode;
@@ -553,7 +550,7 @@ export class SessionRunner {
   private lastRuntimeEvent: { receivedAtMs: number; sessionId: string; type: string } | undefined;
   /** Each loaded session's CLI mode; the CLI keeps it, so turns it starts use the last send's. */
   private readonly agentModes = new Map<string, AgentMode>();
-  /** Each run's meter and minimums, owned by its controller so none outlives its run. */
+  /** Each run's Autopilot policy, owned by its controller so none outlives its run. */
   private readonly customRuns = new WeakMap<SessionRunController, CustomAutopilotRun>();
   private readonly mcpSessionRecoveryAttempts = new Map<string, {
     count: number;
@@ -627,17 +624,17 @@ export class SessionRunner {
     }
   }
 
-  /** Latches a Stop on the run, so minimums applied while it stops can't keep it going. */
+  /** Latches a Stop on the run, so upgrades applied while it stops can't keep it going. */
   cancelCustomAutopilot(sessionId: string): void {
     const controller = this.deps.activeRunControllers.get(sessionId);
     const run = controller ? this.customRuns.get(controller) : undefined;
     if (run) run.cancelled = true;
   }
 
-  private meterFor(controller: SessionRunController, minimums?: CustomAutopilot): CustomAutopilotRun {
+  private meterFor(controller: SessionRunController, policy?: CustomAutopilot): CustomAutopilotRun {
     const existing = this.customRuns.get(controller);
     if (existing) return existing;
-    const meter = new CustomAutopilotRun(minimums);
+    const meter = new CustomAutopilotRun(policy);
     this.customRuns.set(controller, meter);
     return meter;
   }
@@ -647,23 +644,37 @@ export class SessionRunner {
     return controller && !controller.isCompleted() ? this.customRuns.get(controller) : undefined;
   }
 
-  /** Sets minimums on the working run named by `runId`, counted from now; returns its start. */
-  applyCustomAutopilot(sessionId: string, runId: string, mode: CustomAutopilot): number {
+  nextPersistentContext(sessionId: string, toolCallId?: string): string | undefined {
+    const run = this.currentCustomRun(sessionId);
+    if (!run || (toolCallId && !run.rootTools.has(toolCallId))) return;
+    return run.nextContext();
+  }
+
+  /** A Persistent switch takes effect only when the CLI acknowledges the new context. */
+  applyCustomAutopilot(sessionId: string, runId: string, mode: CustomAutopilot): number | Promise<number> {
     const run = this.currentCustomRun(sessionId);
     const bus = this.deps.eventBusRegistry.getBus(sessionId);
     if (!run || run.cancelled || !bus || bus.complete || bus.getTerminalState().runId !== runId) {
       throw new CustomAutopilotApplyError("This run has ended.");
     }
     if (!isAutopilot(bus.getRunMode() ?? this.agentModes.get(sessionId))) {
-      throw new CustomAutopilotApplyError("Minimums need an Autopilot run.");
+      throw new CustomAutopilotApplyError("This needs an Autopilot run.");
     }
-    run.apply(mode);
-    bus.setRunMode(mode);
-    this.deps.globalBus.emit({ type: "session:mode", sessionId, agentMode: mode });
-    const progress = run.progress();
-    if (progress) bus.setCustomAutopilotProgress(progress);
-    this.recordSpan("session.custom_autopilot.apply", 0, sessionId, run.describe());
-    return run.startedAtMs ?? Date.now();
+    const commit = () => {
+      run.apply(mode);
+      bus.setRunMode(mode);
+      this.deps.globalBus.emit({ type: "session:mode", sessionId, agentMode: mode });
+      bus.setCustomAutopilotProgress(run.progress());
+      this.recordSpan("session.custom_autopilot.apply", 0, sessionId, run.describe());
+      return run.startedAtMs ?? Date.now();
+    };
+    if (mode.kind !== "persistent") return commit();
+    if (run.persistent) return run.startedAtMs ?? Date.now();
+    const controller = this.deps.activeRunControllers.get(sessionId);
+    if (!controller || run.startedAtMs === undefined || !run.requestId) {
+      throw new CustomAutopilotApplyError("Wait for the current request to start, then try again.");
+    }
+    return run.requestSwitch(commit, controller.completion);
   }
 
   /** `announce` re-publishes an unchanged mode because lists forget it between runs. */
@@ -671,14 +682,14 @@ export class SessionRunner {
     sessionId: string,
     mode: AgentMode | undefined,
     announce = false,
-    /** The new run's minimums, before its controller exists. */
-    startingMinimums?: CustomAutopilot,
+    /** The new run's policy, before its controller exists. */
+    startingPolicy?: CustomAutopilot,
   ): void {
     const previous = this.agentModes.get(sessionId);
     if (mode) this.agentModes.set(sessionId, mode);
     else this.agentModes.delete(sessionId);
     const bus = this.deps.eventBusRegistry.getBus(sessionId);
-    const runMode = startingMinimums ?? this.currentCustomRun(sessionId)?.mode ?? mode;
+    const runMode = startingPolicy ?? this.currentCustomRun(sessionId)?.mode ?? mode;
     if (bus && !bus.complete) bus.setRunMode(runMode);
     if (mode && (announce || previous !== mode)) {
       this.deps.globalBus.emit({ type: "session:mode", sessionId, agentMode: runMode });
@@ -913,7 +924,7 @@ export class SessionRunner {
     }
     const userPrompt = !options.peer && !options.promptSource;
     if (typeof options.mode === "object" && commandForPrompt(prompt, options)) {
-      throw new Error("Custom Autopilot needs a prompt, not a slash command.");
+      throw new Error("This mode needs a prompt, not a slash command.");
     }
 
     // Saved before anything else: the files are what a message the agent never got is kept with.
@@ -921,8 +932,8 @@ export class SessionRunner {
     const bus = this.deps.eventBusRegistry.getOrCreateBus(sessionId);
     this.deps.sessionMetaStore?.clearTerminalOverlay(sessionId);
     bus.reset();
-    const minimums = typeof options.mode === "object" ? options.mode : undefined;
-    this.noteAgentMode(sessionId, agentModeOf(options.mode), true, minimums);
+    const policy = typeof options.mode === "object" ? options.mode : undefined;
+    this.noteAgentMode(sessionId, agentModeOf(options.mode), true, policy);
     const visiblePrompt = options.displayPrompt ?? prompt;
     const projectedUserMessageId = userPrompt
       ? bus.setPendingPrompt(visiblePrompt, attachments, options.clientMessageId)
@@ -948,7 +959,7 @@ export class SessionRunner {
         promptAccepted: false,
         attentionMode: options.attentionMode === "quiet" ? "quiet" : "normal",
       },
-      new CustomAutopilotRun(minimums),
+      new CustomAutopilotRun(policy),
     );
     if (keptMessageId) this.keepMessageUntilDelivered(sessionId, bus, runController, keptMessageId, projectedUserMessageId);
     return runController;
@@ -1237,7 +1248,7 @@ export class SessionRunner {
     let displayPrompt = options.displayPrompt;
     let mode: string = agentModeOf(options.mode);
     const meter = this.meterFor(activeRunController, typeof options.mode === "object" ? options.mode : undefined);
-    // A run given minimums later stops as a plain run would, so a Stop can't skip a pending resend.
+    // A run upgraded later stops as a plain run would, so a Stop can't skip a pending resend.
     const startedCustom = meter.mode !== undefined;
     let commandResult: AgentSlashCommandResult | undefined;
     const deliveryRevoked = () => {
@@ -1298,8 +1309,9 @@ export class SessionRunner {
         const keptMessageId = options.keepUndelivered ? options.clientMessageId : undefined;
         if (keptMessageId) this.updateKeptMessage(sessionId, (store) => store.markSending(sessionId, keptMessageId));
         const framedPrompt = automated ? `${AUTOMATION_NOTICE}\n\n${sendPrompt}` : sendPrompt;
-        const turnPrompt = turnContext?.block ? `${turnContext.block}\n\n${framedPrompt}` : framedPrompt;
-        const turnDisplayPrompt = displayPrompt ?? (automated || turnContext?.block ? sendPrompt : undefined);
+        const guidance = meter.guidance();
+        const turnPrompt = [turnContext?.block, guidance, framedPrompt].filter(Boolean).join("\n\n");
+        const turnDisplayPrompt = displayPrompt ?? (automated || turnContext?.block || guidance ? sendPrompt : undefined);
         let messageId: unknown;
         try {
           meter.begin();
@@ -1318,6 +1330,7 @@ export class SessionRunner {
         }
         turnContext?.commit();
         this.claimSentUserMessage(sessionId, bus, projectedEntryId, messageId, options.clientMessageId);
+        return messageId;
       },
       retryExecute: isAnnexSession(sessionId) ? undefined : async (session, claimSend) => {
         if (options.reasoningEffort) {
@@ -1327,12 +1340,14 @@ export class SessionRunner {
         await setSessionModeForSend(session, this.agentModes.get(sessionId) ?? mode);
         if (deliveryRevoked() || !claimSend()) return;
         const turnContext = this.deps.prepareTurnContext?.(sessionId);
-        await session.send({
-          prompt: turnContext?.block ? `${turnContext.block}\n\n${PROVIDER_RETRY_PROMPT}` : PROVIDER_RETRY_PROMPT,
-          ...(turnContext?.block ? { displayPrompt: PROVIDER_RETRY_PROMPT } : {}),
-          source: "system",
+        const guidance = meter.guidance();
+        const messageId = await session.send({
+          prompt: [turnContext?.block, guidance, PROVIDER_RETRY_PROMPT].filter(Boolean).join("\n\n"),
+          ...(turnContext?.block || guidance ? { displayPrompt: PROVIDER_RETRY_PROMPT } : {}),
+          source: meter.persistent ? "automation-bridge-retry" : "system",
         });
         turnContext?.commit();
+        return messageId;
       },
     });
   }
@@ -1347,8 +1362,8 @@ export class SessionRunner {
       deliveryRevoked?: () => boolean;
       idleSpanName: string;
       startLog: string;
-      execute?: (session: AgentSession) => Promise<void>;
-      retryExecute?: (session: AgentSession, claimSend: () => boolean) => Promise<void>;
+      execute?: (session: AgentSession) => Promise<unknown>;
+      retryExecute?: (session: AgentSession, claimSend: () => boolean) => Promise<unknown>;
       attentionMode?: SessionAttentionMode;
       completionAttention?: boolean | CompletionAttentionOptions;
       /** The run follows a turn the runtime started: no prompt to prepare or send. */
@@ -1357,7 +1372,7 @@ export class SessionRunner {
   ): Promise<void> {
     const sid = sessionId.slice(0, 8);
     const meter = this.meterFor(runController);
-    /** A Stop latched on a run with minimums; plain runs end on the runtime's own abort. */
+    /** A Stop latched on an extended run; plain runs end on the runtime's own abort. */
     const customStopped = () => meter.cancelled && meter.mode !== undefined;
 
     const linkedTask = this.deps.findLinkedTask(sessionId);
@@ -1504,17 +1519,9 @@ export class SessionRunner {
     let currentBridgeTurnId: string | undefined;
     let currentProviderTurnId: string | undefined;
     let lastIncompleteStreamReason: string | undefined;
-    /** A `task_complete` call no event has yet put in the transcript. */
-    let pendingTerminalCompletion: TerminalCompletion | undefined;
     /** This run's latest completion that an event has put in the transcript. */
     let recordedTerminalCompletion: TerminalCompletion | undefined;
-    const recordTranscriptCompletion = (event: SessionEvent): void => {
-      const recorded = getTranscriptCompletion(event, pendingTerminalCompletion);
-      if (!recorded) return;
-      recordedTerminalCompletion = recorded.completion;
-      pendingTerminalCompletion = undefined;
-      bus.recordTranscriptCompletion(recorded);
-    };
+    const earlyStops = new Map<string, Extract<SessionEvent, { type: "session.autopilot_stopped" }>>();
     const rememberToolName = (toolCallId: unknown, toolName: unknown): string | undefined => {
       if (typeof toolName !== "string") return undefined;
       const normalized = toolName.trim();
@@ -1618,7 +1625,15 @@ export class SessionRunner {
       sendSettled = new Promise<void>((resolve) => { settleSend = resolve; });
       try {
         const result = await runStepOrCompletion(stepName, step);
-        if (!result.completed) promptDelivered = true;
+        if (!result.completed) {
+          promptDelivered = true;
+          if (typeof result.value === "string" && result.value) {
+            meter.requestId ??= result.value;
+            const stop = earlyStops.get(meter.requestId);
+            earlyStops.clear();
+            if (stop) handleEvent(stop, { origin: "live" });
+          }
+        }
         return result;
       } finally {
         sendOperationInFlight = false;
@@ -1631,8 +1646,10 @@ export class SessionRunner {
       lastEventTime = sendStart;
       lastAssistantContent = undefined;
       lastAssistantSourceEventId = undefined;
-      pendingTerminalCompletion = undefined;
       recordedTerminalCompletion = undefined;
+      meter.requestId = undefined;
+      meter.rootTools.clear();
+      earlyStops.clear();
       currentProviderTurnId = undefined;
       lastIncompleteStreamReason = undefined;
       activeExternalTools.clear();
@@ -1847,6 +1864,7 @@ export class SessionRunner {
     };
 
     const finishNormally = (event: SessionEvent | undefined, context: SessionEventHandlingContext) => {
+      const pendingTerminalCompletion = bus.getPendingTerminalCompletion();
       const completion = pendingTerminalCompletion ?? recordedTerminalCompletion;
       const content = completion?.content ?? lastAssistantContent ?? "";
       endCurrentContextTurn(event);
@@ -1860,33 +1878,38 @@ export class SessionRunner {
         ...(getSdkEventId(event) ? { sourceEventId: getSdkEventId(event) } : {}),
         ...(lastAssistantSourceEventId ? { assistantSourceEventId: lastAssistantSourceEventId } : {}),
       });
-      pendingTerminalCompletion = undefined;
     };
 
-    /** Where a run would end; with a minimum unmet, Bridge sends a keep-going prompt instead. */
+    const interruptPersistent = (event: SessionEvent | undefined, context: SessionEventHandlingContext) => {
+      endCurrentContextTurn(event);
+      recordRunCompletion(event, context, "error", { reason: "persistent_unconfirmed" });
+      recordCompletionAttention("error", event);
+      runController.completeError("The CLI didn't confirm completion.", { persistentInterrupted: true });
+    };
+
+    /** Only legacy minimums can add another pass. */
     const finishOrContinue = (event: SessionEvent | undefined, context: SessionEventHandlingContext): void => {
-      const minimums = meter.mode ? meter : undefined;
-      if (!minimums) return finishNormally(event, context);
+      if (!meter.mode) return finishNormally(event, context);
       const endAborted = () => {
         endCurrentContextTurn(event);
-        recordRunCompletion(event, context, "aborted", { customContinuations: minimums.continuations });
+        recordRunCompletion(event, context, "aborted", { customContinuations: meter.continuations });
         runController.completeAborted(lastAssistantContent ?? "", { assistantSourceEventId: lastAssistantSourceEventId });
       };
       if (runController.isCompleted()) return;
-      if (minimums.cancelled || (event?.type === "session.idle" && event.data.aborted === true)) return endAborted();
-      // As for plain Autopilot, a completion ends the run, but only once every minimum is met.
+      if (meter.cancelled || (event?.type === "session.idle" && event.data.aborted === true)) return endAborted();
+      if (meter.persistent) return interruptPersistent(event, context);
       if (context.origin === "live" && event?.type === "session.task_complete") {
-        if (minimums.decide().kind === "done") finishNormally(event, context);
+        if (meter.decide().kind === "done") finishNormally(event, context);
         return;
       }
       // An idle counts only after this pass's own turn ended; an earlier pass's late one doesn't.
       if (context.origin === "live" && (!liveTurnEndCount || liveAssistantTurnOpen)) return;
-      const decision = minimums.decide();
-      recordRunSpan("session.custom_autopilot", 0, { outcome: decision.kind, ...minimums.describe() });
+      const decision = meter.decide();
+      recordRunSpan("session.custom_autopilot", 0, { outcome: decision.kind, ...meter.describe() });
       if (decision.kind === "done") return finishNormally(event, context);
       if (decision.kind === "error") {
         endCurrentContextTurn(event);
-        recordRunCompletion(event, context, "error", { customContinuations: minimums.continuations });
+        recordRunCompletion(event, context, "error", { customContinuations: meter.continuations });
         recordCompletionAttention("error", event);
         return runController.completeError(decision.error);
       }
@@ -1895,17 +1918,17 @@ export class SessionRunner {
       // Each pass gets its own provider retry; beginSend makes a late idle of this pass not count.
       providerRetryCount = 0;
       beginSend();
-      minimums.noteContinued(decision.promptIndex);
-      bus.setCustomAutopilotProgress(minimums.progress());
+      meter.noteContinued(decision.promptIndex);
+      bus.setCustomAutopilotProgress(meter.progress());
       void runSendStep("send custom Autopilot continuation", () => session!.send({
-        prompt: turnContext?.block ? `${turnContext.block}\n\n${decision.prompt}` : decision.prompt,
+        prompt: [turnContext?.block, decision.prompt].filter(Boolean).join("\n\n"),
         displayPrompt: decision.prompt,
         source: CUSTOM_CONTINUATION_SOURCE,
         clientTurnId: newContinuationTurnId(),
       })).then((sent) => {
         if (!sent.completed) turnContext?.commit();
       }).catch((error) => {
-        if (!runController.isCompleted()) runController.completeError(`Custom Autopilot stopped: ${getErrorMessage(error)}`);
+        if (!runController.isCompleted()) runController.completeError(`Autopilot stopped: ${getErrorMessage(error)}`);
       });
     };
 
@@ -1992,6 +2015,12 @@ export class SessionRunner {
         // A background agent left by an earlier prompt can still publish usage in this session.
         const child = isChildAgentEvent(event);
         if (!child || getSubagentContextTurnId(event)) meter.observe(event, child);
+        if (!child) {
+          if (event.type === "assistant.turn_start") meter.startStep();
+          if (event.type === "tool.execution_start") meter.rootTools.add(event.data.toolCallId);
+          if (event.type === "tool.execution_complete") meter.rootTools.delete(event.data.toolCallId);
+          if (event.type === "hook.end" && event.data.success) meter.acknowledgeContext(event.data.output);
+        }
       }
       const isTerminalEvent = isLiveRunTerminalEvent(event);
       if (!isTerminalEvent) {
@@ -2012,7 +2041,7 @@ export class SessionRunner {
         ? correlator.resolveAgentToolCallId(agentId) ?? agentLifecycle.getToolCallIdForAgent(agentId)
         : undefined);
       if (!this.runtimeStampsAgentTurns && showsAgentTurnsAreStamped(event)) this.runtimeStampsAgentTurns = true;
-      recordTranscriptCompletion(event);
+      recordedTerminalCompletion = bus.observeTranscriptCompletion(event) ?? recordedTerminalCompletion;
       switch (eventType) {
         case "user_input.requested": {
           turnHadSideEffects = true;
@@ -2102,6 +2131,12 @@ export class SessionRunner {
           break;
         }
         case "user.message": {
+          if (!data.isAutopilotContinuation && !isChildAgentEvent(event)) {
+            // The CLI attributes its stop to the last task actually steered into the run.
+            if (data.delivery === "steering" && data.messageId && data.hasSubmittedTask !== false
+              && !isSdkAgentUserMessage(event) && data.source !== "system") meter.requestId = data.messageId;
+            else if (opts.followsRuntimeTurn) meter.requestId ??= data.messageId;
+          }
           if (isCustomContinuationMessage(event)) {
             bus.announceHistoryChange();
             break;
@@ -2203,7 +2238,9 @@ export class SessionRunner {
             this.providerRetryWaits.delete(sessionId);
             bus.emit({ type: "provider_retry" });
             recordRunSpan("session.provider.retry", 0, { outcome: "runtime_continued" });
+            const requestId = meter.requestId;
             beginSend();
+            meter.requestId = requestId;
             promptDelivered = true;
           }
           console.log(`[sdk] [${sid}] ⏳ Turn started`);
@@ -2372,16 +2409,13 @@ export class SessionRunner {
             toolNameMap.set(data.toolCallId, toolName);
             toolArgsMap.set(data.toolCallId, data?.arguments);
             toolStartTimes.set(data.toolCallId, Date.now());
-            pendingTerminalCompletion = extractTerminalCompletionFromToolCall(
-              toolName,
-              data?.arguments,
-            ) ?? pendingTerminalCompletion;
           }
           const pendingAgent = data?.toolCallId ? correlator.resolve(data.toolCallId) : undefined;
           const displayName = pendingAgent?.displayName ?? toolName;
           console.log(`[sdk] [${sid}] 🔧 Tool: ${displayName}${parentCall || agentId ? ` (sub-agent)` : ""}`);
           bus.emit({
             type: "tool_start",
+            subagent: isChildAgentEvent(event),
             toolCallId: data?.toolCallId,
             name: displayName,
             args: data?.arguments,
@@ -2483,6 +2517,7 @@ export class SessionRunner {
           if (data?.toolCallId) toolStartTimes.delete(data.toolCallId);
           bus.emit({
             type: "tool_done",
+            subagent: isChildAgentEvent(event),
             toolCallId: data?.toolCallId,
             name: outcome.displayName,
             result: outcome.result,
@@ -2781,8 +2816,36 @@ export class SessionRunner {
           bus.emit({ type: "title_changed", title: data?.title ?? "" });
           this.deps.globalBus.emit({ type: "session:title", sessionId, title: data?.title ?? "" });
           break;
+        case "session.autopilot_stopped": {
+          if (!meter.persistent || pendingProviderRetry || isChildAgentEvent(event) || !data.requestId) break;
+          if (data.requestId !== meter.requestId) {
+            if (!meter.requestId && sendOperationInFlight) earlyStops.set(data.requestId, event);
+            break;
+          }
+          if (data.reason === "aborted" || meter.cancelled) {
+            endCurrentContextTurn(event);
+            recordRunCompletion(event, context, "aborted");
+            runController.completeAborted(lastAssistantContent ?? "", { assistantSourceEventId: lastAssistantSourceEventId });
+          } else if (data.reason === "task_complete") {
+            if (recordedTerminalCompletion?.status === "error") interruptPersistent(event, context);
+            else finishNormally(event, context);
+          } else {
+            endCurrentContextTurn(event);
+            recordRunCompletion(event, context, "error", { reason: data.reason });
+            recordCompletionAttention("error", event);
+            runController.completeError(`Autopilot stopped (${data.reason}).`, { persistentInterrupted: true });
+          }
+          break;
+        }
         case "session.idle":
         case "session.task_complete": {
+          if (isChildAgentEvent(event)) break;
+          // Even a mode-less idle can precede another step. Only the CLI stop confirms success.
+          if (meter.persistent && context.origin === "live") {
+            if (meter.cancelled) finishOrContinue(event, context);
+            else if (event.type === "session.idle") startWatchdogTick();
+            break;
+          }
           if (pendingProviderRetry || (opts.peer && runController.isBeforeSend())) break;
           if (providerRetryCount > 0 && context.origin === "live") {
             // A failed try's late idle can't end the retry: ask the runtime, as the watchdog does.
@@ -2794,7 +2857,7 @@ export class SessionRunner {
           }
           const elapsed = ((Date.now() - sendStart) / 1000).toFixed(1);
           // The bus carries a recorded completion to the run's ending with its transcript identity.
-          const completion = pendingTerminalCompletion ?? recordedTerminalCompletion;
+          const completion = bus.getPendingTerminalCompletion() ?? recordedTerminalCompletion;
           const content = completion?.content ?? lastAssistantContent ?? "";
           if (
             context.origin === "live"

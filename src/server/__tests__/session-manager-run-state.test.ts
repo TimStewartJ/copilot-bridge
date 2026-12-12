@@ -176,9 +176,10 @@ describe("SessionManager run state", () => {
   }
 
   /** Starts a run whose prompt the runtime accepted, logging under a temp Copilot home. */
-  async function startDeliveredRun(name: string, mode?: SendMode) {
+  async function startDeliveredRun(name: string, mode?: SendMode, requestId?: string) {
     const created = createManager({ copilotHome: makeTestDir(name), telemetry: true });
     const made = makeSession();
+    if (requestId) made.session.send.mockResolvedValueOnce(requestId);
     created.manager.backend = { resumeSession: vi.fn().mockResolvedValue(made.session) };
     const sessionId = `session-${name}`;
     const bus = created.eventBusRegistry.getOrCreateBus(sessionId);
@@ -301,6 +302,66 @@ describe("SessionManager run state", () => {
     expect(run.session.send).toHaveBeenCalledTimes(2);
     expect(lastNudge(run)).toBe(customContinuationPrompt(0));
     expect(run.bus.getTerminalState().complete).toBe(false);
+  });
+
+  it("does not treat a stale stop or lack of progress as successful Persistent completion", async () => {
+    const run = await startDeliveredRun("persistent-stop", { kind: "persistent" }, "root");
+    const emit = run.getHandler()!;
+    emit({ id: "journal", type: "user.message", data: { content: "review", messageId: "root" } });
+    emit({ type: "assistant.turn_start", data: { turnId: "first" } });
+    emit({ type: "assistant.turn_end", data: {} });
+    emit({ type: "session.idle", data: { mode: "autopilot" } });
+    emit({ type: "session.autopilot_stopped", data: { reason: "task_complete", requestId: "journal" } });
+    expect(run.bus.getTerminalState().complete).toBe(false);
+    emit({ type: "session.autopilot_stopped", data: { reason: "no_progress", requestId: "root" } });
+    expect(run.bus.getTerminalState().terminalType).toBe("error");
+    expect(run.session.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("fences a late Stop until its handle settles, even when the turn already ended", async () => {
+    const run = await startDeliveredRun("persistent-pending-stop", { kind: "persistent" }, "root");
+    let release!: () => void;
+    run.session.abort.mockImplementation(() => new Promise<void>(resolve => { release = resolve; }));
+    const stopping = run.manager.abortSession(run.sessionId);
+    run.getHandler()!({ type: "session.autopilot_stopped", data: { requestId: "root", reason: "aborted" } });
+    await flushMicrotasks();
+    expect(() => run.manager.startWork(run.sessionId, "Second")).toThrow("Stop is still pending");
+    const notify = vi.fn();
+    run.globalBus.subscribe(notify);
+    release();
+    await stopping;
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ type: "sessions:changed", sessionId: run.sessionId }));
+    expect(run.bus.getTerminalState().terminalType).toBe("aborted");
+  });
+
+  it("never restarts Autopilot when completion beats a pending mode switch", async () => {
+    const run = await startDeliveredRun("persistent-upgrade", "autopilot", "first");
+    const change = () => run.manager.applyCustomAutopilot(run.sessionId, run.bus.getSnapshot().runId, { kind: "persistent" });
+    const pending = change();
+    expect(change()).toBe(pending);
+    expect(run.bus.getSnapshot().runMode).toBe("autopilot");
+    const rejected = expect(pending).rejects.toThrow(CustomAutopilotApplyError);
+    await customPass(run, "done");
+    await rejected;
+    expect(run.session.send).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["failed", "child"])("interrupts after a %s completion when the root stop is lost", async (kind) => {
+    const run = await startDeliveredRun("persistent-lost", { kind: "persistent" }, "root");
+    const emit = run.getHandler()!;
+    run.session.getActivity.mockResolvedValue({ processing: false });
+    emit({ type: "assistant.turn_start", data: { turnId: "a" } });
+    const actor = kind === "child" ? { agentId: "worker" } : {};
+    emit({ ...actor, type: "tool.execution_start", data: {
+      toolName: "task_complete", toolCallId: "t", arguments: { summary: "Example" },
+    } });
+    emit({ ...actor, type: "tool.execution_complete", data: { toolCallId: "t", success: kind === "child" } });
+    emit({ type: "assistant.turn_end", data: { turnId: "a" } });
+    emit({ type: "session.idle", data: {} });
+    expect(run.bus.getTerminalState().complete).toBe(false);
+    await settleWatchdog(run.manager, run.sessionId);
+    expect(run.bus.getSnapshot().runNotice).toMatchObject({ kind: "interrupted", retryRunId: run.bus.getSnapshot().runId });
+    expect(run.session.send).toHaveBeenCalledTimes(1);
   });
 
   it("refuses minimums for another run, an interactive run, or a run being stopped", async () => {

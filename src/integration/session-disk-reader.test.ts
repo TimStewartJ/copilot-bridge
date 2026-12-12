@@ -627,7 +627,11 @@ describe("readMessagesFromDisk latest-page path", () => {
     writeSessionFiles(copilotHome, "completion-tail-fallback", {
       events: [
         ...oldMessages,
+        { type: "tool.execution_start", data: { toolCallId: "failed", toolName: "task_complete", arguments: { summary: "Invalid" } } },
         ...padding,
+        { type: "assistant.turn_end", agentId: "agent-1", data: {} },
+        { type: "tool.execution_complete", data: { toolCallId: "failed", success: false } },
+        { type: "assistant.turn_end", data: {} },
         { type: "assistant.turn_start", timestamp: "2026-04-30T10:59:57.000Z", data: { turnId: "final-turn" } },
         {
           type: "tool.execution_start",

@@ -26,8 +26,8 @@ import {
 } from "../lib/voice-accepted-flash";
 import { deriveVoiceUiState } from "../lib/voice-ui-state";
 import type { Draft } from "../useDrafts";
-import { DEFAULT_SEND_MODE, isAutopilot, type SendMode } from "../../shared/send-mode.js";
-import CustomAutopilotDialog, { formatMinimums } from "./chat/CustomAutopilotDialog";
+import { DEFAULT_SEND_MODE, isAutopilot, PERSISTENT_MODE, type SendMode } from "../../shared/send-mode.js";
+import { formatMinimums, PERSISTENT_HINT } from "../lib/autopilot-runs";
 import ContextMenu, { CtxDivider, CtxItem, type ContextMenuPosition } from "./ContextMenu";
 import { ComposerAttachmentTray, type ComposerImageQualityState } from "./ChatAttachments";
 import { compressImageFile } from "../lib/image-compression";
@@ -491,7 +491,7 @@ export default function ChatInput({
           uploadingCount: uploadingRef.current,
         })
       : null;
-    // Into a running turn a message has no mode of its own, unless it has minimums.
+    // Into a running turn a message has no mode of its own, unless it names a policy.
     const captureMode = sendMode ?? nextSendModeRef.current;
     pendingCaptureSendModeRef.current = !autoSend || (agentBusyRef.current && typeof captureMode !== "object")
       ? null
@@ -933,18 +933,18 @@ export default function ChatInput({
 
   /** New chats take it from the launch panel; in an open chat it applies to one message only. */
   const [chosenSendMode, setChosenSendMode] = useState<SendMode>(defaultSendMode);
-  const [editingMinimums, setEditingMinimums] = useState(false);
   const chooseSendMode = useCallback((mode: SendMode) => {
     sendModeChoiceRef.current += 1;
     setChosenSendMode(mode);
   }, []);
   useEffect(() => {
     chooseSendMode(defaultSendMode);
-    setEditingMinimums(false);
   }, [chooseSendMode, composerKey, defaultSendMode]);
   const nextSendMode: SendMode = isDraft ? defaultSendMode : chosenSendMode;
   const autopilotNext = isAutopilot(nextSendMode);
   const customMode = typeof nextSendMode === "object" ? nextSendMode : undefined;
+  const persistent = customMode?.kind === "persistent";
+  const modeLabel = persistent ? "Persistent" : customMode ? "Custom Autopilot" : "Autopilot";
   nextSendModeRef.current = nextSendMode;
   // A held dictation goes out by hand, in the mode it was recorded for.
   const heldSendMode = voiceJob?.status === "review" ? voiceJob.sendMode : undefined;
@@ -972,7 +972,7 @@ export default function ChatInput({
     );
 
     const cleanAttachmentsOrUndefined = cleanAttachments.length > 0 ? cleanAttachments : undefined;
-    // A chosen minimum never turns into plain steering: the server refuses it while a run is going.
+    // A chosen policy never turns into plain steering: the server refuses it while a run is going.
     const selectedMode = onAbort && typeof mode !== "object" ? undefined : mode;
 
     onClearVoiceJobError?.(composerKey);
@@ -1129,7 +1129,7 @@ export default function ChatInput({
     : onAbort
       ? "Send steering note"
       : autopilotNext
-        ? customMode ? "Start Custom Autopilot" : "Start Autopilot"
+        ? `Start ${modeLabel}`
         : "Send message";
   const submitControlTitle = showAbortControl ? "Stop generating" : sendTitle;
   const modeMenuBindings = bindSendModeMenu(
@@ -1146,12 +1146,13 @@ export default function ChatInput({
   const finishBindings = bindSendModeMenu("voice-finish", () => stopVoiceRecordingRef.current());
   // Holding Finish offers what holding Send does, when Finish is going to send.
   const finishMenuEnabled = voice.phase === "recording" && autoSend && showAutopilotToggle;
-  const finishWithAutopilot = () => {
+  const finishWithMode = (mode: SendMode) => {
     closeSendModeMenu();
-    chooseSendMode("autopilot");
-    stopVoiceRecordingRef.current("autopilot");
+    chooseSendMode(mode);
+    stopVoiceRecordingRef.current(mode);
   };
-  const autopilotHint = customMode ? `Minimum: ${formatMinimums(customMode)}` : "Autopilot keeps going until done. Questions still wait for you.";
+  const autopilotHint = customMode?.kind === "custom-autopilot" ? `Minimum: ${formatMinimums(customMode)}`
+    : persistent ? `Persistent: ${PERSISTENT_HINT}` : "Autopilot keeps going until done. Questions still wait for you.";
   const autopilotToggle = showAutopilotToggle && (
     <button
       type="button"
@@ -1175,7 +1176,7 @@ export default function ChatInput({
       )}
     >
       <AutopilotIcon size={17} />
-      {autopilotNext && <span className="hidden text-xs font-medium @[40rem]/chat:inline">{customMode ? "Custom Autopilot" : "Autopilot"}</span>}
+      {autopilotNext && <span className="hidden text-xs font-medium @[40rem]/chat:inline">{modeLabel}</span>}
     </button>
   );
 
@@ -1312,8 +1313,10 @@ export default function ChatInput({
             <span className="min-w-0" title={layout === "compact" ? autopilotHint : undefined}>
               {layout === "compact" && !customMode ? "Autopilot" : autopilotHint}
             </span>
-            <button type="button" className={cx(DS.focus, DS.button.size.md, "underline @max-[28rem]/chat:px-0")} onClick={() => setEditingMinimums(true)}>
-              {customMode ? "Edit minimums" : "Set minimums"}
+            <button type="button" className={cx(DS.focus, DS.button.size.md, "shrink-0 underline @max-[28rem]/chat:px-0")}
+              title={persistent ? undefined : PERSISTENT_HINT}
+              onClick={() => chooseSendMode(persistent ? "autopilot" : PERSISTENT_MODE)}>
+              {persistent ? "Use Autopilot" : "Use Persistent"}
             </button>
           </div>
         )}
@@ -1590,8 +1593,10 @@ export default function ChatInput({
               title="Let Copilot continue until task complete, error, stop, or limit."
             />
             {showAutopilotToggle && <CtxItem
-              label="Custom Autopilot…"
-              onClick={() => { closeSendModeMenu(); setEditingMinimums(true); }}
+              label="Send with Persistent"
+              title={PERSISTENT_HINT}
+              disabled={!canSend}
+              onClick={() => handleMenuSend(PERSISTENT_MODE)}
             />}
           </ContextMenu>
         )}
@@ -1604,15 +1609,13 @@ export default function ChatInput({
             <CtxItem
               icon={<span className="h-[14px] w-[14px]" aria-hidden="true" />}
               label="Send with Autopilot"
-              onClick={finishWithAutopilot}
+              onClick={() => finishWithMode("autopilot")}
               title="Let Copilot continue until task complete, error, stop, or limit."
             />
+            <CtxItem label="Send with Persistent" title={PERSISTENT_HINT} onClick={() => finishWithMode(PERSISTENT_MODE)} />
           </ContextMenu>
         )}
       </div>
-      {editingMinimums && showAutopilotToggle && <CustomAutopilotDialog value={customMode}
-        onClose={() => setEditingMinimums(false)}
-        onApply={(choice) => { chooseSendMode(choice); setEditingMinimums(false); }} />}
     </div>
   );
 }

@@ -30,12 +30,12 @@ export type SessionWorkspaceSummaryWithSource = SessionWorkspaceSummaryPayload &
 export function getPersistedRunNotice(ctx: AppContext, sessionId: string) {
   const terminal = ctx.sessionMetaStore.getTerminalOverlay(sessionId);
   if (!terminal?.notice) return undefined;
-  return {
-    ...terminal.notice,
-    ...(terminal.type === "error" && terminal.notice.kind === "error"
-      ? { retryRunId: terminal.terminalSourceEventId ? terminal.runId : undefined }
-      : {}),
-  };
+  const { notice, runId } = terminal;
+  const retryable = terminal.type === "error" && (
+    (notice.kind === "error" && terminal.terminalSourceEventId)
+    || (notice.kind === "interrupted" && notice.retryRunId === runId)
+  );
+  return { ...notice, retryRunId: retryable ? runId : undefined };
 }
 
 export function getSessionStatus(ctx: AppContext, sessionId: string) {

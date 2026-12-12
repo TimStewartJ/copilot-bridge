@@ -13,7 +13,7 @@ import type {
 } from "./api";
 import { API_BASE, reportTiming, resendUnsentMessage, retrySessionRun, sendChatMessage } from "./api";
 import type { SessionContextSummary } from "../shared/session-context.js";
-import { isSendMode, type CustomAutopilotProgress, type SendMode } from "../shared/send-mode.js";
+import { isSendMode, PERSISTENT_MODE, type CustomAutopilotProgress, type SendMode } from "../shared/send-mode.js";
 import { normalizeProviderRetryState, type ProviderRetryState, type RunNotice } from "../shared/session-stream.js";
 import type { TerminalCompletion } from "../shared/terminal-completion.js";
 import { isHiddenTool } from "../shared/tool-visibility.js";
@@ -272,7 +272,8 @@ export function normalizeRunNotice(value: unknown): RunNotice | null {
     ...(optionalString(value.content) ? { content: optionalString(value.content) } : {}),
     ...(optionalString(value.message) ? { message: optionalString(value.message) } : {}),
     ...(optionalString(value.timestamp) ? { timestamp: optionalString(value.timestamp) } : {}),
-    ...(kind === "error" && optionalString(value.retryRunId) ? { retryRunId: optionalString(value.retryRunId) } : {}),
+    ...((kind === "error" || kind === "interrupted") && optionalString(value.retryRunId)
+      ? { retryRunId: optionalString(value.retryRunId) } : {}),
   };
 }
 
@@ -1326,15 +1327,26 @@ export function useSessionStream(
   });
   const sendMessage = useCallback((...args: SendMessageArgs) => sendMessageRequest(args), [sendMessageRequest]);
 
+  const { runId, isStreaming } = streamState;
   const abortSession = useCallback(async () => {
-    if (!sessionId) return;
+    if (!sessionId || !isStreaming) throw new Error("No run to stop.");
+    if (!runId) {
+      if (sessionRef.current === sessionId && !streamStateRef.current.runId) connectStream(sessionId, "reconnect");
+      throw new Error("Connecting to the run. Try Stop again.");
+    }
     const response = await fetch(`${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}/abort`, {
       method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ runId }),
     });
-    if (!response.ok && response.status !== 409) {
-      throw new Error(`Abort failed with status ${response.status}`);
+    if (response.status === 409) {
+      if (sessionRef.current === sessionId && streamStateRef.current.runId === runId) {
+        connectStream(sessionId, "reconnect");
+      }
+      throw new Error("That run ended. Check the chat before stopping again.");
     }
-  }, [sessionId]);
+    if (!response.ok) throw new Error(`Stop failed (${response.status}). Check the chat.`);
+  }, [sessionId, isStreaming, runId, connectStream]);
 
   const { mutateAsync: retryFailedRun } = useMutation({
     mutationKey: queryKeys.sessionSend(sessionId),
@@ -1342,16 +1354,17 @@ export function useSessionStream(
       if (!sessionId) throw new Error("Open a saved chat before retrying.");
       const previous = streamStateRef.current;
       if (previous.isStreaming) throw new Error("This chat is already working.");
+      const runMode = previous.runNotice?.kind === "interrupted" ? PERSISTENT_MODE : "interactive";
       setStreamState(createState("sending", {
         contextSummary: previous.contextSummary,
         historyEpoch: previous.historyEpoch,
         runNotice: previous.runNotice,
         pendingOrigin: "message",
-        runMode: "interactive",
+        runMode,
       }));
       try {
         await retrySessionRun(sessionId, runId);
-        if (sessionRef.current === sessionId) connectStream(sessionId, "message", "interactive");
+        if (sessionRef.current === sessionId) connectStream(sessionId, "message", runMode);
       } catch (error) {
         if (sessionRef.current === sessionId) {
           setStreamState((current) => createState("idle", {

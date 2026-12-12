@@ -44,6 +44,7 @@ async function fixture(
   signal: AbortSignal,
   responseStatus: (index: number) => 200 | 400 | "missing_finish_reason" = (index) => index === 0 ? 400 : 200,
   completeTasks = false,
+  stepsBeforeCompletion = 0,
 ) {
   if (!runtime) throw new Error("CLI runtime did not start");
   const { home, backend } = runtime;
@@ -78,13 +79,15 @@ async function fixture(
       const messages = Array.isArray(input.messages) ? input.messages : [];
       const last = messages.at(-1);
       const offersCompletion = tools.some((tool) => isRecord(tool) && isRecord(tool.function) && tool.function.name === "task_complete");
-      if (completeTasks && offersCompletion && !(isRecord(last) && last.role === "tool")) {
+      if (completeTasks && offersCompletion && (stepsBeforeCompletion || !(isRecord(last) && last.role === "tool"))) {
         const chunk = (fields: Record<string, unknown>) => `data: ${JSON.stringify({
           id: `fixture-${requests.length}`, object: "chat.completion.chunk", created: 0, model: input.model, ...fields,
         })}\n\n`;
         response.end(chunk({ choices: [{ index: 0, delta: { role: "assistant", content: "Pass done.", tool_calls: [{
           index: 0, id: `call-${requests.length}`, type: "function",
-          function: { name: "task_complete", arguments: JSON.stringify({ summary: `Pass ${requests.length} done.` }) },
+          function: requests.length <= stepsBeforeCompletion
+            ? { name: "view", arguments: JSON.stringify({ path: "." }) }
+            : { name: "task_complete", arguments: JSON.stringify({ summary: `Pass ${requests.length} done.` }) },
         }] }, finish_reason: null }] })
           + chunk({
             copilot_usage: { total_nano_aiu: 1_000_000_000 },
@@ -110,7 +113,10 @@ async function fixture(
   if (!address || typeof address === "string") throw new Error("Expected loopback address");
   const bridgeConfig = buildSessionConfig({
     deps: { config: { sessionMcpServers: {} }, clientEnv: { BRIDGE_COPILOT_GITHUB_TOKEN: "" } },
-    callbacks: { resolveEffectiveSessionCwd: () => makeTestDir("provider-retry-cwd"), getCopilotHome: () => home },
+    callbacks: {
+      resolveEffectiveSessionCwd: () => makeTestDir("provider-retry-cwd"), getCopilotHome: () => home,
+      nextPersistentContext: (id, toolId): string | undefined => runner.nextPersistentContext(id, toolId),
+    },
   });
   delete bridgeConfig.githubMcpToolConfig;
   const config: AgentSessionConfig = {
@@ -166,10 +172,82 @@ async function fixture(
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   });
   signal.throwIfAborted();
-  return { runner, sessionId, bus, requests, telemetryStore, cleanup, home, db };
+  return { runner, session, sessionId, runStateController, bus, requests, telemetryStore, cleanup, home, db };
 }
 
 describe("native provider retry", () => {
+  it("switches inside a CLI turn and renews the UTC horizon at the next step, without another send", async ({ signal }) => {
+    const f = await fixture(signal, () => 200, true, 3);
+    try {
+      const anchor = Date.now();
+      const hours = 3_600_000;
+      const next = f.runner.nextPersistentContext.bind(f.runner);
+      const contexts: string[] = [];
+      vi.spyOn(f.runner, "nextPersistentContext").mockImplementation((id, toolId) => {
+        if (!toolId) return next(id);
+        const offset = [0, 12 * hours - 1, 12 * hours][f.requests.length - 1];
+        const clock = vi.spyOn(Date, "now").mockReturnValue(anchor + offset);
+        try {
+          const value = next(id, toolId);
+          if (value) contexts.push(value);
+          return value;
+        } finally { clock.mockRestore(); }
+      });
+      const started = new Promise<void>(resolve => f.session.on(event => {
+        if (event.type === "assistant.turn_start") resolve();
+      }));
+      const run = f.runner.startWorkRun(f.sessionId, "Review the fixture.", undefined, { mode: "autopilot" });
+      await Promise.all([run.promptDelivery, started]);
+      await f.runner.applyCustomAutopilot(f.sessionId, f.bus.getSnapshot().runId, { kind: "persistent" });
+      await f.runner.steerSession(f.sessionId, "Also check the examples.");
+      expect(f.bus.getRunMode()).toEqual({ kind: "persistent" });
+      await run.completion;
+      expect(f.bus.getTerminalState().terminalType).toBe("done");
+      expect(contexts).toHaveLength(2);
+      expect(f.requests).toHaveLength(4);
+      expect(f.requests[1].body).toContain(new Date(anchor + 24 * hours).toISOString());
+      expect(f.requests[3].body).toContain(new Date(anchor + 36 * hours).toISOString());
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it("scopes Persistent to one native request and keeps the visible prompt intact", async ({ signal }) => {
+    const f = await fixture(signal, () => 200, true);
+    try {
+      const events: Array<{ type: string; data?: unknown }> = [];
+      f.session.on((event) => events.push(event));
+      await f.runner.startWorkRun(f.sessionId, "Verify the fixture.", undefined, {
+        mode: { kind: "persistent" },
+      }).completion;
+      expect(f.bus.getTerminalState().terminalType).toBe("done");
+      expect(f.bus.getSnapshot().customAutopilot).toBeUndefined();
+      await vi.waitFor(() => {
+        expect(events.some((e) => e.type === "session.autopilot_stopped")).toBe(true);
+        expect(f.runStateController.getSessionRunState(f.sessionId)).toBe("idle");
+      });
+      await f.runner.startWorkRun(f.sessionId, "Next request.").completion;
+      const prompts = events.filter((e) => e.type === "user.message");
+      expect(prompts).toHaveLength(2);
+      expect(prompts[0].data).toMatchObject({
+        transformedContent: expect.stringContaining("<bridge_persistent>"), content: "Verify the fixture.",
+      });
+      const first = prompts[0].data;
+      expect(isRecord(first) && first.messageId).toEqual(expect.any(String));
+      expect(events.find((e) => e.type === "session.autopilot_stopped")?.data).toMatchObject({
+        reason: "task_complete", requestId: isRecord(first) && first.messageId,
+      });
+      expect(prompts[1].data).toMatchObject({ content: "Next request." });
+      expect(f.requests[0].body).toContain("<bridge_persistent>");
+      expect(events.some((e) => e.type === "system.message")).toBe(true);
+      expect(f.db.prepare(
+        "SELECT json_extract(modelUsageJson, '$.inputTokens') AS inputTokens FROM session_context_events WHERE sessionId = ? AND type = 'context_snapshot' AND modelUsageJson IS NOT NULL",
+      ).all(f.sessionId)).toContainEqual({ inputTokens: 123 });
+    } finally {
+      await f.cleanup();
+    }
+  });
+
   it("uses the CLI's credit receipts to continue a prompt once in the same Bridge run", async ({ signal }) => {
     const f = await fixture(signal, () => 200, true);
     try {

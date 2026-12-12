@@ -345,9 +345,9 @@ describe("useSessionStream EventSource lifecycle", () => {
     });
   });
 
-  it("restores a failure without connecting and retries that run when the reader returns", async () => {
+  it.each(["error", "interrupted"] as const)("restores a saved %s and restarts that run in the right mode", async (kind) => {
     await withHarness(async ({ getState, getSource, setSessionId, act }) => {
-      const notice = { kind: "error" as const, message: "upstream failed", retryRunId: "failed-run" };
+      const notice = { kind, message: "Incomplete", retryRunId: "failed-run" };
       await act(async () => getState().restoreRunNotice("session-1", notice, 0));
       expect(getState().runNotice).toEqual(notice);
       await act(async () => setSessionId("session-2"));
@@ -367,8 +367,25 @@ describe("useSessionStream EventSource lifecycle", () => {
       expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/sessions/session-1/retry");
       expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({ runId: "failed-run" });
       expect(getSource().url).toBe("/api/sessions/session-1/stream");
-      expect(getState().runMode).toBe("interactive");
+      expect(getState().runMode).toEqual(kind === "error" ? "interactive" : { kind: "persistent" });
       expect(getState().pendingUserMessages).toEqual([]);
+    });
+  });
+
+  it("binds Stop to the displayed run, never an unknown or replacement run", async () => {
+    await withHarness(async ({ getState, getSource, act }) => {
+      const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue({ status: 409 } as Response);
+      await act(async () => getState().reconnect("session-1"));
+      await act(async () => { await expect(getState().abortSession()).rejects.toThrow("Try Stop again"); });
+      expect(fetchMock).not.toHaveBeenCalled();
+      await act(async () => getSource().emit(snapshot({ runId: "old-run" })));
+      const stopOldRun = getState().abortSession;
+      await act(async () => getSource().emit(snapshot({ runId: "new-run" })));
+      await act(async () => { await expect(stopOldRun()).rejects.toThrow("That run ended"); });
+      expect(fetchMock).toHaveBeenCalledExactlyOnceWith("/api/sessions/session-1/abort", expect.objectContaining({
+        body: JSON.stringify({ runId: "old-run" }),
+      }));
+      expect(getState().runId).toBe("new-run");
     });
   });
 

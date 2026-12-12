@@ -4903,7 +4903,9 @@ describe("ChatView disk-authoritative synchronization", () => {
     }
   });
 
-  it("retries a failed response once without adding a duplicate user message", async () => {
+  it.each([
+    ["error", "Retry failed response"], ["interrupted", "Resume Persistent run"],
+  ] as const)("restarts an %s run once without adding a duplicate user message", async (kind, action) => {
     const accepted = createDeferred<void>();
     const { dom, act, cleanup, retryFailedRunMock, sendMessageMock } = await renderChatView({
       fetchMessagesFastResult: {
@@ -4911,25 +4913,39 @@ describe("ChatView disk-authoritative synchronization", () => {
       },
       streamOverrides: {
         isStreaming: false, streamStatus: "idle", pendingOrigin: null,
-        runNotice: { kind: "error", message: "upstream failed", retryRunId: "failed-run" },
+        runNotice: { kind, message: "Task incomplete", retryRunId: "failed-run" },
       },
     });
     retryFailedRunMock.mockReturnValue(accepted.promise);
     try {
       await waitUntilAct(act, () => dom.container.textContent?.includes("original question") ?? false);
+      expect(dom.container.textContent).toContain("Task incomplete");
       await act(async () => {
-        const button = findButtonByAriaLabel(dom.container, "Retry failed response");
+        const button = findButtonByAriaLabel(dom.container, action);
         clickButton(button);
         clickButton(button);
       });
       expect(retryFailedRunMock).toHaveBeenCalledExactlyOnceWith("failed-run");
       expect(sendMessageMock).not.toHaveBeenCalled();
-      expect(getReactProps(findButtonByAriaLabel(dom.container, "Retry failed response"))?.disabled).toBe(true);
+      expect(getReactProps(findButtonByAriaLabel(dom.container, action))?.disabled).toBe(true);
       expect(findAllByTag(dom.container, "DIV").filter((element) => element.getAttribute?.("data-role") === "user"))
         .toHaveLength(1);
       await act(async () => accepted.resolve());
     } finally {
       accepted.resolve();
+      await cleanup();
+    }
+  });
+
+  it("sends /stop to the displayed run rather than queuing a message behind it", async () => {
+    const abortSession = vi.fn();
+    const { act, cleanup, sendMessageMock } = await renderChatView({ streamOverrides: { abortSession } });
+    try {
+      const props = chatInputMock.mock.calls.at(-1)?.[0] as { onSend: (prompt: string) => Promise<void> };
+      await act(async () => props.onSend("/stop"));
+      expect(abortSession).toHaveBeenCalledOnce();
+      expect(sendMessageMock).not.toHaveBeenCalled();
+    } finally {
       await cleanup();
     }
   });

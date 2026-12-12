@@ -718,45 +718,33 @@ exclusions. Other tool filters are preserved. This also refreshes the tool's sys
 instructions, avoiding a rejected completion attempt and a second answer after leaving
 Autopilot. The workaround dates from CLI 1.0.95; remove it once a native mode-switch test passes without the explicit filter refresh.
 
-### Custom Autopilot
+### Persistent Autopilot
 
-**Custom Autopilot** is Autopilot with a minimum for one prompt (`CustomAutopilot` in
-`src/shared/send-mode.ts`). Choose it on the new-chat screen, or turn on Autopilot in an open chat
-and select **Set minimums**. Enter minutes, AI credits or both (presets or exact whole numbers,
-from `MIN_MINUTES` to `MAX_MINUTES` and `MIN_AI_CREDITS` to `MAX_AI_CREDITS`). The minimums travel with the send mode, so they also apply to
-dictated messages and to a not-sent message sent again.
+Choose **Persistent** for a new chat, or turn on Autopilot and select **Use Persistent** in a chat.
+Holding Send (or Finish when dictating) also offers **Send with Persistent**. Nothing to configure.
+The choice applies to this run, including steering, not subsequent requests. A model comparison
+won't run. You can still steer or stop it.
 
-The agent is never told about the minimum, its time or its spend, because telling it changes how
-it works. Where the run would end with a minimum unmet, the runner keeps the same run open and
-sends a generic keep-going prompt instead (`finishOrContinue` in
-`src/server/session-runner.ts`). The prompts are passes over the work (go back over it, investigate
-further, check assumptions, and so on), sent in turn (`CUSTOM_CONTINUATION_PROMPTS` in
-`src/server/custom-autopilot.ts`). Each goes with an `automation-` source, so the CLI treats it as
-an Autopilot request, and with a Bridge `clientTurnId`; the transcript shows it as a continuation
-marker.
+Bridge asks the agent to test its assumptions, improve the result, follow pending work through to
+completion, and do the useful next step before it calls `task_complete`. The agent judges when
+further work stops helping. It uses normal Copilot Autopilot, not a special model or reasoning
+level. The agent gets a rolling UTC planning deadline, 24 hours ahead. After 12 hours, the next
+root tool result or prompt transformation can refresh it. No timer wakes the model. User deadlines
+come first. The agent can finish early. Bridge imposes no time or spending limits on Persistent;
+normal usage reporting and provider limits still apply.
 
-Time counts from the first send. Spend counts the reported AI credits of this prompt's model calls,
-metered tools and sub-agents. A minimum is **not a spending cap**: a pass can exceed it.
+**Use Persistent** on a working Autopilot run switches at the next CLI context boundary. If the
+run finishes first, it stays finished. Sending ordinary feedback doesn't change the mode. Only
+an acknowledged switch changes the label; it never sends an extra review pass. Web Stop names
+the run on screen so a delayed click cannot stop another request.
 
-While an Autopilot run works, **Set minimums** (or **Change minimums**) on its run line applies
-minimums to that run: a plain Autopilot run becomes Custom, and a Custom run gets the new values.
-Minimums applied mid-run count from that moment, for time and for spend, so applying the same values
-again restarts them (`CustomAutopilotRun.apply`). The client sends the run's id
-(`POST /api/sessions/:id/custom-autopilot`), and the server refuses a run that has not sent its
-prompt yet, has ended, is being stopped, is interactive or is not the one named. Every run keeps
-its own meter, owned by its run controller, so charges are counted once from the first send whether
-or not minimums exist yet; a charge counts toward the window it was first seen in. Minimums applied
-to a compared first turn end that model comparison.
+A successful CLI stop for the current request, including any steering, ends the run. An idle event or attempted completion
+alone doesn't confirm success. If the CLI goes idle without confirmation, **Interrupted** offers
+**Resume** to continue the work in a new Persistent run.
 
-Like Autopilot's own limit on automatic continuations, the run also ends, as done, once the agent
-has finished `MAX_IDLE_PASSES` passes in a row without running a tool: it has run out of work.
-
-Otherwise only meeting every minimum, Stop, an error or an abort ends the run. Two passes in a row that
-report no AI credit use while a spend minimum is unmet also end it, with a visible reason, since
-spend cannot be measured then. A message sent with minimums while the chat is busy is refused
-rather than turned into plain steering. Model comparisons do not run for Custom Autopilot. The
-minimums end with the run: a recovery turn after a Bridge restart or an image-compaction pause does
-not re-arm them. The run counts as busy throughout, so a pending restart waits for it.
+`{kind: "persistent"}` travels with the prompt through chat, voice and resend (`send-mode.ts`).
+Older clients and saved sends with explicit `custom-autopilot` minimums retain their original
+meaning; they don't silently opt in to Persistent.
 
 ### Messages the agent never got
 

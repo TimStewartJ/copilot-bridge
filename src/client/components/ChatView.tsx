@@ -93,6 +93,7 @@ import {
 import { buildTranscriptAgentDirectory, getTopLevelAgentToolCallId } from "../../shared/transcript-agents.js";
 import type { SubmitVoiceCapture } from "../lib/voice-submit-mode";
 import { useSessionStream, type LiveReasoningBlock } from "../useSessionStream";
+import { useToast } from "../useToast";
 import { useOverlayParam } from "../hooks/useOverlayParam";
 import { holdPageReload } from "../lib/voice-capture-guard";
 import { useMcpStatusSnapshotQuery } from "../hooks/queries/useMcpStatus";
@@ -523,14 +524,15 @@ function RunNoticeCard({ notice, onRetry, retryDisabled, retrying, retryError }:
   retrying?: boolean;
   retryError?: string | null;
 }) {
-  const detail = notice.kind === "error" ? notice.message : notice.content;
+  const resume = notice.kind === "interrupted" && !!notice.retryRunId;
+  const detail = notice.message ?? notice.content;
   const isError = notice.kind === "error";
   return (
     <div className={CHAT_RAIL_CLASS}>
       <Notice
         tone={isError ? "danger" : notice.kind === "interrupted" ? "warning" : "neutral"}
         icon={isError ? <CircleAlert size={14} /> : notice.kind === "command" ? <Terminal size={14} /> : <CircleSlash size={14} />}
-        title={RUN_NOTICE_LABELS[notice.kind]}
+        title={resume ? "Persistent run interrupted" : RUN_NOTICE_LABELS[notice.kind]}
         className="max-w-xl"
       >
         {detail && <div className="mt-0.5 whitespace-pre-wrap text-[13px] leading-relaxed text-text-secondary">{detail}</div>}
@@ -539,10 +541,10 @@ function RunNoticeCard({ notice, onRetry, retryDisabled, retrying, retryError }:
             variant="secondary"
             className="mt-3"
             disabled={retryDisabled}
-            aria-label="Retry failed response"
+            aria-label={resume ? "Resume Persistent run" : "Retry failed response"}
             onClick={onRetry}
           >
-            {retrying ? "Retrying..." : "Retry response"}
+            {resume ? (retrying ? "Resuming…" : "Resume") : (retrying ? "Retrying..." : "Retry response")}
           </Button>
         )}
         {retryError && <div role="alert" className="mt-2 text-sm text-text-secondary">{retryError}</div>}
@@ -1697,7 +1699,7 @@ export default function ChatView({
         }
       }
     } catch (error) {
-      // A busy chat refuses minimums with 409 too; that one must show, not count as resent.
+      // A busy chat refuses a new policy with 409 too; that one must show, not count as resent.
       if (resendOf && error instanceof ApiError && error.status === 409
         && (typeof mode !== "object" || (isRecord(error.details) && error.details.reason === "already_resent"))) {
         // Resent or discarded from somewhere else first: that outcome stands.
@@ -1798,7 +1800,22 @@ export default function ChatView({
     void handleDiscardUnsent(message);
   }, [handleDiscardUnsent, onRestoreDraft]);
 
+  const { showToast } = useToast();
+  const handleStop = useCallback(async () => {
+    try {
+      await abortSession();
+    } catch (error) {
+      if (sessionIdRef.current === sessionId) showToast({ tone: "error", title: getErrorMessage(error) });
+    }
+  }, [abortSession, sessionId, showToast]);
+
   const handleSend = useCallback(async (prompt: string, attachments?: Attachment[], mode?: SendMode) => {
+    // Never queue Stop for a later run, even if history is still loading.
+    if (prompt.trim().toLowerCase() === "/stop") {
+      onDraftClear?.();
+      await handleStop();
+      return;
+    }
     if (loading) {
       queuedSendRef.current = { sessionId, composerKey, prompt, attachments, mode };
       return;
@@ -1848,6 +1865,7 @@ export default function ChatView({
     composerKey,
     creating,
     deliverOptimisticMessage,
+    handleStop,
     isStreaming,
     loading,
     onCreateAndSend,
@@ -2476,7 +2494,7 @@ export default function ChatView({
       parts.push(<RunNoticeCard
         key={`run-notice-${runNotice.kind}`}
         notice={runNotice}
-        onRetry={runNotice.kind === "error" && runNotice.retryRunId && !historicalMode && sessionId
+        onRetry={runNotice.retryRunId && !historicalMode && sessionId
           ? () => { void handleRetryRun(); }
           : undefined}
         retryDisabled={newWorkDisabled || externallyInUse || loading || warming || isStreaming || historyRunBusy || retryingRun}
@@ -3309,7 +3327,8 @@ export default function ChatView({
       {!historicalMode && composerAccessory}
       {!historicalMode && isStreaming && isAutopilot(runMode) && (
         <AutopilotRunLine
-          minimums={typeof runMode === "object" ? runMode : undefined}
+          key={runId}
+          mode={typeof runMode === "object" ? runMode : undefined}
           progress={customAutopilot}
           waitingForAnswer={hasPendingInteractions}
           sessionId={sessionId}
@@ -3318,7 +3337,7 @@ export default function ChatView({
       )}
       {!historicalMode && <ChatInput
         onSend={handleSend}
-        onAbort={isStreaming ? abortSession : undefined}
+        onAbort={isStreaming ? handleStop : undefined}
         composerKey={composerKey}
         sessionId={sessionId}
         isDraft={isDraft}

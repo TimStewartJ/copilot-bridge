@@ -111,7 +111,7 @@ import { InvalidTaskHistoryEntryError } from "./task-history-store.js";
 import { TeamConflict } from "./team-store.js";
 import { MODEL_PRESET_SLOTS } from "../shared/model-presets.js";
 import { demuxOggOpus, isOggOpus, OggOpusError, oggOpusDurationSeconds } from "../shared/ogg-opus.js";
-import { decodeSendMode, INVALID_SEND_MODE, isCustomAutopilot, isSendMode } from "../shared/send-mode.js";
+import { decodeSendMode, INVALID_SEND_MODE, isCustomAutopilot, isSendMode, PERSISTENT_MODE } from "../shared/send-mode.js";
 import { CustomAutopilotApplyError } from "./custom-autopilot.js";
 import {
   type AgentDismissRefusal,
@@ -2613,7 +2613,7 @@ export function createApiRouter(
       return res.status(400).json({ error: INVALID_SEND_MODE });
     }
     if (typeof mode === "object" && (typeof prompt !== "string" || parseSlashCommandPrompt(prompt))) {
-      return res.status(400).json({ error: "Custom Autopilot needs a prompt, not a slash command." });
+      return res.status(400).json({ error: "This mode needs a prompt, not a slash command." });
     }
     if (waitForDelivery !== undefined && typeof waitForDelivery !== "boolean") {
       return res.status(400).json({ error: "waitForDelivery must be a boolean" });
@@ -2727,26 +2727,29 @@ export function createApiRouter(
     if (typeof runId !== "string" || !runId.trim() || runId.length > 200) {
       return res.status(400).json({ error: "runId must be a non-empty string of at most 200 characters" });
     }
-    const terminal = ctx.sessionMetaStore.getTerminalOverlay(sessionId);
-    if (terminal?.type !== "error" || !terminal.terminalSourceEventId || terminal.runId !== runId) {
-      return res.status(409).json({ error: "This failed run is no longer the latest run. Refresh the chat before retrying." });
+    const notice = getPersistedRunNotice(ctx, sessionId);
+    if (!notice || notice.retryRunId !== runId) {
+      return res.status(409).json({ error: "This run is no longer available. Refresh the chat." });
     }
     if (ctx.sessionManager.isSessionBusy(sessionId) || ctx.sessionManager.getSessionRunState(sessionId) !== "idle") {
-      return res.status(409).json({ error: "This chat is already working. Wait for it to finish before retrying." });
+      return res.status(409).json({ error: "This chat is already working. Wait for it to finish." });
     }
+    const resume = notice.kind === "interrupted";
     try {
       if (ctx.sessionMetaStore.getMeta(sessionId)?.archived) setSessionArchived(sessionId, false);
       // No await between checking the failure and claiming the new run.
       ctx.sessionManager.startWork(
         sessionId,
-        "The user requested a retry of the last failed response. Continue from the saved conversation "
-          + "and finish answering the latest user request. Check existing results before repeating any "
-          + "tool calls or actions that may already have completed.",
+        (resume ? "The user asked to resume the interrupted task. " : "The user requested a retry of the last failed response. ")
+          + "Continue from the saved conversation and finish the latest user request. "
+          + "Check existing results before repeating any tool calls or actions that may already have completed.",
         undefined,
-        { mode: "interactive", promptSource: "system" },
+        resume
+          ? { mode: PERSISTENT_MODE, promptSource: "automation-bridge-resume", displayPrompt: "Resume interrupted task" }
+          : { mode: "interactive", promptSource: "system" },
       );
       noteUserMessage(sessionId);
-      console.log(`[web] [${sessionId.slice(0, 8)}] Retrying failed run ${runId}`);
+      console.log(`[web] [${sessionId.slice(0, 8)}] ${resume ? "Resuming interrupted" : "Retrying failed"} run ${runId}`);
       return res.status(202).json({ status: "accepted" });
     } catch (error) {
       return res.status(getChatDeliveryErrorStatus(error)).json({
@@ -2812,7 +2815,18 @@ export function createApiRouter(
   // POST /sessions/:id/abort — abort an in-progress session turn
   router.post("/sessions/:id/abort", async (req, res) => {
     const sessionId = req.params.id;
+    const runId: unknown = req.body?.runId;
+    if (runId !== undefined) {
+      if (typeof runId !== "string" || !runId.trim() || runId.length > 200) {
+        return res.status(400).json({ error: "runId must be a non-empty string of at most 200 characters" });
+      }
+      const current = ctx.eventBusRegistry.getBus(sessionId)?.getTerminalState();
+      if (current?.runId !== runId || current.complete) {
+        return res.status(409).json({ error: "This run is no longer active. Refresh the chat." });
+      }
+    }
     try {
+      // No await between matching the run and requesting Stop, including its side effects.
       ctx.managementJobStore?.suppressPreviewResultDeliveries(sessionId);
       ctx.teamRuns?.stopForSession(sessionId);
       const aborted = await ctx.sessionManager.abortSession(sessionId);
@@ -2826,9 +2840,9 @@ export function createApiRouter(
     }
   });
 
-  // Minimums for the working Autopilot run named by runId, counted from now.
-  router.post("/sessions/:id/custom-autopilot", (req, res) => {
-    if (rejectCrossSiteUiMutation(req, res, "Autopilot minimums")) return;
+  // Change the policy only on the working Autopilot run named by runId.
+  router.post("/sessions/:id/custom-autopilot", async (req, res) => {
+    if (rejectCrossSiteUiMutation(req, res, "Autopilot mode")) return;
     const runId: unknown = req.body?.runId;
     const mode: unknown = req.body?.mode;
     if (typeof runId !== "string" || !runId || runId.length > 200) {
@@ -2836,8 +2850,8 @@ export function createApiRouter(
     }
     if (!isCustomAutopilot(mode)) return res.status(400).json({ error: INVALID_SEND_MODE });
     try {
-      const runStartedAt = ctx.sessionManager.applyCustomAutopilot(req.params.id, runId, mode);
-      ctx.modelComparisons?.onMinimumsApplied(req.params.id, runStartedAt);
+      const runStartedAt = await ctx.sessionManager.applyCustomAutopilot(req.params.id, runId, mode);
+      ctx.modelComparisons?.onCustomAutopilotApplied(req.params.id, runStartedAt);
       res.json({ runMode: mode });
     } catch (err) {
       if (err instanceof CustomAutopilotApplyError) return res.status(409).json({ error: err.message });

@@ -1177,15 +1177,15 @@ export function createModelComparisonService(deps: ModelComparisonDeps) {
     }
   }
 
-  /** Minimums applied mid-run make a first turn Custom Autopilot, which is not compared. */
-  function onMinimumsApplied(sessionId: string, runStartedAt: number): void {
+  /** A first turn upgraded mid-run is no longer comparable. */
+  function onCustomAutopilotApplied(sessionId: string, runStartedAt: number): void {
     const record = deps.store.getBySession(sessionId);
     if (!record) return;
     // A run that began after its first prompt was handed over is a later turn, not a compared one.
     const firstPromptAt = sessionId === record.twinSessionId ? record.twinStartedAt : record.promptAt;
     if (firstPromptAt && runStartedAt > Date.parse(firstPromptAt)) return;
     const failed = (["awaiting_prompt", "starting", "running"] as const).some((from) =>
-      deps.store.fail(record.id, from, "incomplete", "Custom Autopilot runs are not compared.", iso()));
+      deps.store.fail(record.id, from, "incomplete", "Extended Autopilot runs are not compared.", iso()));
     const twin = record.twinSessionId;
     if (failed && twin && record.mainSessionId === sessionId && deps.isBusy(twin)) {
       void deps.abort(twin).catch((error: unknown) => logger.warn(`[model-comparison] Could not stop the twin: ${message(error)}`));
@@ -1208,9 +1208,9 @@ export function createModelComparisonService(deps: ModelComparisonDeps) {
         deps.store.fail(record.id, "awaiting_prompt", "incomplete", "The first message was a command.", iso());
         return;
       }
-      // Its runs last as long as the minimum, past the comparison's own time limit.
+      // These runs may outlast the comparison's own time limit.
       if (typeof mode === "object") {
-        deps.store.fail(record.id, "awaiting_prompt", "incomplete", "Custom Autopilot runs are not compared.", iso());
+        deps.store.fail(record.id, "awaiting_prompt", "incomplete", "Extended Autopilot runs are not compared.", iso());
         return;
       }
       const twinSessionId = createComparisonTwinSessionId();
@@ -1579,7 +1579,7 @@ export function createModelComparisonService(deps: ModelComparisonDeps) {
     timer = undefined;
   }
 
-  return { prepare, prepareLaunch, register, onFirstMessage, onMinimumsApplied, tick: runTick, view, vote, combine, dismiss, report, rejudge, sourceSessionId, start, stop };
+  return { prepare, prepareLaunch, register, onFirstMessage, onCustomAutopilotApplied, tick: runTick, view, vote, combine, dismiss, report, rejudge, sourceSessionId, start, stop };
 }
 
 export type ModelComparisonService = ReturnType<typeof createModelComparisonService>;

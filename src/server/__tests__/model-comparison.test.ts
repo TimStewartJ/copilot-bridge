@@ -428,10 +428,10 @@ describe("model comparison service", () => {
     const abort = vi.fn().mockResolvedValue(undefined);
     deps.abort = abort;
     const promptAt = Date.parse(store.getBySession(MAIN)!.promptAt!);
-    service.onMinimumsApplied(MAIN, promptAt + 1);
+    service.onCustomAutopilotApplied(MAIN, promptAt + 1);
     expect(store.getBySession(MAIN)).toMatchObject({ status: "running" });
-    service.onMinimumsApplied(MAIN, promptAt);
-    expect(store.getBySession(MAIN)).toMatchObject({ status: "incomplete", failure: "Custom Autopilot runs are not compared." });
+    service.onCustomAutopilotApplied(MAIN, promptAt);
+    expect(store.getBySession(MAIN)).toMatchObject({ status: "incomplete", failure: "Extended Autopilot runs are not compared." });
     expect(abort).toHaveBeenCalledWith(twin);
   });
 

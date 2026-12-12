@@ -548,7 +548,7 @@ describe("Session routes (mocked)", () => {
     expect((await request(app).delete("/api/sessions/test-session/unsent-messages/client-old")).status).toBe(404);
   });
 
-  it.each(["autopilot", { kind: "custom-autopilot", minAiCredits: 250 }])("POST /api/chat waits for delivery in mode %j", async (mode) => {
+  it.each(["autopilot", { kind: "persistent" }, { kind: "custom-autopilot", minAiCredits: 250 }])("POST /api/chat waits for delivery in mode %j", async (mode) => {
     const { app, ctx } = createTestApp();
     ctx.sessionManager.startWork = vi.fn();
     ctx.sessionManager.startWorkAndWaitForDelivery = vi.fn().mockResolvedValue(undefined);
@@ -572,7 +572,7 @@ describe("Session routes (mocked)", () => {
     expect(ctx.sessionManager.startWork).not.toHaveBeenCalled();
   });
 
-  it.each(["plan", { kind: "custom-autopilot" }, { kind: "custom-autopilot", minMinutes: 9 },
+  it.each(["plan", { kind: "persistent", minMinutes: 10 }, { kind: "custom-autopilot" }, { kind: "custom-autopilot", minMinutes: 9 },
     { kind: "custom-autopilot", minMinutes: 30.5 }, { kind: "custom-autopilot", minAiCredits: 99 },
     { kind: "custom-autopilot", minAiCredits: 100_001 }, { kind: "custom-autopilot", minAiCredits: "1000" }])("POST /api/chat rejects invalid mode %j", async (mode) => {
     const { app, ctx } = createTestApp();

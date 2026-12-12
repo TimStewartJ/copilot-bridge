@@ -1,24 +1,23 @@
 import { useState } from "react";
-import { Pencil } from "lucide-react";
 import { applyCustomAutopilot } from "../../api";
-import { Button, IconButton, StatusIcon } from "../../design/primitives";
+import { Button, StatusIcon } from "../../design/primitives";
 import { DS } from "../../design/tokens";
-import type { CustomAutopilot, CustomAutopilotProgress } from "../../../shared/send-mode.js";
-import CustomAutopilotDialog, { formatMinimums } from "./CustomAutopilotDialog";
+import { PERSISTENT_MODE, type AutopilotMinimums, type CustomAutopilot, type CustomAutopilotProgress } from "../../../shared/send-mode.js";
+import { formatMinimums, PERSISTENT_HINT } from "../../lib/autopilot-runs";
 
 interface AutopilotRunLineProps {
   /** A question is open; Autopilot waits for its answer, so the run is not going on its own. */
   waitingForAnswer: boolean;
-  minimums?: CustomAutopilot;
+  mode?: CustomAutopilot;
   /** When the Custom Autopilot run started, so a time minimum can show when it is reached. */
   progress?: CustomAutopilotProgress;
-  /** With both, minimums can be set on this run while it works. */
+  /** Both are needed to enable Persistent on this run. */
   sessionId?: string | null;
   runId?: string;
 }
 
 /** ", until 6:42 PM" for a time minimum whose start is known. */
-function timeMinimumEnd(minimums: CustomAutopilot, progress: CustomAutopilotProgress | undefined): string {
+function timeMinimumEnd(minimums: AutopilotMinimums, progress: CustomAutopilotProgress | undefined): string {
   const startedAt = progress ? Date.parse(progress.startedAt) : NaN;
   if (minimums.minMinutes === undefined || !Number.isFinite(startedAt)) return "";
   const end = new Date(startedAt + minimums.minMinutes * 60_000);
@@ -26,22 +25,22 @@ function timeMinimumEnd(minimums: CustomAutopilot, progress: CustomAutopilotProg
 }
 
 /** Shown for a whole autopilot run, so it is clear the run will not stop to wait for the user. */
-export default function AutopilotRunLine({ waitingForAnswer, minimums, progress, sessionId, runId }: AutopilotRunLineProps) {
-  /** The run the open dialog was opened for; a later run never gets its minimums. */
-  const [editing, setEditing] = useState<string>();
+export default function AutopilotRunLine({ waitingForAnswer, mode, progress, sessionId, runId }: AutopilotRunLineProps) {
+  const minimums = mode?.kind === "custom-autopilot" ? mode : undefined;
+  const persistent = mode?.kind === "persistent";
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
-  const openEditor = (id: string) => {
-    setError(undefined);
-    setEditing(id);
-  };
-  const apply = (mode: CustomAutopilot) => {
-    if (!sessionId || !editing) return;
+  const apply = async () => {
+    if (!sessionId || !runId || pending) return;
     setPending(true);
     setError(undefined);
-    applyCustomAutopilot(sessionId, editing, mode).then(() => setEditing(undefined), (err: unknown) => {
-      setError(err instanceof Error ? err.message : "Could not set the minimums.");
-    }).finally(() => setPending(false));
+    try {
+      await applyCustomAutopilot(sessionId, runId, PERSISTENT_MODE);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not enable Persistent.");
+    } finally {
+      setPending(false);
+    }
   };
   return (
     <div className={`${DS.layout.readingColumn} pb-1`}>
@@ -53,23 +52,19 @@ export default function AutopilotRunLine({ waitingForAnswer, minimums, progress,
         {waitingForAnswer
           ? <StatusIcon kind="needs-input" decorative />
           : <StatusIcon kind="autopilot" decorative />}
-        <span className="shrink-0 font-medium text-agent">{minimums ? "Custom Autopilot" : "Autopilot"}</span>
+        <span className="shrink-0 font-medium text-agent">{persistent ? "Persistent" : minimums ? "Custom Autopilot" : "Autopilot"}</span>
         <span className="min-w-0 flex-1 truncate text-text-secondary">
           {waitingForAnswer
             ? "waiting for your answer before it continues"
             : minimums
               ? `Minimum ${formatMinimums(minimums)}${timeMinimumEnd(minimums, progress)}`
-              : "working on its own until the task is done"}
+              : persistent ? "Checks the result before finishing" : "Working until done"}
         </span>
-        {sessionId && runId && (minimums
-          // An icon keeps the time the minimum ends in view on a phone.
-          ? <IconButton label="Change minimums" className="shrink-0" data-autopilot-minimums="edit"
-            onClick={() => openEditor(runId)}><Pencil size={14} /></IconButton>
-          : <Button size="sm" variant="ghost" className="shrink-0" data-autopilot-minimums="edit"
-            onClick={() => openEditor(runId)}>Set minimums</Button>)}
+        {sessionId && runId && !persistent && <Button size="sm" variant="ghost" className="shrink-0"
+          disabled={pending} title={`Switch at the next step. ${PERSISTENT_HINT}`}
+          onClick={apply}>{pending ? "Switching…" : "Use Persistent"}</Button>}
       </div>
-      {editing && <CustomAutopilotDialog value={minimums} running pending={pending} error={error}
-        onApply={apply} onClose={() => setEditing(undefined)} />}
+      {error && !persistent && <p role="alert" className={DS.tone.danger}>{error}</p>}
     </div>
   );
 }

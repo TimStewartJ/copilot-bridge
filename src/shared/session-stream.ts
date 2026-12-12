@@ -25,6 +25,7 @@ export interface RunNotice {
   content?: string;
   message?: string;
   timestamp?: string;
+  /** Retry an error interactively or resume an interrupted Persistent run. */
   retryRunId?: string;
 }
 

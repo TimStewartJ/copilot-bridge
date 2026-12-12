@@ -1,8 +1,29 @@
+import type { AutopilotMinimums } from "../../shared/send-mode.js";
 import type { ChatCompletionEntry } from "../api";
 import type { ChatRenderBlock } from "./chat-activity";
 import { readSelectedPlaybook, readVerificationRecord } from "./verification-record";
 import type { CompletionStatus } from "../../shared/completion-report.js";
 import { NO_PLAYBOOK } from "../../shared/workflow-vocabulary.js";
+
+export const PERSISTENT_HINT = "Keeps checking and improving the result. No spending cap.";
+
+function formatMinutes(minutes: number): string {
+  if (minutes < 60) return `${Math.round(minutes * 10) / 10} min`;
+  const hours = Math.floor(minutes / 60);
+  const rest = Math.round(minutes % 60);
+  return rest ? `${hours} h ${rest} min` : `${hours} h`;
+}
+
+function formatCredits(credits: number): string {
+  return `${credits.toLocaleString("en-US")} AI ${credits === 1 ? "credit" : "credits"}`;
+}
+
+export function formatMinimums(mode: AutopilotMinimums): string {
+  return [
+    mode.minMinutes !== undefined ? formatMinutes(mode.minMinutes) : undefined,
+    mode.minAiCredits !== undefined ? formatCredits(mode.minAiCredits) : undefined,
+  ].filter(Boolean).join(" + ");
+}
 
 type RecordedVerification = { kind: "recorded"; status: CompletionStatus; toolCallId: string };
 

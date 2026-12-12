@@ -104,12 +104,15 @@ describe("Session manager routes", () => {
     expect(response.body.runNotice.retryRunId).toBe("failed-run");
   });
 
-  it("retries the latest failure as an interactive system continuation and refuses duplicate retries", async () => {
+  it.each(["error", "interrupted"] as const)("restarts the saved %s run once in the right mode", async (kind) => {
     const { app, ctx } = createTestApp();
     ctx.sessionMetaStore.setTerminalOverlay("test-id", {
-      type: "error", runId: "failed-run", terminalSourceEventId: "saved-error",
-      notice: { kind: "error", message: "upstream failed" },
+      type: "error", runId: "failed-run",
+      ...(kind === "error" ? { terminalSourceEventId: "saved-error" } : {}),
+      notice: { kind, message: "Incomplete", retryRunId: "failed-run" },
     });
+    const history = await request(app).get("/api/sessions/test-id/messages-fast");
+    expect(history.body.runNotice).toMatchObject({ kind, retryRunId: "failed-run" });
     ctx.sessionManager.startWork = vi.fn(() => {
       ctx.sessionMetaStore.clearTerminalOverlay("test-id");
     });
@@ -119,7 +122,8 @@ describe("Session manager routes", () => {
       "test-id",
       expect.stringContaining("Check existing results before repeating"),
       undefined,
-      { mode: "interactive", promptSource: "system" },
+      kind === "error" ? { mode: "interactive", promptSource: "system" }
+        : { mode: { kind: "persistent" }, promptSource: "automation-bridge-resume", displayPrompt: "Resume interrupted task" },
     );
     const duplicate = await request(app).post("/api/sessions/test-id/retry").send({ runId: "failed-run" });
     expect(duplicate.status).toBe(409);

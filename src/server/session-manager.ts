@@ -2981,6 +2981,7 @@ export class SessionManager {
         modelMetadata,
       },
       callbacks: {
+        nextPersistentContext: (id, toolId) => this.sessionRunner.nextPersistentContext(id, toolId),
         resolveEffectiveSessionCwd: (cwdOpts) => this.deps.remote ? undefined : this.resolveEffectiveSessionCwd(cwdOpts),
         getCopilotHome: () => this.getCopilotHome(),
         isNeutralWorkspaceCwd: (cwd) => this.workspaceController.isNeutralWorkspaceCwd(cwd),
@@ -5399,6 +5400,8 @@ export class SessionManager {
     this.flushPendingSessionEviction(sessionId);
   }
 
+  private readonly pendingStops = new WeakMap<AgentSession, Promise<unknown>>();
+
   // Bounded so a hung SDK abort never blocks teardown or an HTTP request.
   async abortSession(
     sessionId: string,
@@ -5451,7 +5454,19 @@ export class SessionManager {
     const sid = sessionId.slice(0, 8);
     console.log(`[sdk] [${sid}] 🛑 Aborting session...`);
     try {
-      const abortResult = await settleByDeadline(() => session.abort(), deadline);
+      const abortResult = await settleByDeadline(() => {
+        const pending = this.pendingStops.get(session);
+        if (pending) return pending;
+        const stop = session.abort().finally(() => {
+          this.pendingStops.delete(session);
+          // Idle can arrive before Stop settles. Let blocked handoffs retry on the free handle.
+          if (!this.shuttingDown && !this.isSessionBusy(sessionId)) {
+            this.deps.globalBus.emit({ type: "sessions:changed", sessionId });
+          }
+        });
+        this.pendingStops.set(session, stop);
+        return stop;
+      }, deadline);
       if (abortResult.status === "timed-out") {
         if (this.deps.remote) throw new Error("Worker did not confirm Stop. Check the device.");
         console.error(`[sdk] [${sid}] 🛑 Abort timed out; resolving locally and probing the backend channel`);
@@ -5512,6 +5527,9 @@ export class SessionManager {
 
   /** Fills in what the profile wants for a turn that didn't say (Helm: effort for typed turns). */
   private withTurnDefaults(sessionId: string, options?: StartWorkOptions): StartWorkOptions | undefined {
+    // A timed-out Stop can still reach this handle, even after local confirmation.
+    const handle = this.sessionObjects.get(sessionId);
+    if (handle && this.pendingStops.has(handle)) throw new Error("Stop is still pending. Try again shortly.");
     if (options?.reasoningEffort) return options;
     const reasoningEffort = this.deps.resolveSessionProfile?.(sessionId)?.defaultTurnReasoningEffort?.();
     return reasoningEffort ? { ...options, reasoningEffort } : options;
@@ -6315,8 +6333,8 @@ export class SessionManager {
     return this.runStateController.isSessionStalled(sessionId);
   }
 
-  /** Sets minimums on a working Autopilot run, counted from now; returns when the run began. */
-  applyCustomAutopilot(sessionId: string, runId: string, mode: CustomAutopilot): number {
+  /** Applies an Autopilot policy to a working run; returns when the run began. */
+  applyCustomAutopilot(sessionId: string, runId: string, mode: CustomAutopilot): number | Promise<number> {
     return this.sessionRunner.applyCustomAutopilot(sessionId, runId, mode);
   }
 

@@ -664,6 +664,16 @@ describe("event-bus", () => {
 
       bus.emit({ type: "thinking", turnId: "turn-2" });
       expect(bus.getSnapshot().liveCompletion).toBeUndefined();
+      bus.emit({ type: "tool_start", toolCallId: "rejected", name: "task_complete", args: { summary: "Rejected" } });
+      bus.observeTranscriptCompletion({ type: "session.task_complete", data: { outcome: "continue" } });
+      expect(bus.getPendingTerminalCompletion()).toBeUndefined();
+      bus.emit({ type: "tool_start", toolCallId: "failed", name: "task_complete", args: { summary: "Invalid" } });
+      bus.emit({ type: "tool_done", toolCallId: "failed", success: false });
+      bus.emit({ type: "tool_start", toolCallId: "child", agentId: "agent-1", name: "task_complete", args: { summary: "Child" } });
+      bus.emit({ type: "tool_done", toolCallId: "child", success: true });
+      bus.emit({ type: "done", content: "Reply" });
+      expect(bus.getSnapshot().liveCompletion).toBeUndefined();
+      expect(received.at(-1)?.terminalCompletion).toBeUndefined();
     });
 
     it("finalizes tools still open at a terminal instead of leaving them running", () => {
@@ -683,6 +693,11 @@ describe("event-bus", () => {
           id: "notice-error",
           event: { type: "error", message: "boom", sourceEventId: "saved-error", timestamp: "2026-07-23T16:00:00.000Z" },
           expected: { kind: "error", message: "boom" },
+        },
+        {
+          id: "notice-persistent",
+          event: { type: "error", message: "Task incomplete", persistentInterrupted: true },
+          expected: { kind: "interrupted", message: "Task incomplete" },
         },
         {
           id: "notice-aborted",

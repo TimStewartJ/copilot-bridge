@@ -11,9 +11,11 @@ import {
   createVisibleActivityTracker,
   getLastVisibleActivityAt,
   getToolCompletionVisuals,
+  getTranscriptCompletion,
   getVisibleReasoningText,
   IMAGE_GENERATION_TOOL_NAME,
   isAutopilotContinuationEvent,
+  isTurnTerminalEvent,
   isVisibleMessageEvent,
   projectTranscriptEvent,
   transformEventsToMessages,
@@ -22,11 +24,6 @@ import {
   type TransformedEntry,
   type VisibleActivityTrackerState,
 } from "./event-transform.js";
-import {
-  extractTerminalCompletion,
-  extractTerminalCompletionFromToolCall,
-  TERMINAL_TURN_EVENT_TYPES,
-} from "../shared/terminal-completion.js";
 import type { EventBusRegistry } from "./event-bus.js";
 import { mapWithConcurrency } from "./map-with-concurrency.js";
 import type { SessionMetaStore } from "./session-meta-store.js";
@@ -36,7 +33,6 @@ import {
   getSdkEventId,
   getSdkTurnId,
   isSdkAgentUserMessage,
-  isNonTerminalSessionError,
 } from "./sdk-event-identity.js";
 import { AgentEventOwners } from "./agent-event-ownership.js";
 import { projectSearchableMessage, type SearchableMessage } from "./search-message-projection.js";
@@ -58,7 +54,7 @@ const RECENT_MESSAGES_MAX_TAIL_BYTES = 8 * 1024 * 1024;
 const EVENT_LOG_STATS_SCAN_CHUNK_BYTES = 256 * 1024;
 /** Small on purpose: folds carry turn checkpoints and few sessions are read at once. */
 const EVENT_LOG_STATS_CACHE_MAX_ENTRIES = 32;
-const EVENT_LOG_STATS_CACHE_VERSION = 7;
+const EVENT_LOG_STATS_CACHE_VERSION = 8;
 /** Bytes hashed at the head and at the resume point to detect event-log rewrites. */
 const EVENT_LOG_FINGERPRINT_BYTES = 4 * 1024;
 /** Backstop bound on retained cursor checkpoints when the log has very short turns. */
@@ -67,12 +63,6 @@ const SESSION_LIST_READ_CONCURRENCY = 32;
 
 /** Every event the transcript reads names its type, so any other line can be skipped unparsed. */
 const MESSAGE_RELEVANT_EVENT_MARKERS = [...TRANSCRIPT_EVENT_TYPES];
-
-const TURN_TERMINAL_EVENT_TYPES = TERMINAL_TURN_EVENT_TYPES;
-const isTurnTerminalEvent = (event: unknown): boolean => {
-  const type = eventType(event);
-  return typeof type === "string" && TURN_TERMINAL_EVENT_TYPES.has(type) && !isNonTerminalSessionError(event);
-};
 
 function eventType(event: unknown): unknown {
   return isRecord(event) ? event.type : undefined;
@@ -166,7 +156,6 @@ interface EventLogStatsScannerState {
   openVisibleToolCallIds: string[];
   /** Visible calls that may add visual cards when they complete, as [toolCallId, toolName]. */
   visibleVisualToolCalls: Array<[string, string]>;
-  pendingTerminalCompletionEntry: boolean;
   latestEventId?: string;
   latestTurnId?: string;
   latestTerminalEventId?: string;
@@ -435,7 +424,6 @@ function createEventLogStatsScannerState(agentTurnsStamped = false): EventLogSta
     totalEntries: 0,
     openVisibleToolCallIds: [],
     visibleVisualToolCalls: [],
-    pendingTerminalCompletionEntry: false,
     turnIndex: 0,
     cursor,
     hasUsageRecords: false,
@@ -444,7 +432,6 @@ function createEventLogStatsScannerState(agentTurnsStamped = false): EventLogSta
     activity: {
       openVisibleToolCallIds: [],
       quietTurn: false,
-      pendingTerminalCompletionActivity: false,
     },
     agents: createTranscriptAgentFoldState(),
     agentOwners: [],
@@ -512,6 +499,7 @@ function createEventLogStatsScanner(sessionId: string, initialState?: EventLogSt
     }
     state.turnBoundary = turnBoundary;
     if (type === "session.usage_record") state.hasUsageRecords = true;
+    const pending = state.cursor.pendingTerminalCompletion;
     if (advanceTranscriptCursor(state.cursor, event, agentOwners)) {
       state.checkpoints.push({
         offset: lineStartOffset,
@@ -519,13 +507,6 @@ function createEventLogStatsScanner(sessionId: string, initialState?: EventLogSt
         turnStartOffset: state.turnStartOffset,
       });
     }
-    if (
-      type === "tool.execution_start"
-      && extractTerminalCompletionFromToolCall(getToolName(event), eventData(event)?.arguments)
-    ) {
-      state.pendingTerminalCompletionEntry = true;
-    }
-
     // Thinking is an entry of its own, ahead of the message entry the same event may also yield.
     if (getVisibleReasoningText(event)) state.totalEntries += 1;
     // An autopilot continuation is shown as a marker but is not visible activity.
@@ -536,7 +517,6 @@ function createEventLogStatsScanner(sessionId: string, initialState?: EventLogSt
 
     if (isVisibleMessageEvent(event, sessionId)) {
       state.totalEntries += 1;
-      if (extractTerminalCompletion(event)) state.pendingTerminalCompletionEntry = false;
       if (type === "tool.execution_start") {
         const toolCallId = getToolCallId(event);
         if (toolCallId) {
@@ -567,10 +547,7 @@ function createEventLogStatsScanner(sessionId: string, initialState?: EventLogSt
       return;
     }
 
-    if (isTurnTerminalEvent(event) && state.pendingTerminalCompletionEntry) {
-      state.totalEntries += 1;
-      state.pendingTerminalCompletionEntry = false;
-    }
+    if (pending && getTranscriptCompletion(event, pending.completion)) state.totalEntries += 1;
 
     if (isTurnTerminalEvent(event) && openVisibleToolCallIds.size > 0) {
       openVisibleToolCallIds.clear();

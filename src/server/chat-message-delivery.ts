@@ -199,7 +199,7 @@ export async function sendChatMessage(
     const busyAtSend = manager.isSessionBusy(sessionId);
     try {
       if (busyAtSend) {
-        if (typeof mode === "object") throw new Error("Not accepting steering with minimums. Wait for this run to finish.");
+        if (typeof mode === "object") throw new Error("Not accepting steering with a new Autopilot mode. Wait for this run to finish.");
         const isCommand = Boolean(parseSlashCommandPrompt(prompt));
         // Any message sets the open questions aside so it is acted on now; a command does not.
         if (!isCommand) {

@@ -3,10 +3,13 @@ import { isRecord } from "./is-record.js";
 export const SEND_MODES = ["interactive", "autopilot"] as const;
 
 export type AgentMode = (typeof SEND_MODES)[number];
-export type CustomAutopilot = { kind: "custom-autopilot" } & (
+export const PERSISTENT_MODE = { kind: "persistent" } as const;
+/** Retained for older clients and saved sends; never reinterpret a minimum as Persistent. */
+export type AutopilotMinimums = { kind: "custom-autopilot" } & (
   | { minMinutes: number; minAiCredits?: number }
   | { minMinutes?: number; minAiCredits: number }
 );
+export type CustomAutopilot = typeof PERSISTENT_MODE | AutopilotMinimums;
 export type SendMode = AgentMode | CustomAutopilot;
 
 /** How far a Custom Autopilot run has got, for the chat's run line. */
@@ -23,14 +26,16 @@ export const MIN_AI_CREDITS = 100;
 export const MAX_AI_CREDITS = 100_000;
 /** Custom Autopilot ends once the agent stops this many times in a row without using a tool. */
 export const MAX_IDLE_PASSES = 5;
-export const INVALID_SEND_MODE = "mode must be one of: interactive, autopilot, or custom-autopilot with valid minimums";
+export const INVALID_SEND_MODE = 'mode must be one of: interactive, autopilot, {kind:"persistent"}, or valid custom-autopilot minimums';
 
 function validFloor(value: unknown, min: number, max: number): boolean {
   return Number.isInteger(value) && (value as number) >= min && (value as number) <= max;
 }
 
 export function isCustomAutopilot(value: unknown): value is CustomAutopilot {
-  return isRecord(value) && value.kind === "custom-autopilot"
+  if (!isRecord(value)) return false;
+  if (value.kind === "persistent") return Object.keys(value).length === 1;
+  return value.kind === "custom-autopilot"
     && Object.keys(value).every((key) => key === "kind" || key === "minMinutes" || key === "minAiCredits")
     && (value.minMinutes !== undefined || value.minAiCredits !== undefined)
     && (value.minMinutes === undefined || validFloor(value.minMinutes, MIN_MINUTES, MAX_MINUTES))
@@ -48,6 +53,7 @@ export function isAutopilot(mode: SendMode | undefined): boolean {
 /** Only text transports need a codec; the original two modes keep their wire values. */
 export function encodeSendMode(mode: SendMode): string {
   if (typeof mode === "string") return mode;
+  if (mode.kind === "persistent") return JSON.stringify(PERSISTENT_MODE);
   return JSON.stringify({ kind: mode.kind, minMinutes: mode.minMinutes, minAiCredits: mode.minAiCredits });
 }
 

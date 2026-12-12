@@ -49,6 +49,7 @@ export interface SessionRunController {
 }
 
 export interface SessionTerminalOptions {
+  persistentInterrupted?: boolean;
   terminalCompletion?: TerminalCompletion;
   sourceEventId?: string;
   assistantSourceEventId?: string;
@@ -218,12 +219,18 @@ export class SessionRunStateController {
       },
       completeError: (message, options) => {
         this.completedAssistantPreviews.delete(sessionId);
+        const mode = bus.getRunMode();
+        const run = this.sessionRuns.get(sessionId);
+        // A rejected fresh user prompt belongs in Not sent. A failed Resume is still resumable.
+        const resumable = typeof mode === "object" && mode.kind === "persistent"
+          && (run?.promptAccepted || run?.pendingPrompt === undefined);
         settlePromptDelivery({ status: "failed", reason: "error", message });
         finish((timestamp) => {
           bus.emit({
             type: "error",
             message,
             timestamp,
+            ...(options?.persistentInterrupted || resumable ? { persistentInterrupted: true } : {}),
             ...(options?.sourceEventId ? { sourceEventId: options.sourceEventId } : {}),
           });
           persistTerminalSnapshot(options?.sourceEventId);

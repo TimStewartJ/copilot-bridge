@@ -630,6 +630,29 @@ describe("event-transform tool results", () => {
     ]);
   });
 
+  it("ignores failed and child completions without consuming the root turn or marking activity", () => {
+    const events = [
+      { type: "assistant.turn_start", data: { turnId: "root" } },
+      { type: "tool.execution_start", data: { toolCallId: "failed", toolName: "task_complete", arguments: { summary: "Invalid" } } },
+      { type: "tool.execution_complete", data: { toolCallId: "failed", success: false } },
+      { type: "tool.execution_start", data: { parentToolCallId: "launch", toolCallId: "child", toolName: "task_complete", arguments: { summary: "Child" } } },
+      { type: "tool.execution_complete", data: { toolCallId: "child", success: true } },
+      { type: "session.task_complete", agentId: "agent-1", timestamp: "2026-04-10T10:00:01.000Z", data: { summary: "Child", success: true } },
+      { type: "assistant.turn_end", timestamp: "2026-04-10T10:00:02.000Z", data: {} },
+    ];
+    expect(transformEventsToMessages(events)).toEqual([]);
+    expect(getLastVisibleActivityAt(events)).toBeUndefined();
+    const pendingRoot = { type: "tool.execution_start", data: { toolCallId: "valid", toolName: "task_complete", arguments: { summary: "Root" } } };
+    for (const data of [{ success: false }, { outcome: "continue", summary: "Rejected" }, { outcome: "blocked" }]) {
+      expect(transformEventsToMessages([pendingRoot, { type: "session.task_complete", data }, events.at(-1)])).toEqual([]);
+    }
+    expect(transformEventsToMessages([pendingRoot, { type: "session.task_complete", data: { outcome: "blocked", summary: "Account unavailable" } }]))
+      .toMatchObject([{ type: "completion", content: "Account unavailable", completion: { status: "error" } }]);
+    expect(transformEventsToMessages([...events.slice(0, 2), pendingRoot, ...events.slice(2)])).toMatchObject([
+      { type: "completion", turnId: "root", content: "Root", timestamp: "2026-04-10T10:00:02.000Z" },
+    ]);
+  });
+
   it("flushes a pending terminal completion when the turn aborts, shuts down, or errors", () => {
     // abort before a completion event: uses the abort timestamp
     const abortEntries = transformEventsToMessages([

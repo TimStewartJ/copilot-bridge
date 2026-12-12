@@ -143,9 +143,44 @@ function hasAttachments(data: Record<string, unknown> | undefined): boolean {
   return Array.isArray(attachments) && attachments.length > 0;
 }
 
-function isTurnTerminalEvent(event: unknown): boolean {
-  return isTerminalTurnEventType(eventType(event))
-    && !isNonTerminalSessionError(event);
+export function isTurnTerminalEvent(event: unknown): boolean {
+  const type = eventType(event);
+  return type === "assistant.turn_end" || isRootTerminalEvent(event);
+}
+
+function isChildCompletionEvent(event: unknown, data = eventData(event)): boolean {
+  return Boolean(getSdkAgentId(event) || data?.parentToolCallId || data?.isSubAgent === true
+    || data?.subagent === true || data?.initiator === "sub-agent" || data?.interactionType === "conversation-subagent");
+}
+
+export function isRootTerminalEvent(event: unknown): boolean {
+  return isTerminalTurnEventType(eventType(event)) && !isNonTerminalSessionError(event)
+    && !isChildCompletionEvent(event);
+}
+
+export interface PendingToolCompletion {
+  toolCallId: string;
+  completion: TerminalCompletion;
+}
+
+/** Legacy logs can omit the result; only a matching negative result revokes the fallback. */
+export function advancePendingToolCompletion(
+  event: unknown,
+  pending: PendingToolCompletion | undefined,
+): PendingToolCompletion | undefined {
+  const type = eventType(event);
+  const start = type === "tool.execution_start" || type === "tool_start";
+  if (!start && type !== "tool.execution_complete" && type !== "tool_done") return pending;
+  const data = eventData(event) ?? (isRecord(event) ? event : undefined);
+  const toolCallId = stringField(data, "toolCallId");
+  if (!toolCallId) return pending;
+  const child = isChildCompletionEvent(event, data);
+  if (!start) {
+    return pending?.toolCallId === toolCallId && (data?.success === false || child) ? undefined : pending;
+  }
+  if (child) return pending;
+  const completion = extractTerminalCompletionFromToolCall(data?.toolName ?? data?.name, data?.arguments ?? data?.args);
+  return completion ? { toolCallId, completion } : pending;
 }
 
 /** A completion card as the transcript records it: its keyed event and that event's time. */
@@ -160,8 +195,21 @@ export function getTranscriptCompletion(
   event: unknown,
   pending: TerminalCompletion | undefined,
 ): TranscriptCompletion | undefined {
+  if (!isRootTerminalEvent(event)) return undefined;
+  if (eventType(event) === "session.task_complete") {
+    const data = eventData(event);
+    if (data?.outcome === "continue") return undefined;
+    if (data?.success === false || (data?.outcome !== undefined && data.outcome !== "completed")) {
+      const rejected = extractTerminalCompletion(event);
+      if (!rejected) return undefined;
+      return {
+        completion: { ...rejected, title: data.outcome === "blocked" ? "Task blocked" : "Task not completed", status: "error" },
+        sourceEventId: getSdkEventId(event), timestamp: eventTimestamp(event),
+      };
+    }
+  }
   const own = extractTerminalCompletion(event);
-  const completion = own ?? (pending && isTurnTerminalEvent(event) ? pending : undefined);
+  const completion = own ?? pending;
   if (!completion) return undefined;
   const sourceEventId = getSdkEventId(event);
   const timestamp = own ? eventTimestamp(event) : messageTimestamp(event);
@@ -359,11 +407,7 @@ export function isVisibleMessageEvent(event: unknown, sessionId?: string): boole
     return Boolean(data?.toolCallId) && !isHiddenTool(toolName, data?.arguments, sessionId);
   }
 
-  if (extractTerminalCompletion(event)) {
-    return true;
-  }
-
-  return false;
+  return type === "session.task_complete" && getTranscriptCompletion(event, undefined) !== undefined;
 }
 
 /** Main-agent thinking: a transcript entry both counters must count, but it never marks unread. */
@@ -563,7 +607,7 @@ export interface VisibleActivityTrackerState {
   openVisibleToolCallIds: string[];
   lastVisibleActivityAt?: string;
   quietTurn: boolean;
-  pendingTerminalCompletionActivity: boolean;
+  pendingTerminalCompletion?: PendingToolCompletion;
 }
 
 export function createVisibleActivityTracker(
@@ -573,7 +617,7 @@ export function createVisibleActivityTracker(
   const openVisibleToolCallIds = new Set<string>(initialState?.openVisibleToolCallIds ?? []);
   let lastVisibleActivityAt: string | undefined = initialState?.lastVisibleActivityAt;
   let quietTurn = initialState?.quietTurn ?? false;
-  let pendingTerminalCompletionActivity = initialState?.pendingTerminalCompletionActivity ?? false;
+  let pendingTerminalCompletion = initialState?.pendingTerminalCompletion;
 
   function observe(event: unknown): string | undefined {
     const type = eventType(event);
@@ -595,18 +639,13 @@ export function createVisibleActivityTracker(
       return lastVisibleActivityAt;
     }
 
-    if (
-      type === "tool.execution_start"
-      && extractTerminalCompletionFromToolCall(data?.toolName ?? data?.name, data?.arguments)
-    ) {
-      pendingTerminalCompletionActivity = true;
-      return lastVisibleActivityAt;
-    }
+    pendingTerminalCompletion = advancePendingToolCompletion(event, pendingTerminalCompletion);
+    const completion = pendingTerminalCompletion && getTranscriptCompletion(event, pendingTerminalCompletion.completion);
+    if (pendingTerminalCompletion && isRootTerminalEvent(event)) pendingTerminalCompletion = undefined;
 
     const timestamp = getVisibleEventTimestamp(event, sessionId);
     if (timestamp) {
       lastVisibleActivityAt = timestamp;
-      if (extractTerminalCompletion(event)) pendingTerminalCompletionActivity = false;
       if (type === "tool.execution_start" && toolCallId) {
         openVisibleToolCallIds.add(toolCallId);
       }
@@ -625,11 +664,7 @@ export function createVisibleActivityTracker(
       if (terminalAt) lastVisibleActivityAt = terminalAt;
       openVisibleToolCallIds.clear();
     }
-    if (isTurnTerminalEvent(event) && pendingTerminalCompletionActivity) {
-      const terminalAt = messageTimestamp(event);
-      if (terminalAt) lastVisibleActivityAt = terminalAt;
-      pendingTerminalCompletionActivity = false;
-    }
+    if (completion?.timestamp) lastVisibleActivityAt = completion.timestamp;
     return lastVisibleActivityAt;
   }
 
@@ -640,7 +675,7 @@ export function createVisibleActivityTracker(
       openVisibleToolCallIds: [...openVisibleToolCallIds],
       ...(lastVisibleActivityAt ? { lastVisibleActivityAt } : {}),
       quietTurn,
-      pendingTerminalCompletionActivity,
+      pendingTerminalCompletion,
     }),
   };
 }
@@ -661,7 +696,7 @@ export interface TranscriptCursor {
   activeTurnInstanceId?: string;
   activeTurnStartedAt?: string;
   activeUndoEventId?: string;
-  pendingTerminalCompletion?: TerminalCompletion;
+  pendingTerminalCompletion?: PendingToolCompletion;
   /** Sub-agent launches that have started and not yet completed or failed. */
   activeSubAgentToolCallIds: string[];
   /** The log is known to stamp its agents' turns with their agent; see agent-event-ownership.ts. */
@@ -729,15 +764,15 @@ export function advanceTranscriptCursor(cursor: TranscriptCursor, event: unknown
     }
     return true;
   }
-  if (extractTerminalCompletion(event) || isTurnTerminalEvent(event)) {
-    cursor.pendingTerminalCompletion = undefined;
+  if (isTurnTerminalEvent(event)) {
     const endedAgent = cursor.agentTurnsStamped && type === "assistant.turn_end"
       ? agentOwners.ownerOf(event)
       : undefined;
     if (endedAgent !== undefined) {
       // An agent finishing a turn leaves the main agent's turn exactly as it was.
       delete cursor.agentTurns[endedAgent];
-    } else {
+    } else if (isRootTerminalEvent(event)) {
+      cursor.pendingTerminalCompletion = undefined;
       cursor.activeTurnId = undefined;
       cursor.activeTurnInstanceId = undefined;
       cursor.activeTurnStartedAt = undefined;
@@ -749,10 +784,9 @@ export function advanceTranscriptCursor(cursor: TranscriptCursor, event: unknown
     cursor.activeUndoEventId = getUndoBoundaryEventId(event);
     return true;
   }
-  if (type === "tool.execution_start" && data?.toolCallId) {
-    const completion = extractTerminalCompletionFromToolCall(data.toolName ?? data.name ?? "unknown", data.arguments);
-    if (!completion) return false;
-    cursor.pendingTerminalCompletion = completion;
+  const pending = advancePendingToolCompletion(event, cursor.pendingTerminalCompletion);
+  if (pending !== cursor.pendingTerminalCompletion) {
+    cursor.pendingTerminalCompletion = pending;
     return true;
   }
   return firstStamp;
@@ -883,8 +917,8 @@ export function transformEventsToMessages(
         sourceEventId: getSdkEventId(event),
         timestamp: messageTimestamp(event),
       });
-    } else if (extractTerminalCompletion(event) || isTurnTerminalEvent(event)) {
-      const recorded = getTranscriptCompletion(event, pendingTerminalCompletion);
+    } else if (isTurnTerminalEvent(event)) {
+      const recorded = getTranscriptCompletion(event, pendingTerminalCompletion?.completion);
       if (recorded) {
         entries.push({
           id: `entry-${idx++}`,
@@ -995,8 +1029,6 @@ export function transformEventsToMessages(
       const toolCallId = stringField(data, "toolCallId");
       if (!data || !toolCallId) continue;
       const toolName = toolNameOf(data);
-      const terminalCompletion = extractTerminalCompletionFromToolCall(toolName, data.arguments);
-      if (terminalCompletion) continue;
       if (isHiddenTool(toolName, data.arguments, sessionId)) continue;
       const complete = toolCompletes.get(toolCallId);
       const resolution = correlator.resolve(toolCallId);

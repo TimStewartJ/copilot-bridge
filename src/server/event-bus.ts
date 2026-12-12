@@ -21,7 +21,13 @@ import type {
   ShellAuthRequestId,
 } from "./shell-auth-types.js";
 import type { SessionContextSummary } from "../shared/session-context.js";
-import type { TranscriptCompletion } from "./event-transform.js";
+import {
+  advancePendingToolCompletion,
+  getTranscriptCompletion,
+  isRootTerminalEvent,
+  type PendingToolCompletion,
+  type TranscriptCompletion,
+} from "./event-transform.js";
 import type { AgentInstruction } from "../shared/subagent.js";
 import {
   appendReasoningDelta,
@@ -32,10 +38,7 @@ import {
   type LiveReasoningBlock,
 } from "../shared/live-reasoning.js";
 import { keepEndingTurnItems, keepToolsAtAgentTurnBoundary, keepToolsAtMainTurnBoundary } from "../shared/live-turn-retention.js";
-import {
-  extractTerminalCompletionFromToolCall,
-  type TerminalCompletion,
-} from "../shared/terminal-completion.js";
+import type { TerminalCompletion } from "../shared/terminal-completion.js";
 import type { StartWorkAttachment } from "./session-attachment-routing.js";
 import type { CustomAutopilotProgress, SendMode } from "../shared/send-mode.js";
 import type { UnsentMessageState } from "../shared/unsent-message.js";
@@ -263,6 +266,7 @@ interface ShellAuthCanceledOptions {
 
 
 export interface TerminalNoticeOptions {
+  persistentInterrupted?: boolean;
   terminalType: "done" | "error" | "aborted" | "shutdown";
   runId?: string;
   terminalSourceEventId?: string;
@@ -278,10 +282,11 @@ export function createRunNotice(options: TerminalNoticeOptions): RunNotice | und
   const timestamp = options.timestamp ? { timestamp: options.timestamp } : {};
   if (options.terminalType === "error") {
     return {
-      kind: "error",
+      kind: options.persistentInterrupted ? "interrupted" : "error",
       message: options.message || "Unknown session error",
       ...timestamp,
-      ...(options.runId && options.terminalSourceEventId ? { retryRunId: options.runId } : {}),
+      ...(options.runId && (options.persistentInterrupted || options.terminalSourceEventId)
+        ? { retryRunId: options.runId } : {}),
     };
   }
   if (options.terminalType === "aborted" || options.terminalType === "shutdown") {
@@ -452,7 +457,7 @@ export class SessionEventBus {
   private finalContent?: string;
   private terminalCompletion?: TerminalCompletion;
   /** From a hidden task_complete; put on the terminal event so abnormal ends keep the summary. */
-  private pendingTerminalCompletion?: TerminalCompletion;
+  private pendingTerminalCompletion?: PendingToolCompletion;
   /** The latest completion an event put in the transcript, kept so the card hands off to disk. */
   private transcriptCompletion?: TranscriptCompletion;
   private errorMessage?: string;
@@ -494,10 +499,17 @@ export class SessionEventBus {
     this.broadcast({ type: "custom_autopilot", ...(progress ? { customAutopilot: progress } : {}) });
   }
 
-  /** Notes an event put this run's completion in the transcript (see getTranscriptCompletion). */
-  recordTranscriptCompletion(recorded: TranscriptCompletion): void {
-    this.transcriptCompletion = recorded;
+  getPendingTerminalCompletion(): TerminalCompletion | undefined {
+    return this.pendingTerminalCompletion?.completion;
+  }
+
+  /** A rejected root completion consumes the fallback even when it produces no card. */
+  observeTranscriptCompletion(event: unknown): TerminalCompletion | undefined {
+    if (!isRootTerminalEvent(event)) return undefined;
+    const recorded = getTranscriptCompletion(event, this.getPendingTerminalCompletion());
     this.pendingTerminalCompletion = undefined;
+    if (recorded) this.transcriptCompletion = recorded;
+    return recorded?.completion;
   }
 
   getLastAssistantSegment(): LiveAssistantSegment | undefined {
@@ -928,8 +940,7 @@ export class SessionEventBus {
           const tool = buildLiveTool(event);
           this.liveTools = upsertLiveTool(this.liveTools, tool);
           this.liveReasoning = closeOpenReasoning(this.liveReasoning, optionalTimestamp(event));
-          const pending = extractTerminalCompletionFromToolCall(event.name, event.args);
-          if (pending) this.pendingTerminalCompletion = pending;
+          this.pendingTerminalCompletion = advancePendingToolCompletion(event, this.pendingTerminalCompletion);
         }
         break;
       case "tool_update":
@@ -980,6 +991,7 @@ export class SessionEventBus {
         break;
       case "tool_done":
         {
+          this.pendingTerminalCompletion = advancePendingToolCompletion(event, this.pendingTerminalCompletion);
           const toolCallId = getToolCallId(event);
           const patch: Partial<LiveTool> = {
             name: event.name,
@@ -1067,7 +1079,7 @@ export class SessionEventBus {
       const recorded = this.transcriptCompletion;
       // A pending call is newer than the recorded one: recording clears it.
       const resolved = (event.terminalCompletion as TerminalCompletion | undefined)
-        ?? this.pendingTerminalCompletion
+        ?? this.getPendingTerminalCompletion()
         ?? recorded?.completion;
       const identity = recorded && resolved === recorded.completion ? recorded : undefined;
       if (resolved && event.terminalCompletion !== resolved) {
@@ -1120,6 +1132,7 @@ export class SessionEventBus {
       this.currentTurnInstanceId = undefined;
       this.runNotice = this.promptUndelivered ? undefined : createRunNotice({
         terminalType,
+        persistentInterrupted: event.persistentInterrupted === true,
         runId: this.runId,
         ...(this.terminalEventId ? { terminalSourceEventId: this.terminalEventId } : {}),
         ...(this.terminalAssistantEventId
