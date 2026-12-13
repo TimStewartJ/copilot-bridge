@@ -296,6 +296,7 @@ export function createMockSessionManager() {
       return { sessionId: options?.expectedSessionId ?? "test-session" };
     },
     isSessionCreatingOrDeleting: () => false,
+    sessionExists: async () => true,
     getSessionCreationState: async () => "absent" as const,
     forkSession: async () => ({ sessionId: "fork-session" }),
     setSessionName: async () => {},
@@ -329,6 +330,29 @@ export function createMockSessionManager() {
     evictAllCachedSessions: async () => {},
     invalidateTaskSessionConfig: () => 0,
     invalidateSessionConfig: () => false,
+    awaitPendingConfigRefresh: async () => {},
+    isCachedSessionConfigCurrent: () => true,
+    setSessionContext: async (sessionId: string, opts: { taskId: string | null; cwd?: string }) => ({
+      sessionId,
+      taskId: opts.taskId,
+      taskTitle: null,
+      ...(opts.cwd ? { cwd: opts.cwd } : {}),
+      promotedFromHelm: false,
+      deferredReload: false,
+    }),
+    schedulePostTurnFork: () => ({ scheduled: true as const }),
+    clearActiveSessionContext: async () => ({ messagesCleared: 0 }),
+    resetSession: async (sessionId: string, opts: { mode: "compact" | "fresh" }) => (
+      opts.mode === "compact"
+        ? { mode: "compact" as const, sessionId, tokensRemoved: 0, messagesRemoved: 0 }
+        : {
+          mode: "fresh" as const,
+          previousSessionId: sessionId,
+          sessionId: "fresh-session",
+          taskId: null,
+          triggersRemainOnPrevious: false,
+        }
+    ),
     evictIdleCachedSessions: async () => ({ evictedSessions: 0, protectedSessions: 0 }),
     unloadIdleSession: async () => false,
     setSessionModel: async (_id: string, model: string, reasoningEffort?: string, contextTier?: string) => ({

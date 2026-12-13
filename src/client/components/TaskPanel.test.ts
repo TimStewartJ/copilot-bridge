@@ -15,6 +15,8 @@ const taskPanelSummaryRowMock = vi.hoisted(() => vi.fn((_props: unknown) => null
 const taskNotesSectionMock = vi.hoisted(() => vi.fn((_props: unknown) => null));
 const fetchTaskGitStatusMock = vi.hoisted(() => vi.fn());
 const patchTaskMock = vi.hoisted(() => vi.fn());
+const unlinkResourceMock = vi.hoisted(() => vi.fn());
+const setSessionContextMock = vi.hoisted(() => vi.fn());
 const taskOverviewMock = vi.hoisted(() => vi.fn(() => ({
   data: undefined as { tasks: TaskOverviewRow[] } | undefined,
   isError: false,
@@ -42,6 +44,8 @@ vi.mock("../api", async (importOriginal) => {
     ...actual,
     fetchTaskGitStatus: fetchTaskGitStatusMock,
     patchTask: patchTaskMock,
+    unlinkResource: unlinkResourceMock,
+    setSessionContext: setSessionContextMock,
   };
 });
 
@@ -57,8 +61,6 @@ vi.mock("./TaskPageSection", () => ({
   TaskPageSlot: () => null,
   useTaskPageQuery: () => ({ isPending: false, data: null }),
 }));
-const taskTeam = vi.hoisted(() => vi.fn());
-vi.mock("../hooks/queries/useTaskTeam", () => ({ useTaskTeam: taskTeam, useStopTeam: () => ({ mutate: vi.fn(), isPending: false }) }));
 
 vi.mock("../hooks/queries/useTaskStarters", () => ({
   useTaskStartersQuery: () => ({ isPending: false }),
@@ -260,7 +262,6 @@ function createWorkspace(overrides: Record<string, unknown> = {}) {
 }
 
 beforeEach(() => {
-  taskTeam.mockReturnValue({ data: { coordinatorId: null, availableIds: [], briefs: [] } });
   taskPanelSummaryRowMock.mockClear();
   taskNotesSectionMock.mockClear();
   queryClientMock.fetchQuery.mockReset();
@@ -298,24 +299,6 @@ async function renderTaskPanelHtml(task: Task, workspaceOverrides: Record<string
 }
 
 describe("TaskPanel", () => {
-  it("shows the team card once a coordinator is chosen, with each brief's state and owner", async () => {
-    const linkedSessions = [createSession({ summary: "Release checks", runState: "busy" })];
-    const empty = await renderTaskPanelHtml(createTask());
-    expect(empty).toContain("Start team");
-    expect(empty).not.toContain("Open coordinator");
-    taskTeam.mockReturnValue({ data: { coordinatorId: "session-1", availableIds: ["session-1"], briefs: [
-      { key: "pair", ownerId: "session-1", title: "Both screens agree", next: "Compare them", state: "submitted" },
-      { key: "preview", ownerId: "session-1", title: "Check the preview", next: "Open it", state: "blocked", question: "Which theme?" },
-    ] } });
-    const panel = await renderTaskPanelHtml(createTask(), { linkedSessions });
-    expect(panel).toContain("Open coordinator");
-    expect(panel).not.toContain("Start team");
-    expect(panel).toContain("Not started · 0/2 accepted");
-    expect(panel).toContain("Needs review");
-    expect(panel).toContain("Both screens agree");
-    expect(panel).toContain("Release checks");
-  });
-
   it("marks review and explicit input in the header but keeps routine continuation as plain context", async () => {
     const data = taskOverviewMock().data!;
     const undated = await renderTaskPanelHtml(createTask());
@@ -741,5 +724,38 @@ describe("TaskPanel", () => {
         await harness.cleanup();
       }
     });
+  });
+
+  it("unlinks only the current task from TaskSessionList instead of wiping all task links", async () => {
+    unlinkResourceMock.mockReset().mockResolvedValue({});
+    setSessionContextMock.mockReset();
+    sessionListMock.mockClear();
+    const linkedSession = createSession({ sessionId: "multi-task-chat" });
+    useTaskWorkspaceMock.mockReturnValue(createWorkspace({ linkedSessions: [linkedSession] }));
+    useSessionWorkspaceQueryMock.mockReturnValue({ data: undefined });
+    const harness = await createReactDomHarness();
+    try {
+      const { default: TaskSessionList } = await import("./TaskSessionList");
+      await harness.render(
+        createElement(TaskSessionList, {
+          task: createTask({ id: "task-1", activeSessionIds: ["multi-task-chat"] }),
+          linkedSessions: [linkedSession],
+          activeSessionId: null,
+          onSelectSession: () => {},
+          onNewSession: () => {},
+        }),
+      );
+      const props = sessionListMock.mock.calls.at(-1)?.[0] as {
+        onUnlinkFromTask?: (sessionId: string, taskId: string) => Promise<void>;
+      };
+      await props.onUnlinkFromTask?.("multi-task-chat", "task-1");
+      expect(unlinkResourceMock).toHaveBeenCalledWith("task-1", {
+        type: "session",
+        sessionId: "multi-task-chat",
+      });
+      expect(setSessionContextMock).not.toHaveBeenCalled();
+    } finally {
+      await harness.cleanup();
+    }
   });
 });

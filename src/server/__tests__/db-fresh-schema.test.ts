@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
-import { openDatabase, openMemoryDatabase } from "../db.js";
+import { openDatabase, openMemoryDatabase, retireLegacyCoordinationState } from "../db.js";
 import { makeTestDir } from "./helpers.js";
 
 interface SchemaObjectRow {
@@ -250,5 +250,59 @@ describe("fresh database schema", () => {
       expect(owners(db)).toEqual({ legacy: "user", agent: "agent", unset: null });
       db.close();
     }
+  });
+
+  it("retires stranded session_watches and team_runs idempotently on startup", () => {
+    const db = openMemoryDatabase();
+    const now = "2026-12-13T10:00:00.000Z";
+    db.prepare(`
+      INSERT INTO tasks (id, title, kind, status, notes, priority, "order", createdAt, updatedAt)
+      VALUES ('task-team-1', 'Team task', 'task', 'active', '', 0, 0, ?, ?)
+    `).run(now, now);
+    db.prepare("INSERT INTO task_teams (taskId, coordinatorId, version) VALUES ('task-team-1', 'lead-1', 1)").run();
+    db.prepare(`
+      INSERT INTO team_runs (id, taskId, coordinatorId, active, data)
+      VALUES
+        ('run-active', 'task-team-1', 'lead-1', 1, '{}'),
+        ('run-old', 'task-team-1', 'lead-1', 0, '{}')
+    `).run();
+    db.prepare(`
+      INSERT INTO session_watches (id, watcherSessionId, targetSessionId, source, status, createdAt, armedAt)
+      VALUES
+        ('watch-active', 'w-1', 't-1', 'session_start', 'active', ?, ?),
+        ('watch-fired', 'w-2', 't-2', 'session_start', 'fired', ?, ?)
+    `).run(now, now, now, now);
+
+    const first = retireLegacyCoordinationState(db, "2026-12-13T12:00:00.000Z");
+    expect(first).toEqual({
+      retiredWatches: 1,
+      retiredTeamRuns: 1,
+      recordedHistoryTasks: ["task-team-1"],
+    });
+    expect(db.prepare("SELECT id, status, outcome, firedAt FROM session_watches ORDER BY id").all()).toEqual([
+      { id: "watch-active", status: "cancelled", outcome: "retired", firedAt: "2026-12-13T12:00:00.000Z" },
+      { id: "watch-fired", status: "fired", outcome: null, firedAt: null },
+    ]);
+    expect(db.prepare("SELECT id, active FROM team_runs ORDER BY id").all()).toEqual([
+      { id: "run-active", active: 0 },
+      { id: "run-old", active: 0 },
+    ]);
+    expect(db.prepare("SELECT taskId, source, text FROM task_history_entries").all()).toEqual([
+      {
+        taskId: "task-team-1",
+        source: "system",
+        text: "Retired legacy active team run during Bridge upgrade.",
+      },
+    ]);
+
+    // A second boot must be a complete no-op with no duplicate history entry.
+    const second = retireLegacyCoordinationState(db, "2026-12-13T13:00:00.000Z");
+    expect(second).toEqual({
+      retiredWatches: 0,
+      retiredTeamRuns: 0,
+      recordedHistoryTasks: [],
+    });
+    expect(db.prepare("SELECT COUNT(*) AS count FROM task_history_entries").get()).toEqual({ count: 1 });
+    db.close();
   });
 });

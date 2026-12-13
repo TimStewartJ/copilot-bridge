@@ -23,7 +23,7 @@ import {
 const DEFAULT_CONTEXT_EVENT_LIMIT = 200;
 const MAX_CONTEXT_EVENT_LIMIT = 500;
 /** Bump when the persisted-event normalizer reads something new, so every log is re-read. */
-const BACKFILL_NORMALIZER_VERSION = 1;
+const BACKFILL_NORMALIZER_VERSION = 2;
 const ZERO_CAPABILITIES: SessionContextCapabilities = {
   contextWindow: "unavailable",
   modelUsage: "unavailable",
@@ -92,6 +92,7 @@ interface SummaryRow {
   truncationCount: number;
   shutdownCount: number;
   lastSnapshotHash: string | null;
+  lastClearedAt: string | null;
 }
 
 interface EventRow {
@@ -133,6 +134,7 @@ type HydratedSummary = SessionContextSummary & {
   contextWindowCapability: SessionContextCapability;
   modelUsageCapability: SessionContextCapability;
   lastSnapshotHash: string | null;
+  lastClearedAt: string | null;
 };
 
 function nowIso(): string {
@@ -249,6 +251,7 @@ function hydrateSummary(row: SummaryRow | undefined): HydratedSummary | null {
     contextWindowCapability: sanitizeCapability(row.contextWindowCapability),
     modelUsageCapability: sanitizeCapability(row.modelUsageCapability),
     lastSnapshotHash: row.lastSnapshotHash,
+    lastClearedAt: row.lastClearedAt ?? null,
   };
 }
 
@@ -258,6 +261,7 @@ function publicSummary(summary: HydratedSummary | null): SessionContextSummary |
     contextWindowCapability: _contextWindowCapability,
     modelUsageCapability: _modelUsageCapability,
     lastSnapshotHash: _lastSnapshotHash,
+    lastClearedAt: _lastClearedAt,
     ...result
   } = summary;
   return result;
@@ -353,9 +357,9 @@ export function createSessionContextStore(db: DatabaseSync) {
       sessionId, provider, providerSessionId, updatedAt, currentModel, latestBridgeTurnId, latestSnapshotAt,
       contextWindow, tokensUsed, tokensRemaining, usageRatio, modelUsageJson, provenanceJson,
       contextWindowCapability, modelUsageCapability, snapshotCount, compactionCount, truncationCount,
-      shutdownCount, lastSnapshotHash
+      shutdownCount, lastSnapshotHash, lastClearedAt
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(sessionId) DO UPDATE SET
       provider = excluded.provider,
       providerSessionId = excluded.providerSessionId,
@@ -375,7 +379,8 @@ export function createSessionContextStore(db: DatabaseSync) {
       compactionCount = excluded.compactionCount,
       truncationCount = excluded.truncationCount,
       shutdownCount = excluded.shutdownCount,
-      lastSnapshotHash = excluded.lastSnapshotHash
+      lastSnapshotHash = excluded.lastSnapshotHash,
+      lastClearedAt = excluded.lastClearedAt
   `);
   const insertEvent = db.prepare(`
     INSERT OR IGNORE INTO session_context_events (
@@ -531,6 +536,7 @@ export function createSessionContextStore(db: DatabaseSync) {
       summary.truncationCount,
       summary.shutdownCount,
       summary.lastSnapshotHash,
+      summary.lastClearedAt,
     );
     return publicSummary(summary);
   }
@@ -557,6 +563,7 @@ export function createSessionContextStore(db: DatabaseSync) {
       contextWindowCapability: "unavailable",
       modelUsageCapability: "unavailable",
       lastSnapshotHash: null,
+      lastClearedAt: null,
     };
   }
 
@@ -568,20 +575,53 @@ export function createSessionContextStore(db: DatabaseSync) {
     const summary = current ?? createInitialSummary(event);
     // Child calls remain in the event/turn history, not the parent's context gauge.
     if (event.attribution === "subagent_turn") return summary;
+    if (event.type === "context_cleared") {
+      const nextLastClearedAt = summary.lastClearedAt === null || event.occurredAt > summary.lastClearedAt
+        ? event.occurredAt
+        : summary.lastClearedAt;
+      // An older clear backfilled after a newer snapshot must not wipe that newer reading.
+      const clearsCurrent = summary.latestSnapshotAt === null || event.occurredAt >= summary.latestSnapshotAt;
+      return {
+        ...summary,
+        provider: normalizeProvider(event.provider),
+        providerSessionId: event.providerSessionId ?? summary.providerSessionId,
+        updatedAt: event.occurredAt > summary.updatedAt ? event.occurredAt : summary.updatedAt,
+        lastClearedAt: nextLastClearedAt,
+        ...(clearsCurrent ? {
+          latestSnapshotAt: null,
+          tokensUsed: null,
+          tokensRemaining: null,
+          usageRatio: null,
+          lastSnapshotHash: null,
+        } : {}),
+      };
+    }
     const isSnapshot = event.type === "context_snapshot";
+    // Older backfilled snapshots must not restore usage wiped by a newer context clear.
+    const ignoreClearedSnapshotUsage = isSnapshot
+      && summary.lastClearedAt !== null
+      && event.occurredAt <= summary.lastClearedAt;
     return {
       ...summary,
       provider: normalizeProvider(event.provider),
       providerSessionId: event.providerSessionId ?? summary.providerSessionId,
       updatedAt: event.occurredAt > summary.updatedAt ? event.occurredAt : summary.updatedAt,
       currentModel: event.model ?? summary.currentModel,
-      latestBridgeTurnId: event.bridgeTurnId ?? summary.latestBridgeTurnId,
-      latestSnapshotAt: isSnapshot ? event.occurredAt : summary.latestSnapshotAt,
+      latestBridgeTurnId: ignoreClearedSnapshotUsage
+        ? summary.latestBridgeTurnId
+        : (event.bridgeTurnId ?? summary.latestBridgeTurnId),
+      latestSnapshotAt: isSnapshot && !ignoreClearedSnapshotUsage ? event.occurredAt : summary.latestSnapshotAt,
       contextWindow: event.contextWindow ?? summary.contextWindow,
-      tokensUsed: event.tokensUsed ?? summary.tokensUsed,
-      tokensRemaining: event.tokensRemaining ?? summary.tokensRemaining,
-      usageRatio: normalizeUsageRatio(event.usageRatio ?? summary.usageRatio),
-      modelUsage: selectLatestTokenUsage(summary.modelUsage, event.modelUsage),
+      tokensUsed: ignoreClearedSnapshotUsage ? summary.tokensUsed : (event.tokensUsed ?? summary.tokensUsed),
+      tokensRemaining: ignoreClearedSnapshotUsage
+        ? summary.tokensRemaining
+        : (event.tokensRemaining ?? summary.tokensRemaining),
+      usageRatio: ignoreClearedSnapshotUsage
+        ? summary.usageRatio
+        : normalizeUsageRatio(event.usageRatio ?? summary.usageRatio),
+      modelUsage: ignoreClearedSnapshotUsage
+        ? summary.modelUsage
+        : selectLatestTokenUsage(summary.modelUsage, event.modelUsage),
       provenance: mergeProvenance(summary.provenance, event.provenance),
       snapshotCount: summary.snapshotCount + (isSnapshot ? 1 : 0),
       compactionCount: summary.compactionCount + (event.type === "compaction" ? 1 : 0),
@@ -589,7 +629,9 @@ export function createSessionContextStore(db: DatabaseSync) {
       shutdownCount: summary.shutdownCount + (event.type === "shutdown" ? 1 : 0),
       contextWindowCapability: mergeCapability(summary.contextWindowCapability, event.contextWindowCapability),
       modelUsageCapability: mergeCapability(summary.modelUsageCapability, event.modelUsageCapability),
-      lastSnapshotHash: snapshotHash ?? summary.lastSnapshotHash,
+      lastSnapshotHash: ignoreClearedSnapshotUsage
+        ? summary.lastSnapshotHash
+        : (snapshotHash ?? summary.lastSnapshotHash),
     };
   }
 

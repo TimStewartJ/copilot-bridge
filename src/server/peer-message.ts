@@ -10,17 +10,6 @@ export interface PeerDispatch {
   claim?: { id: string; token: string };
 }
 
-export function peerCallId(sessionId: string, toolName: string, toolCallId: string): string | undefined {
-  if (!toolCallId) return undefined;
-  switch (toolName) {
-    case "session_start": return `session-start:${sessionId}:${toolCallId}`;
-    case "session_send": return `session-send:${sessionId}:${toolCallId}`;
-    case "start_session": return `helm-start:${sessionId}:${toolCallId}`;
-    case "send_to_session": return `helm-send:${sessionId}:${toolCallId}`;
-    default: return undefined;
-  }
-}
-
 export function directPeerId(deliveryId: string): string {
   return `peer:${deliveryId}`;
 }
@@ -126,11 +115,12 @@ export function readCoordination(event: unknown): CoordinationMessage | undefine
     const source = data.source.slice("automation-".length);
     const trigger = parseTriggerMessagePrompt(content);
     const result = parseTriggerResultPrompt(content);
-    const name = trigger?.name || (trigger || result ? "Trigger" : source === "defer" ? "Bridge" : source);
+    const name = trigger?.name
+      || (trigger || result ? "Trigger" : source === "defer" ? "Bridge" : source === "handoff" ? "Handoff" : source);
     const body = trigger || result ? content.indexOf("\n\n") : -1;
     return {
       coordination: {
-        kind: result ? "result" : trigger || source === "schedule" ? "request" : "update",
+        kind: result ? "result" : trigger || source === "schedule" || source === "handoff" ? "request" : "update",
         sender: { kind: "automation", name },
         ...(result?.deliveryId ? { deliveryId: result.deliveryId } : {}),
       },

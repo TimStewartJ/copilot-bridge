@@ -5,10 +5,7 @@ import type { AppContext } from "./app-context.js";
 import { maxIsoTime } from "../shared/session-activity.js";
 import { createSessionList, type SessionList } from "./session-list.js";
 import { buildSessionWorkspaceSummaryForList, getSessionStatus } from "./session-view.js";
-import { resolveSessionCreationOptions } from "./session-creation-options.js";
 import { SessionBackendDeleteError } from "./session-manager.js";
-import { sendChatMessage } from "./chat-message-delivery.js";
-import { peerDelivery } from "./peer-message.js";
 import { createTranscriptionService, type TranscriptionService } from "./transcription-service.js";
 import type { VoiceJobManager } from "./voice-job-manager.js";
 import { createBridgeGitRevisionReader } from "./git-revisions.js";
@@ -124,7 +121,6 @@ export function createApiServices(ctx: AppContext, options: ApiServiceOptions = 
     ctx.deferredPromptStore?.cancelForSession(sessionId);
     ctx.deferredPromptStore?.deleteForSession(sessionId);
     ctx.triggerStore?.deleteForSession(sessionId);
-    ctx.sessionWatches?.forgetSession(sessionId);
     ctx.taskStore.unlinkSessionFromAllTasks(sessionId);
     voiceJobManager.forgetHeldForChat(sessionId);
     if (backendDeleteError) throw backendDeleteError;
@@ -157,31 +153,6 @@ export function createApiServices(ctx: AppContext, options: ApiServiceOptions = 
       emitReadStateChanged();
     },
     listArchiveCandidateIds: sessionList.listArchiveCandidateIds,
-    sendMessage: async (sessionId, prompt, invocation, peerId) => {
-      if (!invocation.sessionId) throw new Error("Helm needs a sending chat.");
-      const peer = peerDelivery({ kind: "helm", sessionId: invocation.sessionId, agentId: invocation.agentId,
-        name: ctx.sessionTitles?.getTitle(invocation.sessionId) ?? "Helm" }, "request", peerId);
-      const { delivery } = await sendChatMessage(ctx, sessionId, prompt, { waitForDelivery: true, peer });
-      return delivery === "accepted" ? "started" : "steered";
-    },
-    createSession: async ({ taskId, model, reasoningEffort }) => {
-      const creation = await resolveSessionCreationOptions(ctx, { model, reasoningEffort });
-      if (creation.error) throw new Error(creation.error);
-      if (!taskId) {
-        const result = await ctx.sessionManager.createSession({ background: true, ...creation.options });
-        sessionList.invalidate("helm:session:create");
-        return result;
-      }
-      const task = ctx.taskStore.getTask(taskId);
-      if (!task) throw new Error("Task not found");
-      const result = await ctx.sessionManager.createTaskSession(
-        task.id, task.title, task.workItems, task.notes, task.cwd, undefined,
-        { background: true, ...creation.options },
-      );
-      sessionList.invalidate("helm:task-session:create");
-      ctx.taskStore.linkSession(task.id, result.sessionId);
-      return result;
-    },
   };
   ctx.sessionFacade = facade;
   if (ctx.helmStore && !ctx.helm) {

@@ -645,7 +645,9 @@ export class VoiceGateway {
   /** Starts hands-free for a chat; a second one for the same chat takes over from the first. */
   async createConversation(sessionId: string, settings: unknown): Promise<{ conversationId: string; token: string }> {
     const [session] = await this.ctx.sessionManager.readSessionsFromDisk([sessionId], { includeArchived: true });
-    if (!session && !this.helm.isHelmSession(sessionId)) throw new VoiceConversationNotFoundError();
+    if (!session && !this.helm.isHelmSession(sessionId) && !this.ctx.sessionManager.isSessionWarm?.(sessionId)) {
+      throw new VoiceConversationNotFoundError();
+    }
     for (const existing of this.conversations.values()) {
       if (existing.sessionId === sessionId) void existing.end("hands-free started somewhere else");
     }

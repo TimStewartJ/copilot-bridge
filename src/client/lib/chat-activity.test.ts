@@ -463,6 +463,15 @@ describe("findSupersededProgressBlockIndices", () => {
       expected: [],
     },
     {
+      name: "never dims text preceding a context boundary",
+      entries: [
+        { role: "assistant", content: "Checking the draft.", progressUpdate: true },
+        { id: "cb-1", type: "context_boundary", contextBoundary: { kind: "cleared", messagesCleared: 6 } },
+        { role: "assistant", content: "Started fresh." },
+      ] satisfies ChatEntry[],
+      expected: [],
+    },
+    {
       name: "keeps multiple standalone assistant replies in one exchange full-contrast",
       entries: [
         { role: "user", content: "Summarize" },
@@ -474,6 +483,48 @@ describe("findSupersededProgressBlockIndices", () => {
   ])("$name", ({ entries, expected }) => {
     const blocks = groupActivitySegments(segmentChatEntries(entries), { includeUnfinishedQuestions: true });
     expect([...findSupersededProgressBlockIndices(blocks)]).toEqual(expected);
+  });
+});
+
+describe("context_boundary segmentation", () => {
+  it("splits activity blocks around cleared and compacted boundaries", () => {
+    const blocks = blocksOf([
+      { role: "user", content: "First question" },
+      tool("read", "turn-a"),
+      {
+        id: "cb-clear",
+        type: "context_boundary",
+        contextBoundary: { kind: "cleared", messagesCleared: 8 },
+        timestamp: at(10),
+      },
+      tool("edit", "turn-b"),
+      {
+        id: "cb-compact",
+        type: "context_boundary",
+        contextBoundary: { kind: "compacted", messagesCleared: 4, tokensRemoved: 12_000 },
+        timestamp: at(20),
+      },
+      thought("t3", "turn-c"),
+      { role: "assistant", content: "Done.", turnInstanceId: "turn-c" },
+    ]);
+
+    expect(blocks.map((block) => block.type)).toEqual([
+      "message",
+      "activity",
+      "context-boundary-segment",
+      "activity",
+      "context-boundary-segment",
+      "activity",
+      "message",
+    ]);
+    expect(blocks[2]).toMatchObject({
+      type: "context-boundary-segment",
+      entry: { id: "cb-clear", contextBoundary: { kind: "cleared", messagesCleared: 8 } },
+    });
+    expect(blocks[4]).toMatchObject({
+      type: "context-boundary-segment",
+      entry: { id: "cb-compact", contextBoundary: { kind: "compacted", messagesCleared: 4, tokensRemoved: 12_000 } },
+    });
   });
 });
 

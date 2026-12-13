@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Archive, ArchiveRestore, Bot, ClipboardList, Compass, EyeOff, GitFork, HardDrive, Link, RotateCw, ShipWheel, SquareCheckBig, Trash2, Unlink } from "lucide-react";
+import { Archive, ArchiveRestore, Bot, ClipboardList, EyeOff, GitFork, HardDrive, Link, RotateCw, ShipWheel, SquareCheckBig, Trash2, Unlink } from "lucide-react";
 import { fetchModels, getSessionActivityTime, isSessionActive, type ModelInfo, type Session, type SessionModelState, type Task } from "../api";
 import { queryClient, queryKeys } from "../queryClient";
 import { helmPinLabel, type useHelmPins } from "../helm/helm-pins";
@@ -35,8 +35,6 @@ export interface SessionMenuActions {
   tasks?: Task[];
   onLinkToTask?: (sessionId: string, taskId: string) => void;
   taskContext?: Task;
-  coordinatorId?: string;
-  onChooseCoordinator?: (id: string) => void;
   onUnlinkFromTask?: (sessionId: string, taskId: string) => void;
   onDeleteSession?: (sessionId: string) => void;
   onForkSession?: (sessionId: string) => Promise<void> | void;
@@ -46,7 +44,7 @@ export interface SessionMenuActions {
 
 export default function SessionContextMenu({
   sessions, ctxMenu, closeMenu, helmPins, onStartSelection, isUnread, tasks, taskContext,
-  coordinatorId, onChooseCoordinator, onLinkToTask, onUnlinkFromTask, onDeleteSession,
+  onLinkToTask, onUnlinkFromTask, onDeleteSession,
   onForkSession, onReloadSession, onMarkUnread, onArchiveSession,
 }: SessionMenuActions & {
   sessions: Session[];
@@ -83,7 +81,7 @@ export default function SessionContextMenu({
   const canMarkUnreadFromMenu = !!ctxSession
     && !!onMarkUnread
     && !isUnread?.(ctxSession.sessionId, getSessionActivityTime(ctxSession));
-  const canLinkToTaskFromMenu = !!ctxSession && !taskContext && !!onLinkToTask && !!tasks;
+  const canLinkToTaskFromMenu = !!ctxSession && !!onLinkToTask && !!tasks;
   const canUnlinkFromTaskFromMenu = !!ctxSession && !!taskContext && !!onUnlinkFromTask;
   const canDeleteFromMenu = !!onDeleteSession && !!ctxSession;
   const hasEditSection =
@@ -256,10 +254,10 @@ export default function SessionContextMenu({
               }}
             />
           )}
-          {/* Unlinked sessions: Link or move to task */}
+          {/* Link or move session to a task */}
           {canLinkToTaskFromMenu && (
             <>
-              {ctxLinkedTask && (
+              {!taskContext && ctxLinkedTask && (
                 <div className="px-3 py-1.5 text-text-faint flex items-center gap-2 text-xs">
                   <ClipboardList size={14} />
                   <span className="truncate">On: {ctxLinkedTask.title}</span>
@@ -267,7 +265,7 @@ export default function SessionContextMenu({
               )}
               <CtxItem
                 icon={<Link size={14} />}
-                label={ctxLinkedTask ? "Move to Task…" : "Link to Task…"}
+                label={taskContext || ctxLinkedTask ? "Move to Task…" : "Link to Task…"}
                 onClick={() => {
                   const sid = ctxSession.sessionId;
                   closeMenu();
@@ -275,12 +273,6 @@ export default function SessionContextMenu({
                 }}
               />
             </>
-          )}
-          {taskContext && onChooseCoordinator && ctxSession && !ctxSession.archived && ctxSession.sessionId !== coordinatorId && (
-            <CtxItem icon={<Compass size={14} />} label="Use this chat as coordinator" onClick={() => {
-              closeMenu();
-              onChooseCoordinator(ctxSession.sessionId);
-            }} />
           )}
           {/* Task-linked sessions: unlink from current task */}
           {canUnlinkFromTaskFromMenu && (

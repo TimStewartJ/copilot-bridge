@@ -937,6 +937,7 @@ describe("SessionManager native Bridge tools", () => {
 
   it("preserves fork success without starting MCP initialization", async () => {
     const { manager, backend } = await startManager();
+    await manager.warmSession("source-session");
     const resumeGate = gate<ReturnType<typeof createFakeSession>>(createFakeSession("forked-session"));
     let settled = false;
     vi.useFakeTimers();
@@ -950,9 +951,10 @@ describe("SessionManager native Bridge tools", () => {
       () => { settled = true; },
       () => { settled = true; },
     );
-    expect(manager.getLifecycleBlockingSessionCount()).toBe(1);
+    await vi.waitFor(() => expect(backend.forkSession).toHaveBeenCalledTimes(1));
     await vi.advanceTimersByTimeAsync(60_000);
     expect(settled).toBe(false);
+    expect(manager.getLifecycleBlockingSessionCount()).toBeGreaterThan(0);
 
     resumeGate.resolve(forkedSession);
     await expect(forking).resolves.toEqual({ sessionId: "forked-session" });
@@ -963,11 +965,12 @@ describe("SessionManager native Bridge tools", () => {
     expect(forkedSession.initializeTools).not.toHaveBeenCalled();
     expect(forkedSession.listMcpServers).not.toHaveBeenCalled();
     expect(endSessionResume).toHaveBeenCalledTimes(1);
-    expect(flushPendingSessionEviction).toHaveBeenCalledTimes(1);
+    expect(flushPendingSessionEviction.mock.calls.filter(([id]) => id === "forked-session")).toHaveLength(1);
   });
 
   it("deletes a failed fork and releases resume cleanup exactly once", async () => {
     const { manager, backend } = await startManager();
+    await manager.warmSession("source-session");
     const resumeError = new Error("fork resume failed");
     backend.resumeSession.mockRejectedValueOnce(resumeError);
     const endSessionResume = vi.spyOn(manager as any, "endSessionResume");
@@ -978,6 +981,6 @@ describe("SessionManager native Bridge tools", () => {
     expect(backend.deleteSession).toHaveBeenCalledTimes(1);
     expect(backend.deleteSession).toHaveBeenCalledWith("forked-session");
     expect(endSessionResume).toHaveBeenCalledTimes(1);
-    expect(flushPendingSessionEviction).toHaveBeenCalledTimes(1);
+    expect(flushPendingSessionEviction.mock.calls.filter(([id]) => id === "forked-session")).toHaveLength(1);
   });
 });

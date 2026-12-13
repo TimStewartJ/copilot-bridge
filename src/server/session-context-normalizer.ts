@@ -455,6 +455,25 @@ function normalizeSessionContextMarker(
     };
   }
 
+  if (eventType === "session.context_cleared") {
+    const isSubagent = options.attribution === "subagent_turn"
+      || (typeof eventRecord.agentId === "string" && eventRecord.agentId.trim().length > 0)
+      || typeof data?.parentToolCallId === "string";
+    if (isSubagent) return null;
+    return {
+      sessionId: options.sessionId,
+      provider: options.provider,
+      providerSessionId: options.providerSessionId,
+      providerEventId: options.providerEventId,
+      providerTurnId: options.providerTurnId,
+      bridgeTurnId: null,
+      attribution: "session_overhead",
+      type: "context_cleared",
+      occurredAt: options.occurredAt,
+      metadata: metadataFromKeys(data, ["messagesCleared"]),
+    };
+  }
+
   if (TRUNCATION_EVENT_TYPES.has(eventType)) {
     return {
       sessionId: options.sessionId,

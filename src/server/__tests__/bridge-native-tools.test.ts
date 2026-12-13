@@ -4,6 +4,7 @@ import {
   convertBridgeToolResultToSdk,
   createNativeBridgeTools,
 } from "../bridge-native-tools.js";
+import { defineBridgeTool, defineSessionBridgeTool } from "../agent-tools-mcp/adapter.js";
 import { toolFailure } from "../tool-results.js";
 import type { BridgeToolDefinition } from "../agent-tools-mcp/server.js";
 
@@ -69,6 +70,18 @@ describe("bridge-native-tools", () => {
     expect(policy(createNativeBridgeTools(definitions))).toEqual({ sample_tool: "never", tag_create: "never", docs_read: "never" });
     expect(Object.fromEntries(createNativeBridgeTools(definitions).map((tool) => [tool.name, tool.idempotent])))
       .toEqual({ sample_tool: undefined, tag_create: undefined, docs_read: true });
+  });
+
+  it("propagates isTerminal from defineBridgeTool and defineSessionBridgeTool to native SDK tools", () => {
+    const definitions = [
+      defineBridgeTool("terminal_tool", { isTerminal: true, handler: () => "ok" }),
+      defineSessionBridgeTool("session_terminal_tool", { isTerminal: true, handler: () => "ok" }),
+      defineBridgeTool("regular_tool", { handler: () => "ok" }),
+    ];
+    const [terminal, sessionTerminal, regular] = createNativeBridgeTools(definitions);
+    expect(terminal.isTerminal).toBe(true);
+    expect(sessionTerminal.isTerminal).toBe(true);
+    expect("isTerminal" in regular).toBe(false);
   });
 
   it("prefers Bridge content contract text over SDK-shaped fields", () => {

@@ -1,39 +1,36 @@
 import { describe, expect, it, vi } from "vitest";
 import { createMockSessionManager, createTestApp, installApiRouteTestHooks, request } from "../test-support/api-routes.js";
-import type { BridgeNativeTool } from "../server/bridge-native-tools.js";
+import { createNativeBridgeTools } from "../server/bridge-native-tools.js";
+import { createSessionToolDefinitions } from "../server/tools/session-tools.js";
 
 installApiRouteTestHooks();
 
 describe("Helm routes", () => {
-  it.each(["idle", "busy"])("identifies Helm's sending chat when the recipient is %s", async (state) => {
+  it("opens a detached pinned chat with handoff provenance and tracks hands-free watch from Helm", async () => {
     const targetId = "11111111-2222-4333-8444-555555555555";
+    const helmId = "22222222-2222-4333-8444-555555555555";
     const sessionManager = createMockSessionManager();
-    sessionManager.listSessionsFromDisk = async () => [{
-      sessionId: targetId, summary: "Target chat", startTime: "2026-10-09T12:00:00.000Z",
-    }];
-    sessionManager.isSessionBusy = () => state === "busy";
+    sessionManager.createSession = vi.fn().mockResolvedValue({ sessionId: targetId });
     sessionManager.startWorkAndWaitForDelivery = vi.fn().mockResolvedValue(undefined);
-    sessionManager.steerSession = vi.fn().mockResolvedValue(undefined);
     const { ctx } = createTestApp({ sessionManager });
-    ctx.sessionMetaStore.setArchived(targetId, true);
-    const config = ctx.helm!.getSessionProfile().apply({ tools: [] as BridgeNativeTool[] });
-    const tool = config.tools.find((candidate) => candidate.name === "send_to_session");
-    if (!tool?.handler) throw new Error("Helm send_to_session missing");
-    const result = await tool.handler({ session: targetId, message: "Continue the proposal." }, {
-      sessionId: "22222222-2222-4333-8444-555555555555",
-      toolName: "send_to_session", toolCallId: "helm-send-1", arguments: {},
+    ctx.helmStore!.create(helmId);
+    const baseTools = createNativeBridgeTools(createSessionToolDefinitions(ctx));
+    const config = ctx.helm!.getSessionProfile().apply({ tools: baseTools });
+    const tool = config.tools.find((candidate) => candidate.name === "session_open_task_chat");
+    if (!tool?.handler) throw new Error("Universal session_open_task_chat missing from Helm profile");
+    const result = await tool.handler({ prompt: "Continue the proposal.", noTask: true, reason: "One-off check" }, {
+      sessionId: helmId,
+      toolName: "session_open_task_chat", toolCallId: "helm-open-1", arguments: {},
     });
-    expect(JSON.stringify(result)).toContain(state === "busy" ? "steered" : "started");
-    expect(ctx.sessionMetaStore.isArchived(targetId)).toBe(false);
-    const sender = { kind: "helm", name: "Helm", sessionId: "22222222-2222-4333-8444-555555555555" };
-    const peer = { sender, kind: "request", deliveryId: expect.any(String) };
-    if (state === "busy") {
-      expect(sessionManager.steerSession).toHaveBeenCalledWith(
-        targetId, "Continue the proposal.", undefined, undefined, { sender, peer },
-      );
-    } else {
-      expect(sessionManager.startWorkAndWaitForDelivery).toHaveBeenCalledWith(targetId, "Continue the proposal.", undefined, { peer });
-    }
+    expect(JSON.stringify(result)).toContain(targetId);
+    expect(sessionManager.startWorkAndWaitForDelivery).toHaveBeenCalledWith(
+      targetId,
+      expect.stringContaining("Continue the proposal."),
+      undefined,
+      { promptSource: "automation-handoff", displayPrompt: "Continue the proposal." },
+    );
+    expect(ctx.helm!.listPins()).toContain(targetId);
+    expect(ctx.helm!.isWatched(helmId, targetId)).toBe(true);
     expect(ctx.deferredPromptStore?.listDeliveriesForSession(targetId)).toEqual([]);
   });
 

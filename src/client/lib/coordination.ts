@@ -16,7 +16,7 @@ const TYPED_LABELS: Record<CoordinationKind, string> = {
 
 export interface CoordinationRow {
   label: string;
-  direction: "from" | "to" | "watch";
+  direction: "from" | "to" | "watch" | "self";
   name?: string;
   sessionId?: string;
   content: string;
@@ -27,6 +27,7 @@ export interface CoordinationRow {
 
 const NATIVE_CALLS = new Set([
   "session_send", "session_start", "session_watch", "read_session", "send_to_session", "start_session",
+  "session_open_task_chat", "session_set_context", "session_fork_to_task", "session_reset_context",
   "write_agent", "read_agent",
 ]);
 
@@ -82,6 +83,7 @@ function delivery(call: ToolCall, result: Record<string, unknown>, runActive: bo
   if (result.waited === "still_running") return { status: "Still working" };
   if (result.watchRefused) return { status: "Watch declined" };
   if (result.watching === true) return { status: "Watch requested" };
+  if (result.scheduled === true) return { status: "Scheduled" };
   if (result.delivery === "accepted" || result.delivery === "steered" || result.status === "prompt_accepted") {
     return { status: "Accepted" };
   }
@@ -137,6 +139,38 @@ export function describeCoordination(
     return {
       ...peer, label: args.stop === true ? "Stop watching" : "Watch", direction: "watch", question: false,
       content: text(result.message) ?? "",
+    };
+  }
+  if (tool === "session_set_context") {
+    return {
+      ...peer,
+      name: text(result.taskTitle) ?? (result.taskId === null || args.taskId === null ? "Overview" : text(args.taskId)),
+      label: "Switch context", direction: "to", question: false,
+      content: text(result.message) ?? "",
+    };
+  }
+  if (tool === "session_fork_to_task") {
+    return {
+      ...peer,
+      name: text(result.targetTaskId) ?? (args.taskId === null ? "Unlinked chat" : text(args.taskId)),
+      label: "Fork to task", direction: "to", question: false,
+      content: text(result.message) ?? "",
+    };
+  }
+  if (tool === "session_reset_context") {
+    return {
+      ...peer,
+      name: undefined,
+      label: "Reset context", direction: "self", question: false,
+      content: text(args.nextPrompt) ?? "",
+    };
+  }
+  if (tool === "session_open_task_chat") {
+    return {
+      ...peer,
+      name: text(result.task) ?? name ?? (!sessionId ? "New chat" : undefined),
+      label: "Open task chat", direction: "to", question: false,
+      content: text(args.prompt) ?? text(args.note) ?? text(result.message) ?? "",
     };
   }
   const kind = PEER_KINDS.find((value) => value === args.kind) ?? "request";

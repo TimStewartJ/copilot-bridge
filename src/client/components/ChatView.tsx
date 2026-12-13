@@ -169,6 +169,8 @@ interface ChatViewProps {
   sessionId: string | null;
   hasPlan?: boolean;
   sessionModelSummary?: ReactNode;
+  /** Task/context lens control rendered in the chat header bar when not hosted by Helm. */
+  contextLens?: ReactNode;
   /** The chat is on a routed model (Copilot Fusion), whose window is the one its last step used. */
   routedModel?: boolean;
   onMessageSent: () => void;
@@ -560,6 +562,7 @@ export default function ChatView({
   sessionId,
   hasPlan,
   sessionModelSummary,
+  contextLens,
   routedModel = false,
   onMessageSent,
   draft,
@@ -829,6 +832,7 @@ export default function ChatView({
     liveTools = [],
     liveVisuals = [],
     liveCompletion,
+    liveContextBoundaries = [],
     isStreaming,
     streamStatus,
     hadVisibleOutput,
@@ -969,6 +973,29 @@ export default function ChatView({
     if (committed || isCommittedByWatermark(liveCompletion.timestamp)) return null;
     return liveCompletion;
   }, [entries, isCommittedByWatermark, liveCompletion]);
+  const uncommittedContextBoundaries = useMemo(
+    () => liveContextBoundaries.filter((boundary) => {
+      if (boundary.sourceEventId && committedSourceEventIds.has(boundary.sourceEventId)) return false;
+      const boundaryMs = boundary.timestamp ? Date.parse(boundary.timestamp) : Number.NaN;
+      const matchedInHistory = entries.some((entry) => {
+        if (entry.type !== "context_boundary" || entry.contextBoundary.kind !== boundary.kind) return false;
+        if (boundary.sourceEventId && entry.sourceEventId === boundary.sourceEventId) return true;
+        if (Number.isFinite(boundaryMs) && entry.timestamp) {
+          const entryMs = Date.parse(entry.timestamp);
+          if (Number.isFinite(entryMs) && Math.abs(entryMs - boundaryMs) <= 5_000) return true;
+        }
+        return !boundary.timestamp
+          && entry.contextBoundary.messagesCleared === boundary.messagesCleared
+          && entry.contextBoundary.tokensRemoved === boundary.tokensRemoved;
+      });
+      if (matchedInHistory) return false;
+      if (Number.isFinite(boundaryMs) && committedWatermarkMs !== null && boundaryMs < committedWatermarkMs) {
+        return false;
+      }
+      return true;
+    }),
+    [committedSourceEventIds, committedWatermarkMs, entries, liveContextBoundaries],
+  );
 
   useLayoutEffect(() => {
     if (!sessionId || showAttachments) return;
@@ -2046,6 +2073,19 @@ export default function ChatView({
         ...(uncommittedCompletion.timestamp ? { timestamp: uncommittedCompletion.timestamp } : {}),
       });
     }
+    for (const boundary of uncommittedContextBoundaries) {
+      nextEntries.push({
+        id: boundary.id,
+        type: "context_boundary",
+        ...(boundary.sourceEventId ? { sourceEventId: boundary.sourceEventId } : {}),
+        ...(boundary.timestamp ? { timestamp: boundary.timestamp } : {}),
+        contextBoundary: {
+          kind: boundary.kind,
+          ...(boundary.messagesCleared !== undefined ? { messagesCleared: boundary.messagesCleared } : {}),
+          ...(boundary.tokensRemoved !== undefined ? { tokensRemoved: boundary.tokensRemoved } : {}),
+        },
+      });
+    }
     nextEntries.push(...userMessageMerge.placeholderEntries);
     if (isStreaming && hasStreamingText) {
       nextEntries.push({
@@ -2068,6 +2108,7 @@ export default function ChatView({
     isStreaming,
     uncommittedAssistantSegments,
     uncommittedCompletion,
+    uncommittedContextBoundaries,
     uncommittedLiveTools,
     uncommittedVisuals,
     userMessageMerge,
@@ -2915,6 +2956,31 @@ export default function ChatView({
         return;
       }
 
+      if (segment.type === "context-boundary-segment") {
+        const { entry } = segment;
+        const { kind, messagesCleared } = entry.contextBoundary;
+        const count = messagesCleared && messagesCleared > 0 ? messagesCleared : undefined;
+        const label = kind === "cleared"
+          ? (count ? `Context reset · ${count} message${count === 1 ? "" : "s"} cleared` : "Context reset")
+          : (count ? `Context compacted · ${count} message${count === 1 ? "" : "s"}` : "Context compacted");
+        result.push(
+          <div
+            key={entry.id ?? `context-boundary-${index}`}
+            className={`${CHAT_RAIL_CLASS} pt-3`}
+            data-context-boundary={kind}
+          >
+            <div className={cx("flex items-center gap-2", DS.text.meta)}>
+              <span className="h-px flex-1 bg-border-subtle" aria-hidden="true" />
+              <span className="inline-flex shrink-0 items-center gap-1.5 font-medium text-text-secondary">
+                {label}
+              </span>
+              <span className="h-px flex-1 bg-border-subtle" aria-hidden="true" />
+            </div>
+          </div>,
+        );
+        return;
+      }
+
       const msg = segment.entry as ChatMessage;
       const messageKey = msg.id ?? msg.turnId ?? `${msg.role}-${index}`;
       const messageAnchorKey = messageAnchorKeys.get(msg) ?? getMessageAnchorKey(msg, index);
@@ -3071,8 +3137,9 @@ export default function ChatView({
     </Button>
   );
 
-  const headerActions = (attachmentsButton || hasPlan) ? (
+  const headerActions = (contextLens || attachmentsButton || hasPlan) ? (
     <div className="flex shrink-0 items-center gap-0.5">
+      {contextLens}
       {attachmentsButton}
       {hasPlan && planButton}
     </div>

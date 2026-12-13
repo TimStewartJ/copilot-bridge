@@ -66,10 +66,12 @@ export function syncHelmArchive(db: DatabaseSync, sessionId: string, archived: b
   if (archived) {
     // Keep the unpin so an old browser import cannot bring the chat back.
     db.prepare("UPDATE helm_pins SET state = 'unpinned' WHERE sessionId = ? AND state = 'pinned'").run(sessionId);
-    db.prepare("UPDATE helm_conversations SET isOpen = 0, isCurrent = 0 WHERE sessionId = ? AND isOpen = 1").run(sessionId);
+    db.prepare(
+      "UPDATE helm_conversations SET isOpen = 0, isCurrent = 0, superseded = 0 WHERE sessionId = ? AND (isOpen = 1 OR superseded = 1)",
+    ).run(sessionId);
   } else if (db.prepare("SELECT 1 FROM helm_conversations WHERE sessionId = ? AND isOpen = 0").get(sessionId)) {
     if (openCount(db) >= HELM_MAX_OPEN) throw new HelmCapacityError();
-    db.prepare("UPDATE helm_conversations SET isOpen = 1 WHERE sessionId = ?").run(sessionId);
+    db.prepare("UPDATE helm_conversations SET isOpen = 1, superseded = 0 WHERE sessionId = ?").run(sessionId);
     writeCurrent(db, sessionId);
   }
 }
@@ -185,12 +187,138 @@ export function createHelmStore(db: DatabaseSync) {
     return !!result.changes;
   }
 
+  // Renames before delete so helm_chat_removed never retires a promoted or live chat.
+  function deleteWithoutRetirement(sessionId: string): void {
+    const sentinel = `__helm_release:${crypto.randomUUID()}`;
+    db.prepare("UPDATE helm_conversations SET sessionId = ? WHERE sessionId = ?").run(sentinel, sessionId);
+    db.prepare("DELETE FROM helm_conversations WHERE sessionId = ?").run(sentinel);
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'helm_chat_retirements'").get()) {
+      db.prepare("DELETE FROM helm_chat_retirements WHERE sessionId = ?").run(sentinel);
+    }
+  }
+
+  /** Promotes a Helm chat to an ordinary pinned pane without archiving or retiring triggers. */
+  function promoteToTaskSession(
+    sessionId: string,
+  ): { promoted: boolean; pinnedPosition: number | null; wasCurrent: boolean } {
+    if (!ownership.has(sessionId)) {
+      return { promoted: false, pinnedPosition: null, wasCurrent: false };
+    }
+    const result = runImmediateTransaction(db, () => {
+      type StatusRow = { isOpen: number; isCurrent: number };
+      const row = db.prepare("SELECT isOpen, isCurrent FROM helm_conversations WHERE sessionId = ?")
+        .get(sessionId) as StatusRow | undefined;
+      if (!row) return { promoted: false, pinnedPosition: null, wasCurrent: false };
+
+      const wasOpen = Number(row.isOpen) === 1;
+      const wasCurrent = Number(row.isCurrent) === 1;
+      deleteWithoutRetirement(sessionId);
+
+      if (wasCurrent) {
+        type NextRow = { sessionId: string };
+        const next = db.prepare(
+          "SELECT sessionId FROM helm_conversations WHERE isOpen = 1 ORDER BY lastActiveAt DESC, createdAt DESC LIMIT 1",
+        ).get() as NextRow | undefined;
+        writeCurrent(db, next?.sessionId ?? null);
+      }
+
+      let pinnedPosition: number | null = null;
+      if (wasOpen) {
+        type PinRow = { position: number; state: PinState };
+        const existingPin = db.prepare("SELECT position, state FROM helm_pins WHERE sessionId = ?")
+          .get(sessionId) as PinRow | undefined;
+        if (existingPin?.state === "pinned") {
+          pinnedPosition = Number(existingPin.position);
+        } else if (existingPin?.state !== "deleted") {
+          db.prepare("INSERT OR REPLACE INTO helm_pins (sessionId, state) VALUES (?, 'pinned')").run(sessionId);
+          const inserted = db.prepare("SELECT position FROM helm_pins WHERE sessionId = ?")
+            .get(sessionId) as { position: number };
+          pinnedPosition = Number(inserted.position);
+        }
+      }
+
+      return { promoted: true, pinnedPosition, wasCurrent };
+    });
+    if (result.promoted) ownership.removed(sessionId);
+    return result;
+  }
+
+  /** Moves a fresh-reset replacement into the old chat's exact Multiview pin or Helm slot. */
+  function replaceSessionSlot(
+    oldSessionId: string,
+    newSessionId: string,
+    now = new Date().toISOString(),
+  ): { replacedPin: boolean; replacedHelm: boolean } {
+    if (oldSessionId === newSessionId) return { replacedPin: false, replacedHelm: false };
+    const result = runImmediateTransaction(db, () => {
+      let replacedPin = false;
+      let replacedHelm = false;
+
+      type PinSlotRow = { position: number; state: PinState };
+      const oldPin = db.prepare("SELECT position, state FROM helm_pins WHERE sessionId = ?")
+        .get(oldSessionId) as PinSlotRow | undefined;
+      if (oldPin?.state === "pinned") {
+        db.prepare("DELETE FROM helm_pins WHERE sessionId = ?").run(newSessionId);
+        db.prepare("UPDATE helm_pins SET sessionId = ? WHERE position = ?").run(newSessionId, oldPin.position);
+        db.prepare("INSERT INTO helm_pins (sessionId, state) VALUES (?, 'unpinned')").run(oldSessionId);
+        replacedPin = true;
+      }
+
+      type HelmSlotRow = {
+        rowid: number;
+        cardJson: string | null;
+        createdAt: string;
+        lastActiveAt: string;
+        turnCount: number;
+        isCurrent: number;
+        isOpen: number;
+        lastReplyAt: string | null;
+        kept: number;
+      };
+      const oldHelm = db.prepare(
+        `SELECT rowid, cardJson, createdAt, lastActiveAt, turnCount, isCurrent, isOpen, lastReplyAt, kept
+         FROM helm_conversations WHERE sessionId = ?`,
+      ).get(oldSessionId) as HelmSlotRow | undefined;
+      if (oldHelm && Number(oldHelm.isOpen) === 1) {
+        if (db.prepare("SELECT 1 FROM helm_conversations WHERE sessionId = ?").get(newSessionId)) {
+          deleteWithoutRetirement(newSessionId);
+        }
+        // Reuse the open row's rowid and createdAt so listOpen keeps the exact pane position.
+        db.prepare(
+          `UPDATE helm_conversations
+           SET sessionId = ?, lastActiveAt = ?, turnCount = 0, isCurrent = ?, isOpen = 1,
+               lastReplyAt = NULL, kept = 0, superseded = 0
+           WHERE rowid = ?`,
+        ).run(newSessionId, now, oldHelm.isCurrent, oldHelm.rowid);
+        // Mark superseded=1 so fresh reset keeps oldSessionId's active triggers alive.
+        db.prepare(
+          `INSERT INTO helm_conversations
+           (sessionId, createdAt, lastActiveAt, turnCount, isCurrent, isOpen, cardJson, lastReplyAt, kept, superseded)
+           VALUES (?, ?, ?, ?, 0, 0, ?, ?, ?, 1)`,
+        ).run(
+          oldSessionId,
+          oldHelm.createdAt,
+          oldHelm.lastActiveAt,
+          oldHelm.turnCount,
+          oldHelm.cardJson,
+          oldHelm.lastReplyAt,
+          oldHelm.kept,
+        );
+        replacedHelm = true;
+      }
+
+      return { replacedPin, replacedHelm };
+    });
+    if (result.replacedHelm) ownership.added(newSessionId);
+    return result;
+  }
+
   return {
     isHelmSession: ownership.has,
-    listPins, setPin, importPins,
+    listPins, setPin, importPins, promoteToTaskSession, replaceSessionSlot,
     legacyArchiveIds: () => (db.prepare(`
       SELECT h.sessionId FROM helm_conversations h LEFT JOIN bridge_session_state s USING (sessionId)
-      WHERE h.isOpen = COALESCE(s.archived, 0)
+      WHERE h.isOpen = COALESCE(s.archived, 0) AND h.superseded = 0
     `).all() as { sessionId: string }[]).map((row) => row.sessionId),
     get, list, listOpen, getCurrent, setCurrent, create, recordTurn, touch, recordReply, clampReply, remove,
   };

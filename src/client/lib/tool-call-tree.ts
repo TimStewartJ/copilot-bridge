@@ -1,4 +1,4 @@
-import type { ChatCompletionEntry, ChatContinuationEntry, ChatEntry, ChatMessage, ChatReasoningEntry, ChatSkillEntry, ChatToolEntry, ChatVisualEntry, ToolCall } from "../api";
+import type { ChatCompletionEntry, ChatContextBoundaryEntry, ChatContinuationEntry, ChatEntry, ChatMessage, ChatReasoningEntry, ChatSkillEntry, ChatToolEntry, ChatVisualEntry, ToolCall } from "../api";
 import { getToolCallStatus, type ToolCallStatus } from "./tool-call-status";
 import { coordinationKey, isCoordinationCall, type CoordinationEntry } from "./coordination";
 
@@ -42,7 +42,8 @@ export type ChatRenderSegment =
   | { type: "completion-segment"; entry: ChatCompletionEntry }
   | { type: "reasoning-segment"; entry: ChatReasoningEntry }
   /** Autopilot continuing; `count` merges continuations with nothing shown between. */
-  | { type: "continuation-segment"; entry: ChatContinuationEntry; count: number };
+  | { type: "continuation-segment"; entry: ChatContinuationEntry; count: number }
+  | { type: "context-boundary-segment"; entry: ChatContextBoundaryEntry };
 
 export function buildToolCallForest(toolCalls: ToolCall[]): ToolCallForest {
   const mutableNodes = new Map<string, MutableToolCallNode>();
@@ -278,6 +279,11 @@ export function segmentChatEntries(entries: ChatEntry[]): ChatRenderSegment[] {
       }
       continue;
     }
+    if (entry.type === "context_boundary") {
+      flushInteraction();
+      segments.push({ type: "context-boundary-segment", entry });
+      continue;
+    }
     interactionEntries.push(entry);
   }
 
@@ -364,7 +370,7 @@ function segmentInteractionEntries(entries: ChatEntry[]): ChatRenderSegment[] {
   return segments;
 }
 
-function getTurnGroupId(entry: Pick<ChatEntry, "turnId" | "turnInstanceId">): string | undefined {
+function getTurnGroupId(entry: { turnId?: string; turnInstanceId?: string }): string | undefined {
   if (entry.turnInstanceId) return `instance:${entry.turnInstanceId}`;
   return entry.turnId ? `provider:${entry.turnId}` : undefined;
 }

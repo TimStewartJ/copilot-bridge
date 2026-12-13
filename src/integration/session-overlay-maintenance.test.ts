@@ -6,7 +6,6 @@ import { installApiRouteTestHooks } from "../test-support/api-routes.js";
 import { createSessionOverlayMaintenance } from "../server/session-overlay-maintenance.js";
 import { createTriggerResultDelivery } from "../server/triggers/messages.js";
 import { createScratchSessionId, SCRATCH_SESSION_IDLE_TTL_MS } from "../server/scratch-sessions.js";
-import { createSessionWatchStore } from "../server/session-watch-store.js";
 import { peerDelivery } from "../server/peer-message.js";
 import { createChatTrigger, endTrigger } from "../server/__tests__/helpers.js";
 
@@ -91,7 +90,7 @@ describe("session overlay maintenance", () => {
     expect(triggerStore.get(liveTrigger.id)).toBeDefined();
   });
 
-  it("keeps both scratch chats until peer delivery and result watches settle", async () => {
+  it("keeps both scratch chats until peer delivery settles", async () => {
     const sender = createScratchSessionId();
     const target = createScratchSessionId();
     for (const id of [sender, target]) mkdirSync(join(ctx.copilotHome!, "session-state", id), { recursive: true });
@@ -102,11 +101,7 @@ describe("session overlay maintenance", () => {
     const peer = peerDelivery({ kind: "agent", sessionId: sender }, "request");
     const id = ctx.deferredPromptStore!.beginPeerSend(target, { peer, content: "Check" }, "runtime");
     expect((await maintenance.runOnce()).deletedScratchSessions).toBe(0);
-    const watches = ctx.sessionWatchStore = createSessionWatchStore(db);
-    const watch = watches.arm(sender, target, "session_send", { peerId: peer.deliveryId });
     ctx.deferredPromptStore!.complete(id);
-    expect((await maintenance.runOnce()).deletedScratchSessions).toBe(0);
-    watches.cancel(watch.id, "cancelled");
     expect((await maintenance.runOnce()).deletedScratchSessions).toBe(2);
   });
 

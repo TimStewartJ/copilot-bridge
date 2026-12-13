@@ -3,6 +3,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { queryKeys } from "../queryClient";
 import type { BatchAction, Session, Task } from "../api";
 import { unlinkResource } from "../api";
+import { helmStateQueryKey } from "../helm/helm-api";
+import { helmPinsQueryKey } from "../helm/helm-pins";
 import { sortTaskSessions } from "../task-panel-preview";
 import { getTaskPanelDisclosureExpanded, setTaskPanelDisclosureExpanded } from "../task-panel-disclosure-state";
 import SessionList from "./SessionList";
@@ -14,14 +16,14 @@ export function useUnlinkTaskChat(onTasksChanged?: () => void) {
     await unlinkResource(taskId, { type: "session", sessionId });
     void cache.invalidateQueries({ queryKey: queryKeys.taskArchivedSessions(taskId) });
     void cache.invalidateQueries({ queryKey: ["sessions"] });
+    void cache.invalidateQueries({ queryKey: helmStateQueryKey });
+    void cache.invalidateQueries({ queryKey: helmPinsQueryKey });
     onTasksChanged?.();
   };
 }
 
 interface TaskSessionListProps {
   task: Task;
-  coordinatorId?: string;
-  onChooseCoordinator?: (id: string) => void;
   linkedSessions: Session[];
   activeSessionId: string | null;
   onSelectSession: (sessionId: string) => void;
@@ -31,6 +33,8 @@ interface TaskSessionListProps {
   onArchiveSession?: (id: string, archived: boolean) => void;
   archivingIds?: Set<string>;
   exitingIds?: Set<string>;
+  tasks?: Task[];
+  onLinkToTask?: (sessionId: string, taskId: string) => void;
   onUnlinkFromTask?: (sessionId: string, taskId: string) => void;
   onTasksChanged?: () => void;
   onDeleteSession?: (sessionId: string) => void;
@@ -47,8 +51,6 @@ interface TaskSessionListProps {
 
 export default function TaskSessionList({
   task,
-  coordinatorId,
-  onChooseCoordinator,
   linkedSessions,
   activeSessionId,
   onSelectSession,
@@ -58,6 +60,8 @@ export default function TaskSessionList({
   onArchiveSession,
   archivingIds,
   exitingIds,
+  tasks,
+  onLinkToTask,
   onUnlinkFromTask,
   onTasksChanged,
   onDeleteSession,
@@ -126,8 +130,8 @@ export default function TaskSessionList({
       archivingIds={archivingIds}
       exitingIds={exitingIds}
       taskContext={task}
-      coordinatorId={coordinatorId}
-      onChooseCoordinator={onChooseCoordinator}
+      tasks={tasks}
+      onLinkToTask={onLinkToTask}
       onUnlinkFromTask={onUnlinkFromTask ?? unlink}
       onDeleteSession={onDeleteSession}
       onForkSession={onForkSession}

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { ApiRouteTestState } from "../test-support/api-routes.js";
 import {
   createMockSessionManager,
   createTestApp,
@@ -6,9 +7,17 @@ import {
   request,
 } from "../test-support/api-routes.js";
 import { BRIDGE_RESTARTING_MESSAGE } from "../server/backend-availability.js";
-import { SessionCapacityError } from "../server/session-manager.js";
+import { SessionCapacityError, SessionResetError } from "../server/session-manager.js";
 
 installApiRouteTestHooks();
+
+async function waitForForkJob(app: ApiRouteTestState["app"], jobId: string) {
+  return vi.waitFor(async () => {
+    const response = await request(app).get(`/api/session-forks/${jobId}`);
+    expect(response.body.status, `Session fork job ${jobId} did not finish`).toMatch(/^(succeeded|failed)$/);
+    return response;
+  });
+}
 
 describe("Session routes (mocked)", () => {
   it("POST /api/sessions/external-use passes valid IDs to the session manager", async () => {
@@ -258,11 +267,14 @@ describe("Session routes (mocked)", () => {
 
     // Swapping one link for another keeps the count but must change the revision.
     const invalidate = vi.spyOn(ctx.sessionManager, "invalidateSessionConfig");
+    const awaitRefresh = vi.spyOn(ctx.sessionManager, "awaitPendingConfigRefresh");
     await request(app).delete(`/api/tasks/${task.id}/link`).send({ type: "session", sessionId: "run-1" }).expect(200);
     expect(invalidate).toHaveBeenLastCalledWith("run-1", "task link changed");
+    expect(awaitRefresh).toHaveBeenLastCalledWith("run-1");
     const linked = await request(app).post(`/api/tasks/${task.id}/link`).send({ type: "session", sessionId: "run-4" });
     expect(linked.status).toBe(200);
     expect(invalidate).toHaveBeenLastCalledWith("run-4", "task link changed");
+    expect(awaitRefresh).toHaveBeenLastCalledWith("run-4");
     expect(linked.body.task).toMatchObject({ activeSessionIds: ["run-3", "run-4"], sessionCount: 3, archivedSessionCount: 1 });
     expect(linked.body.task.sessionLinksRevision).not.toBe(listed.sessionLinksRevision);
     expect(linked.body.task).not.toHaveProperty("sessionIds");
@@ -450,9 +462,7 @@ describe("Session routes (mocked)", () => {
     });
     ctx.sessionManager.getBackendUnavailableReason = () => undefined;
     expect((await request(app).post(peerUrl).send(body).expect(202)).body).toEqual(res.body);
-    for (const change of [{ kind: "request" }, { watch: true }]) {
-      await request(app).post(peerUrl).send({ ...body, ...change }).expect(409);
-    }
+    await request(app).post(peerUrl).send({ ...body, kind: "request" }).expect(409);
     expect(ctx.deferredPromptStore!.listDeliveriesForSession(recipient)).toHaveLength(1);
     expect(record).not.toHaveBeenCalled();
   });
@@ -467,7 +477,7 @@ describe("Session routes (mocked)", () => {
     await request(app).post(peerUrl).set("Sec-Fetch-Site", "cross-site").send(body).expect(403);
     for (const invalid of [
       { senderSessionId: recipient }, { senderSessionId: [senderSessionId] }, { sender: { kind: "user" } },
-      { kind: "question" }, { watch: "false" }, { message: "/compact" }, { message: "x".repeat(16 * 1024) },
+      { kind: "question" }, { watch: true }, { watch: "false" }, { message: "/compact" }, { message: "x".repeat(16 * 1024) },
     ]) {
       await request(app).post(peerUrl).send({ ...body, ...invalid }).expect(400);
     }
@@ -734,5 +744,176 @@ describe("Session routes (mocked)", () => {
 
     expect(res.status).toBe(503);
     expect(res.body.error).toBe(BRIDGE_RESTARTING_MESSAGE);
+  });
+
+  it("PUT /api/sessions/:id/context attaches, switches, detaches, and validates errors", async () => {
+    const sessionManager = createMockSessionManager();
+    sessionManager.setSessionContext = vi.fn(async (sessionId, opts) => ({
+      sessionId,
+      taskId: opts.taskId,
+      taskTitle: opts.taskId ? "Target task" : null,
+      ...(opts.cwd ? { cwd: opts.cwd } : {}),
+      promotedFromHelm: opts.taskId !== null,
+      deferredReload: false,
+    }));
+    const { app, ctx } = createTestApp({ sessionManager });
+    const taskA = ctx.taskStore.createTask("Task A");
+    const taskB = ctx.taskStore.createTask("Task B");
+
+    const attached = await request(app)
+      .put("/api/sessions/session-1/context")
+      .send({ taskId: taskA.id });
+    expect(attached.status).toBe(200);
+    expect(attached.body).toEqual({
+      sessionId: "session-1",
+      taskId: taskA.id,
+      taskTitle: "Target task",
+      promotedFromHelm: true,
+      deferredReload: false,
+    });
+
+    const switched = await request(app)
+      .put("/api/sessions/session-1/context")
+      .send({ taskId: taskB.id, cwd: "/work/project" });
+    expect(switched.status).toBe(200);
+    expect(sessionManager.setSessionContext).toHaveBeenLastCalledWith("session-1", {
+      taskId: taskB.id,
+      cwd: "/work/project",
+    });
+
+    const detached = await request(app)
+      .put("/api/sessions/session-1/context")
+      .send({ taskId: null });
+    expect(detached.status).toBe(200);
+    expect(detached.body).toMatchObject({ sessionId: "session-1", taskId: null, taskTitle: null });
+
+    await request(app).put("/api/sessions/session-1/context").send({ taskId: "missing-task" }).expect(404);
+    await request(app).put("/api/sessions/session-1/context").send({ taskId: "   " }).expect(400);
+    await request(app).put("/api/sessions/session-1/context").send({ taskId: null, cwd: "" }).expect(400);
+    await request(app)
+      .put("/api/sessions/session-1/context")
+      .set("sec-fetch-site", "cross-site")
+      .send({ taskId: null })
+      .expect(403);
+
+    sessionManager.setSessionContext.mockClear();
+    sessionManager.sessionExists = vi.fn(async () => false);
+    const missingSession = await request(app)
+      .put("/api/sessions/missing-session/context")
+      .send({ taskId: taskA.id });
+    expect(missingSession.status).toBe(404);
+    expect(missingSession.body).toEqual({ error: "Session not found" });
+    expect(sessionManager.setSessionContext).not.toHaveBeenCalled();
+  });
+
+  it("POST /api/sessions/:id/reset supports compact and fresh modes and maps SessionResetError", async () => {
+    const sessionManager = createMockSessionManager();
+    sessionManager.resetSession = vi.fn(async (sessionId, opts) => (
+      opts.mode === "compact"
+        ? { mode: "compact" as const, sessionId, summary: "Compact summary", tokensRemoved: 1200, messagesRemoved: 8 }
+        : {
+            mode: "fresh" as const,
+            previousSessionId: sessionId,
+            sessionId: "fresh-session-2",
+            taskId: "task-1",
+            handoffSummary: "Carried state",
+            triggersRemainOnPrevious: false,
+          }
+    ));
+    const { app } = createTestApp({ sessionManager });
+
+    const compacted = await request(app)
+      .post("/api/sessions/session-1/reset")
+      .send({ mode: "compact", customInstructions: "Keep API decisions." });
+    expect(compacted.status).toBe(200);
+    expect(compacted.body).toMatchObject({ mode: "compact", tokensRemoved: 1200, messagesRemoved: 8 });
+    expect(sessionManager.resetSession).toHaveBeenCalledWith("session-1", {
+      mode: "compact",
+      customInstructions: "Keep API decisions.",
+    });
+
+    const fresh = await request(app)
+      .post("/api/sessions/session-1/reset")
+      .send({ mode: "fresh", carryForward: true });
+    expect(fresh.status).toBe(200);
+    expect(fresh.body).toMatchObject({
+      mode: "fresh",
+      previousSessionId: "session-1",
+      sessionId: "fresh-session-2",
+      handoffSummary: "Carried state",
+    });
+
+    sessionManager.resetSession = vi.fn().mockRejectedValue(
+      new SessionResetError("busy", "Cannot reset context on a busy session"),
+    );
+    const busy = await request(app).post("/api/sessions/session-1/reset").send({ mode: "compact" });
+    expect(busy.status).toBe(409);
+    expect(busy.body).toMatchObject({ code: "busy" });
+
+    sessionManager.resetSession = vi.fn().mockRejectedValue(
+      new SessionResetError("unsupported", "History compaction is unavailable for this session.", 501),
+    );
+    const unsupported = await request(app).post("/api/sessions/session-1/reset").send({ mode: "compact" });
+    expect(unsupported.status).toBe(501);
+    expect(unsupported.body).toMatchObject({ code: "unsupported" });
+
+    await request(app).post("/api/sessions/session-1/reset").send({ mode: "invalid" }).expect(400);
+    await request(app).post("/api/sessions/session-1/reset").send({ mode: "fresh", carryForward: "yes" }).expect(400);
+    await request(app)
+      .post("/api/sessions/session-1/reset")
+      .set("sec-fetch-site", "cross-site")
+      .send({ mode: "compact" })
+      .expect(403);
+
+    sessionManager.resetSession = vi.fn();
+    sessionManager.sessionExists = vi.fn(async () => false);
+    const missingSession = await request(app)
+      .post("/api/sessions/missing-session/reset")
+      .send({ mode: "fresh" });
+    expect(missingSession.status).toBe(404);
+    expect(missingSession.body).toEqual({ error: "Session not found" });
+    expect(sessionManager.resetSession).not.toHaveBeenCalled();
+  });
+
+  it("POST /api/sessions/:id/fork with targetTaskId forwards options and does not inherit source tasks", async () => {
+    const sessionManager = createMockSessionManager();
+    const forkSpy = vi.fn(async (_sourceId: string, opts: { targetTaskId?: string | null; pinInMultiview?: boolean }) => ({
+      sessionId: opts.targetTaskId === null ? "unlinked-fork" : "target-fork",
+    }));
+    sessionManager.forkSession = forkSpy;
+    sessionManager.warmSession = vi.fn().mockResolvedValue(undefined);
+    sessionManager.setSessionName = vi.fn().mockResolvedValue(undefined);
+    const { app, ctx } = createTestApp({ sessionManager });
+    const sourceTask = ctx.taskStore.createTask("Source task");
+    const targetTask = ctx.taskStore.createTask("Target task");
+    ctx.taskStore.linkSession(sourceTask.id, "source-1");
+
+    const targeted = await request(app)
+      .post("/api/sessions/source-1/fork")
+      .send({ targetTaskId: targetTask.id, pinInMultiview: true });
+    expect(targeted.status).toBe(202);
+    const targetedDone = await waitForForkJob(app, targeted.body.job.id);
+    expect(targetedDone.body).toMatchObject({ status: "succeeded", sessionId: "target-fork" });
+    expect(forkSpy).toHaveBeenCalledWith("source-1", {
+      targetTaskId: targetTask.id,
+      pinInMultiview: true,
+    });
+    expect(ctx.taskStore.getTask(sourceTask.id)?.sessionIds).not.toContain("target-fork");
+
+    const unlinked = await request(app)
+      .post("/api/sessions/source-1/fork")
+      .send({ targetTaskId: null, pinInMultiview: false });
+    expect(unlinked.status).toBe(202);
+    const unlinkedDone = await waitForForkJob(app, unlinked.body.job.id);
+    expect(unlinkedDone.body).toMatchObject({ status: "succeeded", sessionId: "unlinked-fork" });
+    expect(forkSpy).toHaveBeenLastCalledWith("source-1", {
+      targetTaskId: null,
+      pinInMultiview: false,
+    });
+    expect(ctx.taskStore.getTask(sourceTask.id)?.sessionIds).not.toContain("unlinked-fork");
+
+    await request(app).post("/api/sessions/source-1/fork").send({ targetTaskId: "missing-task" }).expect(404);
+    await request(app).post("/api/sessions/source-1/fork").send({ targetTaskId: "   " }).expect(400);
+    await request(app).post("/api/sessions/source-1/fork").send({ pinInMultiview: "yes" }).expect(400);
   });
 });

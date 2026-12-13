@@ -20,7 +20,7 @@ function queuedPeer(item: DeferredPrompt) {
   try { return parsePeerDelivery(JSON.parse(item.peerJson)); } catch { return undefined; }
 }
 
-export type DeferredPromptRunnerOptions = ChatWorkOptions & { onPeerSettled?(sessionId: string): void };
+export type DeferredPromptRunnerOptions = ChatWorkOptions;
 
 export function createDeferredPromptRunner(
   store: DeferredPromptStore,
@@ -79,9 +79,7 @@ export function createDeferredPromptRunner(
             // A runtime that exits during the disk read may write its last receipt after it.
             const ownerLive = item.peerRuntime && sessionManager.ownsPeerRuntime(item.peerRuntime);
             if (await sessionManager.hasPersistedPeerMessage(item.sessionId, peer)) {
-              const recorded = store.complete(item.id);
-              if (recorded) options.onPeerSettled?.(item.sessionId);
-              return recorded;
+              return store.complete(item.id);
             }
             // A live runtime can still drain an accepted steer, even after an RPC timeout.
             if (ownerLive) {

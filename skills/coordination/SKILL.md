@@ -9,15 +9,17 @@ metadata:
 
 # Coordination
 
-Selecting this playbook grants no role or permission. Only the task's coordinator runs a team. If you own a brief, do that brief and prove it with `verify_complete` and `outcome: {taskId, key}`.
+Split a multi-part goal into independent deliverables, run parallel sub-agents (`task`) with non-overlapping ownership, and verify the integrated result before reporting done.
 
 ## Steps
 
-1. State the finish line, limits and how to check the whole result. Clarify what is missing. For a plan-only request, propose the split and stop.
-2. Give each owner an independent brief. State the result and check in a few sentences; cut detail rather than moving it into a file. Avoid two owners editing the same files. Without a run, keep this a proposal.
-3. When the user asks, `task_outcomes start` with their full goal and a pass/fail `done` condition, then `assign` briefs. Add no scope beyond the goal. Bridge sends each when its owner is free. Questions can reach you before the worker finishes. End your turn when nothing needs you.
-4. Check each submitted report before you `accept` it. Workers grade their own work: before accepting anything that matters, assign a check with `verifies`. It runs in a fresh chat that knows nothing of the work, so tell it what must hold and how to observe it, never what was built or claimed. A disagreeing checker wins until you resolve it. Assign again with corrections otherwise. Reassign blocked briefs with the answer in `next`. Reassign or withdraw returned briefs; choose another `ownerId` if the chat is unavailable. A turn running 45+ minutes comes back flagged: check it with `read_session`, and reassign or withdraw it to stop the turn. Check the pieces together against the done condition.
+1. State the finish line, scope limits, and how to verify the whole result. Clarify anything missing. For a plan-only request, propose the split and stop.
+2. Partition the work into independent deliverables with non-overlapping file ownership. Give each sub-agent a short, self-contained brief naming its files, expected result, and local check. Avoid two sub-agents editing the same files.
+3. Launch independent sub-agents in parallel with `task`. Keep each brief bounded; when multi-step work needs handoffs, have sub-agents write findings or decisions to files in the session folder for the next fresh agent. Do not add scope beyond the goal.
+4. Review each sub-agent's actual diff and output yourself; never accept a summary unverified. Before accepting any material deliverable, run an independent fresh-context checker sub-agent (`task`) that knows nothing about the implementation: tell it only what must hold and how to observe it, never what was built or claimed.
+5. Resolve any disagreement between a worker and its checker by inspecting the real code or running the failing check yourself, then re-dispatching targeted fixes and re-checking until the check passes. Dismiss finished or idle sub-agents with `agent_dismiss` once no follow-up is needed.
+6. Verify the pieces together against the whole finish line (integration build, combined test run, or end-to-end check).
 
 ## Final report
 
-Continue until the goal is proven or only real blockers remain. Then `task_outcomes conclude` (complete only when every brief is accepted, otherwise gap) and reply in the coordinator chat with the result, proof and gaps. Outside a run, report with `verify_complete` using `reviewed` evidence and list unchecked requirements in `unverified`. A reviewed plan is not proof of execution.
+Record the verified outcome with `verify_complete` using evidence from the real checks (including `reviewed` for independent checks and `tested` or `live` for integrated checks), and list any remaining gaps or unchecked requirements in `unverified`. For a plan-only request, report with `reviewed` evidence and note execution items in `unverified`.

@@ -21,10 +21,6 @@ import { pathsEqual } from "../path-utils.js";
 import { mapWithConcurrency } from "../map-with-concurrency.js";
 import type { HelmCard } from "../../shared/helm-card.js";
 import { buildHelmChatGuidance, HELM_CHAT_ROLE, renderHelmCard } from "./helm-prompt.js";
-import { buildHelmTaskIndex } from "./helm-task-index.js";
-import { liveLocalAttention, localThreads, threadOutOfDate } from "./attention-live.js";
-import type { TaskAttention } from "./attention.js";
-import type { TaskOverviewRow } from "../../shared/task-overview.js";
 import { applyHelmChatProfile, HELM_CHAT_EXCLUDED_TOOLS } from "./helm-session-profile.js";
 import { chooseHelmModel } from "./helm-model.js";
 import { HELM_MAX_OPEN, HelmCapacityError, type HelmConversationRecord, type HelmStore } from "./helm-store.js";
@@ -164,6 +160,15 @@ export class HelmService implements HelmToolRuntime {
     this.ctx.globalBus.emit({ type: "helm:changed", reason });
   }
 
+  /** Refreshes Helm panes and pins after a session promotes out of Helm or replaces a slot. */
+  notifyPresentationChanged(sessionId?: string): void {
+    if (sessionId && !this.store.isHelmSession(sessionId)) {
+      this.forgetConversation(sessionId);
+    }
+    this.announce("conversation");
+    this.announce("pins");
+  }
+
   listPins(): string[] {
     return this.store.listPins();
   }
@@ -255,54 +260,14 @@ export class HelmService implements HelmToolRuntime {
         },
         apply: (config) => applyHelmChatProfile(config, { tools }),
         conversationContext: (sessionId, { afterLoss }) => {
-          // A conversation that replied before this process started already got its index.
+          // A conversation that replied before this process started already got its card.
           const record = this.store.get(sessionId);
           if (!afterLoss && record?.lastReplyAt) return undefined;
-          if (!record?.card) return this.buildTaskIndex();
-          const card = renderHelmCard(record.card);
-          try {
-            const index = this.buildTaskIndex();
-            return index ? `${index}\n\n${card}` : card;
-          } catch (error) {
-            console.warn("[helm] Could not build the task index for this card:", error);
-            return card;
-          }
+          return record?.card ? renderHelmCard(record.card) : undefined;
         },
       };
     }
     return this.profile;
-  }
-
-  /** The index of live tasks a conversation starts with, with Helm's thread line for each. */
-  buildTaskIndex(): string | undefined {
-    const tasks = this.ctx.taskStore.listTasks();
-    const thinker = this.ctx.helmThinker;
-    const threadEntries = localThreads(this.ctx);
-    const sourceNames = thinker?.sourceNames([...threadEntries.values()].flatMap((entry) => entry.fromSources)) ?? {};
-    const byId = new Map(tasks.map((task) => [task.id, task]));
-    const threads = new Map([...threadEntries].map(([taskId, entry]) => [taskId, {
-      text: entry.text, owner: entry.owner ?? null, holdUntil: entry.holdUntil ?? null,
-      outOfDate: !!byId.get(taskId) && threadOutOfDate(entry, byId.get(taskId)!),
-      ...(entry.fromSources.length ? { from: [...new Set(entry.fromSources.map((id) => sourceNames[id] ?? id))] } : {}),
-    }]));
-    const meta = this.ctx.sessionMetaStore.listMeta();
-    const lastActivity = new Map<string, number>();
-    for (const task of tasks) {
-      for (const sessionId of task.sessionIds) {
-        const time = Date.parse(meta[sessionId]?.lastVisibleActivityAt ?? "");
-        if (Number.isFinite(time) && time > (lastActivity.get(task.id) ?? 0)) lastActivity.set(task.id, time);
-      }
-    }
-    let attention: Map<string, TaskAttention> | undefined;
-    let momentum: Map<string, Pick<TaskOverviewRow, "nextActionSet" | "waitingOnSet">> | undefined;
-    try {
-      const live = liveLocalAttention(this.ctx);
-      attention = new Map(live.map((entry) => [entry.row.id, entry.attention]));
-      momentum = new Map(live.map((entry) => [entry.row.id, entry.row]));
-    } catch (error) {
-      console.warn("[helm] Could not work out which tasks need the user:", error);
-    }
-    return buildHelmTaskIndex({ tasks, threads, lastActivity, ...(attention ? { attention } : {}), ...(momentum ? { momentum } : {}) });
   }
 
   /** Keeps a hands-free conversation from being deleted; returns an unbind function. */

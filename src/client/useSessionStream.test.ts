@@ -589,6 +589,58 @@ describe("useSessionStream ephemeral state", () => {
     });
   });
 
+  it("appends deduplicated context_boundary events and advances historyEpoch", async () => {
+    await withHarness(async ({ getState, getSource, act }) => {
+      await act(async () => getState().reconnect("session-1"));
+      const source = getSource();
+      const before = getState().historyEpoch;
+
+      await emitAndWait(
+        act,
+        source,
+        {
+          type: "context_boundary",
+          id: "live-boundary-1",
+          kind: "compacted",
+          messagesCleared: 6,
+          tokensRemoved: 9000,
+          timestamp: "2026-09-20T09:00:00.000Z",
+        },
+        () => getState().liveContextBoundaries.length === 1,
+      );
+
+      expect(getState().historyEpoch).toBe(before + 1);
+      expect(getState().liveContextBoundaries).toEqual([
+        expect.objectContaining({
+          id: "live-boundary-1",
+          kind: "compacted",
+          messagesCleared: 6,
+          tokensRemoved: 9000,
+          timestamp: "2026-09-20T09:00:00.000Z",
+        }),
+      ]);
+
+      // A reconnect snapshot repeating the same live-boundary id deduplicates cleanly.
+      await emitAndWait(
+        act,
+        source,
+        snapshot({
+          streamingContent: "reconnected",
+          liveContextBoundaries: [{
+            id: "live-boundary-1",
+            kind: "compacted",
+            messagesCleared: 6,
+            tokensRemoved: 9000,
+            timestamp: "2026-09-20T09:00:00.000Z",
+          }],
+        }),
+        () => getState().streamingContent === "reconnected",
+      );
+      expect(getState().liveContextBoundaries).toHaveLength(1);
+      expect(getState().liveContextBoundaries[0]?.id).toBe("live-boundary-1");
+    });
+  });
+
   it("merges live sub-agent instructions and late responses onto the agent tool", async () => {
     await withHarness(async ({ getState, getSource, act }) => {
       await act(async () => getState().reconnect("session-1"));

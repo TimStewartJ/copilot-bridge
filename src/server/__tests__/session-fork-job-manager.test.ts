@@ -45,18 +45,27 @@ describe("session fork job manager", () => {
     });
   });
 
-  it("reuses an active job for the same source and boundary", () => {
+  it("reuses an active job for the same source and boundary, but separates different target tasks", () => {
+    let nextId = 1;
     const manager = createSessionForkJobManager({
       runFork: async () => "forked-session",
-      createId: () => "fork-job-1",
+      createId: () => `fork-job-${nextId++}`,
       schedule: () => {},
     });
 
     const first = manager.start({ sourceSessionId: "source-1", toEventId: "event-2" });
     const duplicate = manager.start({ sourceSessionId: "source-1", toEventId: "event-2" });
+    const targetTask = manager.start({
+      sourceSessionId: "source-1",
+      toEventId: "event-2",
+      targetTaskId: "task-1",
+      pinInMultiview: true,
+    });
 
     expect(first.reused).toBe(false);
     expect(duplicate).toEqual({ job: first.job, reused: true });
+    expect(targetTask.reused).toBe(false);
+    expect(targetTask.job.id).not.toBe(first.job.id);
   });
 
   it("records background failures without rejecting the acceptance request", async () => {

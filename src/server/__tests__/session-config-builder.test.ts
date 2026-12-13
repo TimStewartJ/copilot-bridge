@@ -786,6 +786,9 @@ describe("session-config-builder", () => {
     });
     expect(cfg.githubMcpToolConfig).toEqual(createGitHubCopilotMcpToolConfig());
     expect(cfg.systemMessage.content).toContain("Use the task tools carefully.");
+    expect(cfg.systemMessage.content).toContain(
+      "A peer message has no fresh task context. Check task_get_info before acting on one.",
+    );
 
     // A defer worker asks for the servers only: no task context or tag instructions.
     const serversOnly = buildSessionConfig({

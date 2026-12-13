@@ -1525,3 +1525,40 @@ describe("event-transform user message ids", () => {
     expect(entries[2]).not.toHaveProperty("messageId");
   });
 });
+
+describe("event-transform context boundaries", () => {
+  it("emits dividers for main-agent clears and successful compactions while preserving prior entries", () => {
+    const events = [
+      { id: "u1", type: "user.message", timestamp: "2026-11-01T10:00:00.000Z", data: { content: "Before clear" } },
+      { id: "a1", type: "assistant.message", timestamp: "2026-11-01T10:00:05.000Z", data: { content: "Earlier reply" } },
+      { id: "sub-clear", type: "session.context_cleared", agentId: "sub-1", timestamp: "2026-11-01T10:00:06.000Z", data: { messagesCleared: 4 } },
+      { id: "fail-compact", type: "session.compaction_complete", timestamp: "2026-11-01T10:00:07.000Z", data: { success: false, messagesRemoved: 5, tokensRemoved: 1000 } },
+      { id: "sub-compact", type: "session.compaction_complete", agentId: "sub-1", timestamp: "2026-11-01T10:00:08.000Z", data: { success: true, messagesRemoved: 3, tokensRemoved: 900 } },
+      { id: "compact-1", type: "session.compaction_complete", timestamp: "2026-11-01T10:01:00.000Z", data: { success: true, messagesRemoved: 8, tokensRemoved: 42_000 } },
+      { id: "clear-1", type: "session.context_cleared", timestamp: "2026-11-01T10:02:00.000Z", data: { messagesCleared: 12, initialMessage: "Carry on" } },
+      { id: "u2", type: "user.message", timestamp: "2026-11-01T10:02:01.000Z", data: { content: "After clear" } },
+    ];
+
+    const projected = events.map(projectTranscriptEvent);
+    const entries = transformEventsToMessages(projected, "s");
+    expect(entries).toEqual(transformEventsToMessages(events, "s"));
+    expect(entries).toMatchObject([
+      { type: "message", role: "user", sourceEventId: "u1", content: "Before clear" },
+      { type: "message", role: "assistant", sourceEventId: "a1", content: "Earlier reply" },
+      {
+        type: "context_boundary",
+        sourceEventId: "compact-1",
+        timestamp: "2026-11-01T10:01:00.000Z",
+        contextBoundary: { kind: "compacted", messagesCleared: 8, tokensRemoved: 42_000 },
+      },
+      {
+        type: "context_boundary",
+        sourceEventId: "clear-1",
+        timestamp: "2026-11-01T10:02:00.000Z",
+        contextBoundary: { kind: "cleared", messagesCleared: 12 },
+      },
+      { type: "message", role: "user", sourceEventId: "u2", content: "After clear" },
+    ]);
+    expect(getLastVisibleActivityAt(events.slice(0, 7), "s")).toBe("2026-11-01T10:00:05.000Z");
+  });
+});

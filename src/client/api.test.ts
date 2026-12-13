@@ -8,7 +8,9 @@ import {
   getSessionReadThroughActivityTime,
   getSessionRunState,
   isSessionActive,
+  resetSession,
   serializeSettingsPatch,
+  setSessionContext,
   startSessionFork,
   updateDbEntryPage,
   type Session,
@@ -216,6 +218,66 @@ describe("session fork client API", () => {
         }),
       ],
       ["/api/session-forks/fork%2Fjob", expect.objectContaining({ signal: undefined })],
+    ]);
+  });
+
+  it("encodes session ids for context switches, resets, and task-targeted forks", async () => {
+    const contextResp = {
+      sessionId: "session/one",
+      taskId: "task-2",
+      taskTitle: "Budget review",
+      promotedFromHelm: true,
+      deferredReload: false,
+    };
+    const resetResp = {
+      mode: "fresh" as const,
+      previousSessionId: "session/one",
+      sessionId: "session-fresh",
+      taskId: "task-2",
+      triggersRemainOnPrevious: true,
+    };
+    const forkAccepted = {
+      reused: false,
+      job: {
+        id: "fork-2",
+        sourceSessionId: "session/one",
+        status: "queued",
+        bounded: false,
+        createdAt: "2026-08-18T16:00:00.000Z",
+        updatedAt: "2026-08-18T16:00:00.000Z",
+      },
+    };
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, statusText: "OK", json: async () => contextResp })
+      .mockResolvedValueOnce({ ok: true, status: 200, statusText: "OK", json: async () => resetResp })
+      .mockResolvedValueOnce({ ok: true, status: 202, statusText: "Accepted", json: async () => forkAccepted }));
+
+    await expect(setSessionContext("session/one", { taskId: "task-2" })).resolves.toEqual(contextResp);
+    await expect(resetSession("session/one", { mode: "fresh", carryForward: true })).resolves.toEqual(resetResp);
+    await expect(startSessionFork("session/one", { targetTaskId: "task-2", pinInMultiview: true })).resolves.toEqual(forkAccepted);
+
+    expect(vi.mocked(fetch).mock.calls).toEqual([
+      [
+        "/api/sessions/session%2Fone/context",
+        expect.objectContaining({
+          method: "PUT",
+          body: JSON.stringify({ taskId: "task-2" }),
+        }),
+      ],
+      [
+        "/api/sessions/session%2Fone/reset",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({ mode: "fresh", carryForward: true }),
+        }),
+      ],
+      [
+        "/api/sessions/session%2Fone/fork",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({ targetTaskId: "task-2", pinInMultiview: true }),
+        }),
+      ],
     ]);
   });
 });

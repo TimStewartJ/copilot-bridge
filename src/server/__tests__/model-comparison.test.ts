@@ -130,6 +130,10 @@ describe("judgeEvidenceTools", () => {
 describe("decideComparisonTwinTool", () => {
   it.each([
     ["staging_deploy", undefined, true],
+    ["session_set_context", undefined, true],
+    ["session_fork_to_task", undefined, true],
+    ["session_open_task_chat", undefined, true],
+    ["session_reset_context", undefined, true],
     ["phone-phone_create_reminder", undefined, true],
     ["ask_user", undefined, true],
     ["browser_exec", { context: "authenticated" }, true],

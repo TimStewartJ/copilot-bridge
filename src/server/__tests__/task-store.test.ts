@@ -647,6 +647,69 @@ describe("task-store", () => {
     it("linkSession throws for missing task", () => {
       expect(() => store.linkSession("nope", "s1")).toThrow("not found");
     });
+
+    it("setSessionTask switches, collapses multi-links, detaches, and rolls back on failure", () => {
+      const bus = createTestBus();
+      const changed: string[] = [];
+      bus.subscribe((event) => {
+        if (event.type === "task:changed" && event.taskId) changed.push(event.taskId);
+      });
+      const localStore = createTaskStore(db, bus);
+      const taskA = localStore.createTask("Task A");
+      const taskB = localStore.createTask("Task B");
+      const taskC = localStore.createTask("Task C");
+      localStore.linkSession(taskA.id, "session-1");
+      changed.length = 0;
+
+      // Switch task A -> task B atomically.
+      const switched = localStore.setSessionTask("session-1", taskB.id);
+      expect(switched.previousTaskIds).toEqual([taskA.id]);
+      expect(switched.task?.id).toBe(taskB.id);
+      expect(switched.task?.sessionIds).toEqual(["session-1"]);
+      expect(localStore.getTask(taskA.id)?.sessionIds).toEqual([]);
+      expect(changed).toEqual([taskA.id, taskB.id]);
+
+      // Collapse multi-link A+B -> single task C, then preserve linkedAt when narrowing A+C -> C.
+      localStore.linkSession(taskA.id, "session-1");
+      changed.length = 0;
+      const collapsed = localStore.setSessionTask("session-1", taskC.id);
+      expect([...collapsed.previousTaskIds].sort()).toEqual([taskA.id, taskB.id].sort());
+      expect(collapsed.task?.sessionIds).toEqual(["session-1"]);
+      expect(localStore.getTask(taskA.id)?.sessionIds).toEqual([]);
+      expect(localStore.getTask(taskB.id)?.sessionIds).toEqual([]);
+      expect([...changed].sort()).toEqual([taskA.id, taskB.id, taskC.id].sort());
+
+      const originalLinkedAt = (db
+        .prepare("SELECT linkedAt FROM task_sessions WHERE taskId = ? AND sessionId = ?")
+        .get(taskC.id, "session-1") as { linkedAt: string }).linkedAt;
+      localStore.linkSession(taskA.id, "session-1");
+      const narrowed = localStore.setSessionTask("session-1", taskC.id);
+      expect([...narrowed.previousTaskIds].sort()).toEqual([taskA.id, taskC.id].sort());
+      expect(localStore.getTask(taskA.id)?.sessionIds).toEqual([]);
+      expect((db
+        .prepare("SELECT linkedAt FROM task_sessions WHERE taskId = ? AND sessionId = ?")
+        .get(taskC.id, "session-1") as { linkedAt: string }).linkedAt).toBe(originalLinkedAt);
+
+      // Nonexistent target throws without touching prior links or emitting changes.
+      changed.length = 0;
+      expect(() => localStore.setSessionTask("session-1", "missing-task")).toThrow("not found");
+      expect(localStore.getTask(taskC.id)?.sessionIds).toEqual(["session-1"]);
+      expect(changed).toEqual([]);
+
+      // Mid-transaction failure rolls back prior link deletion.
+      db.exec("CREATE TRIGGER fail_session_reassign BEFORE INSERT ON task_sessions BEGIN SELECT RAISE(ABORT, 'reassign down'); END;");
+      expect(() => localStore.setSessionTask("session-1", taskA.id)).toThrow(/reassign down/);
+      db.exec("DROP TRIGGER fail_session_reassign");
+      expect(localStore.getTask(taskC.id)?.sessionIds).toEqual(["session-1"]);
+      expect(localStore.getTask(taskA.id)?.sessionIds).toEqual([]);
+
+      // Detach clears all links and returns null.
+      changed.length = 0;
+      const detached = localStore.setSessionTask("session-1", null);
+      expect(detached).toEqual({ previousTaskIds: [taskC.id], task: null });
+      expect(localStore.getTask(taskC.id)?.sessionIds).toEqual([]);
+      expect(changed).toEqual([taskC.id]);
+    });
   });
 
   describe("link/unlink work items", () => {

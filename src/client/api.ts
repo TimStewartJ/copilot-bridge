@@ -603,6 +603,21 @@ export interface ChatContinuationEntry {
   timestamp?: string;
 }
 
+/** A boundary where the model's context was cleared or compacted while history remained visible. */
+export interface ChatContextBoundary {
+  kind: "cleared" | "compacted";
+  messagesCleared?: number;
+  tokensRemoved?: number;
+}
+
+export interface ChatContextBoundaryEntry {
+  id: string;
+  type: "context_boundary";
+  sourceEventId?: string;
+  timestamp?: string;
+  contextBoundary: ChatContextBoundary;
+}
+
 /** An agent-injected skill context, rendered as a collapsed/labeled card */
 export interface ChatSkillEntry {
   id?: string;
@@ -654,7 +669,8 @@ export type ChatEntry =
   | ChatCompletionEntry
   | ChatSkillEntry
   | ChatReasoningEntry
-  | ChatContinuationEntry;
+  | ChatContinuationEntry
+  | ChatContextBoundaryEntry;
 
 export type ProviderName = "ado" | "github" | "linear";
 
@@ -1003,7 +1019,7 @@ const WEB_CLIENT_HEADERS = { [WEB_CLIENT_HEADER]: WEB_CLIENT_HEADER_VALUE };
 async function apiFetch<T>(
   path: string,
   body?: unknown,
-  options?: { signal?: AbortSignal; reportTelemetry?: boolean; method?: "POST" | "PATCH"; headers?: Record<string, string> },
+  options?: { signal?: AbortSignal; reportTelemetry?: boolean; method?: "POST" | "PATCH" | "PUT"; headers?: Record<string, string> },
 ): Promise<T> {
   const t0 = performance.now();
   const conditionalKey = body ? null : path;
@@ -1435,13 +1451,72 @@ export async function batchSessionAction(
   });
 }
 
+export interface ForkSessionOptions {
+  toEventId?: string;
+  targetTaskId?: string | null;
+  pinInMultiview?: boolean;
+}
+
+export interface SetSessionContextResponse {
+  sessionId: string;
+  taskId: string | null;
+  taskTitle: string | null;
+  cwd?: string;
+  promotedFromHelm: boolean;
+  deferredReload: boolean;
+}
+
+export type ResetSessionResponse =
+  | {
+      mode: "compact";
+      sessionId: string;
+      summary?: string;
+      tokensRemoved?: number;
+      messagesRemoved?: number;
+    }
+  | {
+      mode: "fresh";
+      previousSessionId: string;
+      sessionId: string;
+      taskId: string | null;
+      handoffSummary?: string;
+      triggersRemainOnPrevious: boolean;
+    };
+
+/** Atomically switch or clear a session's task context (and optional working directory). */
+export async function setSessionContext(
+  sessionId: string,
+  body: { taskId: string | null; cwd?: string },
+): Promise<SetSessionContextResponse> {
+  return apiFetch<SetSessionContextResponse>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/context`,
+    body,
+    { method: "PUT" },
+  );
+}
+
+/** Compact context in place or start a fresh context window with optional summary handoff. */
+export async function resetSession(
+  sessionId: string,
+  body: { mode: "compact" | "fresh"; customInstructions?: string; carryForward?: boolean },
+): Promise<ResetSessionResponse> {
+  return apiFetch<ResetSessionResponse>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/reset`,
+    body,
+  );
+}
+
 export async function startSessionFork(
   id: string,
-  opts?: { toEventId?: string },
+  opts?: ForkSessionOptions,
 ): Promise<StartSessionForkResponse> {
+  const payload: ForkSessionOptions = {};
+  if (opts?.toEventId !== undefined) payload.toEventId = opts.toEventId;
+  if (opts?.targetTaskId !== undefined) payload.targetTaskId = opts.targetTaskId;
+  if (opts?.pinInMultiview !== undefined) payload.pinInMultiview = opts.pinInMultiview;
   return apiFetch<StartSessionForkResponse>(
     `/api/sessions/${encodeURIComponent(id)}/fork`,
-    opts?.toEventId ? { toEventId: opts.toEventId } : {},
+    payload,
   );
 }
 
@@ -1466,7 +1541,7 @@ export async function waitForSessionFork(jobId: string, initialJob?: SessionFork
   return job;
 }
 
-export async function forkSession(id: string, opts?: { toEventId?: string }): Promise<string> {
+export async function forkSession(id: string, opts?: ForkSessionOptions): Promise<string> {
   const accepted = await startSessionFork(id, opts);
   const completed = await waitForSessionFork(accepted.job.id, accepted.job);
   if (completed.status === "failed" || !completed.sessionId) {
@@ -1815,21 +1890,6 @@ export async function fetchTaskGitStatus(
 ): Promise<TaskGitStatus> {
   const suffix = options?.refresh ? "?refresh=1" : "";
   return apiFetch<TaskGitStatus>(`/api/tasks/${id}/git-status${suffix}`, undefined, options);
-}
-
-export function stopTeamRun(taskId: string) {
-  return apiFetch<{ ok: true }>(`/api/tasks/${encodeURIComponent(taskId)}/team/stop`, {});
-}
-
-export function fetchTaskTeam(taskId: string, signal: AbortSignal) {
-  return apiFetch<import("../shared/team").TeamView>(`/api/tasks/${encodeURIComponent(taskId)}/team`, undefined, { signal });
-}
-
-export async function configureTaskTeam(taskId: string, coordinatorId: string | null) {
-  const res = await fetch(`${API_BASE}/api/tasks/${encodeURIComponent(taskId)}/team`, {
-    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ coordinatorId }),
-  });
-  return parseApiResponse<{ ok: true }>(res);
 }
 
 export async function fetchTaskStarters(taskId: string, options?: { signal?: AbortSignal }): Promise<TaskStartersResponse> {

@@ -508,7 +508,7 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
   if (task) {
     contextParts.push(
       `You are helping with a Bridge task (taskId: ${task.id}). Its latest state (title, status, links, where things stand, notes, checklist and recent history) arrives in <bridge_context> blocks at the start of user messages.`,
-      "A peer message has no fresh task context. Check task_get_info before acting on a delegated request.",
+      "A peer message has no fresh task context. Check task_get_info before acting on one.",
       "Use the task tools to manage linked resources when you discover relevant work items or PRs.",
     );
     if (task.instructions?.trim()) {

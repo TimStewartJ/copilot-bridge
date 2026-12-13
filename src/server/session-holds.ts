@@ -1,11 +1,18 @@
 /** Work outside any agent run that keeps a session busy with no run to stream or steer. */
-export type SessionHoldReason = "model-switching" | "history-undo" | "image-compaction";
+export type SessionHoldReason =
+  | "model-switching"
+  | "history-undo"
+  | "image-compaction"
+  | "fork-source"
+  | "context-reset";
 
 /** What a session's live view shows while it is held. */
 export const SESSION_HOLD_INTENT: Record<SessionHoldReason, string> = {
   "image-compaction": "Summarizing the images in this chat",
   "model-switching": "Switching model",
   "history-undo": "Undoing chat history",
+  "fork-source": "Forking chat history",
+  "context-reset": "Resetting context window",
 };
 
 /** Tracks which sessions are held and who is watching for a hold to start or end. */

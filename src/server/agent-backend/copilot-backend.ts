@@ -766,6 +766,22 @@ class CopilotAgentSession implements AgentSession {
     return this.rpc("session.compactHistory", () => compact.call(this.session.rpc.history, opts ?? {}));
   }
 
+  async clearContext(prompt: string): Promise<{ messagesCleared: number }> {
+    const clear = this.session?.rpc?.history?.clearContext;
+    if (typeof clear !== "function") {
+      throw new Error("Session clearContext RPC is not available in this Copilot SDK build");
+    }
+    return this.rpc("session.history.clearContext", () => clear.call(this.session.rpc.history, { prompt }));
+  }
+
+  async summarizeForHandoff(): Promise<{ summary: string }> {
+    const summarize = this.session?.rpc?.history?.summarizeForHandoff;
+    if (typeof summarize !== "function") {
+      throw new Error("Session summarizeForHandoff RPC is not available in this Copilot SDK build");
+    }
+    return this.rpc("session.history.summarizeForHandoff", () => summarize.call(this.session.rpc.history));
+  }
+
   async listMcpServers(): Promise<{ servers?: AgentMcpServerStatus[] } | undefined> {
     const list = this.session?.rpc?.mcp?.list;
     if (typeof list !== "function") return undefined;

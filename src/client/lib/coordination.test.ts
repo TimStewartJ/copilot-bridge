@@ -18,6 +18,14 @@ describe("coordination calls", () => {
     expect(describeCall("bridge-tools-session-session_send", { ...args, kind: "result" }, receipt).label).toBe("Result");
     expect(describeCall("start_session", { prompt: "Check the route" }, { link: "bridge://session/chat-2" }))
       .toMatchObject({ sessionId: "chat-2", content: "Check the route" });
+    expect(describeCall("session_open_task_chat", { prompt: "Investigate parser" }, { sessionId: "chat-3", task: "Parser", status: "prompt_accepted" }))
+      .toMatchObject({ sessionId: "chat-3", name: "Parser", label: "Open task chat", content: "Investigate parser", status: "Accepted" });
+    expect(describeCall("session_set_context", { taskId: "task-1" }, { taskId: "task-1", taskTitle: "Release", message: "Switched" }))
+      .toMatchObject({ name: "Release", label: "Switch context", content: "Switched" });
+    expect(describeCall("session_fork_to_task", { taskId: "task-2" }, { scheduled: true, targetTaskId: "task-2", message: "Fork scheduled" }))
+      .toMatchObject({ name: "task-2", label: "Fork to task", content: "Fork scheduled", status: "Scheduled" });
+    expect(describeCall("session_reset_context", { nextPrompt: "Phase 2" }, { success: true, messagesCleared: 5 }))
+      .toMatchObject({ label: "Reset context", direction: "self", content: "Phase 2" });
     expect(describeCall("write_agent", { agent_ids: ["worker-1", "reviewer"], message: "Check both sizes" }, {}))
       .toMatchObject({ direction: "to", name: "Layout checks, reviewer", content: "Check both sizes" });
     expect(isCoordinationCall({ toolCallId: "other", name: "other-server-session_send" })).toBe(false);

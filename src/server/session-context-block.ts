@@ -25,7 +25,6 @@ export interface BridgeContextDeps {
   docsIndex?: Pick<DocsIndex, "findDocsByTagNames">;
   docsStore?: Pick<DocsStore, "readPage">;
   taskHistoryStore?: Pick<TaskHistoryStore, "listEntries" | "countEntries">;
-  teamStore?: Pick<import("./team-store.js").TeamStore, "context" | "checker">;
 }
 
 export const BRIDGE_CONTEXT_HISTORY_ENTRIES = 3;
@@ -46,7 +45,7 @@ function section(name: BridgeContextSectionName, lines: string[], empty: string)
   return { name, content, hash: createHash("sha256").update(content).digest("hex") };
 }
 
-function buildTaskState(deps: BridgeContextDeps, task: Task | null | undefined, sessionId?: string): BridgeContextSection {
+function buildTaskState(deps: BridgeContextDeps, task: Task | null | undefined): BridgeContextSection {
   if (!task) return section("task_state", [], "This chat is not linked to a Bridge task.");
   const lines: string[] = [`Task: "${task.title}" (taskId: ${task.id}, status: ${task.status}, kind: ${task.kind})`];
   if (task.title === PLACEHOLDER_TASK_TITLE) lines.push(PLACEHOLDER_TITLE_GUIDANCE);
@@ -58,10 +57,6 @@ function buildTaskState(deps: BridgeContextDeps, task: Task | null | undefined, 
   }
   const momentum = formatTaskMomentumContext(task);
   if (momentum) lines.push(momentum);
-  const team = sessionId && task.status === "active" ? deps.teamStore?.context(sessionId, task.id) : undefined;
-  if (team) lines.push(team);
-  // An independent checker gets no notes, history or checklist: nothing of how the work went.
-  if (sessionId && deps.teamStore?.checker(sessionId, task.id)) return section("task_state", lines, "");
   const checklist = deps.checklistStore?.listChecklistItems(task.id) ?? [];
   if (checklist.length > 0) {
     const open = checklist.filter((item) => !item.done);
@@ -190,11 +185,10 @@ export function buildBridgeContextSections(
   groupNotes?: { groupName: string; notes: string } | null,
   playbook?: PlaybookContext,
   playbookChoices: readonly PlaybookChoice[] = [],
-  sessionId?: string,
 ): BridgeContextSection[] {
   return [
-    buildTaskState(deps, task, sessionId),
-    sessionId && task && deps.teamStore?.checker(sessionId, task.id) ? buildTaskNotes(null, null) : buildTaskNotes(task, groupNotes),
+    buildTaskState(deps, task),
+    buildTaskNotes(task, groupNotes),
     buildKnowledgeBase(deps, task),
     buildPlaybook(playbook, playbookChoices),
   ];

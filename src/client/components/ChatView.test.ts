@@ -238,7 +238,7 @@ function RouteLocationProbe() {
 }
 
 function getMessageContent(entry: ChatEntry | undefined): string | undefined {
-  if (!entry || entry.type === "tool" || entry.type === "visual" || entry.type === "completion" || entry.type === "continuation") return undefined;
+  if (!entry || entry.type === "tool" || entry.type === "visual" || entry.type === "completion" || entry.type === "continuation" || entry.type === "context_boundary") return undefined;
   return entry.content;
 }
 
@@ -446,7 +446,7 @@ async function renderChatView(
   const initialSearchMessages = fetchMessagesFastResult instanceof Promise
     ? []
     : fetchMessagesFastResult.messages.flatMap((entry) => {
-        if (entry.type === "tool" || entry.type === "visual" || entry.type === "completion" || entry.type === "skill" || entry.type === "reasoning" || entry.type === "continuation") return [];
+        if (entry.type === "tool" || entry.type === "visual" || entry.type === "completion" || entry.type === "skill" || entry.type === "reasoning" || entry.type === "continuation" || entry.type === "context_boundary") return [];
         const sourceEventId = entry.sourceEventId ?? entry.id;
         return sourceEventId ? [{
           sourceEventId,
@@ -2366,6 +2366,105 @@ describe("ChatView draft materialization", () => {
 
       await waitUntilAct(act, () => dom.container.textContent?.includes("resynced response") ?? false);
       expect(fetchMessagesFastMock).toHaveBeenCalledTimes(2);
+    } finally {
+      await cleanup();
+    }
+  });
+});
+
+describe("ChatView context_boundary rendering", () => {
+  it("renders cleared and compacted dividers while preserving pre-clear messages above them", async () => {
+    const { dom, act, cleanup, render } = await renderChatView({
+      fetchMessagesFastResult: {
+        messages: [
+          { id: "m1", role: "user", content: "Pre-clear prompt", timestamp: "2026-09-20T08:00:00.000Z" },
+          { id: "m2", role: "assistant", content: "Pre-clear answer", timestamp: "2026-09-20T08:00:05.000Z" },
+          {
+            id: "cb-1",
+            type: "context_boundary",
+            sourceEventId: "evt-clear-1",
+            timestamp: "2026-09-20T08:01:00.000Z",
+            contextBoundary: { kind: "cleared", messagesCleared: 4 },
+          },
+          { id: "m3", role: "user", content: "Post-clear prompt", timestamp: "2026-09-20T08:02:00.000Z" },
+        ],
+        runState: "idle",
+        total: 4,
+        warm: true,
+      },
+      streamOverrides: {
+        isStreaming: false,
+        streamStatus: "idle",
+        pendingOrigin: null,
+        liveContextBoundaries: [
+          {
+            id: "live-context-boundary-evt-clear-1",
+            kind: "cleared",
+            sourceEventId: "evt-clear-1",
+            messagesCleared: 4,
+            timestamp: "2026-09-20T08:01:00.000Z",
+          },
+          {
+            id: "live-context-boundary-compact-1",
+            kind: "compacted",
+            messagesCleared: 2,
+            timestamp: "2026-09-20T08:03:00.000Z",
+          },
+        ],
+      },
+    });
+
+    try {
+      await waitUntilAct(act, () => dom.container.textContent?.includes("Post-clear prompt") ?? false);
+
+      const boundaries = findAllByTag(dom.container, "DIV").filter(
+        (node) => node.getAttribute?.("data-context-boundary") !== null,
+      );
+      expect(boundaries.map((node) => node.getAttribute("data-context-boundary"))).toEqual([
+        "cleared",
+        "compacted",
+      ]);
+
+      const fullText = dom.container.textContent ?? "";
+      expect(fullText).toContain("Pre-clear prompt");
+      expect(fullText).toContain("Pre-clear answer");
+      expect(fullText).toContain("Context reset · 4 messages cleared");
+      expect(fullText).toContain("Post-clear prompt");
+      expect(fullText).toContain("Context compacted · 2 messages");
+      expect(fullText.indexOf("Pre-clear answer")).toBeLessThan(fullText.indexOf("Context reset · 4 messages cleared"));
+      expect(fullText.indexOf("Context reset · 4 messages cleared")).toBeLessThan(fullText.indexOf("Post-clear prompt"));
+
+      // Once disk history returns the compacted boundary too, the live copy deduplicates cleanly.
+      fetchMessagesFastMock.mockResolvedValueOnce({
+        messages: [
+          { id: "m1", role: "user", content: "Pre-clear prompt", timestamp: "2026-09-20T08:00:00.000Z" },
+          { id: "m2", role: "assistant", content: "Pre-clear answer", timestamp: "2026-09-20T08:00:05.000Z" },
+          {
+            id: "cb-1",
+            type: "context_boundary",
+            sourceEventId: "evt-clear-1",
+            timestamp: "2026-09-20T08:01:00.000Z",
+            contextBoundary: { kind: "cleared", messagesCleared: 4 },
+          },
+          { id: "m3", role: "user", content: "Post-clear prompt", timestamp: "2026-09-20T08:02:00.000Z" },
+          {
+            id: "cb-2",
+            type: "context_boundary",
+            sourceEventId: "evt-compact-1",
+            timestamp: "2026-09-20T08:03:00.000Z",
+            contextBoundary: { kind: "compacted", messagesCleared: 2 },
+          },
+        ],
+        runState: "idle",
+        total: 5,
+        warm: true,
+      });
+      await render({ historySignal: 1 });
+      await waitUntilAct(act, () => fetchMessagesFastMock.mock.calls.length >= 2);
+      const afterReload = findAllByTag(dom.container, "DIV").filter(
+        (node) => node.getAttribute?.("data-context-boundary") !== null,
+      );
+      expect(afterReload).toHaveLength(2);
     } finally {
       await cleanup();
     }

@@ -11,7 +11,7 @@ import type { BridgeNativeTool } from "./bridge-native-tools.js";
 
 // Device-bound tools are native to the worker. Never forward a parent host command or path.
 export const annexParentTools = new Set(["playbook_select", "verify_complete", "agent_stop", "agent_dismiss",
-  "task_get_info", "task_list", "task_group_list", "task_history_list", "task_history_add", "task_outcomes",
+  "task_get_info", "task_list", "task_group_list", "task_history_list", "task_history_add",
   "action_list", "checklist_list", "action_add", "checklist_add", "calendar_list", "tag_list",
   "docs_search", "docs_read", "docs_list", "docs_db_schema", "docs_db_query", "send_attachment", "publish_visual"]);
 

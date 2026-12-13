@@ -31,6 +31,23 @@ describe("defineBridgeTool invocation identity", () => {
     expect(result).toMatchObject({ resultType: "success", textResultForLlm: "ok" });
   });
 
+  it("propagates isTerminal to native SDK tool definitions only when enabled", () => {
+    const terminal = defineBridgeTool("terminal_probe", { isTerminal: true, handler: () => "ok" });
+    const sessionTerminal = defineSessionBridgeTool("session_terminal_probe", { isTerminal: true, handler: () => "ok" });
+    const regular = defineBridgeTool("regular_probe", { handler: () => "ok" });
+
+    const [nativeTerminal, nativeSessionTerminal, nativeRegular] = createNativeBridgeTools([
+      terminal,
+      sessionTerminal,
+      regular,
+    ]);
+
+    expect(nativeTerminal.isTerminal).toBe(true);
+    expect(nativeSessionTerminal.isTerminal).toBe(true);
+    expect(nativeRegular.isTerminal).toBeUndefined();
+    expect("isTerminal" in nativeRegular).toBe(false);
+  });
+
   it("passes the invoking session id through", async () => {
     let seen: BridgeToolInvocation | undefined;
     const tool = defineBridgeTool("probe", { handler: async (_args, invocation) => { seen = invocation; return "ok"; } });
@@ -174,7 +191,18 @@ describe("native tool catalog", () => {
 
     const global = new Set(server.getToolNames("global"));
     expect(server.getToolNames("session").filter((name) => !global.has(name))).toEqual(expect.arrayContaining([
-      "session_start", "session_send", "agent_stop", "send_attachment", "publish_visual",
+      "session_set_context",
+      "session_fork_to_task",
+      "session_open_task_chat",
+      "session_reset_context",
+      "agent_stop",
+      "send_attachment",
+      "publish_visual",
     ]));
+    expect(tools.has("session_start")).toBe(false);
+    expect(tools.get("session_reset_context")?.isTerminal).toBe(true);
+    const nativeReset = createNativeBridgeTools([tools.get("session_reset_context")!], { deferRarelyUsed: true })[0];
+    expect(nativeReset.isTerminal).toBe(true);
+    expect(nativeReset.defer).toBe("never");
   });
 });

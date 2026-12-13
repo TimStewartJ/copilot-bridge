@@ -9,6 +9,7 @@ import {
   cloneTranscriptCursor,
   createTranscriptCursor,
   createVisibleActivityTracker,
+  getContextBoundary,
   getLastVisibleActivityAt,
   getToolCompletionVisuals,
   getTranscriptCompletion,
@@ -54,7 +55,7 @@ const RECENT_MESSAGES_MAX_TAIL_BYTES = 8 * 1024 * 1024;
 const EVENT_LOG_STATS_SCAN_CHUNK_BYTES = 256 * 1024;
 /** Small on purpose: folds carry turn checkpoints and few sessions are read at once. */
 const EVENT_LOG_STATS_CACHE_MAX_ENTRIES = 32;
-const EVENT_LOG_STATS_CACHE_VERSION = 8;
+const EVENT_LOG_STATS_CACHE_VERSION = 9;
 /** Bytes hashed at the head and at the resume point to detect event-log rewrites. */
 const EVENT_LOG_FINGERPRINT_BYTES = 4 * 1024;
 /** Backstop bound on retained cursor checkpoints when the log has very short turns. */
@@ -511,6 +512,10 @@ function createEventLogStatsScanner(sessionId: string, initialState?: EventLogSt
     if (getVisibleReasoningText(event)) state.totalEntries += 1;
     // An autopilot continuation is shown as a marker but is not visible activity.
     if (isAutopilotContinuationEvent(event)) {
+      state.totalEntries += 1;
+      return;
+    }
+    if (getContextBoundary(event)) {
       state.totalEntries += 1;
       return;
     }

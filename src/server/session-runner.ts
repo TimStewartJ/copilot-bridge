@@ -438,6 +438,14 @@ export interface SessionRunnerDeps {
   probeBackendHealth?(reason: string, session: AgentSession): Promise<boolean>;
   /** The runtime can change while a new chat's first message waits for creation. */
   shouldReopenForTurn?(sessionId: string, session: AgentSession): boolean;
+  /** Waits for any in-flight config-invalidation eviction before admitting a turn. */
+  awaitPendingConfigRefresh?(sessionId: string): Promise<void>;
+  /** True when the cached SDK handle was built from the session's current configVersion. */
+  isCachedSessionConfigCurrent?(sessionId: string, session: AgentSession): boolean;
+  /** Current per-session config version for detecting changes during resume. */
+  getConfigVersion?(sessionId: string): number;
+  /** Notifies the manager when the main agent clears its context window. */
+  onContextCleared?(sessionId: string, event: SessionEvent): void;
   /** Shared cache of CopilotSession objects (owned by SessionManager). */
   sessionObjects: ReadonlyMap<string, AgentSession>;
   /** Shared per-session MCP status cache (owned by SessionManager). */
@@ -500,7 +508,12 @@ export interface SessionRunnerDeps {
   notifySessionReleased?(sessionId: string): void;
   /** Resumes a runtime session, making it again when the runtime never saved the chat. */
   resumeRuntimeSession(backend: AgentBackend, sessionId: string, resumeConfig: RunResumeConfig): Promise<AgentSession>;
-  cacheResumedSession(sessionId: string, session: AgentSession, sessionConfig?: PromptFingerprintConfig): Promise<AgentSession>;
+  cacheResumedSession(
+    sessionId: string,
+    session: AgentSession,
+    sessionConfig?: PromptFingerprintConfig,
+    configVersion?: number,
+  ): Promise<AgentSession>;
   waitForSessionToolInitialization(sessionId: string, session: AgentSession): boolean | Promise<boolean>;
   abandonCachedSession(sessionId: string, expectedSession: AgentSession): Promise<void>;
   abortSession(sessionId: string): Promise<boolean>;
@@ -727,6 +740,7 @@ export class SessionRunner {
     const mainAgent = !getSdkAgentId(event);
     const at = getEventTimestampMs(event) ?? Date.now();
     if (mainAgent && event?.type === "session.compaction_complete") this.deps.resetTurnContext?.(sessionId);
+    if (mainAgent && event?.type === "session.context_cleared") this.deps.onContextCleared?.(sessionId, event);
     if (mainAgent && event?.type === "session.mode_changed") {
       this.noteAgentMode(sessionId, toSendMode(event?.data?.newMode));
     }
@@ -739,6 +753,21 @@ export class SessionRunner {
     if (feed.run && !feed.run.controller.isCompleted()) {
       feed.run.handleEvent(event);
       return;
+    }
+    if (mainAgent && (event?.type === "session.context_cleared" || event?.type === "session.compaction_complete")) {
+      const normalized = this.deps.sessionContextStore
+        ? normalizeLiveSessionContextEvent(event, {
+          sessionId,
+          provider: this.client?.id ?? "copilot",
+          providerSessionId: sessionId,
+          providerTurnId: getProviderTurnIdFromEvent(event),
+          attribution: "session_overhead",
+        })
+        : null;
+      const summary = normalized ? this.deps.sessionContextStore?.recordContextEvent(normalized) : null;
+      const bus = this.deps.eventBusRegistry.getBus(sessionId);
+      if (summary && bus) bus.emit({ type: "context_update", summary });
+      bus?.announceHistoryChange();
     }
     if (readCoordination(event)) this.deps.eventBusRegistry.getBus(sessionId)?.announceHistoryChange();
     // No run sees it: a command or agent that outlived its run started, finished or was stopped.
@@ -1375,18 +1404,32 @@ export class SessionRunner {
     /** A Stop latched on an extended run; plain runs end on the runtime's own abort. */
     const customStopped = () => meter.cancelled && meter.mode !== undefined;
 
-    const linkedTask = this.deps.findLinkedTask(sessionId);
-    const resumeConfig = this.deps.buildSessionConfig({
+    let linkedTask = this.deps.findLinkedTask(sessionId);
+    let resumeConfig = this.deps.buildSessionConfig({
       sessionId,
       task: linkedTask,
       forResume: true,
     });
-    const configuredMcpServerNames = new Set(
-      Object.keys(resumeConfig.mcpServers ?? {}).map((name) => name.trim().toLocaleLowerCase()),
-    );
-    const configuredMcpServersByToolPrefix = [...Object.keys(resumeConfig.mcpServers ?? {})]
-      .filter((name) => name.trim())
-      .sort((a, b) => b.length - a.length);
+    let configuredMcpServerNames = new Set<string>();
+    let configuredMcpServersByToolPrefix: string[] = [];
+    const syncMcpLookup = (config: RunResumeConfig) => {
+      configuredMcpServerNames = new Set(
+        Object.keys(config.mcpServers ?? {}).map((name) => name.trim().toLocaleLowerCase()),
+      );
+      configuredMcpServersByToolPrefix = [...Object.keys(config.mcpServers ?? {})]
+        .filter((name) => name.trim())
+        .sort((a, b) => b.length - a.length);
+    };
+    const refreshResumeConfig = () => {
+      linkedTask = this.deps.findLinkedTask(sessionId);
+      resumeConfig = this.deps.buildSessionConfig({
+        sessionId,
+        task: linkedTask,
+        forResume: true,
+      });
+      syncMcpLookup(resumeConfig);
+    };
+    syncMcpLookup(resumeConfig);
     const isConfiguredMcpServer = (name: unknown): name is string =>
       typeof name === "string"
       && configuredMcpServerNames.has(name.trim().toLocaleLowerCase());
@@ -1404,6 +1447,9 @@ export class SessionRunner {
     let usedCache = false;
     const resumeSession = async (): Promise<AgentSession | null> => {
       const resumeStart = Date.now();
+      if (!opts.followsRuntimeTurn) {
+        await this.deps.awaitPendingConfigRefresh?.(sessionId);
+      }
       let s = this.deps.sessionObjects.get(sessionId);
       if (!s) {
         s = await this.deps.awaitPendingSessionCreation(sessionId)
@@ -1412,7 +1458,14 @@ export class SessionRunner {
           console.log(`[sdk] [${sid}] Session creation completed`);
         }
       }
-      if (s && !opts.followsRuntimeTurn && this.deps.shouldReopenForTurn?.(sessionId, s)) {
+      if (
+        s
+        && !opts.followsRuntimeTurn
+        && (
+          this.deps.shouldReopenForTurn?.(sessionId, s)
+          || this.deps.isCachedSessionConfigCurrent?.(sessionId, s) === false
+        )
+      ) {
         await this.deps.abandonCachedSession(sessionId, s);
         s = undefined;
       }
@@ -1422,32 +1475,47 @@ export class SessionRunner {
       }
       if (!s) {
         usedCache = false;
-        console.log(`[sdk] [${sid}] Resuming session...`);
-        const backend = this.client!;
-        const resumeLease = await this.deps.beginSessionResume(
-          sessionId,
-          resumeConfig,
-          () => runController.isCompleted() || opts.deliveryRevoked?.() === true,
-        );
-        if (!resumeLease) return null;
-        try {
-          if (opts.deliveryRevoked?.()) return null;
-          s = await this.deps.resumeSessionWithTimeout(
-            backend,
+        const MAX_RESUME_ATTEMPTS = 3;
+        for (let attempt = 0; attempt < MAX_RESUME_ATTEMPTS; attempt += 1) {
+          let versionBefore = this.deps.getConfigVersion?.(sessionId) ?? 0;
+          refreshResumeConfig();
+          console.log(`[sdk] [${sid}] Resuming session...`);
+          const backend = this.client!;
+          const resumeLease = await this.deps.beginSessionResume(
             sessionId,
-            this.deps.resumeRuntimeSession(backend, sessionId, resumeConfig),
-            "resumeSession timed out after 60s",
+            resumeConfig,
+            () => runController.isCompleted() || opts.deliveryRevoked?.() === true,
           );
-          s = await this.deps.cacheResumedSession(sessionId, s, resumeConfig);
-          const resumeDuration = Date.now() - resumeStart;
-          this.recordSpan("session.resume", resumeDuration, sessionId, { context: opts.resumeContext });
-          console.log(`[sdk] [${sid}] Session resumed (${resumeDuration}ms)`);
-        } finally {
-          this.deps.endSessionResume(resumeLease);
+          if (!resumeLease) return null;
+          try {
+            if (opts.deliveryRevoked?.()) return null;
+            const admittedVersion = this.deps.getConfigVersion?.(sessionId) ?? 0;
+            if (admittedVersion !== versionBefore) {
+              versionBefore = admittedVersion;
+              refreshResumeConfig();
+            }
+            s = await this.deps.resumeSessionWithTimeout(
+              backend,
+              sessionId,
+              this.deps.resumeRuntimeSession(backend, sessionId, resumeConfig),
+              "resumeSession timed out after 60s",
+            );
+            s = await this.deps.cacheResumedSession(sessionId, s, resumeConfig, versionBefore);
+            const resumeDuration = Date.now() - resumeStart;
+            this.recordSpan("session.resume", resumeDuration, sessionId, { context: opts.resumeContext });
+            console.log(`[sdk] [${sid}] Session resumed (${resumeDuration}ms)`);
+          } finally {
+            this.deps.endSessionResume(resumeLease);
+          }
+          const versionAfter = this.deps.getConfigVersion?.(sessionId) ?? 0;
+          if (versionAfter === versionBefore || attempt === MAX_RESUME_ATTEMPTS - 1) break;
+          console.warn(`[sdk] [${sid}] Session config changed during resume; refreshing before turn`);
+          await this.deps.abandonCachedSession(sessionId, s);
+          s = undefined;
         }
       }
       await this.deps.agentRegistry.reapFinishedSyncTasks(sessionId);
-      return s;
+      return s ?? null;
     };
 
     const abandonSession = (activeSession: AgentSession) =>
@@ -2810,6 +2878,32 @@ export class SessionRunner {
               ...(lastAssistantSourceEventId ? { assistantSourceEventId: lastAssistantSourceEventId } : {}),
             });
           }
+          break;
+        }
+        case "session.context_cleared": {
+          if (isChildAgentEvent(event)) break;
+          const messagesCleared = typeof data?.messagesCleared === "number" ? data.messagesCleared : undefined;
+          bus.emit({
+            type: "context_boundary",
+            kind: "cleared",
+            ...(messagesCleared !== undefined ? { messagesCleared } : {}),
+            ...(getSdkEventId(event) ? { sourceEventId: getSdkEventId(event) } : {}),
+            timestamp: event.timestamp,
+          });
+          break;
+        }
+        case "session.compaction_complete": {
+          if (isChildAgentEvent(event) || data?.success !== true) break;
+          const messagesCleared = typeof data?.messagesRemoved === "number" ? data.messagesRemoved : undefined;
+          const tokensRemoved = typeof data?.tokensRemoved === "number" ? data.tokensRemoved : undefined;
+          bus.emit({
+            type: "context_boundary",
+            kind: "compacted",
+            ...(messagesCleared !== undefined ? { messagesCleared } : {}),
+            ...(tokensRemoved !== undefined ? { tokensRemoved } : {}),
+            ...(getSdkEventId(event) ? { sourceEventId: getSdkEventId(event) } : {}),
+            timestamp: event.timestamp,
+          });
           break;
         }
         case "session.title_changed":

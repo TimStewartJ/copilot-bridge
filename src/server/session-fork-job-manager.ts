@@ -8,6 +8,8 @@ import {
 export interface StartSessionForkInput {
   sourceSessionId: string;
   toEventId?: string;
+  targetTaskId?: string | null;
+  pinInMultiview?: boolean;
 }
 
 interface CreateSessionForkJobManagerOptions {
@@ -22,17 +24,29 @@ interface CreateSessionForkJobManagerOptions {
 interface StoredSessionForkJob extends SessionForkJob {
   dedupeKey: string;
   toEventId?: string;
+  targetTaskId?: string | null;
+  pinInMultiview?: boolean;
 }
 
 const DEFAULT_TERMINAL_RETENTION_MS = 24 * 60 * 60_000;
 const DEFAULT_MAX_TERMINAL_JOBS = 100;
 
 function createDedupeKey(input: StartSessionForkInput): string {
-  return `${input.sourceSessionId}\n${input.toEventId ?? ""}`;
+  const taskKey = input.targetTaskId === undefined
+    ? "inherit"
+    : (input.targetTaskId === null ? "none" : `task:${input.targetTaskId}`);
+  const pinKey = input.pinInMultiview === undefined ? "" : String(input.pinInMultiview);
+  return `${input.sourceSessionId}\n${input.toEventId ?? ""}\n${taskKey}\n${pinKey}`;
 }
 
 function toSnapshot(job: StoredSessionForkJob): SessionForkJob {
-  const { dedupeKey: _dedupeKey, toEventId: _toEventId, ...snapshot } = job;
+  const {
+    dedupeKey: _dedupeKey,
+    toEventId: _toEventId,
+    targetTaskId: _targetTaskId,
+    pinInMultiview: _pinInMultiview,
+    ...snapshot
+  } = job;
   return { ...snapshot };
 }
 
@@ -79,6 +93,8 @@ export function createSessionForkJobManager({
       job.sessionId = await runFork({
         sourceSessionId: job.sourceSessionId,
         ...(job.toEventId ? { toEventId: job.toEventId } : {}),
+        ...(job.targetTaskId !== undefined ? { targetTaskId: job.targetTaskId } : {}),
+        ...(job.pinInMultiview !== undefined ? { pinInMultiview: job.pinInMultiview } : {}),
       });
       job.status = "succeeded";
     } catch (error) {
@@ -117,6 +133,8 @@ export function createSessionForkJobManager({
       updatedAt: timestamp,
       dedupeKey,
       ...(input.toEventId ? { toEventId: input.toEventId } : {}),
+      ...(input.targetTaskId !== undefined ? { targetTaskId: input.targetTaskId } : {}),
+      ...(input.pinInMultiview !== undefined ? { pinInMultiview: input.pinInMultiview } : {}),
     };
     jobs.set(job.id, job);
     activeJobIdsByKey.set(dedupeKey, job.id);

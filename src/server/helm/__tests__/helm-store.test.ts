@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { setupTestDb } from "../../__tests__/helpers.js";
+import { createSessionMetaStore } from "../../session-meta-store.js";
+import { initializeChatTriggerRetirement } from "../../triggers/retirement.js";
+import { createTriggerStore } from "../../triggers/store.js";
 import { createHelmStore } from "../helm-store.js";
 
 const A = "aaaaaaaa-0000-4000-8000-000000000001";
 const B = "bbbbbbbb-0000-4000-8000-000000000002";
+const C = "cccccccc-0000-4000-8000-000000000003";
+const D = "dddddddd-0000-4000-8000-000000000004";
 
 describe("helm store", () => {
   it("creates conversations and keeps exactly one current", () => {
@@ -49,7 +54,6 @@ describe("helm store", () => {
   it("merges browser pins in order without reviving unpins or reordering retries", () => {
     const db = setupTestDb();
     const desktop = createHelmStore(db);
-    const C = "cccccccc-0000-4000-8000-000000000003";
     desktop.importPins([B, A]);
     desktop.setPin(B, "pinned");
     expect(desktop.listPins()).toEqual([B, A]);
@@ -68,5 +72,110 @@ describe("helm store", () => {
     expect(store.create(A, "2026-09-18T10:00:00.000Z", 1)?.isOpen).toBe(true);
     expect(store.create(B, "2026-09-18T11:00:00.000Z", 1)).toBeUndefined();
     expect(store.isHelmSession(B)).toBe(false);
+  });
+
+  it("promotes a Helm conversation to a pinned task session without retiring its triggers", () => {
+    const db = setupTestDb();
+    const store = createHelmStore(db);
+    const triggers = createTriggerStore(db);
+
+    expect(store.promoteToTaskSession(A)).toEqual({ promoted: false, pinnedPosition: null, wasCurrent: false });
+
+    store.create(A, "2026-09-18T10:00:00.000Z");
+    store.create(B, "2026-09-18T11:00:00.000Z");
+    store.create(C, "2026-09-18T12:00:00.000Z");
+    // Make A newer in lastActiveAt than B so current promotion picks A.
+    store.touch(A, "2026-09-18T11:30:00.000Z");
+
+    const activeTrigger = triggers.create({
+      id: "trig-promoted",
+      sessionId: C,
+      prompt: "Check build",
+      when: { kind: "every", seconds: 600 },
+      action: { kind: "chat", via: "worker" },
+      nextRunAt: "2026-09-18T12:10:00.000Z",
+    }, "2026-09-18T12:00:00.000Z");
+
+    const promoted = store.promoteToTaskSession(C);
+    expect(promoted.promoted).toBe(true);
+    expect(promoted.wasCurrent).toBe(true);
+    expect(typeof promoted.pinnedPosition).toBe("number");
+    expect(store.isHelmSession(C)).toBe(false);
+    expect(store.get(C)).toBeUndefined();
+    expect(store.listPins()).toEqual([C]);
+    expect(store.getCurrent()?.sessionId).toBe(A);
+    expect(createHelmStore(db).isHelmSession(C)).toBe(false);
+
+    // Existing triggers stay active and the promoted chat can still add triggers.
+    expect(triggers.get(activeTrigger.id)?.status).toBe("active");
+    expect(triggers.create({
+      id: "trig-after-promote",
+      sessionId: C,
+      prompt: "Follow up",
+      when: { kind: "every", seconds: 600 },
+      action: { kind: "chat", via: "worker" },
+      nextRunAt: "2026-09-18T12:20:00.000Z",
+    }, "2026-09-18T12:05:00.000Z").status).toBe("active");
+
+    // Promoting a closed Helm conversation removes ownership without pinning it.
+    db.prepare("UPDATE helm_conversations SET isOpen = 0, isCurrent = 0 WHERE sessionId = ?").run(B);
+    expect(store.promoteToTaskSession(B)).toEqual({ promoted: true, pinnedPosition: null, wasCurrent: false });
+    expect(store.isHelmSession(B)).toBe(false);
+    expect(store.listPins()).toEqual([C]);
+  });
+
+  it("replaces a pinned chat or open Helm pane in its exact Multiview slot", () => {
+    const db = setupTestDb();
+    const store = createHelmStore(db);
+
+    // Pinned chat replacement keeps exact position and tombstones the old id.
+    store.importPins([A, B, C]);
+    expect(store.replaceSessionSlot(B, D)).toEqual({ replacedPin: true, replacedHelm: false });
+    expect(store.listPins()).toEqual([A, D, C]);
+    expect(store.importPins([B])).toBe(false);
+    expect(store.listPins()).toEqual([A, D, C]);
+
+    // Open Helm pane replacement preserves slot order even with identical createdAt.
+    const helmDb = setupTestDb();
+    const helm = createHelmStore(helmDb);
+    const triggers = createTriggerStore(helmDb);
+    const meta = createSessionMetaStore(helmDb);
+    const sameCreatedAt = "2026-09-18T10:00:00.000Z";
+    const card = { section: "On you", title: "Release", details: ["Check tests"], sources: [] };
+    helm.create(A, sameCreatedAt);
+    helm.create(B, sameCreatedAt, Infinity, card);
+    helm.create(C, sameCreatedAt);
+    helm.recordTurn(B, "2026-09-18T10:05:00.000Z");
+    helm.setCurrent(B);
+    const activeTrigger = triggers.create({
+      id: "trig-helm-fresh-reset",
+      sessionId: B,
+      prompt: "Keep watching release",
+      when: { kind: "every", seconds: 600 },
+      action: { kind: "chat", via: "worker" },
+      nextRunAt: "2026-09-18T10:15:00.000Z",
+    }, sameCreatedAt);
+
+    expect(helm.replaceSessionSlot(B, D, "2026-09-18T10:10:00.000Z")).toEqual({
+      replacedPin: false,
+      replacedHelm: true,
+    });
+    expect(helm.listOpen().map((record) => record.sessionId)).toEqual([A, D, C]);
+    expect(helm.getCurrent()).toMatchObject({ sessionId: D, isOpen: true, isCurrent: true, turnCount: 0, card });
+    expect(helm.get(B)).toMatchObject({ sessionId: B, isOpen: false, isCurrent: false, turnCount: 1, card });
+    expect(helm.isHelmSession(D)).toBe(true);
+    expect(helm.isHelmSession(B)).toBe(true);
+    expect(helm.replaceSessionSlot(B, C)).toEqual({ replacedPin: false, replacedHelm: false });
+    expect(helm.replaceSessionSlot(D, D)).toEqual({ replacedPin: false, replacedHelm: false });
+
+    // Real SQLite triggers and boot sweeps must keep oldSessionId's active triggers alive.
+    expect(triggers.get(activeTrigger.id)?.status).toBe("active");
+    expect(helm.legacyArchiveIds()).not.toContain(B);
+    initializeChatTriggerRetirement(helmDb);
+    expect(triggers.get(activeTrigger.id)?.status).toBe("active");
+
+    // Archiving the superseded Helm chat later still retires its triggers.
+    meta.setArchived(B, true);
+    expect(triggers.get(activeTrigger.id)?.status).toBe("cancelled");
   });
 });

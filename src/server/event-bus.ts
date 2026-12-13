@@ -124,6 +124,18 @@ export interface LiveVisual {
   turnInstanceId?: string;
 }
 
+/** A context clear or compaction boundary emitted this run, retired once disk loads it. */
+export interface LiveContextBoundary {
+  id: string;
+  kind: "cleared" | "compacted";
+  messagesCleared?: number;
+  tokensRemoved?: number;
+  sourceEventId?: string;
+  timestamp?: string;
+  turnId?: string;
+  turnInstanceId?: string;
+}
+
 /** A completion card for the current run, retired once its source event appears in disk history. */
 export interface LiveCompletion {
   completion: TerminalCompletion;
@@ -167,6 +179,8 @@ export interface BusSnapshot {
   mainAgentIdle: boolean;
   /** Visuals published this run that disk history may not have surfaced yet. */
   liveVisuals: LiveVisual[];
+  /** Context clear or compaction dividers emitted this run before disk history catches up. */
+  liveContextBoundaries: LiveContextBoundary[];
   /** Completion card for this run, if one was produced. */
   liveCompletion?: LiveCompletion;
   intentText: string;
@@ -324,7 +338,12 @@ function isTerminalStreamEvent(event: StreamEvent): boolean {
 
 /** Events the SDK also writes to events.jsonl as visible entries; one means history advanced. */
 function isCommittedHistoryEvent(event: StreamEvent): boolean {
-  if (event.type === "tool_start" || event.type === "tool_done" || event.type === "visual_published") {
+  if (
+    event.type === "tool_start"
+    || event.type === "tool_done"
+    || event.type === "visual_published"
+    || event.type === "context_boundary"
+  ) {
     return true;
   }
   if (event.type === "assistant_partial" || event.type === "reasoning_committed") {
@@ -441,6 +460,7 @@ export class SessionEventBus {
   /** The main agent has stopped while background work keeps the run open. */
   private mainAgentIdle = false;
   private liveVisuals: LiveVisual[] = [];
+  private liveContextBoundaries: LiveContextBoundary[] = [];
   private liveCompletion?: LiveCompletion;
   private intentText = "";
   private providerRetry?: ProviderRetryState;
@@ -1067,6 +1087,30 @@ export class SessionEventBus {
         ];
         break;
       }
+      case "context_boundary": {
+        const kind = event.kind === "cleared" || event.kind === "compacted" ? event.kind : undefined;
+        if (!kind) break;
+        const sourceEventId = typeof event.sourceEventId === "string" ? event.sourceEventId : undefined;
+        const id = typeof event.id === "string" && event.id
+          ? event.id
+          : (sourceEventId ?? `live-boundary-${randomUUID()}`);
+        const boundary: LiveContextBoundary = {
+          id,
+          kind,
+          ...(typeof event.messagesCleared === "number" ? { messagesCleared: event.messagesCleared } : {}),
+          ...(typeof event.tokensRemoved === "number" ? { tokensRemoved: event.tokensRemoved } : {}),
+          ...(sourceEventId ? { sourceEventId } : {}),
+          ...(typeof event.timestamp === "string" ? { timestamp: event.timestamp } : {}),
+          ...(this.currentTurnId ? { turnId: this.currentTurnId } : {}),
+          ...(this.currentTurnInstanceId ? { turnInstanceId: this.currentTurnInstanceId } : {}),
+        };
+        this.liveContextBoundaries = [
+          ...this.liveContextBoundaries.filter((candidate) => candidate.id !== boundary.id),
+          boundary,
+        ];
+        event = { ...event, id };
+        break;
+      }
       case "mcp_status":
         this.mcpServers = (event.servers as unknown[]) ?? [];
         break;
@@ -1180,6 +1224,7 @@ export class SessionEventBus {
       agentTurns: [...this.agentTurnInstanceIds],
       mainAgentIdle: this.mainAgentIdle && !this._complete,
       liveVisuals: this.liveVisuals.map((visual) => ({ ...visual })),
+      liveContextBoundaries: this.liveContextBoundaries.map((boundary) => ({ ...boundary })),
       ...(this.liveCompletion ? { liveCompletion: { ...this.liveCompletion } } : {}),
       intentText: this.intentText,
       mcpServers: [...this.mcpServers],
@@ -1252,6 +1297,7 @@ export class SessionEventBus {
     this.promptUndelivered = false;
     this.unclaimedSavedUserMessages.clear();
     this.liveAssistantSegments = [];
+    this.liveContextBoundaries = [];
     this.lastAssistantSegment = undefined;
   }
 

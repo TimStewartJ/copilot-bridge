@@ -2,7 +2,7 @@ import { useState, useCallback, useEffect, useLayoutEffect, useRef } from "react
 import { useLocation, useNavigate } from "react-router-dom";
 import { getSessionActivityTime, getSessionRunState, type BatchAction, type Session } from "../api";
 import { timeAgo } from "../time";
-import { ChevronDown, ChevronRight, Archive, ClipboardList, Compass, Check, CheckCheck, Loader2, Trash2, Zap, Pencil, Plus, ShipWheel, Square, SquareCheckBig, Bot, Terminal, TriangleAlert } from "lucide-react";
+import { ChevronDown, ChevronRight, Archive, ClipboardList, Check, CheckCheck, Loader2, Trash2, Zap, Pencil, Plus, ShipWheel, Square, SquareCheckBig, Bot, Terminal, TriangleAlert } from "lucide-react";
 import { useHelmPins } from "../helm/helm-pins";
 import { DS } from "../design/tokens";
 import { Button, StatusIcon } from "../design/primitives";
@@ -207,8 +207,6 @@ export default function SessionList({
   tasks,
   onLinkToTask,
   taskContext,
-  coordinatorId,
-  onChooseCoordinator,
   onUnlinkFromTask,
   onDeleteSession,
   onForkSession,
@@ -256,7 +254,7 @@ export default function SessionList({
   const archivedSessions = sessions.filter((sess) => sess.archived);
   // Select mode draws every active session so a bulk action never hits rows the user cannot see.
   const collapsedActiveSessions = activeLimit !== undefined && !selectMode && activeSessions.length > activeLimit
-    ? activeSessions.filter((sess, index) => index < activeLimit || sess.sessionId === activeSessionId || sess.sessionId === coordinatorId)
+    ? activeSessions.filter((sess, index) => index < activeLimit || sess.sessionId === activeSessionId)
     : activeSessions;
   const collapsedHiddenCount = activeSessions.length - collapsedActiveSessions.length;
   const canToggleActiveLimit = collapsedHiddenCount > 0;
@@ -476,9 +474,6 @@ export default function SessionList({
               {session.annexName && <span className="text-text-faint" title="Annex device">{session.annexName} · </span>}
               {session.summary || id.slice(0, 8)}
             </span>
-            {!isArch && id === coordinatorId && <span className="ml-2 inline-flex shrink-0 items-center gap-1 text-xs font-medium text-accent">
-              <Compass size={14} aria-hidden /> Coordinator
-            </span>}
             {helmPins.ids.has(id) && (
               <span className="ml-1.5 shrink-0 text-text-secondary" title="Pinned to Helm multi-view">
                 <ShipWheel size={13} aria-label="Pinned to Helm multi-view" />
@@ -710,8 +705,8 @@ export default function SessionList({
       <SessionContextMenu
         sessions={sessions} ctxMenu={ctxMenu} closeMenu={closeMenu} helmPins={helmPins}
         onStartSelection={onBulkAction && startSelection} isUnread={isUnread}
-        tasks={tasks} taskContext={taskContext} coordinatorId={coordinatorId}
-        onChooseCoordinator={onChooseCoordinator} onLinkToTask={onLinkToTask} onUnlinkFromTask={onUnlinkFromTask}
+        tasks={tasks} taskContext={taskContext}
+        onLinkToTask={onLinkToTask} onUnlinkFromTask={onUnlinkFromTask}
         onDeleteSession={onDeleteSession} onForkSession={onForkSession} onReloadSession={onReloadSession}
         onMarkUnread={onMarkUnread} onArchiveSession={onArchiveSession}
       />

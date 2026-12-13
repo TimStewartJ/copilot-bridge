@@ -30,8 +30,7 @@ function systemPromptOf(request: Record<string, unknown> | undefined): string {
     : "";
 }
 
-type FixtureAction = { name: string; args: object };
-async function fixture(signal: AbortSignal, completeAutopilot = false, reply?: (prompt: string) => string | FixtureAction) {
+async function fixture(signal: AbortSignal, completeAutopilot = false) {
   const home = makeTestDir("copilot-system-prompt");
   const cwd = join(home, "workspace");
   const requests: Record<string, unknown>[] = [];
@@ -47,12 +46,7 @@ async function fixture(signal: AbortSignal, completeAutopilot = false, reply?: (
       const input: unknown = JSON.parse(body);
       if (!isRecord(input)) { response.writeHead(400).end(); return; }
       requests.push(input);
-      const scripted = reply?.(Array.isArray(input.messages)
-        ? input.messages.map(message => lastUserMessageOf({ messages: [message] })).join("\n") : "");
-      const toolCalls = typeof scripted === "object" ? [{
-        index: 0, id: `fixture-${requests.length}`, type: "function",
-        function: { name: scripted.name, arguments: JSON.stringify(scripted.args) },
-      }] : completeAutopilot && lastUserMessageOf(input).includes("Finish the Autopilot fixture.")
+      const toolCalls = completeAutopilot && lastUserMessageOf(input).includes("Finish the Autopilot fixture.")
         ? [{
           index: 0, id: `fixture-${requests.length}`, type: "function",
           function: { name: "task_complete", arguments: JSON.stringify({ summary: "Autopilot fixture finished." }) },
@@ -60,7 +54,7 @@ async function fixture(signal: AbortSignal, completeAutopilot = false, reply?: (
         : undefined;
       const message = {
         role: "assistant",
-        content: toolCalls ? null : scripted ?? "System prompt fixture finished.",
+        content: toolCalls ? null : "System prompt fixture finished.",
         ...(toolCalls ? { tool_calls: toolCalls } : {}),
       };
       const finishReason = toolCalls ? "tool_calls" : "stop";
@@ -241,14 +235,6 @@ function assertBridgePrompt(prompt: string, model: string, projectFolder = true)
 }
 
 describe("native Bridge system prompt", () => {
-  it("runs a project past several workers, a block, a correction, recruiting and Stop on the free provider", async ({ signal }) => {
-    const { proveProjectTeam } = await import("./project-team-fixture.js");
-    let reply: (prompt: string) => FixtureAction | string = () => "Ready";
-    const f = await fixture(signal, false, p => reply(p));
-    try { await proveProjectTeam(f, responder => { reply = responder; }); }
-    finally { await f.cleanup(); }
-  }, 120_000);
-
   it("preserves the native coding and safety sections while customizing guidance", async ({ signal }) => {
     const { backend, configFor, requests, cleanup } = await fixture(signal);
     try {

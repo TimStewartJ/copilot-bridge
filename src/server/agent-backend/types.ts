@@ -371,6 +371,12 @@ export interface AgentSession {
   /** Safe mid-turn: the runtime compacts in the background and keeps later additions. */
   compactHistory?(opts?: { customInstructions?: string }): Promise<AgentCompactionResult | undefined>;
 
+  /** Clears conversation history from inside a tool handler and seeds the fresh window. */
+  clearContext?(prompt: string): Promise<{ messagesCleared: number }>;
+
+  /** Summarizes the conversation into markdown for a context handoff. */
+  summarizeForHandoff?(): Promise<{ summary: string }>;
+
   /** List MCP servers configured for the session. Resolves `undefined` when unsupported. */
   listMcpServers(): Promise<{ servers?: AgentMcpServerStatus[] } | undefined>;
 

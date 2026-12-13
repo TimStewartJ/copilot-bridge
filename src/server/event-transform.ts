@@ -48,9 +48,15 @@ export interface TransformedVisual {
   source?: string;
 }
 
+export interface TransformedContextBoundary {
+  kind: "cleared" | "compacted";
+  messagesCleared?: number;
+  tokensRemoved?: number;
+}
+
 export interface TransformedEntry {
   id: string;
-  type: "message" | "coordination" | "tool" | "visual" | "completion" | "skill" | "reasoning" | "continuation";
+  type: "message" | "coordination" | "tool" | "visual" | "completion" | "skill" | "reasoning" | "continuation" | "context_boundary";
   coordination?: Coordination;
   turnId?: string;
   turnInstanceId?: string;
@@ -97,6 +103,7 @@ export interface TransformedEntry {
   completion?: TerminalCompletion;
   /** No sourceEventId: its assistant.message id already keys that reply's own entry. */
   reasoning?: { messageEventId?: string; startedAt?: string };
+  contextBoundary?: TransformedContextBoundary;
 }
 
 // Logs span runtime versions and are read as plain JSON, so event fields are narrowed where read.
@@ -244,6 +251,8 @@ export const TRANSCRIPT_EVENT_TYPES: ReadonlySet<string> = new Set([
   "session.idle",
   "session.shutdown",
   "session.task_complete",
+  "session.context_cleared",
+  "session.compaction_complete",
   "abort",
 ]);
 
@@ -417,6 +426,31 @@ export function getVisibleReasoningText(event: unknown): string | undefined {
   if (isAgentOwnedEvent(event)) return undefined;
   const text = data?.reasoningText;
   return typeof text === "string" && text.trim() ? text : undefined;
+}
+
+/** Main-agent context clear or successful compaction divider; omits sub-agents and failures. */
+export function getContextBoundary(event: unknown): TransformedContextBoundary | undefined {
+  if (isAgentOwnedEvent(event)) return undefined;
+  const type = eventType(event);
+  const data = eventData(event);
+  if (type === "session.context_cleared") {
+    const messagesCleared = typeof data?.messagesCleared === "number" ? data.messagesCleared : undefined;
+    return {
+      kind: "cleared",
+      ...(messagesCleared !== undefined ? { messagesCleared } : {}),
+    };
+  }
+  if (type === "session.compaction_complete") {
+    if (data?.success !== true) return undefined;
+    const messagesCleared = typeof data?.messagesRemoved === "number" ? data.messagesRemoved : undefined;
+    const tokensRemoved = typeof data?.tokensRemoved === "number" ? data.tokensRemoved : undefined;
+    return {
+      kind: "compacted",
+      ...(messagesCleared !== undefined ? { messagesCleared } : {}),
+      ...(tokensRemoved !== undefined ? { tokensRemoved } : {}),
+    };
+  }
+  return undefined;
 }
 
 function parsePublishedVisualResult(rawResult: unknown): Record<string, unknown> | undefined {
@@ -1071,6 +1105,17 @@ export function transformEventsToMessages(
           ...(activeTurnInstanceId ? { turnInstanceId: activeTurnInstanceId } : {}),
           visual,
           timestamp: complete?.timestamp ?? eventTimestamp(event),
+        });
+      }
+    } else if (type === "session.context_cleared" || type === "session.compaction_complete") {
+      const contextBoundary = getContextBoundary(event);
+      if (contextBoundary) {
+        entries.push({
+          id: `entry-${idx++}`,
+          type: "context_boundary",
+          ...(getSdkEventId(event) ? { sourceEventId: getSdkEventId(event) } : {}),
+          contextBoundary,
+          timestamp: eventTimestamp(event),
         });
       }
     }

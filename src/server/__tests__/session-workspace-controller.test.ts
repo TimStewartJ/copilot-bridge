@@ -258,6 +258,43 @@ describe("SessionWorkspaceController neutral workspace", () => {
     expect(existsSync(workspaceDir)).toBe(true);
     expect(deleteWorkspace).not.toHaveBeenCalled();
   });
+
+  it("pins target or neutral cwd in setSessionContextWorkspace to beat workspace.yaml and validates explicit cwd", () => {
+    const copilotHome = makeTestDir("session-workspace-context-home");
+    const workspaceDir = join(makeTestDir("session-workspace-context-neutral"), "workspace");
+    mkdirSync(workspaceDir, { recursive: true });
+    const oldYamlCwd = makeTestDir("session-workspace-old-yaml");
+    const newTaskCwd = makeTestDir("session-workspace-new-task");
+    writeRecordedCwd(copilotHome, "session-ctx", oldYamlCwd);
+    const pins = new Map<string, string>();
+    const controller = createController({
+      taskStore: noTasks,
+      copilotHome,
+      workspaceDir,
+      hostRoots: [],
+      sessionWorkspaceStore: {
+        getWorkspace: (id) => (pins.has(id) ? { cwd: pins.get(id)!, updatedAt: "2026-01-01T00:00:00.000Z" } : undefined),
+        setWorkspace: (id, cwd) => {
+          pins.set(id, cwd);
+          return { cwd, updatedAt: "2026-01-01T00:00:00.000Z" };
+        },
+        deleteWorkspace: (id) => { pins.delete(id); },
+      },
+    });
+
+    expect(controller.setSessionContextWorkspace("session-ctx", newTaskCwd, { allowDuringActiveTurn: true })).toBe(newTaskCwd);
+    expect(controller.resolveEffectiveSessionCwd({ sessionId: "session-ctx", task: null })).toBe(newTaskCwd);
+
+    // Detaching to neutral overrides the old workspace.yaml cwd instead of falling back to it.
+    expect(controller.setSessionContextWorkspace("session-ctx", undefined, { allowDuringActiveTurn: true })).toBe(workspaceDir);
+    expect(controller.resolveEffectiveSessionCwd({ sessionId: "session-ctx", task: null })).toBe(workspaceDir);
+
+    const missing = join(makeTestDir("session-workspace-missing-explicit"), "nope");
+    expect(() => controller.setSessionContextWorkspace("session-ctx", missing, {
+      allowDuringActiveTurn: true,
+      explicit: true,
+    })).toThrow(/does not exist/);
+  });
 });
 
 describe("session workspace yaml parsing", () => {

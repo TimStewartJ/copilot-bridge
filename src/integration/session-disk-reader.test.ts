@@ -1697,4 +1697,38 @@ describe("event-log stats fold persistence and scan scheduling", () => {
       nowSpy.mockRestore();
     }
   });
+
+  it("counts context boundaries in bounded tail reads without advancing visible activity", async () => {
+    const copilotHome = makeTestDir("session-disk-reader-context-boundaries");
+    const sessionId = "context-boundaries";
+    const oldMessages = Array.from({ length: 10 }, (_, index) => ({
+      id: `old-${index}`,
+      type: "user.message",
+      timestamp: `2026-11-01T09:${String(index).padStart(2, "0")}:00.000Z`,
+      data: { content: `old-${index}` },
+    }));
+    writeSessionFiles(copilotHome, sessionId, {
+      events: [
+        ...oldMessages,
+        { id: "compact-1", type: "session.compaction_complete", timestamp: "2026-11-01T09:30:00.000Z", data: { success: true, messagesRemoved: 5, tokensRemoved: 12_000 } },
+        { id: "compact-fail", type: "session.compaction_complete", timestamp: "2026-11-01T09:31:00.000Z", data: { success: false } },
+        ...tracePadding(),
+        { id: "before-clear", type: "assistant.message", timestamp: "2026-11-01T10:00:00.000Z", data: { content: "Before clear" } },
+        { id: "clear-1", type: "session.context_cleared", timestamp: "2026-11-01T10:05:00.000Z", data: { messagesCleared: 11 } },
+      ],
+    });
+    const { deps, spans, persistLastVisibleActivityAt } = createDeps(copilotHome);
+
+    const tail = await readMessagesFromDisk(deps, sessionId, { limit: 2 });
+    const full = await readMessagesFromDisk(deps, sessionId);
+
+    expect(spans.find((span) => span.name === "session.readFromDisk")?.metadata).toMatchObject({ mode: "tail", readFullFile: false });
+    expect(tail.total).toBe(13);
+    expect(full.total).toBe(13);
+    expect(tail.messages).toMatchObject([
+      { id: "entry-11", type: "message", sourceEventId: "before-clear" },
+      { id: "entry-12", type: "context_boundary", sourceEventId: "clear-1", contextBoundary: { kind: "cleared", messagesCleared: 11 } },
+    ]);
+    expect(persistLastVisibleActivityAt).toHaveBeenCalledWith(sessionId, "2026-11-01T10:00:00.000Z");
+  });
 });

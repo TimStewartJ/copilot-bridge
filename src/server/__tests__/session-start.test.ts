@@ -1,222 +1,429 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppContext } from "../app-context.js";
 import { normalizeToolResult } from "../agent-tools-mcp/server.js";
-import { convertBridgeToolResultToSdk } from "../bridge-native-tools.js";
+import { convertBridgeToolResultToSdk, createNativeBridgeTools } from "../bridge-native-tools.js";
 import { createGlobalBus } from "../global-bus.js";
+import { createHelmStore } from "../helm/helm-store.js";
+import { createSessionMetaStore } from "../session-meta-store.js";
 import { createSettingsStore } from "../settings-store.js";
 import { createTaskStore } from "../task-store.js";
 import { createSessionToolDefinitions } from "../tools/session-tools.js";
-import { createMockSessionManager, setupTestDb } from "./helpers.js";
+import { createMockSessionManager, makeTestDir, setupTestDb } from "./helpers.js";
 
 const SESSION_ID = "00000000-0000-4000-8000-000000000001";
 const CALLER_ID = "00000000-0000-4000-8000-000000000002";
 
 afterEach(() => vi.restoreAllMocks());
 
-function createHarness() {
+function writeCallerEvents(copilotHome: string, sessionId: string, events: unknown[]): void {
+  const dir = join(copilotHome, "session-state", sessionId);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, "events.jsonl"),
+    events.map((event) => JSON.stringify(event)).join("\n") + "\n",
+    "utf8",
+  );
+}
+
+function createHarness(opts: { copilotHome?: string; helmCaller?: boolean; searchTasks?: Array<{ taskId: string }> } = {}) {
   const db = setupTestDb();
   const globalBus = createGlobalBus();
   const taskStore = createTaskStore(db, globalBus);
   const settingsStore = createSettingsStore(db);
+  const sessionMetaStore = createSessionMetaStore(db);
+  const helmStore = createHelmStore(db);
   const sessionManager = createMockSessionManager();
   sessionManager.createSession = vi.fn().mockResolvedValue({ sessionId: SESSION_ID });
   sessionManager.createTaskSession = vi.fn().mockResolvedValue({ sessionId: SESSION_ID });
   sessionManager.startWorkAndWaitForDelivery = vi.fn().mockResolvedValue(undefined);
   sessionManager.deleteSession = vi.fn().mockResolvedValue(undefined);
   sessionManager.validateModelSelection = vi.fn().mockResolvedValue({ ok: true });
-  const ctx = { globalBus, taskStore, settingsStore, sessionManager } as AppContext;
-  const tool = createSessionToolDefinitions(ctx).find((candidate) => candidate.name === "session_start");
-  if (!tool) throw new Error("session_start tool not found");
-  const call = async (args: Record<string, unknown>, sessionId: string | undefined = CALLER_ID, signal?: AbortSignal) =>
-    tool.handler(args, { sessionId, requestId: "start-1", signal });
-  return { call, taskStore, settingsStore, sessionManager };
+  sessionManager.setSessionContext = vi.fn(sessionManager.setSessionContext);
+  sessionManager.schedulePostTurnFork = vi.fn(sessionManager.schedulePostTurnFork);
+  sessionManager.clearActiveSessionContext = vi.fn().mockResolvedValue({ messagesCleared: 7 });
+
+  const helm = {
+    isHelmSession: vi.fn((id: string) => opts.helmCaller === true && id === CALLER_ID),
+    watchSession: vi.fn(),
+    notifyPresentationChanged: vi.fn(),
+  };
+  const searchIndex = opts.searchTasks
+    ? {
+        search: vi.fn(async () => ({
+          tasks: { total: opts.searchTasks!.length, items: opts.searchTasks! },
+          chats: { total: 0, items: [] },
+          docs: { total: 0, items: [] },
+          coverage: { state: "ready" },
+        })),
+      }
+    : undefined;
+
+  const ctx = {
+    globalBus,
+    taskStore,
+    settingsStore,
+    sessionMetaStore,
+    helmStore,
+    helm,
+    sessionManager,
+    ...(opts.copilotHome ? { copilotHome: opts.copilotHome } : {}),
+    ...(searchIndex ? { searchIndex } : {}),
+  } as unknown as AppContext;
+
+  const definitions = createSessionToolDefinitions(ctx);
+  const getTool = (name: string) => {
+    const found = definitions.find((candidate) => candidate.name === name);
+    if (!found) throw new Error(`${name} tool not found`);
+    return found;
+  };
+  const call = async (
+    name: string,
+    args: Record<string, unknown>,
+    extra: { sessionId?: string; requestId?: string; agentId?: string; signal?: AbortSignal } = {},
+  ) => getTool(name).handler(args, {
+    sessionId: "sessionId" in extra ? extra.sessionId : CALLER_ID,
+    requestId: extra.requestId ?? "call-1",
+    ...(extra.agentId ? { agentId: extra.agentId } : {}),
+    ...(extra.signal ? { signal: extra.signal } : {}),
+  });
+
+  return { call, ctx, db, getTool, taskStore, settingsStore, sessionMetaStore, helmStore, helm, sessionManager };
 }
 
-describe("session_start", () => {
-  it("uses defaults for an unlinked chat rather than inheriting the caller's task or history", async () => {
-    const { call, taskStore, settingsStore, sessionManager } = createHarness();
-    settingsStore.updateSettings({ model: "default-model" });
-    const task = taskStore.createTask("Caller task");
-    taskStore.linkSession(task.id, CALLER_ID);
+describe("session_open_task_chat", () => {
+  it("suggests live tasks without starting a chat when both taskId and noTask are omitted", async () => {
+    const { call, taskStore, sessionManager } = createHarness({
+      searchTasks: [{ taskId: "task-old" }, { taskId: "task-live" }, { taskId: "task-aside" }],
+    });
+    const archived = taskStore.createTask("Tellus prototype");
+    const live = taskStore.createTask("Tellus Expeditions");
+    const aside = taskStore.createTask("Garden");
+    taskStore.updateTask(archived.id, { status: "archived" });
+    taskStore.updateTask(aside.id, { deferred: true });
+    vi.spyOn(taskStore, "getTask").mockImplementation((id) => {
+      if (id === "task-old") return taskStore.listTasks().find((t) => t.id === archived.id);
+      if (id === "task-live") return taskStore.listTasks().find((t) => t.id === live.id);
+      if (id === "task-aside") return taskStore.listTasks().find((t) => t.id === aside.id);
+      return undefined;
+    });
 
-    let accept!: () => void;
-    const accepted = new Promise<void>((resolve) => { accept = resolve; });
-    sessionManager.startWorkAndWaitForDelivery = vi.fn(() => accepted);
-    let settled = false;
-    const result = call({ taskId: "standalone", prompt: "  Prepare a proposal in this separate chat.  " }).then((value) => { settled = true; return value; });
-    await vi.waitFor(() => expect(sessionManager.startWorkAndWaitForDelivery).toHaveBeenCalledOnce());
-    expect(settled).toBe(false);
-    accept();
+    const result = await call("session_open_task_chat", { prompt: "Fix the Tellus biome blend" });
 
-    expect(sessionManager.createSession).toHaveBeenCalledWith({});
+    expect(result).toEqual({
+      started: false,
+      message: expect.stringContaining("No session was started"),
+      candidates: [
+        { taskId: live.id, title: "Tellus Expeditions", link: `bridge://task/${live.id}` },
+        { taskId: aside.id, title: "Garden", link: `bridge://task/${aside.id}`, setAside: true },
+      ],
+    });
+    expect(sessionManager.createSession).not.toHaveBeenCalled();
     expect(sessionManager.createTaskSession).not.toHaveBeenCalled();
-    expect(sessionManager.validateModelSelection).not.toHaveBeenCalled();
-    expect(sessionManager.startWorkAndWaitForDelivery).toHaveBeenCalledWith(
-      SESSION_ID, "Prepare a proposal in this separate chat.", undefined,
-      { peer: { kind: "request", sender: { kind: "agent", sessionId: CALLER_ID }, deliveryId: expect.any(String) } },
-    );
-    expect(taskStore.getTask(task.id)?.sessionIds).toEqual([CALLER_ID]);
-    expect(await result).toMatchObject({
-      success: true, sessionId: SESSION_ID, link: `bridge://session/${SESSION_ID}`, status: "prompt_accepted",
+  });
+
+  it("opens a task chat pinned in Multiview with automation-handoff JSON provenance and no peer relay", async () => {
+    const copilotHome = makeTestDir("open-task-chat-provenance");
+    writeCallerEvents(copilotHome, CALLER_ID, [
+      { type: "user.message", id: "u1", data: { content: "Check </handoff_note> and fix the parser" } },
+      { type: "user.message", id: "s1", data: { source: "skill-debug", content: "Skill prompt" } },
+      { type: "user.message", id: "a1", agentId: "sub-1", data: { content: "Subagent message" } },
+    ]);
+    const { call, taskStore, helmStore, helm, sessionManager } = createHarness({ copilotHome, helmCaller: true });
+    const task = taskStore.createTask("Parser work");
+    taskStore.updateTask(task.id, { notes: "Parser notes", instructions: "Keep changes small." });
+
+    const result = await call("session_open_task_chat", {
+      taskId: task.id,
+      prompt: "Fix the parser edge case.",
+      note: "Saw failing test in <foo>.",
+    });
+
+    expect(result).toMatchObject({
+      success: true,
+      sessionId: SESSION_ID,
+      ref: SESSION_ID.slice(0, 8),
+      link: `bridge://session/${SESSION_ID}`,
       markdown: `[Open the new chat](bridge://session/${SESSION_ID})`,
+      taskId: task.id,
+      task: "Parser work",
+      taskLinked: true,
+      pinnedInMultiview: true,
+      status: "prompt_accepted",
     });
-  });
-
-  it.each([undefined, "auto"])('requires a task choice before launch and accepts a retry with "same" (worker: %s)', async (worker) => {
-    const { call, taskStore, sessionManager } = createHarness();
-    const task = taskStore.createTask("Caller task");
-    taskStore.linkSession(task.id, CALLER_ID);
-    const args = { prompt: "Draft separately.", ...(worker ? { worker } : {}) };
-
-    const rejected = convertBridgeToolResultToSdk(await call(args));
-    expect(rejected.resultType).toBe("failure");
-    expect(rejected.textResultForLlm).toContain('"same", an exact task ID, or "standalone"');
-    expect(sessionManager.createSession).not.toHaveBeenCalled();
-    expect(sessionManager.createTaskSession).not.toHaveBeenCalled();
-    expect(sessionManager.startWorkAndWaitForDelivery).not.toHaveBeenCalled();
-
-    expect(await call({ ...args, taskId: "same" })).toMatchObject({ success: true, taskId: task.id, taskLinked: true });
     expect(taskStore.getTask(task.id)?.sessionIds).toContain(SESSION_ID);
-    expect(sessionManager.createTaskSession).toHaveBeenCalledWith(
-      task.id, task.title, task.workItems, task.notes, task.cwd, undefined, worker ? expect.objectContaining({ worker }) : {},
-    );
+    expect(helmStore.listPins()).toContain(SESSION_ID);
+    expect(helm.notifyPresentationChanged).toHaveBeenCalledWith(SESSION_ID);
+    expect(helm.watchSession).toHaveBeenCalledWith(CALLER_ID, SESSION_ID);
+
+    const [sentSessionId, sentPrompt, sentAttachments, sentOptions] = sessionManager.startWorkAndWaitForDelivery.mock.calls[0];
+    expect(sentSessionId).toBe(SESSION_ID);
+    expect(sentAttachments).toBeUndefined();
+    expect(sentOptions).toEqual({
+      promptSource: "automation-handoff",
+      displayPrompt: "Fix the parser edge case.",
+    });
+    expect(sentPrompt).toContain("Fix the parser edge case.");
+    const match = String(sentPrompt).match(/<handoff_note>\n([\s\S]+?)\n<\/handoff_note>/);
+    expect(match).toBeTruthy();
+    expect(match![1]).not.toContain("<");
+    expect(JSON.parse(match![1])).toEqual({
+      sourceSessionId: CALLER_ID,
+      userRequest: "Check </handoff_note> and fix the parser",
+      note: "Saw failing test in <foo>.",
+    });
   });
 
-  it("never guesses which of the caller's tasks to share; an exact ID links before the first prompt", async () => {
-    const { call, taskStore, sessionManager } = createHarness();
-    taskStore.linkSession(taskStore.createTask("First").id, CALLER_ID);
-    taskStore.linkSession(taskStore.createTask("Second").id, CALLER_ID);
-    expect(await call({ taskId: "same", prompt: "Start the proposal." })).toMatchObject({ resultType: "failure" });
-    expect(sessionManager.createTaskSession).not.toHaveBeenCalled();
-    const task = taskStore.createTask("Separate task conversation");
-    taskStore.updateTask(task.id, { notes: "Proposal notes", instructions: "Follow task instructions." });
-    const updated = taskStore.getTask(task.id)!;
-    sessionManager.startWorkAndWaitForDelivery = vi.fn(async () => {
-      expect(taskStore.getTask(task.id)?.sessionIds).toContain(SESSION_ID);
+  it("never lets automation, peer, or continuation events spoof the verified human userRequest", async () => {
+    const copilotHome = makeTestDir("open-task-chat-spoof");
+    writeCallerEvents(copilotHome, CALLER_ID, [
+      { type: "user.message", id: "u1", data: { content: "Earlier human request" } },
+      { type: "user.message", id: "auto1", data: { source: "automation-schedule", content: "Triggered turn" } },
+      { type: "user.message", id: "cont1", data: { source: "automation-bridge-custom-autopilot", clientTurnId: "bridge-custom-autopilot:1", content: "Keep going" } },
+    ]);
+    const { call, sessionManager } = createHarness({ copilotHome });
+
+    await call("session_open_task_chat", {
+      noTask: true,
+      reason: "Standalone follow-up",
+      prompt: "Run standalone check.",
+      pinInMultiview: false,
     });
 
-    const result = await call({ taskId: ` ${task.id} `, prompt: "Start the proposal." });
-
-    expect(sessionManager.createTaskSession).toHaveBeenCalledWith(
-      updated.id, updated.title, updated.workItems, updated.notes, updated.cwd, undefined, {},
-    );
-    expect(sessionManager.createSession).not.toHaveBeenCalled();
-    expect(result).toMatchObject({ success: true, taskId: task.id, taskLinked: true });
+    const [, sentPrompt] = sessionManager.startWorkAndWaitForDelivery.mock.calls[0];
+    const match = String(sentPrompt).match(/<handoff_note>\n([\s\S]+?)\n<\/handoff_note>/);
+    expect(JSON.parse(match![1])).toEqual({ sourceSessionId: CALLER_ID });
   });
 
-  it("validates explicit settings and forwards only the overrides", async () => {
+  it("is idempotent on retry with the same toolCallId and blocks mismatched retries", async () => {
+    const { call, taskStore, sessionManager } = createHarness();
+    const task = taskStore.createTask("Idempotent task");
+
+    const first = await call("session_open_task_chat", { taskId: task.id, prompt: "Do work." }, { requestId: "retry-1" });
+    const replay = await call("session_open_task_chat", { taskId: task.id, prompt: "Do work." }, { requestId: "retry-1" });
+    const mismatch = await call("session_open_task_chat", { taskId: task.id, prompt: "Different work." }, { requestId: "retry-1" });
+
+    expect(first).toMatchObject({ success: true, sessionId: SESSION_ID });
+    expect(replay).toMatchObject({
+      success: true,
+      sessionId: SESSION_ID,
+      delivery: "accepted",
+      message: expect.stringContaining("already has a chat"),
+    });
+    expect(mismatch).toMatchObject({ resultType: "failure", sessionId: SESSION_ID });
+    expect(sessionManager.createTaskSession).toHaveBeenCalledTimes(1);
+    expect(sessionManager.startWorkAndWaitForDelivery).toHaveBeenCalledTimes(1);
+  });
+
+  it("deduplicates concurrent calls with the same toolCallId and persists across restarts", async () => {
+    const { call, ctx, taskStore, sessionManager } = createHarness();
+    const task = taskStore.createTask("Concurrent task");
+    let releaseCreate!: (value: { sessionId: string }) => void;
+    sessionManager.createTaskSession = vi.fn(
+      () => new Promise<{ sessionId: string }>((resolve) => { releaseCreate = resolve; }),
+    );
+
+    const first = call("session_open_task_chat", { taskId: task.id, prompt: "Run once." }, { requestId: "race-1" });
+    const second = call("session_open_task_chat", { taskId: task.id, prompt: "Run once." }, { requestId: "race-1" });
+    await vi.waitFor(() => expect(sessionManager.createTaskSession).toHaveBeenCalledTimes(1));
+    releaseCreate({ sessionId: SESSION_ID });
+
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+    expect(firstResult).toMatchObject({ success: true, sessionId: SESSION_ID, status: "prompt_accepted" });
+    expect(secondResult).toMatchObject({ success: true, sessionId: SESSION_ID, status: "prompt_accepted" });
+    expect(sessionManager.createTaskSession).toHaveBeenCalledTimes(1);
+    expect(sessionManager.startWorkAndWaitForDelivery).toHaveBeenCalledTimes(1);
+
+    // A fresh tool definition set simulates a server restart with empty in-memory maps.
+    const restartedTool = createSessionToolDefinitions(ctx)
+      .find((candidate) => candidate.name === "session_open_task_chat")!;
+    const afterRestart = await restartedTool.handler(
+      { taskId: task.id, prompt: "Run once." },
+      { sessionId: CALLER_ID, requestId: "race-1" },
+    );
+    expect(afterRestart).toMatchObject({
+      success: true,
+      sessionId: SESSION_ID,
+      delivery: "accepted",
+      status: "prompt_accepted",
+    });
+    expect(sessionManager.createTaskSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects sub-agents before creating a detached chat", async () => {
+    const { call, taskStore, sessionManager } = createHarness();
+    const task = taskStore.createTask("Guarded task");
+
+    const result = await call(
+      "session_open_task_chat",
+      { taskId: task.id, prompt: "Open detached" },
+      { agentId: "sub-1" },
+    );
+    expect(result).toMatchObject({ resultType: "failure" });
+    expect(convertBridgeToolResultToSdk(result).textResultForLlm).toContain("Sub-agents");
+    expect(sessionManager.createTaskSession).not.toHaveBeenCalled();
+    expect(sessionManager.createSession).not.toHaveBeenCalled();
+  });
+
+  it("validates explicit model settings and forwards only overrides", async () => {
     const { call, sessionManager } = createHarness();
-    await call({
-      prompt: "Draft separately.", model: " selected-model ", reasoningEffort: " high ", contextTier: "long_context",
+    await call("session_open_task_chat", {
+      noTask: true,
+      reason: "One-off research",
+      prompt: "Draft separately.",
+      model: " selected-model ",
+      reasoningEffort: " high ",
+      contextTier: "long_context",
     });
     expect(sessionManager.validateModelSelection).toHaveBeenCalledWith({
-      model: "selected-model", reasoningEffort: "high", contextTier: "long_context",
+      model: "selected-model",
+      reasoningEffort: "high",
+      contextTier: "long_context",
     });
     expect(sessionManager.createSession).toHaveBeenCalledWith({
-      model: "selected-model", reasoningEffort: "high", contextTier: "long_context",
+      model: "selected-model",
+      reasoningEffort: "high",
+      contextTier: "long_context",
     });
-  });
-
-  it("validates effort against the user's default model without overriding that model", async () => {
-    const { call, settingsStore, sessionManager } = createHarness();
-    settingsStore.updateSettings({ model: "default-model" });
-    await call({ prompt: "Draft separately.", reasoningEffort: "medium" });
-    expect(sessionManager.validateModelSelection).toHaveBeenCalledWith({
-      model: "default-model", reasoningEffort: "medium",
-    });
-    expect(sessionManager.createSession).toHaveBeenCalledWith({ reasoningEffort: "medium" });
   });
 
   it.each([
     {},
-    { prompt: "  " },
-    { prompt: 42 },
-    { prompt: "x", taskId: " " },
-    { prompt: "x", taskId: "same" },
-    { prompt: "x", taskId: "missing-task" },
-    { prompt: "x", contextTier: "huge" },
+    { noTask: true, reason: "missing text" },
+    { noTask: true, prompt: "x" },
+    { noTask: true, reason: "both", taskId: "task-1", prompt: "x" },
+    { taskId: "   ", prompt: "x" },
+    { taskId: "missing-task", prompt: "x" },
+    { noTask: true, reason: "slash", prompt: "/help" },
+    { noTask: true, reason: "bad tier", prompt: "x", contextTier: "huge" },
   ])("rejects invalid arguments before creating a chat: %j", async (args) => {
     const { call, sessionManager } = createHarness();
-    expect(await call(args)).toMatchObject({ resultType: "failure" });
+    expect(await call("session_open_task_chat", args)).toMatchObject({ resultType: "failure" });
     expect(sessionManager.createSession).not.toHaveBeenCalled();
     expect(sessionManager.createTaskSession).not.toHaveBeenCalled();
   });
 
-  it("does not create a chat when cancelled before creation", async () => {
-    const { call, sessionManager } = createHarness();
-    const controller = new AbortController();
-    controller.abort();
-    expect(await call({ prompt: "x" }, CALLER_ID, controller.signal)).toMatchObject({ resultType: "failure" });
-    expect(sessionManager.createSession).not.toHaveBeenCalled();
-  });
+  it("retains the created chat and reports unconfirmed prompt acceptance with link", async () => {
+    const { call, taskStore, sessionManager } = createHarness();
+    const task = taskStore.createTask("Send failure");
+    sessionManager.startWorkAndWaitForDelivery = vi.fn().mockRejectedValue(new Error("Send disconnected"));
 
-  it("does not create a chat when cancelled during model validation", async () => {
-    const { call, sessionManager } = createHarness();
-    const controller = new AbortController();
-    sessionManager.validateModelSelection = vi.fn().mockImplementation(async () => {
-      controller.abort();
-      return { ok: true };
+    const result = await call("session_open_task_chat", { taskId: task.id, prompt: "x" });
+
+    expect(result).toMatchObject({
+      sessionId: SESSION_ID,
+      taskLinked: true,
+      status: "prompt_acceptance_unconfirmed",
     });
-    expect(await call({ prompt: "x", model: "selected" }, CALLER_ID, controller.signal))
-      .toMatchObject({ resultType: "failure" });
-    expect(sessionManager.createSession).not.toHaveBeenCalled();
+    const native = convertBridgeToolResultToSdk(result);
+    expect(native.resultType).toBe("failure");
+    expect(native.textResultForLlm).toContain("First prompt acceptance was not confirmed");
+    expect(native.textResultForLlm).toContain(`bridge://session/${SESSION_ID}`);
+    const mcp = normalizeToolResult(result);
+    expect(mcp.isError).toBe(true);
+    expect(mcp.content[0]).toMatchObject({ text: expect.stringContaining(SESSION_ID) });
   });
 
-  it("retains the chat but does not send when cancelled during creation", async () => {
+  it("does not send when cancelled during creation and retains the chat handle", async () => {
     const { call, sessionManager } = createHarness();
     const controller = new AbortController();
     sessionManager.createSession = vi.fn().mockImplementation(async () => {
       controller.abort();
       return { sessionId: SESSION_ID };
     });
-    const result = await call({ prompt: "x" }, CALLER_ID, controller.signal);
+
+    const result = await call(
+      "session_open_task_chat",
+      { noTask: true, reason: "cancel test", prompt: "x" },
+      { signal: controller.signal },
+    );
     expect(result).toMatchObject({ sessionId: SESSION_ID, status: "not_sent", resultType: "failure" });
     expect(sessionManager.startWorkAndWaitForDelivery).not.toHaveBeenCalled();
-    expect(convertBridgeToolResultToSdk(result).textResultForLlm).toContain(`bridge://session/${SESSION_ID}`);
   });
+});
 
-  it("surfaces invalid model choices and capacity failures without starting work", async () => {
-    const { call, sessionManager } = createHarness();
-    sessionManager.validateModelSelection = vi.fn().mockResolvedValue({ ok: false, error: "Model unavailable" });
-    expect(convertBridgeToolResultToSdk(await call({ prompt: "x", model: "missing" })).textResultForLlm)
-      .toContain("Model unavailable");
-    expect(sessionManager.createSession).not.toHaveBeenCalled();
-    sessionManager.createSession = vi.fn().mockRejectedValue(new Error("Live Copilot capacity is full"));
-    expect(convertBridgeToolResultToSdk(await call({ prompt: "x" })).textResultForLlm).toContain("capacity is full");
-    expect(sessionManager.startWorkAndWaitForDelivery).not.toHaveBeenCalled();
-  });
-
-  it("retains the created chat and exposes a failed task link in both native and MCP results", async () => {
+describe("session_set_context", () => {
+  it("attaches, switches with cwd, and detaches to Overview while rejecting sub-agents", async () => {
     const { call, taskStore, sessionManager } = createHarness();
-    const task = taskStore.createTask("Link failure");
-    vi.spyOn(taskStore, "linkSession").mockImplementation(() => { throw new Error("Link write failed"); });
-    const result = await call({ prompt: "x", taskId: task.id });
-    expect(result).toMatchObject({ sessionId: SESSION_ID, taskLinked: false, status: "not_sent" });
-    expect(sessionManager.startWorkAndWaitForDelivery).not.toHaveBeenCalled();
-    expect(sessionManager.deleteSession).not.toHaveBeenCalled();
-    const native = convertBridgeToolResultToSdk(result);
-    expect(native.resultType).toBe("failure");
-    expect(native.textResultForLlm).toContain(`bridge://session/${SESSION_ID}`);
-    expect(native.textResultForLlm).toContain("Task linked: false");
-    const mcp = normalizeToolResult(result);
-    expect(mcp.isError).toBe(true);
-    expect(mcp.content).toEqual([expect.objectContaining({ type: "text", text: expect.stringContaining("Link write failed") })]);
-    expect(mcp.content[0]).toMatchObject({ text: expect.stringContaining(`bridge://session/${SESSION_ID}`) });
-  });
+    const task = taskStore.createTask("Target task");
 
-  it("reports unconfirmed prompt acceptance with the linked chat's handle rather than implying no work ran", async () => {
-    const { call, taskStore, sessionManager } = createHarness();
-    const task = taskStore.createTask("Send failure");
-    sessionManager.startWorkAndWaitForDelivery = vi.fn().mockRejectedValue(new Error("Send disconnected"));
-    const result = await call({ prompt: "x", taskId: task.id });
-    expect(result).toMatchObject({
-      sessionId: SESSION_ID, taskLinked: true, status: "prompt_acceptance_unconfirmed",
+    const attached = await call("session_set_context", { taskId: task.id, cwd: "/work/repo" });
+    expect(sessionManager.setSessionContext).toHaveBeenCalledWith(CALLER_ID, {
+      taskId: task.id,
+      cwd: "/work/repo",
     });
-    const text = convertBridgeToolResultToSdk(result).textResultForLlm;
-    expect(text).toContain("First prompt acceptance was not confirmed");
-    expect(text).toContain("Inspect this chat before retrying");
-    expect(text).toContain(SESSION_ID);
-    expect(text).toContain(`bridge://session/${SESSION_ID}`);
-    expect(taskStore.getTask(task.id)?.sessionIds).toContain(SESSION_ID);
+    expect(attached).toMatchObject({
+      success: true,
+      taskId: task.id,
+      taskLink: `bridge://task/${task.id}`,
+    });
+
+    const detached = await call("session_set_context", { taskId: null });
+    expect(sessionManager.setSessionContext).toHaveBeenLastCalledWith(CALLER_ID, { taskId: null });
+    expect(detached).toMatchObject({ success: true, taskId: null });
+    expect(detached).not.toHaveProperty("taskLink");
+
+    const subagent = await call("session_set_context", { taskId: task.id }, { agentId: "sub-1" });
+    expect(subagent).toMatchObject({ resultType: "failure" });
+    expect(convertBridgeToolResultToSdk(subagent).textResultForLlm).toContain("Sub-agents");
+  });
+});
+
+describe("session_fork_to_task", () => {
+  it("schedules a post-turn fork, validates target tasks, and rejects sub-agents", async () => {
+    const { call, taskStore, sessionManager } = createHarness();
+    const task = taskStore.createTask("Fork target");
+
+    const scheduled = await call("session_fork_to_task", { taskId: task.id });
+    expect(sessionManager.schedulePostTurnFork).toHaveBeenCalledWith(CALLER_ID, {
+      targetTaskId: task.id,
+      pinInMultiview: true,
+    });
+    expect(scheduled).toMatchObject({
+      success: true,
+      scheduled: true,
+      targetTaskId: task.id,
+      pinInMultiview: true,
+      taskLink: `bridge://task/${task.id}`,
+    });
+
+    const unlinked = await call("session_fork_to_task", { taskId: null, pinInMultiview: false });
+    expect(sessionManager.schedulePostTurnFork).toHaveBeenLastCalledWith(CALLER_ID, {
+      targetTaskId: null,
+      pinInMultiview: false,
+    });
+    expect(unlinked).toMatchObject({ success: true, scheduled: true, targetTaskId: null, pinInMultiview: false });
+
+    expect(await call("session_fork_to_task", { taskId: "missing" })).toMatchObject({ resultType: "failure" });
+    expect(await call("session_fork_to_task", { taskId: task.id }, { agentId: "sub-1" })).toMatchObject({
+      resultType: "failure",
+    });
+  });
+});
+
+describe("session_reset_context", () => {
+  it("exposes isTerminal on the native SDK tool, delegates clearActiveSessionContext, and rejects sub-agents", async () => {
+    const { call, getTool, sessionManager } = createHarness();
+    const definition = getTool("session_reset_context");
+    expect(definition.isTerminal).toBe(true);
+    const [nativeTool] = createNativeBridgeTools([definition], { deferRarelyUsed: true });
+    expect(nativeTool.isTerminal).toBe(true);
+    expect(nativeTool.defer).toBe("never");
+
+    const result = await call("session_reset_context", {
+      nextPrompt: "Continue with phase 2.",
+      carryForward: "Decision A is locked.",
+    });
+    expect(sessionManager.clearActiveSessionContext).toHaveBeenCalledWith(CALLER_ID, {
+      nextPrompt: "Continue with phase 2.",
+      carryForward: "Decision A is locked.",
+    });
+    expect(result).toEqual({ success: true, messagesCleared: 7 });
+
+    expect(await call("session_reset_context", { nextPrompt: "   " })).toMatchObject({ resultType: "failure" });
+    expect(await call("session_reset_context", { nextPrompt: "x" }, { agentId: "sub-1" })).toMatchObject({
+      resultType: "failure",
+    });
   });
 });

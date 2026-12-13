@@ -27,12 +27,14 @@ import {
   X,
 } from "lucide-react";
 import type { Attachment } from "../api";
-import { fetchMessagesFast, sendChatMessage } from "../api";
+import { fetchMessagesFast, isSessionActive, sendChatMessage } from "../api";
 import { formatSearchExcerpt } from "../lib/search-text";
 import ChatView from "../components/ChatView";
+import ContextLensControl from "../components/ContextLensControl";
 import SessionModelDialog from "../components/SessionModelDialog";
 import SessionModelSummary from "../components/SessionModelSummary";
 import TriggerSheet from "../components/TriggerSheet";
+import { findTaskForSession } from "../lib/task-session-links";
 import { useSessionTriggersQuery } from "../hooks/queries/useTriggers";
 import { pluralize } from "../lib/trigger-presentation";
 import { sendMaterializedFirstPrompt } from "../first-send-session-cleanup";
@@ -65,7 +67,7 @@ import { clearHelmScreen, updateHelmScreen } from "./helm-screen";
 import { paneSource, paneTitle, useHelmPanes, type HelmPane } from "./helm-panes";
 import { HelmGrip, HelmReorder, readPaneOrder, savePaneOrder, useHelmGrip } from "./HelmReorder";
 import { usePinnedChatHeaders, type PinnedChatActions } from "./PinnedChatHeaders";
-import { helmPinLabel, useHelmPins } from "./helm-pins";
+import { helmPinLabel, refreshHelmPins, useHelmPins } from "./helm-pins";
 import { HelmBriefToggle, useHelmBriefCollapsed } from "./HelmPage";
 import { AttachedHelmCard } from "./AskHelm";
 import { DS, cx } from "../design/tokens";
@@ -101,6 +103,7 @@ export interface HelmViewProps extends PinnedChatActions {
   sessionReloadSignals: Record<string, number>;
   sessionBusySignals: Record<string, number>;
   sessionHistorySignals: Record<string, number>;
+  onSessionHistoryChanged?: (sessionId: string) => void;
   /** How far the shown conversation has rendered, so seeing it marks Helm's reply read. */
   onRenderedReadThrough?: (sessionId: string, readThroughActivityAt: string) => void;
   /** Helm replied in this conversation since the user last read it. */
@@ -504,7 +507,7 @@ function HelmPaneHeader({
           {conversation.kind === "chat" && conversation.session.archived && <span className={DS.text.meta}>Archived · </span>}
           {title}
         </span>
-        {(!paneActions || status !== "watching") && <HelmStatus status={status} compact={compact} />}
+        {(conversation.kind !== "helm" || status !== "watching") && <HelmStatus status={status} compact={compact} />}
       </>, `${title} · ${paneSource(conversation)}${number <= 9 ? ` (Alt+${number})` : ""}`)}
       {paneActions}
       <PinToggle pinned={pinned} disabled={pinDisabled} onClick={onPin} />
@@ -923,11 +926,64 @@ export default function HelmView(props: HelmViewProps) {
   const managing = targetPane?.kind === "helm" && !waitingForTarget ? targetPane : null;
   if (sheetTarget && (!managing || (sheetTarget.kind === "card" && !managing.card))) setSheetTarget(null);
   const actionsFor = (conversation: HelmPane) => {
-    if (conversation.kind !== "helm") return null;
-    const { sessionId, card, turnCount } = conversation;
+    if (conversation.kind === "missing") return null;
+    const { sessionId } = conversation;
     const expanded = sheetTarget?.sessionId === sessionId ? sheetTarget.kind : null;
+    const card = conversation.kind === "helm" ? conversation.card : undefined;
+    const turnCount = conversation.kind === "helm" ? conversation.turnCount : 0;
     const cardLabel = card && `View original card: ${card.title}`;
+    const paneTask = conversation.kind === "chat"
+      ? findTaskForSession(props.tasks, sessionId, conversation.session)
+      : undefined;
+    const paneTaskId = conversation.kind === "chat"
+      ? (paneTask?.id ?? conversation.session.linkedTaskIds?.[0] ?? null)
+      : null;
+    const paneBusy = conversation.kind === "chat"
+      ? (isSessionActive(conversation.session) || conversation.replying)
+      : (conversation.busy || conversation.replying);
     return <Fragment key={sessionId}>
+      <ContextLensControl
+        sessionId={sessionId}
+        currentTaskId={paneTaskId}
+        currentTaskTitle={paneTask?.title ?? null}
+        tasks={props.tasks}
+        busy={paneBusy}
+        unlinkedLabel="Overview"
+        pinForkInMultiview
+        compact
+        onContextChanged={() => {
+          props.onTasksChanged();
+          void refreshHelm();
+          void refreshHelmPins();
+        }}
+        onForked={(newSessionId) => {
+          props.onTasksChanged();
+          void refreshHelm();
+          void refreshHelmPins();
+          if (phone) navigate(`/helm?c=${encodeURIComponent(newSessionId)}`);
+          else setOpenedId(newSessionId);
+        }}
+        onReset={(result) => {
+          if (result.mode === "fresh") {
+            if (order.includes(result.previousSessionId)) {
+              arrange(order.map((id) => (id === result.previousSessionId ? result.sessionId : id)));
+            }
+            if (draftOwnerId === result.previousSessionId) setDraftOwnerId(null);
+            if (zoomedId === result.previousSessionId) setZoomedId(result.sessionId);
+            if (focusedId === result.previousSessionId) selectPane(result.sessionId);
+            props.onTasksChanged();
+            void refreshHelm();
+            void refreshHelmPins();
+            if (phoneZoomedId === result.previousSessionId) {
+              navigate(`/helm?c=${encodeURIComponent(result.sessionId)}`, { replace: true });
+            } else if (!phone) {
+              setOpenedId(result.sessionId);
+            }
+          } else {
+            props.onSessionHistoryChanged?.(result.sessionId);
+          }
+        }}
+      />
       {card && turnCount > 0 && (
         <Button variant="ghost" size="sm" title={cardLabel} aria-label={cardLabel} aria-haspopup="dialog"
           aria-expanded={expanded === "card"} className="max-[22rem]:w-10 @max-[24rem]/helm-pane:w-7 @max-[24rem]/helm-pane:px-0"
@@ -936,8 +992,10 @@ export default function HelmView(props: HelmViewProps) {
           <span className="max-[22rem]:hidden @max-[24rem]/helm-pane:hidden">Card</span>
         </Button>
       )}
-      <HelmMonitoring conversation={conversation} expanded={expanded === "triggers"}
-        onOpen={(button) => setSheetTarget({ kind: "triggers", sessionId, button })} />
+      {conversation.kind === "helm" && (
+        <HelmMonitoring conversation={conversation} expanded={expanded === "triggers"}
+          onOpen={(button) => setSheetTarget({ kind: "triggers", sessionId, button })} />
+      )}
     </Fragment>;
   };
   // Outside the grid so the dialog spans the screen, keyed to the opener rather than focus.

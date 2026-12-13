@@ -20,6 +20,8 @@ export interface BridgeToolDefinition {
   description?: string;
   inputSchema: Tool["inputSchema"];
   scope?: BridgeToolScope;
+  /** When true, a successful call ends the agent turn without another model round. */
+  isTerminal?: boolean;
   handler: (
     args: Record<string, unknown>,
     // An MCP BridgeToolHandlerExtra, or the SDK's tool invocation; the adapter reads what it needs.

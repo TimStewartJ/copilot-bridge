@@ -503,4 +503,108 @@ describe("session context telemetry store", () => {
       provider: "copilot",
     });
   });
+
+  it("resets gauge occupancy on live and replayed session.context_cleared while keeping model and window", async () => {
+    const store = createSessionContextStore(setupTestDb());
+    const snapshot = (id: string, timestamp: string) => normalizeLiveSessionContextEvent({
+      type: "usage_info",
+      id,
+      timestamp,
+      data: { model: "claude-opus-5.5", contextWindow: 200_000, tokensUsed: 150_000, usage: { inputTokens: 150_000 } },
+    }, { sessionId: "session-clear", provider: "copilot", bridgeTurnId: "turn-1" })!;
+
+    store.recordContextEvent(snapshot("u-1", "2026-11-01T10:00:00.000Z"));
+    expect(normalizeLiveSessionContextEvent(
+      { type: "session.context_cleared", id: "sub-clear", agentId: "sub-1", timestamp: "2026-11-01T10:01:00.000Z", data: { messagesCleared: 2 } },
+      { sessionId: "session-clear", provider: "copilot" },
+    )).toBeNull();
+
+    const liveClear = normalizeLiveSessionContextEvent(
+      { type: "session.context_cleared", id: "clear-1", timestamp: "2026-11-01T10:02:00.000Z", data: { messagesCleared: 10, initialMessage: "secret" } },
+      { sessionId: "session-clear", provider: "copilot" },
+    )!;
+    expect(liveClear).toMatchObject({ type: "context_cleared", attribution: "session_overhead", bridgeTurnId: null, metadata: { messagesCleared: 10 } });
+    expect(liveClear.metadata).not.toHaveProperty("initialMessage");
+
+    const cleared = store.recordContextEvent(liveClear);
+    expect(cleared).toMatchObject({
+      provider: "copilot",
+      currentModel: "claude-opus-5.5",
+      contextWindow: 200_000,
+      tokensUsed: null,
+      tokensRemaining: null,
+      usageRatio: null,
+      latestSnapshotAt: null,
+    });
+    expect(store.getSessionContext("session-clear").capabilities).toMatchObject({
+      contextWindow: "exact",
+      modelUsage: "exact",
+    });
+
+    // Clearing lastSnapshotHash lets an identical post-clear snapshot record again.
+    expect(store.recordContextEvent(snapshot("u-2", "2026-11-01T10:05:00.000Z"))).toMatchObject({
+      tokensUsed: 150_000,
+      tokensRemaining: 50_000,
+      usageRatio: 0.75,
+      latestSnapshotAt: "2026-11-01T10:05:00.000Z",
+    });
+
+    // Older backfilled clears keep a newer snapshot; newer ones clear it.
+    const scratchDir = createProjectScratchDir();
+    const eventsPath = join(scratchDir, "events.jsonl");
+    writeFileSync(eventsPath, [
+      JSON.stringify({ type: "session.context_cleared", id: "clear-old", timestamp: "2026-11-01T10:03:00.000Z", data: { messagesCleared: 4 } }),
+      JSON.stringify({ type: "session.context_cleared", id: "clear-sub", agentId: "sub-1", timestamp: "2026-11-01T10:06:00.000Z", data: { messagesCleared: 2 } }),
+    ].join("\n") + "\n");
+    await store.backfillSessionContextFromEventsFile({ sessionId: "session-clear", eventsPath });
+    expect(store.getSummary("session-clear")).toMatchObject({ tokensUsed: 150_000, usageRatio: 0.75 });
+
+    writeFileSync(eventsPath, JSON.stringify({
+      type: "session.context_cleared", id: "clear-replay", timestamp: "2026-11-01T10:07:00.000Z", data: { messagesCleared: 7 },
+    }) + "\n");
+    await store.backfillSessionContextFromEventsFile({ sessionId: "session-clear", eventsPath });
+    expect(store.getSummary("session-clear")).toMatchObject({
+      provider: "copilot",
+      currentModel: "claude-opus-5.5",
+      contextWindow: 200_000,
+      tokensUsed: null,
+      tokensRemaining: null,
+      usageRatio: null,
+      latestSnapshotAt: null,
+    });
+
+    // Late-backfilled snapshots at or before lastClearedAt must not restore cleared usage.
+    writeFileSync(eventsPath, [
+      JSON.stringify({
+        type: "session.usage_info",
+        id: "u-stale-before",
+        timestamp: "2026-11-01T10:06:30.000Z",
+        data: { tokenLimit: 200_000, currentTokens: 140_000 },
+      }),
+      JSON.stringify({
+        type: "session.usage_info",
+        id: "u-stale-equal",
+        timestamp: "2026-11-01T10:07:00.000Z",
+        data: { tokenLimit: 200_000, currentTokens: 145_000 },
+      }),
+    ].join("\n") + "\n");
+    await store.backfillSessionContextFromEventsFile({ sessionId: "session-clear", eventsPath });
+    expect(store.getSummary("session-clear")).toMatchObject({
+      provider: "copilot",
+      currentModel: "claude-opus-5.5",
+      contextWindow: 200_000,
+      tokensUsed: null,
+      tokensRemaining: null,
+      usageRatio: null,
+      latestSnapshotAt: null,
+    });
+
+    // A genuinely newer post-clear snapshot updates the gauge normally.
+    expect(store.recordContextEvent(snapshot("u-after-clear", "2026-11-01T10:08:00.000Z"))).toMatchObject({
+      tokensUsed: 150_000,
+      tokensRemaining: 50_000,
+      usageRatio: 0.75,
+      latestSnapshotAt: "2026-11-01T10:08:00.000Z",
+    });
+  });
 });

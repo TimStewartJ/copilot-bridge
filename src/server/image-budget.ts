@@ -15,6 +15,7 @@ type ImageBudgetRecord =
   | { kind: "images"; id?: string; bytes: number }
   | { kind: "compaction-start"; id?: string }
   | { kind: "compaction-end"; id?: string; success: boolean }
+  | { kind: "context-cleared"; id?: string }
   | { kind: "model"; id?: string; model: string };
 
 export interface ImageBudgetState {
@@ -96,6 +97,8 @@ function toRecord(event: unknown): ImageBudgetRecord | undefined {
       return { kind: "compaction-start", id };
     case "session.compaction_complete":
       return { kind: "compaction-end", id, success: data?.success === true };
+    case "session.context_cleared":
+      return { kind: "context-cleared", id };
     case "session.start":
     case "session.resume": {
       const model = text(data?.selectedModel);
@@ -132,6 +135,8 @@ function applyRecord(state: ImageBudgetState, record: ImageBudgetRecord): ImageB
         bytesAtCompactionStart: keepStart ? state.bytesAtCompactionStart : undefined,
       };
     }
+    case "context-cleared":
+      return { ...state, bytes: 0, bytesAtCompactionStart: undefined };
     case "model":
       return { ...state, model: record.model };
   }
@@ -139,7 +144,7 @@ function applyRecord(state: ImageBudgetState, record: ImageBudgetRecord): ImageB
 
 const RELEVANT_TYPES = [
   "tool.execution_complete", "user.message", "session.compaction_start", "session.compaction_complete",
-  "session.start", "session.resume", "session.model_change",
+  "session.context_cleared", "session.start", "session.resume", "session.model_change",
 ].map((type) => `"${type}"`);
 
 /** Rebuilds the estimate from events.jsonl without parsing the large image-asset lines. */

@@ -1,8 +1,5 @@
 import TaskDatesSection, { useTaskDatesQuery } from "../calendar/TaskDatesSection";
 import { TaskStartersSection } from "./task-sections/TaskStartersSection";
-import { coordinatorFor, TeamCard } from "./task-sections/TeamCard";
-import { ChooseCoordinator } from "./task-sections/ChooseCoordinator";
-import { useTaskTeam } from "../hooks/queries/useTaskTeam";
 import type { TaskStarter } from "../../shared/task-starters.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -39,7 +36,6 @@ import {
   Clock,
   MoreHorizontal,
   Plus,
-  Compass,
   RotateCcw,
   History,
   ScrollText,
@@ -262,10 +258,6 @@ export default function TaskPanel({
   const [agentSetupExpanded, setAgentSetupExpanded] = useState(getTaskPanelAgentSetupExpanded);
   const sessionMap = useMemo(() => new Map(sessions.map((session) => [session.sessionId, session])), [sessions]);
   const activeLinkedSessionCount = linkedSessions.filter((session) => !session.archived).length;
-  const teamQuery = useTaskTeam(task?.id ?? "");
-  const team = teamQuery.data;
-  const [picker, setPicker] = useState<{ taskId: string; preferred?: string }>();
-  useEffect(() => { setPicker(undefined); }, [task?.id]);
   const highlightTimerRef = useRef<number | null>(null);
   const latestTaskIdRef = useRef(task?.id ?? null);
   const pendingChecklistItemId = searchParams.get("checklistItem");
@@ -620,22 +612,12 @@ export default function TaskPanel({
             </Section>
           ) : null}
 
-          {teamQuery.isError && <Button onClick={() => void teamQuery.refetch()}>Team unavailable. Retry</Button>}
-          {team?.coordinatorId && <TeamCard key={task.id} taskId={task.id} team={team} sessions={linkedSessions} onSelect={onSelectSession}
-            manage={currentTask.status === "active" ? () => setPicker({ taskId: task.id }) : undefined} />}
-          {picker?.taskId === task.id && team && currentTask.status === "active" && (
-            <ChooseCoordinator taskId={task.id} preferred={picker.preferred} team={team} sessions={linkedSessions}
-              onClose={() => setPicker(undefined)} onSelect={onSelectSession} />
-          )}
           <Section
             surface
             label="Chats"
             count={activeLinkedSessionCount}
             action={(
               <div className="-mr-2 flex flex-wrap items-center justify-end gap-1">
-                {team && !team.coordinatorId && currentTask.status === "active" && (
-                  <Button size="sm" icon={<Compass size={15} aria-hidden />} onClick={() => setPicker({ taskId: task.id })}>Start team</Button>
-                )}
                 <Button size="sm" variant="ghost" icon={<Plus size={13} aria-hidden />} onClick={() => onNewSession(task.id)}>
                   New chat
                 </Button>
@@ -644,8 +626,6 @@ export default function TaskPanel({
           >
             <TaskSessionList
               task={task}
-              coordinatorId={coordinatorFor(team, currentTask.status === "active")}
-              onChooseCoordinator={currentTask.status === "active" && team ? preferred => setPicker({ taskId: task.id, preferred }) : undefined}
               linkedSessions={linkedSessions}
               activeSessionId={activeSessionId}
               onSelectSession={onSelectSession}
@@ -655,6 +635,8 @@ export default function TaskPanel({
               onArchiveSession={onArchiveSession}
               archivingIds={archivingIds}
               exitingIds={exitingIds}
+              tasks={tasks}
+              onLinkToTask={onLinkToTask}
               onUnlinkFromTask={onUnlinkFromTask}
               onTasksChanged={onTasksChanged}
               onDeleteSession={onDeleteSession}

@@ -1100,4 +1100,49 @@ describe("event-bus run mode", () => {
     expect(bus.getSnapshot()).not.toHaveProperty("runMode");
     unsubscribe();
   });
+
+  it("retains context_boundary entries across turns in a run, advances history, and clears on reset", () => {
+    const bus = getOrCreateBus("test-context-boundary-1");
+    bus.reset();
+    const events: StreamEvent[] = [];
+    const unsubscribe = bus.subscribe((event) => events.push(event));
+
+    bus.emit({ type: "thinking", turnId: "t1", turnInstanceId: "ti1" });
+    bus.emit({
+      type: "context_boundary",
+      kind: "cleared",
+      messagesCleared: 8,
+      sourceEventId: "evt-clear-1",
+      timestamp: "2026-12-01T10:00:00.000Z",
+    });
+    bus.emit({ type: "thinking", turnId: "t2", turnInstanceId: "ti2" });
+    bus.emit({
+      type: "context_boundary",
+      kind: "compacted",
+      messagesCleared: 4,
+      tokensRemoved: 2500,
+      sourceEventId: "evt-compact-1",
+      timestamp: "2026-12-01T10:01:00.000Z",
+    });
+    bus.emit({
+      type: "context_boundary",
+      kind: "cleared",
+      messagesCleared: 2,
+      timestamp: "2026-12-01T10:02:00.000Z",
+    });
+
+    const boundaries = bus.getSnapshot().liveContextBoundaries;
+    expect(boundaries).toHaveLength(3);
+    expect(boundaries[0]).toMatchObject({ id: "evt-clear-1", kind: "cleared", messagesCleared: 8 });
+    expect(boundaries[1]).toMatchObject({ id: "evt-compact-1", kind: "compacted", messagesCleared: 4, tokensRemoved: 2500 });
+    expect(boundaries[2]?.id).toMatch(/^live-boundary-/);
+    // Broadcast SSE events carry the exact same id stored in the snapshot for reconnect dedupe.
+    const broadcastBoundaries = events.filter((event) => event.type === "context_boundary");
+    expect(broadcastBoundaries.map((event) => event.id)).toEqual(boundaries.map((boundary) => boundary.id));
+    expect(events.filter((event) => event.type === "history_advanced")).toHaveLength(3);
+
+    bus.reset();
+    expect(bus.getSnapshot().liveContextBoundaries).toEqual([]);
+    unsubscribe();
+  });
 });

@@ -53,6 +53,24 @@ export interface PendingSessionAutoName {
   replaceTitle?: string;
 }
 
+export interface OpenTaskChatCallRecord {
+  taskId?: string;
+  requestText: string;
+  sessionId: string;
+  taskLinked: boolean;
+  status: "prompt_accepted" | "prompt_acceptance_unconfirmed" | "not_sent";
+}
+
+type OpenTaskChatCallRow = {
+  taskId: string | null;
+  requestText: string;
+  sessionId: string;
+  taskLinked: number;
+  status: OpenTaskChatCallRecord["status"];
+};
+
+const OPEN_TASK_CHAT_CALL_DB_LIMIT = 500;
+
 type MetaMap = Record<string, SessionMeta>;
 
 // ── Factory ───────────────────────────────────────────────────────
@@ -154,6 +172,70 @@ export function createSessionMetaStore(db: DatabaseSync) {
     bridgeSessionStateStore.clearPendingAutoName(sessionId);
   }
 
+  function getPendingHandoffSummary(sessionId: string): string | undefined {
+    return bridgeSessionStateStore.getState(sessionId)?.pendingHandoffSummary;
+  }
+
+  function setPendingHandoffSummary(sessionId: string, summary: string): void {
+    bridgeSessionStateStore.setPendingHandoffSummary(sessionId, summary);
+  }
+
+  function clearPendingHandoffSummary(sessionId: string): void {
+    bridgeSessionStateStore.clearPendingHandoffSummary(sessionId);
+  }
+
+  function getOpenTaskChatCall(callKey: string): OpenTaskChatCallRecord | undefined {
+    const row = db.prepare(`
+      SELECT taskId, requestText, sessionId, taskLinked, status
+      FROM open_task_chat_calls
+      WHERE callKey = ?
+    `).get(callKey) as OpenTaskChatCallRow | undefined;
+    if (!row) return undefined;
+    return {
+      ...(row.taskId !== null ? { taskId: row.taskId } : {}),
+      requestText: row.requestText,
+      sessionId: row.sessionId,
+      taskLinked: row.taskLinked === 1,
+      status: row.status,
+    };
+  }
+
+  function upsertOpenTaskChatCall(callKey: string, record: OpenTaskChatCallRecord): void {
+    const now = new Date().toISOString();
+    runInOwnOrOuterTransaction(db, () => {
+      db.prepare(`
+        INSERT INTO open_task_chat_calls (
+          callKey, taskId, requestText, sessionId, taskLinked, status, createdAt, updatedAt
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(callKey) DO UPDATE SET
+          taskId = excluded.taskId,
+          requestText = excluded.requestText,
+          sessionId = excluded.sessionId,
+          taskLinked = excluded.taskLinked,
+          status = excluded.status,
+          updatedAt = excluded.updatedAt
+      `).run(
+        callKey,
+        record.taskId ?? null,
+        record.requestText,
+        record.sessionId,
+        record.taskLinked ? 1 : 0,
+        record.status,
+        now,
+        now,
+      );
+      db.prepare(`
+        DELETE FROM open_task_chat_calls
+        WHERE callKey NOT IN (
+          SELECT callKey FROM open_task_chat_calls
+          ORDER BY updatedAt DESC
+          LIMIT ?
+        )
+      `).run(OPEN_TASK_CHAT_CALL_DB_LIMIT);
+    });
+  }
+
   function recordScheduleRun(scheduleId: string, sessionId: string, recordedAt = new Date().toISOString()): void {
     db.prepare(`
       INSERT INTO schedule_runs (scheduleId, sessionId, recordedAt)
@@ -234,6 +316,11 @@ export function createSessionMetaStore(db: DatabaseSync) {
     setPendingAutoName,
     consumePendingAutoName,
     clearPendingAutoName,
+    getPendingHandoffSummary,
+    setPendingHandoffSummary,
+    clearPendingHandoffSummary,
+    getOpenTaskChatCall,
+    upsertOpenTaskChatCall,
     recordScheduleRun,
     pruneScheduleRuns,
     listMeta,

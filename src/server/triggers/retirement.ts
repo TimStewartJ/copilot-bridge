@@ -61,6 +61,12 @@ export function initializeChatTriggerRetirement(db: DatabaseSync): void {
         db.exec(`DROP TRIGGER IF EXISTS helm_chat_${name}`);
       }
     }
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('helm_conversations') WHERE name = 'superseded'").get()) {
+      db.exec("ALTER TABLE helm_conversations ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0");
+      for (const name of ["inserted_retired", "closed", "restored"]) {
+        db.exec(`DROP TRIGGER IF EXISTS helm_chat_${name}`);
+      }
+    }
     db.exec(`
       CREATE TABLE IF NOT EXISTS helm_chat_retirements (
         sessionId TEXT PRIMARY KEY, retired INTEGER NOT NULL DEFAULT 1, generation INTEGER NOT NULL DEFAULT 1
@@ -73,20 +79,20 @@ export function initializeChatTriggerRetirement(db: DatabaseSync): void {
     const reopen = "UPDATE helm_chat_retirements SET retired = 0 WHERE sessionId = NEW.sessionId AND retired = 1;";
     db.exec(`
       CREATE TRIGGER IF NOT EXISTS helm_chat_inserted_retired AFTER INSERT ON helm_conversations
-        WHEN NEW.isOpen = 0 OR EXISTS (
+        WHEN (NEW.isOpen = 0 AND NEW.superseded = 0) OR EXISTS (
           SELECT 1 FROM bridge_session_state WHERE sessionId = NEW.sessionId AND archived = 1
         ) BEGIN ${stop("NEW.sessionId")} END;
       CREATE TRIGGER IF NOT EXISTS helm_chat_removed AFTER DELETE ON helm_conversations
         BEGIN ${stop("OLD.sessionId")} END;
       CREATE TRIGGER IF NOT EXISTS helm_chat_closed AFTER UPDATE OF isOpen ON helm_conversations
-        WHEN NEW.isOpen = 0 BEGIN ${stop("NEW.sessionId")} END;
+        WHEN NEW.isOpen = 0 AND NEW.superseded = 0 BEGIN ${stop("NEW.sessionId")} END;
       CREATE TRIGGER IF NOT EXISTS helm_chat_reopened AFTER UPDATE OF isOpen ON helm_conversations
         WHEN NEW.isOpen = 1 AND NOT EXISTS (
           SELECT 1 FROM bridge_session_state WHERE sessionId = NEW.sessionId AND archived = 1
         ) BEGIN ${reopen} END;
       CREATE TRIGGER IF NOT EXISTS helm_chat_restored AFTER UPDATE OF archived ON bridge_session_state
         WHEN OLD.archived = 1 AND NEW.archived = 0 AND NOT EXISTS (
-          SELECT 1 FROM helm_conversations WHERE sessionId = NEW.sessionId AND isOpen = 0
+          SELECT 1 FROM helm_conversations WHERE sessionId = NEW.sessionId AND isOpen = 0 AND superseded = 0
         ) BEGIN ${reopen} END;
     `);
     for (const [name, event] of [["insert", "INSERT"], ["update", "UPDATE OF archived"]]) {
@@ -120,7 +126,7 @@ export function initializeChatTriggerRetirement(db: DatabaseSync): void {
     // Run after legacy defers migrate and before any runner can reclaim an expired lease.
     db.exec(`
       INSERT INTO helm_chat_retirements (sessionId)
-      SELECT sessionId FROM helm_conversations WHERE isOpen = 0
+      SELECT sessionId FROM helm_conversations WHERE isOpen = 0 AND superseded = 0
       UNION ALL SELECT sessionId FROM bridge_session_state WHERE archived = 1 ${retire};
       ${cancelWork(`IN (${retiredIds})`)}
     `);

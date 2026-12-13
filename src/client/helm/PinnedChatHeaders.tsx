@@ -1,12 +1,9 @@
-import { useState, type ReactNode } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import type { ReactNode } from "react";
+import { Link } from "react-router-dom";
 import type { Session } from "../api";
 import SessionContextMenu, { type SessionMenuActions } from "../components/SessionContextMenu";
 import { useUnlinkTaskChat } from "../components/TaskSessionList";
-import { ChooseCoordinator } from "../components/task-sections/ChooseCoordinator";
-import { coordinatorFor } from "../components/task-sections/TeamCard";
 import { DS, cx } from "../design/tokens";
-import { useTaskTeam } from "../hooks/queries/useTaskTeam";
 import useLongPressMenu from "../hooks/useLongPressMenu";
 import { getSessionPath } from "../lib/session-path";
 import { findTaskForSession } from "../lib/task-session-links";
@@ -29,18 +26,13 @@ export function usePinnedChatHeaders(
   visible: readonly string[],
   exiting: ReadonlySet<string>,
 ) {
-  const navigate = useNavigate();
   const { menu, bind, closeMenu, isTarget } = useLongPressMenu<string>();
-  const [preferred, setPreferred] = useState<string>();
   const unlink = useUnlinkTaskChat(actions.onTasksChanged);
   const sessions = panes.flatMap(pane => pane.kind === "chat" ? [pane.session] : []);
-  const id = preferred ?? menu?.id;
-  const session = sessions.find(chat => chat.sessionId === id);
+  const session = sessions.find(chat => chat.sessionId === menu?.id);
   const taskFor = (chat: Session) => findTaskForSession(actions.tasks, chat.sessionId, chat);
   const task = session && taskFor(session);
-  const team = useTaskTeam(task?.status === "active" ? task.id : "").data;
   if (menu && (!session || !visible.includes(menu.id) || exiting.has(menu.id))) closeMenu();
-  if (preferred && (!task || task.status !== "active")) setPreferred(undefined);
 
   function title(pane: HelmPane | null, children: ReactNode, tooltip?: string) {
     const layout = "flex min-w-0 flex-1 items-center gap-[inherit]";
@@ -67,19 +59,11 @@ export function usePinnedChatHeaders(
       <SessionContextMenu
         {...actions} sessions={sessions} helmPins={pins} ctxMenu={menu} closeMenu={closeMenu}
         taskContext={task} onUnlinkFromTask={unlink}
-        onLinkToTask={session?.linkedTaskIds?.length ? undefined : actions.onLinkToTask}
+        onLinkToTask={actions.onLinkToTask}
         onForkSession={sid => actions.onForkChat(sid, task?.id ?? session?.linkedTaskIds?.[0])}
         onStartSelection={session && (() => actions.onSelectChats(session, task?.id ?? session.linkedTaskIds?.[0]))}
-        coordinatorId={coordinatorFor(team, task?.status === "active")}
-        onChooseCoordinator={team && task?.status === "active" ? setPreferred : undefined}
       />
-      {preferred && team && task && session && (
-        <ChooseCoordinator taskId={task.id} preferred={preferred} team={team}
-          sessions={[session, ...actions.sessions.filter(chat => chat.sessionId !== preferred)]}
-          onClose={() => setPreferred(undefined)}
-          onSelect={sessionId => navigate(getSessionPath({ sessionId, taskId: task.id }))} />
-      )}
     </div>
   );
-  return { title, overlay, open: !!menu || !!preferred };
+  return { title, overlay, open: !!menu };
 }

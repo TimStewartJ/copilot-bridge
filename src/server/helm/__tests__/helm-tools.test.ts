@@ -85,20 +85,13 @@ function createContext() {
   return { ctx, submitUserInputResponse };
 }
 
-function createFacade(): HelmBridgeFacade & { sent: Array<[string, string]>; marked: string[][] } {
-  const sent: Array<[string, string]> = [];
+function createFacade(): HelmBridgeFacade & { marked: string[][] } {
   const marked: string[][] = [];
   return {
-    sent,
     marked,
     listSessions: async (options) => (options?.includeArchived ? sessions : sessions.filter((entry) => !entry.archived)),
     listArchiveCandidateIds: async () => new Set(sessions.map((entry) => entry.sessionId)),
     markRead: (ids) => marked.push(ids),
-    sendMessage: async (sessionId, prompt) => {
-      sent.push([sessionId, prompt]);
-      return "started";
-    },
-    createSession: async () => ({ sessionId: "eeeeeeee-5555-4000-8000-000000000005" }),
   };
 }
 
@@ -341,82 +334,6 @@ describe("Helm tools", () => {
     expect(progress).toEqual({ workingFor: "4m", stepsSoFar: 2, recentSteps: ["web_search", "web_fetch (running)"], thinkingAbout: "Comparing pricing pages" });
   });
 
-  it("sends to a session and watches it", async () => {
-    const { ctx } = createContext();
-    const facade = createFacade();
-    const { run, runtime } = tool(ctx, facade, "send_to_session");
-    const list = facade.listSessions;
-    facade.listSessions = async (options) => [...await list(options), session({
-      sessionId: "bbbbbbbb-9999-4000-8000-000000000006", title: "Release checklist", archived: true,
-    })];
-    for (const reference of ["the lease chat", "bbbbbbbb"]) {
-      expect(await run({ session: reference, message: "Must not be delivered" })).toMatchObject({ resultType: "failure" });
-    }
-    const result = await run({ session: "bridge://session/bbbbbbbb-2222-4000-8000-000000000002", message: "Also run the client tests" });
-    expect(result).toMatchObject({ success: true, session: "Focus protection preview", link: "bridge://session/bbbbbbbb-2222-4000-8000-000000000002" });
-    expect(facade.sent).toEqual([["bbbbbbbb-2222-4000-8000-000000000002", "Also run the client tests"]]);
-    expect(runtime.watchSession).toHaveBeenCalledWith(HELM_SESSION_ID, "bbbbbbbb-2222-4000-8000-000000000002");
-  });
-
-  it("says when a send set a waiting question aside, and when the session is still behind one", async () => {
-    const { ctx } = createContext();
-    const facade = createFacade();
-    let waiting = 1;
-    vi.mocked(ctx.sessionManager.getPendingUserInputCount).mockImplementation(() => waiting);
-    facade.sendMessage = async () => { waiting = 0; return "steered"; };
-    const { run } = tool(ctx, facade, "send_to_session");
-    expect(await run({ session: "bbbbbbbb", message: "Use the corrected draft" }))
-      .toMatchObject({ success: true, delivery: "steered", setAsideQuestion: true });
-    facade.sendMessage = async () => "steered";
-    waiting = 1;
-    expect(await run({ session: "bbbbbbbb", message: "Use the corrected draft" }))
-      .toMatchObject({ success: true, delivery: "queued_behind_question" });
-  });
-
-  it("starts a session with a prompt", async () => {
-    const { ctx } = createContext();
-    const facade = createFacade();
-    const result = await tool(ctx, facade, "start_session").run({ prompt: "Investigate the flaky test", taskId: "task-1", model: "claude-opus-5" });
-    expect(result).toMatchObject({ success: true, ref: "eeeeeeee", link: "bridge://session/eeeeeeee-5555-4000-8000-000000000005", task: "Tellus Expeditions", model: "claude-opus-5" });
-    expect(facade.sent[0]).toEqual(["eeeeeeee-5555-4000-8000-000000000005", "Investigate the flaky test"]);
-    const missingTask = await tool(ctx, facade, "start_session").run({ prompt: "x", taskId: "nope" });
-    expect(missingTask.resultType).toBe("failure");
-  });
-
-  it("starts a session only once the caller chose a task or explicitly none, and otherwise suggests live tasks", async () => {
-    const { ctx } = createContext();
-    const tasks: Record<string, { id: string; title: string; status: string; deferred?: boolean }> = {
-      "task-1": { id: "task-1", title: "Tellus Expeditions", status: "active" },
-      "task-old": { id: "task-old", title: "Tellus prototype", status: "archived" },
-      "task-garden": { id: "task-garden", title: "Garden", status: "active", deferred: true },
-    };
-    const search = vi.fn(async () => ({
-      tasks: { total: 3, items: [{ taskId: "task-old" }, { taskId: "task-1" }, { taskId: "task-garden" }] },
-      chats: { total: 0, items: [] },
-      docs: { total: 0, items: [] },
-      coverage: { state: "ready" },
-    }));
-    Object.assign(ctx, { taskStore: { getTask: (id: string) => tasks[id] }, searchIndex: { search } });
-    const facade = createFacade();
-    const start = (args: Record<string, unknown>) => tool(ctx, facade, "start_session").run({ prompt: "Fix the Tellus biome blend", ...args });
-
-    expect(await start({})).toEqual({
-      started: false,
-      message: expect.stringContaining("No session was started"),
-      candidates: [
-        { taskId: "task-1", title: "Tellus Expeditions", link: "bridge://task/task-1" },
-        { taskId: "task-garden", title: "Garden", link: "bridge://task/task-garden", setAside: true },
-      ],
-    });
-    expect((await start({ noTask: true })).resultType).toBe("failure");
-    expect((await start({ noTask: true, reason: "One-off", taskId: "task-1" })).resultType).toBe("failure");
-    expect(facade.sent).toEqual([]);
-
-    expect(await start({ noTask: true, reason: "A one-off question, not part of any task" }))
-      .toMatchObject({ success: true, noTask: "A one-off question, not part of any task" });
-    expect(facade.sent).toHaveLength(1);
-  });
-
   it.each([
     "Bridge calendar feature",
     "bridge management",
@@ -462,7 +379,7 @@ describe("Helm tools", () => {
     expect(submitUserInputResponse).toHaveBeenCalledWith("cccccccc-3333-4000-8000-000000000003", "req-1", { answer: "Yes, deploy", wasFreeform: false });
   });
 
-  it("points a form it cannot fill to send_to_session", async () => {
+  it("reports when a session is waiting on a form it cannot fill", async () => {
     const { ctx } = createContext();
     Object.assign(ctx, {
       eventBusRegistry: {
@@ -473,7 +390,7 @@ describe("Helm tools", () => {
     });
     const result = await tool(ctx, createFacade(), "answer_session_question").run({ session: "cccccccc", answer: "yes" });
     expect(result.resultType).toBe("failure");
-    expect(JSON.stringify(result)).toContain("send_to_session");
+    expect(JSON.stringify(result)).toContain("waiting on a form");
   });
 
   it("requires confirmation before stopping a session", async () => {
@@ -544,7 +461,8 @@ describe("Helm tools", () => {
     for (const name of [
       "task_list", "task_update", "task_group_create", "task_link_pr", "action_add",
       "trigger_create", "trigger_list", "docs_write", "docs_db_query",
-      "session_rename", "publish_visual", "tag_list",
+      "session_rename", "session_set_context", "session_fork_to_task", "session_open_task_chat",
+      "session_reset_context", "publish_visual", "tag_list",
     ]) {
       expect(isHelmBridgeToolName(name), name).toBe(true);
     }

@@ -988,10 +988,18 @@ describe("CopilotAgentSession wrap fidelity", () => {
     await expect(wrapped.truncateHistory!({ eventId: "x" })).resolves.toBeUndefined();
 
     const truncate = vi.fn(async () => ({ eventsRemoved: 4 }));
-    const session2 = createFakeSession({ history: { truncate } });
+    const clearContext = vi.fn(async () => ({ messagesCleared: 9 }));
+    const summarizeForHandoff = vi.fn(async () => ({ summary: "handoff summary" }));
+    const session2 = createFakeSession({ history: { truncate, clearContext, summarizeForHandoff } });
     const wrapped2 = await new CopilotBackend(createFakeClient(session2) as any).createSession({} as any);
     await expect(wrapped2.truncateHistory!({ eventId: "x" })).resolves.toEqual({ eventsRemoved: 4 });
     expect(truncate).toHaveBeenCalledWith({ eventId: "x" });
+    await expect(wrapped.clearContext!("seed")).rejects.toThrow(/clearContext/);
+    await expect(wrapped.summarizeForHandoff!()).rejects.toThrow(/summarizeForHandoff/);
+    await expect(wrapped2.clearContext!("seed")).resolves.toEqual({ messagesCleared: 9 });
+    expect(clearContext).toHaveBeenCalledWith({ prompt: "seed" });
+    await expect(wrapped2.summarizeForHandoff!()).resolves.toEqual({ summary: "handoff summary" });
+    expect(summarizeForHandoff).toHaveBeenCalledOnce();
     }
 
     // listMcpServers returns undefined when rpc.mcp.list is missing

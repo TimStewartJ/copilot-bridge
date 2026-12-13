@@ -1,6 +1,5 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { taskBasis } from "../attention.js";
 import { describe, expect, it, vi } from "vitest";
 import express from "express";
 import request from "supertest";
@@ -53,8 +52,6 @@ function createHarness() {
     listSessions: async () => [],
     markRead: () => undefined,
     listArchiveCandidateIds: async () => new Set(),
-    sendMessage: async () => "started",
-    createSession: async () => ({ sessionId: "worker" }),
   };
   const deleted: string[] = [];
   const store = createHelmStore(db);
@@ -388,12 +385,21 @@ describe("Helm session profiles", () => {
       promptRole: expect.stringContaining("you are Helm"),
       extraGuidance: expect.stringContaining("(claude-opus-5)"),
     });
-    const expected = profile.expectedToolNames(["task_list", "session_start", "playbook_select", "verify_complete", "ask_user"]);
-    expect(expected).toEqual(expect.arrayContaining(["task_list", "session_start", "playbook_select", "verify_complete", "bridge_overview", "read_bridge"]));
+    const expected = profile.expectedToolNames([
+      "task_list", "session_set_context", "session_fork_to_task", "session_open_task_chat",
+      "session_reset_context", "playbook_select", "verify_complete", "ask_user",
+    ]);
+    expect(expected).toEqual(expect.arrayContaining([
+      "task_list", "session_set_context", "session_fork_to_task", "session_open_task_chat",
+      "session_reset_context", "playbook_select", "verify_complete", "bridge_overview", "read_bridge",
+    ]));
     expect(expected).not.toContain("ask_user");
     const applied = profile.apply({
       sessionId: "abc",
-      tools: [{ name: "task_list" }, { name: "bridge_overview" }],
+      tools: [
+        { name: "task_list" }, { name: "bridge_overview" },
+        { name: "session_set_context" }, { name: "session_open_task_chat" },
+      ],
       excludedTools: ["report_intent"],
       mcpServers: { github: {} },
       skillDirectories: ["/skills"],
@@ -402,7 +408,10 @@ describe("Helm session profiles", () => {
     const names = applied.tools.map((tool: { name: string }) => tool.name);
     // Helm's own bridge_overview replaces a same-named one, and the chat keeps every other tool.
     expect(names.filter((name: string) => name === "bridge_overview")).toHaveLength(1);
-    expect(names).toEqual(expect.arrayContaining(["task_list", "send_to_session", "helm_brief", "read_bridge"]));
+    expect(names).toEqual(expect.arrayContaining([
+      "task_list", "session_set_context", "session_open_task_chat", "helm_brief", "read_bridge",
+    ]));
+    expect(names).not.toContain("start_session");
     // The size-capped wrappers of Bridge tools are for looks; the chat has the originals.
     expect(names.filter((name: string) => name === "task_list")).toHaveLength(1);
     expect(new Set(names).size).toBe(names.length);
@@ -411,50 +420,59 @@ describe("Helm session profiles", () => {
     expect(applied.skillDirectories).toEqual(["/skills"]);
     expect(applied.availableTools).toBeUndefined();
     expect(applied.systemMessage).toEqual({ mode: "customize", content: "ordinary guidance" });
+
+    // Thinker looks exclude all four universal session mutation tools.
+    const look = applyHelmSessionProfile({
+      tools: [
+        { name: "task_list" },
+        { name: "session_set_context" },
+        { name: "session_fork_to_task" },
+        { name: "session_open_task_chat" },
+        { name: "session_reset_context" },
+      ],
+      excludedTools: [],
+    }, { tools: [], workingDirectory: "/work", systemPrompt: "look" }) as Record<string, any>;
+    expect(look.tools.map((tool: { name: string }) => tool.name)).toEqual(["task_list"]);
+    expect(look.excludedTools).toEqual(expect.arrayContaining([
+      "session_set_context", "session_fork_to_task", "session_open_task_chat", "session_reset_context",
+    ]));
   });
 
-  it("starts a conversation with the task index built from this Bridge's tasks and Helm's thread lines", async () => {
-    const { helm, ctx, store } = createHarness();
-    Object.assign(ctx, {
-      taskStore: {
-        listTasks: () => [
-          { id: "t-bridge", title: "Copilot Bridge", status: "active", deferred: false, priority: 0, updatedAt: "2026-09-01T00:00:00.000Z", sessionIds: ["s-bridge"] },
-          // Revisit passed and nothing moves it: it needs the user, whatever its thread line says.
-          { id: "t-gift", title: "Gift list", status: "active", deferred: false, priority: 0, updatedAt: "2026-08-01T00:00:00.000Z", sessionIds: [], nextAction: "Order the gift", waitingOn: "Sam" },
-          { id: "t-trip", title: "Trip plans", status: "active", deferred: false, priority: 0, updatedAt: "2026-09-10T00:00:00.000Z", sessionIds: [], nextAction: "Book the hotel", nextTouchAt: "2026-09-01T12:00:00.000Z" },
-        ],
-        getTask: () => undefined,
-        listMomentumSignals: () => new Map(),
-      },
-      sessionManager: Object.assign(ctx.sessionManager, { getSessionRunState: () => "idle" }),
-      taskGroupStore: { listGroups: () => [] },
-      sessionMetaStore: { listMeta: () => ({ "s-bridge": { lastVisibleActivityAt: "2026-09-17T00:00:00.000Z" } }), listArchivedSessionIds: () => [] },
-      helmThinker: {
-        listMemory: () => [
-          // Written from the task as it is now, with whose move it is.
-          { kind: "thread", key: "local:t-bridge", text: "Calendar import in review.", status: "active", fromSources: ["mail-server"], owner: "agent", basis: taskBasis({}) },
-          // Written before the task's next step was set: the task's live fields stand in for it.
-          { kind: "thread", key: "local:t-trip", text: "Agent books it; stay out.", status: "active", fromSources: [], owner: "agent", author: "helm" },
-          // The user corrected this one: it stays as they wrote it.
-          { kind: "thread", key: "local:t-gift", text: "Waiting on Sam's sizes.", status: "active", fromSources: [], author: "user" },
-          { kind: "thread", key: "laptop:t-bridge", text: "A peer Bridge's line.", status: "active", fromSources: [] },
-          { kind: "rule", key: null, text: "Not a thread.", status: "active", fromSources: [] },
-        ],
-        sourceNames: (ids: Iterable<string>) => Object.fromEntries([...ids].map((id) => [id, "Mail"])),
-      },
-    });
-    const conversation = await helm.createConversation();
+  it("delivers only a Helm card in conversationContext and omits any static task index", async () => {
+    const { helm, store } = createHarness();
+    const plain = await helm.createConversation();
+    const card = { section: "On you", title: "Lantern permits", details: ["Sign by Friday"], sources: ["bridge://task/festival"] };
+    const withCard = await helm.createConversation({ card });
     const profile = helm.getSessionProfile();
-    const index = profile.conversationContext?.(conversation.sessionId, { afterLoss: false });
-    expect(index?.split("\n").slice(5, 8)).toEqual([
-      "- [Trip plans](bridge://task/t-trip) NEEDS YOU (its revisit date (Tue, Sep 1) has passed) [next step set at an unknown time, unverified]: [Helm's line is out of date] next step: Book the hotel",
-      "- [Copilot Bridge](bridge://task/t-bridge): [an agent's] Calendar import in review. [from Mail]",
-      "- [Gift list](bridge://task/t-gift): Waiting on Sam's sizes.",
+
+    expect(profile.conversationContext?.(plain.sessionId, { afterLoss: false })).toBeUndefined();
+    expect(profile.conversationContext?.(plain.sessionId, { afterLoss: true })).toBeUndefined();
+
+    const rendered = profile.conversationContext?.(withCard.sessionId, { afterLoss: false });
+    expect(rendered).toContain("<helm_card>");
+    expect(rendered).toContain("Lantern permits");
+    expect(rendered).not.toContain("<helm_task_index>");
+
+    // A conversation that replied before this process started already got its card unless lost.
+    store.recordReply(withCard.sessionId, "2026-09-18T09:01:00.000Z");
+    expect(profile.conversationContext?.(withCard.sessionId, { afterLoss: false })).toBeUndefined();
+    expect(profile.conversationContext?.(withCard.sessionId, { afterLoss: true })).toBe(rendered);
+    helm.dispose();
+  });
+
+  it("announces conversation and pin updates when notifyPresentationChanged runs", async () => {
+    const { helm, store, globalBus } = createHarness();
+    const conversation = await helm.createConversation();
+    const events: unknown[] = [];
+    globalBus.subscribe((event) => { if (event.type === "helm:changed") events.push(event); });
+
+    store.promoteToTaskSession(conversation.sessionId);
+    helm.notifyPresentationChanged(conversation.sessionId);
+
+    expect(events).toEqual([
+      { type: "helm:changed", reason: "conversation" },
+      { type: "helm:changed", reason: "pins" },
     ]);
-    // A conversation that replied before this process started has it, unless lost since.
-    store.recordReply(conversation.sessionId, "2026-09-18T09:01:00.000Z");
-    expect(profile.conversationContext?.(conversation.sessionId, { afterLoss: false })).toBeUndefined();
-    expect(profile.conversationContext?.(conversation.sessionId, { afterLoss: true })).toBe(index);
     helm.dispose();
   });
 

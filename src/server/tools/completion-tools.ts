@@ -4,8 +4,6 @@ import { defineSessionBridgeTool, registerBridgeToolDefinitions } from "../agent
 import type { BridgeToolDefinition, BridgeToolsMcpServer } from "../agent-tools-mcp/server.js";
 import { MAX_TASK_HISTORY_TEXT_LENGTH } from "../task-history-store.js";
 import type { TaskChangeActor } from "../task-store.js";
-import { TeamConflict } from "../team-store.js";
-import { outcomeSchema } from "./team-outcome-tool.js";
 import {
   COMPLETION_LIMITS,
   COMPLETION_TOOL_NAME,
@@ -23,7 +21,6 @@ import {
 } from "../../shared/workflow-vocabulary.js";
 
 type VerifyCompleteArgs = {
-  outcome?: { taskId: string; key: string };
   summary: string;
   playbook?: string;
   evidence: CompletionEvidence[];
@@ -82,7 +79,6 @@ export function createCompletionToolDefinitions(ctx: AppContext): BridgeToolDefi
         properties: {
           summary: { type: "string", minLength: 1, maxLength: COMPLETION_LIMITS.summary, description: "What was done, in one or two sentences." },
           playbook: { type: "string", description: "Playbook the work followed. Defaults to the chat's active playbook." },
-          outcome: outcomeSchema,
           evidence: {
             type: "array",
             minItems: 1,
@@ -151,39 +147,23 @@ export function createCompletionToolDefinitions(ctx: AppContext): BridgeToolDefi
         }
 
         const status = deriveCompletionStatus(input.value.evidence, input.value.unverified);
-        const taskId = args.outcome?.taskId ?? ctx.taskStore.findTaskBySessionId(sessionId)?.id;
+        const taskId = ctx.taskStore.findTaskBySessionId(sessionId)?.id;
         const reports = ctx.completionReportStore;
         if (!reports) return toolFailure("Completion reports are not available.");
-        const record = () => {
-          const report = reports.add({
-            sessionId,
-            ...(taskId ? { taskId } : {}),
-            ...(playbookName ? { playbook: playbookName } : {}),
-            ...(playbookLabel ? { playbookLabel } : {}),
-            status,
-            summary: input.value.summary,
-            evidence: input.value.evidence,
-            unverified: input.value.unverified,
-            notes: input.value.notes,
-          });
-          const historyEntryId = taskId ? ctx.taskHistoryStore?.addEntry(taskId,
-            formatCompletionHistoryEntry(report), agentActor(ctx, sessionId)).id : undefined;
-          return { report, historyEntryId };
-        };
-        let saved: ReturnType<typeof record>;
-        if (args.outcome) {
-          if (!ctx.teamRuns) return toolFailure("Team runs are unavailable.");
-          try {
-            saved = ctx.teamRuns.submit(sessionId, args.outcome, record);
-          } catch (err) {
-            if (err instanceof TeamConflict) return toolFailure(`${err.message} Nothing recorded.`);
-            throw err;
-          }
-        } else {
-          saved = record();
-        }
-        const { report, historyEntryId } = saved;
-        if (taskId && (args.outcome || historyEntryId !== undefined)) ctx.globalBus.emit({ type: "task:changed", taskId });
+        const report = reports.add({
+          sessionId,
+          ...(taskId ? { taskId } : {}),
+          ...(playbookName ? { playbook: playbookName } : {}),
+          ...(playbookLabel ? { playbookLabel } : {}),
+          status,
+          summary: input.value.summary,
+          evidence: input.value.evidence,
+          unverified: input.value.unverified,
+          notes: input.value.notes,
+        });
+        const historyEntryId = taskId ? ctx.taskHistoryStore?.addEntry(taskId,
+          formatCompletionHistoryEntry(report), agentActor(ctx, sessionId)).id : undefined;
+        if (taskId && historyEntryId !== undefined) ctx.globalBus.emit({ type: "task:changed", taskId });
 
         const word = status === "verified" ? "verified" : status === "partial" ? "partly verified" : "not verified (a check failed)";
         return {

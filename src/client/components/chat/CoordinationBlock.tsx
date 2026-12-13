@@ -18,13 +18,15 @@ function useRows(entries: CoordinationEntry[]) {
   return useMemo(() => entries.map((entry) => {
     const row = describeCoordination(entry, agentName, runActive);
     const session = row.sessionId ? sessions?.find((item) => item.sessionId === row.sessionId) : undefined;
-    const name = row.name || session?.summary?.trim() || (row.sessionId ? `Chat ${row.sessionId.slice(0, 8)}` : "Agent");
+    const name = row.direction === "self"
+      ? ""
+      : row.name || session?.summary?.trim() || (row.sessionId ? `Chat ${row.sessionId.slice(0, 8)}` : "Agent");
     const chat = row.sessionId ? parseBridgeLink(formatBridgeLink({ kind: "session", sessionId: row.sessionId })) : null;
     const to = chat?.kind === "session" ? bridgeLinkToAppPath({ ...chat, taskId: session?.linkedTaskIds?.[0] }) : undefined;
     const peerAgent = entry.type === "coordination" && row.sessionId ? entry.coordination.sender.agentId : undefined;
     const parentId = entry.type === "tool" ? entry.toolCall.parentToolCallId : undefined;
     const actor = parentId && (directory.byToolCallId.get(parentId)?.name ?? "Subagent");
-    const action = `${actor ? `${actor} · ` : ""}${row.label}${row.direction === "watch" ? "" : ` ${row.direction}`}`;
+    const action = `${actor ? `${actor} · ` : ""}${row.label}${row.direction === "watch" || row.direction === "self" ? "" : ` ${row.direction}`}`;
     const participant = peerAgent ? `Subagent ${peerAgent.slice(-8)} in ${name}` : name;
     return { ...row, entry, name, to, action, participant, peerAgent };
   }), [entries, agentName, runActive, sessions, directory]);
@@ -87,8 +89,10 @@ export default function CoordinationBlock({ entries, expanded, onToggle, target,
   const single = rows.length === 1;
   const direction = first.direction !== "watch" && rows.every((row) => row.direction === first.direction)
     ? first.direction : "with";
-  const names = [...new Set(rows.map((row) => row.participant))];
-  const label = single ? `${first.action} ${first.participant}` : `${rows.length} messages ${direction} ${names.join(", ")}`;
+  const names = [...new Set(rows.map((row) => row.participant).filter(Boolean))];
+  const label = single
+    ? (first.participant ? `${first.action} ${first.participant}` : first.action)
+    : `${rows.length} messages ${direction} ${names.join(", ") || "Agent"}`;
   const failures = rows.filter((row) => row.failed).length;
   const status = single ? first.status : failures ? "Needs review" : undefined;
   return (

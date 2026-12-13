@@ -47,6 +47,7 @@ import {
   CopilotAccountSwitchError,
   SessionCapacityError,
   SessionHistoryUndoError,
+  SessionResetError,
   type ModelSelection,
   type SessionRunState,
 } from "./session-manager.js";
@@ -108,7 +109,6 @@ import {
 } from "../shared/copilot-context.js";
 import { isPlaybookName, NO_PLAYBOOK } from "../shared/workflow-vocabulary.js";
 import { InvalidTaskHistoryEntryError } from "./task-history-store.js";
-import { TeamConflict } from "./team-store.js";
 import { MODEL_PRESET_SLOTS } from "../shared/model-presets.js";
 import { demuxOggOpus, isOggOpus, OggOpusError, oggOpusDurationSeconds } from "../shared/ogg-opus.js";
 import { decodeSendMode, INVALID_SEND_MODE, isCustomAutopilot, isSendMode, PERSISTENT_MODE } from "../shared/send-mode.js";
@@ -2068,6 +2068,82 @@ export function createApiRouter(
     }
   });
 
+  router.put("/sessions/:id/context", async (req, res) => {
+    if (rejectCrossSiteUiMutation(req, res, "Session context change")) return;
+    if (!isRecord(req.body)) {
+      return res.status(400).json({ error: "Request body must be a JSON object" });
+    }
+    const rawTaskId = req.body.taskId;
+    if (rawTaskId !== null && (typeof rawTaskId !== "string" || !rawTaskId.trim())) {
+      return res.status(400).json({ error: "taskId must be a non-empty string or null" });
+    }
+    const rawCwd = req.body.cwd;
+    if (rawCwd !== undefined && (typeof rawCwd !== "string" || !rawCwd.trim())) {
+      return res.status(400).json({ error: "cwd must be a non-empty string when provided" });
+    }
+    const taskId = rawTaskId === null ? null : rawTaskId.trim();
+    const cwd = typeof rawCwd === "string" ? rawCwd.trim() : undefined;
+    if (!(await ctx.sessionManager.sessionExists(req.params.id))) {
+      return res.status(404).json({ error: "Session not found" });
+    }
+    if (taskId !== null && !ctx.taskStore.getTask(taskId)) {
+      return res.status(404).json({ error: `Task ${taskId} not found` });
+    }
+    try {
+      const result = await ctx.sessionManager.setSessionContext(req.params.id, {
+        taskId,
+        ...(cwd !== undefined ? { cwd } : {}),
+      });
+      sessionList.invalidate("route:session:context");
+      return res.json(result);
+    } catch (err) {
+      if (sendSessionCapacityError(res, err)) return;
+      const message = err instanceof Error ? err.message : String(err);
+      // agent-text-audit: error (the Bridge's own error messages)
+      if (/Task .* not found/i.test(message)) return res.status(404).json({ error: message });
+      // agent-text-audit: error (the Bridge's own error messages)
+      if (/busy/i.test(message)) return res.status(409).json({ error: message });
+      return res.status(400).json({ error: message });
+    }
+  });
+
+  router.post("/sessions/:id/reset", async (req, res) => {
+    if (rejectCrossSiteUiMutation(req, res, "Session context reset")) return;
+    if (!isRecord(req.body)) {
+      return res.status(400).json({ error: "Request body must be a JSON object" });
+    }
+    const mode = req.body.mode;
+    if (mode !== "compact" && mode !== "fresh") {
+      return res.status(400).json({ error: 'mode must be "compact" or "fresh"' });
+    }
+    const rawInstructions = req.body.customInstructions;
+    if (rawInstructions !== undefined && typeof rawInstructions !== "string") {
+      return res.status(400).json({ error: "customInstructions must be a string when provided" });
+    }
+    const rawCarryForward = req.body.carryForward;
+    if (rawCarryForward !== undefined && typeof rawCarryForward !== "boolean") {
+      return res.status(400).json({ error: "carryForward must be a boolean when provided" });
+    }
+    if (!(await ctx.sessionManager.sessionExists(req.params.id))) {
+      return res.status(404).json({ error: "Session not found" });
+    }
+    try {
+      const result = await ctx.sessionManager.resetSession(req.params.id, {
+        mode,
+        ...(rawInstructions !== undefined ? { customInstructions: rawInstructions } : {}),
+        ...(rawCarryForward !== undefined ? { carryForward: rawCarryForward } : {}),
+      });
+      sessionList.invalidate("route:session:reset");
+      return res.json(result);
+    } catch (err) {
+      if (sendSessionCapacityError(res, err)) return;
+      if (err instanceof SessionResetError) {
+        return res.status(err.status).json({ error: err.message, code: err.code });
+      }
+      return res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   registerTriggerRoutes(router, ctx, rejectCrossSiteUiMutation);
 
   // Warm a session for passive chat navigation, returning when ready.
@@ -2411,7 +2487,11 @@ export function createApiRouter(
     }
   });
 
-  async function finishForkedSession(sourceId: string, forkedSessionId: string, opts: { bounded?: boolean } = {}) {
+  async function finishForkedSession(
+    sourceId: string,
+    forkedSessionId: string,
+    opts: { bounded?: boolean; skipInheritTasks?: boolean } = {},
+  ) {
     let originalTitle = ctx.sessionTitles.getTitle(sourceId);
     if (!originalTitle) {
       try {
@@ -2427,14 +2507,16 @@ export function createApiRouter(
     }
 
     sessionList.invalidate("route:session:fork");
-    for (const linkedTask of ctx.taskStore.listTasks().filter((task) => task.sessionIds.includes(sourceId))) {
-      try {
-        ctx.taskStore.linkSession(linkedTask.id, forkedSessionId);
-      } catch (error) {
-        console.warn(
-          `[sessions] Fork ${forkedSessionId.slice(0, 8)} could not inherit task ${linkedTask.id}:`,
-          error instanceof Error ? error.message : error,
-        );
+    if (!opts.skipInheritTasks) {
+      for (const linkedTask of ctx.taskStore.listTasks().filter((task) => task.sessionIds.includes(sourceId))) {
+        try {
+          ctx.taskStore.linkSession(linkedTask.id, forkedSessionId);
+        } catch (error) {
+          console.warn(
+            `[sessions] Fork ${forkedSessionId.slice(0, 8)} could not inherit task ${linkedTask.id}:`,
+            error instanceof Error ? error.message : error,
+          );
+        }
       }
     }
 
@@ -2502,16 +2584,23 @@ export function createApiRouter(
   }
 
   const sessionForkJobs = createSessionForkJobManager({
-    runFork: async ({ sourceSessionId, toEventId }) => {
+    runFork: async ({ sourceSessionId, toEventId, targetTaskId, pinInMultiview }) => {
       try {
         if (ctx.sessionManager.isSessionBusy(sourceSessionId)) {
           throw new Error("Cannot fork a busy session");
         }
         const result = await ctx.sessionManager.forkSessionWithFinalizer(
           sourceSessionId,
-          toEventId ? { toEventId } : {},
+          {
+            ...(toEventId ? { toEventId } : {}),
+            ...(targetTaskId !== undefined ? { targetTaskId } : {}),
+            ...(pinInMultiview !== undefined ? { pinInMultiview } : {}),
+          },
           async (forked) => {
-            await finishForkedSession(sourceSessionId, forked.sessionId, { bounded: Boolean(toEventId) });
+            await finishForkedSession(sourceSessionId, forked.sessionId, {
+              bounded: Boolean(toEventId),
+              skipInheritTasks: targetTaskId !== undefined,
+            });
           },
         );
         return result.sessionId;
@@ -2534,9 +2623,32 @@ export function createApiRouter(
       if (isRecord(req.body) && req.body.toEventId !== undefined && !toEventId) {
         return res.status(400).json({ error: "toEventId must be a non-empty string when provided" });
       }
+      let targetTaskId: string | null | undefined;
+      if (isRecord(req.body) && req.body.targetTaskId !== undefined) {
+        const rawTarget = req.body.targetTaskId;
+        if (rawTarget === null) {
+          targetTaskId = null;
+        } else if (typeof rawTarget === "string" && rawTarget.trim()) {
+          targetTaskId = rawTarget.trim();
+          if (!ctx.taskStore.getTask(targetTaskId)) {
+            return res.status(404).json({ error: `Task ${targetTaskId} not found` });
+          }
+        } else {
+          return res.status(400).json({ error: "targetTaskId must be a non-empty string or null when provided" });
+        }
+      }
+      let pinInMultiview: boolean | undefined;
+      if (isRecord(req.body) && req.body.pinInMultiview !== undefined) {
+        if (typeof req.body.pinInMultiview !== "boolean") {
+          return res.status(400).json({ error: "pinInMultiview must be a boolean when provided" });
+        }
+        pinInMultiview = req.body.pinInMultiview;
+      }
       const result = sessionForkJobs.start({
         sourceSessionId: sourceId,
         ...(toEventId ? { toEventId } : {}),
+        ...(targetTaskId !== undefined ? { targetTaskId } : {}),
+        ...(pinInMultiview !== undefined ? { pinInMultiview } : {}),
       });
       res.status(202).json(result);
     } catch (err) {
@@ -2828,7 +2940,6 @@ export function createApiRouter(
     try {
       // No await between matching the run and requesting Stop, including its side effects.
       ctx.managementJobStore?.suppressPreviewResultDeliveries(sessionId);
-      ctx.teamRuns?.stopForSession(sessionId);
       const aborted = await ctx.sessionManager.abortSession(sessionId);
       if (aborted) {
         res.json({ status: "aborted" });
@@ -3590,29 +3701,6 @@ export function createApiRouter(
     res.json({ ok: true });
   });
 
-  router.get("/tasks/:id/team", (req, res) => {
-    if (!ctx.taskStore.getTask(req.params.id)) return res.status(404).json({ error: "Task not found" });
-    res.json({ ...ctx.teamStore!.view(req.params.id), run: ctx.teamRuns?.latest(req.params.id) });
-  });
-
-  router.put("/tasks/:id/team", (req, res) => {
-    const coordinatorId: unknown = req.body?.coordinatorId;
-    if (coordinatorId !== null && typeof coordinatorId !== "string") return res.status(400).json({ error: "Supply a chat ID or null." });
-    try {
-      ctx.teamStore!.setCoordinator(req.params.id, coordinatorId);
-    } catch (err) {
-      if (err instanceof TeamConflict) return res.status(409).json({ error: err.message });
-      throw err;
-    }
-    ctx.globalBus.emit({ type: "task:changed", taskId: req.params.id });
-    res.json({ ok: true });
-  });
-
-  router.post("/tasks/:id/team/stop", (req, res) => {
-    ctx.teamRuns?.stop(req.params.id);
-    res.json({ ok: true });
-  });
-
   router.get("/tasks/:id/completion-reports", (req, res) => {
     const task = ctx.taskStore.getTask(req.params.id);
     if (!task) return res.status(404).json({ error: "Task not found" });
@@ -3706,7 +3794,7 @@ export function createApiRouter(
     }
   });
 
-  router.post("/tasks/:id/link", (req, res) => {
+  router.post("/tasks/:id/link", async (req, res) => {
     const { type, sessionId } = req.body;
     const request = { ...req.body, providers: ctx.settingsStore.getSettings().providers };
     try {
@@ -3716,6 +3804,7 @@ export function createApiRouter(
           task = ctx.taskStore.linkSession(req.params.id, sessionId);
           // The system prompt names the task and carries its instructions.
           ctx.sessionManager.invalidateSessionConfig(sessionId, "task link changed");
+          await ctx.sessionManager.awaitPendingConfigRefresh(sessionId);
           break;
         case "workItem": {
           const link = resolveWorkItemLink(request);
@@ -3738,7 +3827,7 @@ export function createApiRouter(
     }
   });
 
-  router.delete("/tasks/:id/link", (req, res) => {
+  router.delete("/tasks/:id/link", async (req, res) => {
     const { type, sessionId } = req.body;
     const request = { ...req.body, providers: ctx.settingsStore.getSettings().providers };
     try {
@@ -3747,6 +3836,7 @@ export function createApiRouter(
         case "session":
           task = ctx.taskStore.unlinkSession(req.params.id, sessionId);
           ctx.sessionManager.invalidateSessionConfig(sessionId, "task link changed");
+          await ctx.sessionManager.awaitPendingConfigRefresh(sessionId);
           break;
         case "workItem": {
           const unlink = resolveWorkItemUnlink(request);

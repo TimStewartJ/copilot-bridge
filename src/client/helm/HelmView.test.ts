@@ -110,7 +110,6 @@ vi.mock("../components/SessionModelDialog", () => ({
   default: ({ sessionId, modelOnly, onClose }: { sessionId: string; modelOnly: boolean; onClose(): void }) =>
     createElement("button", { onClick: onClose }, modelOnly ? `Editing ${sessionId}` : "Editing chat settings"),
 }));
-vi.mock("../hooks/queries/useTaskTeam", () => ({ useTaskTeam: () => ({ data: undefined }) }));
 vi.mock("../components/ChatView", () => ({
   default: (props: Record<string, any>) => {
     state.chatViewProps = props;

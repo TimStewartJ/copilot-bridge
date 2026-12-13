@@ -83,6 +83,16 @@ export interface LiveCompletion {
   turnInstanceId?: string;
 }
 
+/** A context clear or compaction boundary emitted live until disk history includes it. */
+export interface LiveContextBoundary {
+  id: string;
+  kind: "cleared" | "compacted";
+  sourceEventId?: string;
+  messagesCleared?: number;
+  tokensRemoved?: number;
+  timestamp?: string;
+}
+
 /** Text not yet in loaded history; dropped when its sourceEventId appears (none: bridge-native). */
 export interface LiveAssistantSegment {
   id: string;
@@ -143,6 +153,7 @@ export interface StreamState {
   mainAgentIdle: boolean;
   liveVisuals: LiveVisual[];
   liveCompletion: LiveCompletion | null;
+  liveContextBoundaries: LiveContextBoundary[];
   pendingUserInputs: PendingUserInputRequestView[];
   pendingElicitations: PendingElicitationRequestView[];
   /** Shell commands waiting for a password or answer from the user. */
@@ -187,6 +198,7 @@ function createState(status: StreamStatus, partial: Partial<StreamState> = {}): 
     mainAgentIdle: false,
     liveVisuals: [],
     liveCompletion: null,
+    liveContextBoundaries: [],
     pendingUserInputs: [],
     pendingElicitations: [],
     pendingShellAuths: [],
@@ -547,6 +559,51 @@ export function normalizeLiveCompletion(value: unknown): LiveCompletion | null {
   };
 }
 
+function optionalNonNegativeInteger(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? Math.trunc(value)
+    : undefined;
+}
+
+export function normalizeLiveContextBoundary(value: unknown): LiveContextBoundary | undefined {
+  if (!isRecord(value)) return undefined;
+  if (value.kind !== "cleared" && value.kind !== "compacted") return undefined;
+  const sourceEventId = optionalString(value.sourceEventId);
+  const timestamp = optionalString(value.timestamp);
+  const messagesCleared = optionalNonNegativeInteger(value.messagesCleared);
+  const tokensRemoved = optionalNonNegativeInteger(value.tokensRemoved);
+  const id = optionalString(value.id)
+    ?? sourceEventId
+    ?? `live-boundary-${value.kind}-${timestamp ?? "now"}-${messagesCleared ?? ""}-${tokensRemoved ?? ""}`;
+  return {
+    id,
+    kind: value.kind,
+    ...(sourceEventId ? { sourceEventId } : {}),
+    ...(messagesCleared !== undefined ? { messagesCleared } : {}),
+    ...(tokensRemoved !== undefined ? { tokensRemoved } : {}),
+    ...(timestamp ? { timestamp } : {}),
+  };
+}
+
+export function normalizeLiveContextBoundaries(value: unknown): LiveContextBoundary[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    const normalized = normalizeLiveContextBoundary(item);
+    return normalized ? [normalized] : [];
+  });
+}
+
+function appendLiveContextBoundary(
+  current: readonly LiveContextBoundary[],
+  boundary: LiveContextBoundary,
+): LiveContextBoundary[] {
+  const duplicate = current.some((existing) => (
+    existing.id === boundary.id
+    || (boundary.sourceEventId !== undefined && existing.sourceEventId === boundary.sourceEventId)
+  ));
+  return duplicate ? [...current] : [...current, boundary];
+}
+
 export function normalizeLiveTools(
   rawTools: unknown,
   sessionId: string,
@@ -713,6 +770,7 @@ export function useSessionStream(
           runNotice: current.runNotice,
           liveAssistantSegments: current.liveAssistantSegments,
           liveReasoning: keepCommittedReasoning(current.liveReasoning),
+          liveContextBoundaries: current.liveContextBoundaries,
           pendingUserMessages: current.pendingUserMessages,
           // Whatever the run committed after the stream died was never announced.
           historyEpoch: current.historyEpoch + 1,
@@ -742,6 +800,7 @@ export function useSessionStream(
         const liveTools = normalizeLiveTools(event.liveTools, sid, turnId, turnInstanceId);
         const liveVisuals = normalizeLiveVisuals(event.liveVisuals);
         const liveCompletion = normalizeLiveCompletion(event.liveCompletion);
+        const snapshotContextBoundaries = normalizeLiveContextBoundaries(event.liveContextBoundaries);
         const liveAssistantSegments = normalizeLiveAssistantSegments(event.liveAssistantSegments);
         const liveReasoning = normalizeLiveReasoning(event.liveReasoning);
         const pendingUserMessages = normalizePendingUserMessages(event.pendingUserMessages);
@@ -772,6 +831,10 @@ export function useSessionStream(
             mainAgentIdle: !complete && event.mainAgentIdle === true,
             liveVisuals,
             liveCompletion,
+            liveContextBoundaries: snapshotContextBoundaries.reduce(
+              appendLiveContextBoundary,
+              current.liveContextBoundaries,
+            ),
             pendingUserInputs: complete ? [] : normalizePendingUserInputRequests(event.pendingUserInputs),
             pendingElicitations: complete
               ? []
@@ -1214,11 +1277,23 @@ export function useSessionStream(
         if (summary) setStreamState((current) => ({ ...current, contextSummary: summary }));
         return;
       }
+      if (eventType === "context_boundary") {
+        const boundary = normalizeLiveContextBoundary(event);
+        if (boundary) {
+          setStreamState((current) => ({
+            ...current,
+            liveContextBoundaries: appendLiveContextBoundary(current.liveContextBoundaries, boundary),
+            historyEpoch: current.historyEpoch + 1,
+          }));
+        }
+        return;
+      }
       if (eventType === "history_truncated") {
         setStreamState((current) => ({
           ...current,
           liveAssistantSegments: [],
           liveReasoning: [],
+          liveContextBoundaries: [],
           historyEpoch: current.historyEpoch + 1,
         }));
         onSettledRef.current();
@@ -1241,6 +1316,7 @@ export function useSessionStream(
               : { ...tool, completedAt: optionalString(event.timestamp) ?? new Date().toISOString(), success: eventType === "done" }),
             liveVisuals: current.liveVisuals,
             liveCompletion: normalizeLiveCompletion(event.liveCompletion) ?? current.liveCompletion,
+            liveContextBoundaries: current.liveContextBoundaries,
             contextSummary: current.contextSummary,
             runNotice: normalizeRunNotice(event.runNotice),
             historyEpoch: current.historyEpoch + 1,

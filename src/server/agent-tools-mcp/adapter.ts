@@ -29,6 +29,7 @@ export interface DefineBridgeToolOptions<Args extends BridgeToolArgs = Record<st
   description?: string;
   parameters?: BridgeToolDefinition["inputSchema"];
   scope?: BridgeToolDefinition["scope"];
+  isTerminal?: boolean;
   handler: (
     args: Args,
     invocation: BridgeToolInvocation,
@@ -38,6 +39,7 @@ export interface DefineBridgeToolOptions<Args extends BridgeToolArgs = Record<st
 export interface DefineSessionBridgeToolOptions<Args extends BridgeToolArgs = Record<string, unknown>> {
   description?: string;
   parameters?: BridgeToolDefinition["inputSchema"];
+  isTerminal?: boolean;
   handler: (
     args: Args,
     invocation: SessionBridgeToolInvocation,
@@ -111,6 +113,7 @@ export function defineBridgeTool<Args extends BridgeToolArgs = Record<string, un
     description: options.description,
     inputSchema,
     scope: options.scope,
+    ...(options.isTerminal ? { isTerminal: true } : {}),
     handler,
   };
 }

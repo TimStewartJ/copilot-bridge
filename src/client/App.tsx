@@ -13,7 +13,7 @@ import {
   waitForSessionFork,
   reloadSession,
   createTaskSession,
-  linkResource,
+  setSessionContext,
   reorderTasks,
   reorderTaskGroups,
   fetchTaskGroups,
@@ -42,6 +42,7 @@ import {
   type TaskGroup,
   type EnrichedWorkItem,
   type CreateSessionOptions,
+  type ForkSessionOptions,
 } from "./api";
 import { useReadState } from "./useReadState";
 import { TASK_OVERVIEW_KEY } from "./hooks/queries/useTaskOverview";
@@ -109,6 +110,7 @@ import TaskDashboard, { TaskDashboardRouteSkeleton } from "./components/TaskDash
 import TaskList from "./components/TaskList";
 import ConfirmTaskDeleteDialog, { useTaskDeletionProgress } from "./components/ConfirmTaskDeleteDialog";
 import ChatView from "./components/ChatView";
+import ContextLensControl from "./components/ContextLensControl";
 import NewSessionLaunchPanel from "./components/NewSessionLaunchPanel";
 import SessionModelSummary from "./components/SessionModelSummary";
 import { AnnexLocation } from "./components/settings/Annex";
@@ -1649,8 +1651,10 @@ function AppShell() {
     }
   };
 
-  const handleForkSession = async (sessionId: string, opts?: { toEventId?: string }, taskId?: string) => {
-    const linkedTaskId = taskId ?? findTaskForSession(tasks, sessionId, sessions.find((s) => s.sessionId === sessionId))?.id;
+  const handleForkSession = async (sessionId: string, opts?: ForkSessionOptions, taskId?: string) => {
+    const linkedTaskId = opts?.targetTaskId !== undefined
+      ? (opts.targetTaskId ?? undefined)
+      : (taskId ?? findTaskForSession(tasks, sessionId, sessions.find((s) => s.sessionId === sessionId))?.id);
     try {
       const accepted = await startSessionFork(sessionId, opts);
       const toastId = `session-fork-${accepted.job.id}`;
@@ -1749,10 +1753,15 @@ function AppShell() {
   };
 
   const handleLinkToTask = async (sessionId: string, taskId: string) => {
-    await linkResource(taskId, { type: "session", sessionId });
-    await invalidateTasks();
+    await setSessionContext(sessionId, { taskId });
+    await Promise.all([
+      invalidateTasks(),
+      invalidateAllSessionQueries(),
+      queryClient.invalidateQueries({ queryKey: helmStateQueryKey }),
+      refreshHelmPins(),
+    ]);
     // Update URL to reflect the new task context
-    if (activeSessionId === sessionId && !activeTaskId) {
+    if (activeSessionId === sessionId) {
       navigate(`/tasks/${taskId}/sessions/${sessionId}`, { replace: true });
     }
   };
@@ -1915,6 +1924,7 @@ function AppShell() {
         sessionReloadSignals={sessionReloadSignals}
         sessionBusySignals={sessionBusySignals}
         sessionHistorySignals={sessionHistorySignals}
+        onSessionHistoryChanged={bumpSessionHistorySignal}
         onRenderedReadThrough={rememberRenderedReadThrough}
         isReplyUnread={isHelmConversationUnread}
       />
@@ -2273,7 +2283,9 @@ function AppShell() {
               element={
                 <SessionRoute
                   onStartSuggestedChat={handleStartSuggestedChat}
+                  tasks={tasks}
                   sessions={sessions}
+                  onSessionHistoryChanged={bumpSessionHistorySignal}
                   onMessageSent={handleMessageSent}
                   onRenderedReadThrough={rememberRenderedReadThrough}
                   getDraft={getDraft}
@@ -2356,7 +2368,9 @@ function AppShell() {
               element={
                 <SessionRoute
                   onStartSuggestedChat={handleStartSuggestedChat}
+                  tasks={tasks}
                   sessions={sessions}
+                  onSessionHistoryChanged={bumpSessionHistorySignal}
                   onMessageSent={handleMessageSent}
                   onRenderedReadThrough={rememberRenderedReadThrough}
                   getDraft={getDraft}
@@ -2667,7 +2681,9 @@ function MobileTaskListView({
 
 // Thin wrapper to extract sessionId from URL and pass hasPlan + draft props
 function SessionRoute({
+  tasks,
   sessions,
+  onSessionHistoryChanged,
   onMessageSent,
   onRenderedReadThrough,
   getDraft,
@@ -2699,7 +2715,9 @@ function SessionRoute({
   launchDefaultsLoading,
   onStartSuggestedChat,
 }: {
+  tasks: Task[];
   sessions: Session[];
+  onSessionHistoryChanged: (sessionId: string) => void;
   onMessageSent: () => void;
   onRenderedReadThrough: (sessionId: string, readThroughActivityAt: string) => void;
   getDraft: (composerKey: string) => import("./useDrafts").Draft | null;
@@ -2768,6 +2786,10 @@ function SessionRoute({
   const busySignal = sessionId ? sessionBusySignals[sessionId] ?? 0 : 0;
   const historySignal = sessionId ? sessionHistorySignals[sessionId] ?? 0 : 0;
   const activeSession = sessions.find((s) => s.sessionId === sessionId);
+  const currentTask = taskId
+    ? tasks.find((task) => task.id === taskId)
+    : (sessionId ? findTaskForSession(tasks, sessionId, activeSession) : undefined);
+  const currentTaskId = currentTask?.id ?? taskId ?? activeSession?.linkedTaskIds?.[0] ?? null;
   const hasPlan = activeSession?.hasPlan;
   // Tied to the chat it was opened from: leaving that chat closes it instead of retargeting it.
   const [modelDialogSessionId, setModelDialogSessionId] = useState<string | null>(null);
@@ -3223,6 +3245,42 @@ function SessionRoute({
               ? "This session is busy"
               : undefined}
             modelHidden={modelHidden}
+          />
+        ) : undefined}
+        contextLens={sessionId ? (
+          <ContextLensControl
+            sessionId={sessionId}
+            currentTaskId={currentTaskId}
+            currentTaskTitle={currentTask?.title ?? null}
+            tasks={tasks}
+            busy={Boolean(activeSession && isSessionActive(activeSession))}
+            unlinkedLabel="No task"
+            onContextChanged={(result) => {
+              navigate(
+                result.taskId
+                  ? `/tasks/${result.taskId}/sessions/${result.sessionId}`
+                  : `/sessions/${result.sessionId}`,
+                { replace: true },
+              );
+            }}
+            onForked={(newSessionId, targetTaskId) => {
+              navigate(
+                targetTaskId
+                  ? `/tasks/${targetTaskId}/sessions/${newSessionId}`
+                  : `/sessions/${newSessionId}`,
+              );
+            }}
+            onReset={(result) => {
+              if (result.mode === "fresh") {
+                navigate(
+                  result.taskId
+                    ? `/tasks/${result.taskId}/sessions/${result.sessionId}`
+                    : `/sessions/${result.sessionId}`,
+                );
+              } else {
+                onSessionHistoryChanged(result.sessionId);
+              }
+            }}
           />
         ) : undefined}
         onMessageSent={handleMessageSent}

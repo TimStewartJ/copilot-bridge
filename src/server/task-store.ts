@@ -1087,6 +1087,51 @@ export function createTaskStore(
     return getTask(taskId)!;
   }
 
+  /** Atomically assigns a session to one task (or none), replacing any prior links. */
+  function setSessionTask(
+    sessionId: string,
+    taskId: string | null,
+  ): { previousTaskIds: string[]; task: Task | null } {
+    const now = new Date().toISOString();
+    const result = runTransaction(db, () => {
+      if (taskId !== null && !db.prepare("SELECT 1 FROM tasks WHERE id = ?").get(taskId)) {
+        throw new Error(`Task ${taskId} not found`);
+      }
+      const previousTaskIds = (db
+        .prepare("SELECT taskId FROM task_sessions WHERE sessionId = ? ORDER BY linkedAt ASC, taskId ASC")
+        .all(sessionId) as Array<{ taskId: string }>).map((row) => row.taskId);
+      const alreadyLinked = taskId !== null && previousTaskIds.includes(taskId);
+      const removedTaskIds = taskId === null ? previousTaskIds : previousTaskIds.filter((id) => id !== taskId);
+      const affectedTaskIds = [
+        ...removedTaskIds,
+        ...(taskId !== null && !alreadyLinked ? [taskId] : []),
+      ];
+
+      if (affectedTaskIds.length > 0) {
+        if (alreadyLinked) {
+          db.prepare("DELETE FROM task_sessions WHERE sessionId = ? AND taskId != ?").run(sessionId, taskId);
+        } else {
+          if (removedTaskIds.length > 0) {
+            db.prepare("DELETE FROM task_sessions WHERE sessionId = ?").run(sessionId);
+          }
+          if (taskId !== null) {
+            db.prepare("INSERT INTO task_sessions (taskId, sessionId, linkedAt) VALUES (?, ?, ?)").run(taskId, sessionId, now);
+          }
+        }
+        const touch = db.prepare("UPDATE tasks SET updatedAt = ? WHERE id = ?");
+        for (const id of affectedTaskIds) touch.run(now, id);
+      }
+
+      return { previousTaskIds, affectedTaskIds };
+    });
+
+    for (const id of result.affectedTaskIds) emitChange(id);
+    return {
+      previousTaskIds: result.previousTaskIds,
+      task: taskId === null ? null : getTask(taskId)!,
+    };
+  }
+
   /** Normalizes numeric ids ("00123" → "123") and GitHub refs (URL → "owner/repo#123"). */
   function normalizeWorkItemId(id: string): string {
     return normalizeWorkItemIdValue(id);
@@ -1183,7 +1228,7 @@ export function createTaskStore(
     listTasks, listTasksWithoutSessions, listTaskLinksBySession, listArchivedSessionIdsForTask, getTask, findTaskIdsByShortId, createTask, updateTask, deleteTask, deleteTaskCascade, reorderTasks,
     archiveSessionsAndDeleteTask, listSessionIdsForTask, listExclusiveSessionIdsForTask, listOpenSessionIdsWithoutActiveTask,
     getTaskSessionCounts, listTaskSessionSummaries,
-    linkSession, unlinkSession, unlinkSessionFromAllTasks, listSessionLinks, removeSessionLinks, linkWorkItem, unlinkWorkItem,
+    linkSession, unlinkSession, unlinkSessionFromAllTasks, setSessionTask, listSessionLinks, removeSessionLinks, linkWorkItem, unlinkWorkItem,
     findTaskBySessionId, linkPR, unlinkPR, listMomentumEvents, attributeMomentumEventsToSchedule, recordUserMessage, listMomentumSignals,
     getMomentumFieldStamps,
   };

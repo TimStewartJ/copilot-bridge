@@ -29,7 +29,7 @@ export default function Sheet({ title, detail, closeLabel = "Close", onClose, bo
   const keepFocusInside = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "Tab") return;
     const focusable = Array.from(
-      dialogRef.current?.querySelectorAll<HTMLElement>('button:not([disabled]), [href], summary, [tabindex]:not([tabindex="-1"])') ?? [],
+      dialogRef.current?.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), [href], summary, [tabindex]:not([tabindex="-1"])') ?? [],
     );
     const first = focusable[0];
     const last = focusable[focusable.length - 1];

@@ -82,8 +82,6 @@ function createGateway(options: { installed?: boolean; installing?: boolean } = 
     listSessions: async () => [],
     markRead: () => undefined,
     listArchiveCandidateIds: async () => new Set(),
-    sendMessage: async () => "started",
-    createSession: async () => ({ sessionId: "s" }),
   };
   const bound = new Set<string>();
   const helm = {
@@ -216,7 +214,7 @@ describe("VoiceGateway and chats", () => {
   }
 
   it("starts for any chat that exists, named as sessionId or Tether's helmSessionId", async () => {
-    const { gateway } = createGateway();
+    const { gateway, sessionManager } = createGateway();
     await expect(gateway.createConversation("00000000-0000-4000-8000-000000000000", {})).rejects.toThrow("Chat not found");
     const app = express();
     app.use(express.json());
@@ -226,6 +224,10 @@ describe("VoiceGateway and chats", () => {
     await request(app).post("/voice/conversations").send({ sessionId: CHAT_SESSION_ID }).expect(200);
     const legacy = await request(app).post("/voice/conversations").send({ helmSessionId: HELM_SESSION_ID }).expect(200);
     expect(legacy.body.conversationId).toEqual(expect.any(String));
+    // Warm newly created chats not yet flushed to disk can also start hands-free.
+    const warmId = "33333333-4444-4555-8666-777777777777";
+    Object.assign(sessionManager, { isSessionWarm: (id: string) => id === warmId });
+    await request(app).post("/voice/conversations").send({ sessionId: warmId }).expect(200);
     await gateway.shutdown();
   });
 

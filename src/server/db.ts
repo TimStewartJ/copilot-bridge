@@ -1057,6 +1057,20 @@ function initSchema(db: DatabaseSync): void {
       PRIMARY KEY (sessionId, messageId)
     );
 
+    -- Durable idempotency log for session_open_task_chat tool calls across restarts
+    CREATE TABLE IF NOT EXISTS open_task_chat_calls (
+      callKey TEXT PRIMARY KEY,
+      taskId TEXT,
+      requestText TEXT NOT NULL,
+      sessionId TEXT NOT NULL,
+      taskLinked INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL,
+      createdAt TEXT NOT NULL,
+      updatedAt TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_open_task_chat_calls_updated
+      ON open_task_chat_calls(updatedAt);
+
     CREATE UNIQUE INDEX IF NOT EXISTS idx_tags_name_key ON tags(nameKey);
     CREATE INDEX IF NOT EXISTS idx_tasks_nextTouchAt ON tasks(nextTouchAt);
     CREATE INDEX IF NOT EXISTS idx_bridge_session_state_lastAttentionAt
@@ -1075,6 +1089,8 @@ function initSchema(db: DatabaseSync): void {
     }
   };
   addColumn("bridge_session_state", "promptProfile", "TEXT");
+  addColumn("bridge_session_state", "pendingHandoffSummary", "TEXT");
+  addColumn("session_context_summary", "lastClearedAt", "TEXT");
   addColumn("schedules", "promptProfile", "TEXT");
   addColumn("schedules", "modelTier", "TEXT");
   // Playbooks replace prompt profiles; Monitor chats and schedules become Watch.
@@ -1479,6 +1495,69 @@ function settleArchivedTaskConversationsOnce(db: DatabaseSync): void {
     db.exec("ROLLBACK");
     throw error;
   }
+}
+
+export interface LegacyCoordinationRetirementResult {
+  retiredWatches: number;
+  retiredTeamRuns: number;
+  recordedHistoryTasks: string[];
+}
+
+/** Retires stranded legacy session_watches and team_runs rows idempotently on startup. */
+export function retireLegacyCoordinationState(
+  db: DatabaseSync,
+  now = new Date().toISOString(),
+): LegacyCoordinationRetirementResult {
+  return runInImmediateTransaction(db, () => {
+    let retiredWatches = 0;
+    let retiredTeamRuns = 0;
+    const recordedHistoryTasks: string[] = [];
+
+    const hasTable = (name: string) => Boolean(
+      db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name),
+    );
+
+    if (hasTable("session_watches")) {
+      const watchResult = db.prepare(`
+        UPDATE session_watches
+        SET status = 'cancelled',
+            outcome = 'retired',
+            firedAt = COALESCE(firedAt, ?)
+        WHERE status IN ('active', 'armed', 'pending')
+      `).run(now) as { changes?: number | bigint };
+      retiredWatches = Number(watchResult.changes ?? 0);
+    }
+
+    if (hasTable("team_runs")) {
+      const affectedTaskRows = hasTable("tasks")
+        ? db.prepare(`
+          SELECT DISTINCT tr.taskId
+          FROM team_runs tr
+          JOIN tasks t ON t.id = tr.taskId
+          WHERE tr.active = 1
+          ORDER BY tr.taskId ASC
+        `).all() as Array<{ taskId: string }>
+        : [];
+      const teamRunResult = db.prepare(
+        "UPDATE team_runs SET active = 0 WHERE active = 1",
+      ).run() as { changes?: number | bigint };
+      retiredTeamRuns = Number(teamRunResult.changes ?? 0);
+
+      if (retiredTeamRuns > 0 && affectedTaskRows.length > 0 && hasTable("task_history_entries")) {
+        const insertHistory = db.prepare(`
+          INSERT INTO task_history_entries (taskId, at, source, text)
+          VALUES (?, ?, 'system', ?)
+        `);
+        const note = "Retired legacy active team run during Bridge upgrade.";
+        for (const row of affectedTaskRows) {
+          insertHistory.run(row.taskId, now, note);
+          recordedHistoryTasks.push(row.taskId);
+        }
+      }
+    }
+
+    return { retiredWatches, retiredTeamRuns, recordedHistoryTasks };
+  });
 }
 
 export type { DatabaseSync };

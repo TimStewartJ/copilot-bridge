@@ -20,7 +20,7 @@ export interface SessionContextCapabilities {
 
 export type SessionContextAttribution = "turn" | "subagent_turn" | "session_overhead";
 
-export type SessionContextEventType = "context_snapshot" | "compaction" | "truncation" | "shutdown";
+export type SessionContextEventType = "context_snapshot" | "compaction" | "truncation" | "context_cleared" | "shutdown";
 
 export interface SessionContextTokenUsage {
   requests?: number;

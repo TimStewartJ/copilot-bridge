@@ -22,6 +22,7 @@ type BridgeSessionStateRow = {
   terminalOverlayJson: string | null;
   pendingAutoName: number;
   pendingAutoNameReplaceTitle: string | null;
+  pendingHandoffSummary: string | null;
   playbook: string | null;
   playbookSource: string | null;
   createdAt: string;
@@ -51,6 +52,7 @@ export interface BridgeSessionState {
   terminalOverlay?: SyntheticTerminalOverlay;
   pendingAutoName: boolean;
   pendingAutoNameReplaceTitle?: string;
+  pendingHandoffSummary?: string;
   /** The chat's active playbook, or NO_PLAYBOOK for the direct path. */
   playbook?: string;
   playbookSource?: PlaybookSource;
@@ -98,6 +100,7 @@ export function createBridgeSessionStateStore(db: DatabaseSync) {
       terminalOverlay: parseTerminalOverlay(row),
       pendingAutoName: row.pendingAutoName === 1,
       pendingAutoNameReplaceTitle: row.pendingAutoNameReplaceTitle ?? undefined,
+      pendingHandoffSummary: row.pendingHandoffSummary ?? undefined,
       playbook: isPlaybookName(row.playbook) ? row.playbook : undefined,
       playbookSource: isPlaybookName(row.playbook) && isPlaybookSource(row.playbookSource) ? row.playbookSource : undefined,
       createdAt: row.createdAt,
@@ -167,6 +170,7 @@ export function createBridgeSessionStateStore(db: DatabaseSync) {
         AND terminalOverlayJson IS NULL
         AND pendingAutoName = 0
         AND pendingAutoNameReplaceTitle IS NULL
+        AND pendingHandoffSummary IS NULL
         AND promptProfile IS NULL
         AND playbook IS NULL
     `).run(sessionId);
@@ -249,6 +253,7 @@ export function createBridgeSessionStateStore(db: DatabaseSync) {
         AND terminalOverlayJson IS NULL
         AND pendingAutoName = 0
         AND pendingAutoNameReplaceTitle IS NULL
+        AND pendingHandoffSummary IS NULL
         AND promptProfile IS NULL
         AND playbook IS NULL
     `).run();
@@ -282,6 +287,34 @@ export function createBridgeSessionStateStore(db: DatabaseSync) {
       UPDATE bridge_session_state
       SET pendingAutoName = 0,
           pendingAutoNameReplaceTitle = NULL,
+          updatedAt = ?
+      WHERE sessionId = ?
+    `).run(now, sessionId);
+    pruneIfDefault(sessionId);
+  }
+
+  function setPendingHandoffSummary(sessionId: string, summary: string): BridgeSessionState {
+    const now = nowIso();
+    db.prepare(`
+      INSERT INTO bridge_session_state (
+        sessionId,
+        pendingHandoffSummary,
+        createdAt,
+        updatedAt
+      )
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(sessionId) DO UPDATE SET
+        pendingHandoffSummary = excluded.pendingHandoffSummary,
+        updatedAt = excluded.updatedAt
+    `).run(sessionId, summary, now, now);
+    return getState(sessionId)!;
+  }
+
+  function clearPendingHandoffSummary(sessionId: string): void {
+    const now = nowIso();
+    db.prepare(`
+      UPDATE bridge_session_state
+      SET pendingHandoffSummary = NULL,
           updatedAt = ?
       WHERE sessionId = ?
     `).run(now, sessionId);
@@ -527,6 +560,8 @@ export function createBridgeSessionStateStore(db: DatabaseSync) {
     clearTerminalOverlay,
     setPendingAutoName,
     clearPendingAutoName,
+    setPendingHandoffSummary,
+    clearPendingHandoffSummary,
     deleteState,
     pruneIfDefault,
   };

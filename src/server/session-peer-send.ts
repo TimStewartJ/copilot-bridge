@@ -7,7 +7,6 @@ import { PeerRejectedError } from "./agent-backend/types.js";
 import { sendChatMessage } from "./chat-message-delivery.js";
 import { isCanonicalSessionId } from "./outbound-attachments.js";
 import { directPeerId, encodePeerMessage, parsePeerDelivery, peerDelivery } from "./peer-message.js";
-import type { ArmResult } from "./session-watch-service.js";
 import { parseSlashCommandPrompt } from "./slash-command.js";
 
 export const SESSION_SEND_KINDS = ["request", "update", "result"] as const;
@@ -27,12 +26,6 @@ export class PeerSendError extends Error {
   constructor(readonly code: "invalid" | "missing" | "conflict" | "unconfirmed", message: string, options?: ErrorOptions) {
     super(message, options);
   }
-}
-
-export function watchFields(arm: ArmResult | undefined) {
-  if (!arm) return { watching: false };
-  if (!arm.ok) return { watching: false, watchRefused: arm.message };
-  return { watching: true, watchId: arm.watch.id };
 }
 
 /** A chat's title as the user sees it, or undefined when it cannot be read. */
@@ -64,6 +57,7 @@ export function createApiPeerSender(ctx: AppContext) {
     const kind = body.kind === undefined ? "request" : SESSION_SEND_KINDS.find(value => value === body.kind);
     if (!kind) throw new PeerSendError("invalid", "kind must be request, update or result");
     if (watch !== undefined && typeof watch !== "boolean") throw new PeerSendError("invalid", "watch must be a boolean");
+    if (watch === true) throw new PeerSendError("invalid", "watch: true is not supported.");
     if (requestId !== undefined && (typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(requestId))) {
       throw new PeerSendError("invalid", "Use 1 to 128 letters, digits, underscores or hyphens for requestId.");
     }
@@ -74,20 +68,12 @@ export function createApiPeerSender(ctx: AppContext) {
     const first = pending.get(key);
     if (first) {
       if (first.args.sessionId !== sessionId || first.args.message !== args.message
-        || first.args.kind !== kind || first.args.watch !== watch) {
+        || first.args.kind !== kind) {
         throw new PeerSendError("conflict", "requestId already belongs to a different send.");
       }
       return first.outcome;
     }
-    // The outbox stores target, text and kind; encode the requested watch policy in its key.
-    const deliveryId = `${key}:${watch ?? "auto"}`;
-    for (const policy of [true, false, "auto"]) {
-      const other = `${key}:${policy}`;
-      if (other !== deliveryId && ctx.deferredPromptStore?.get(directPeerId(other))) {
-        throw new PeerSendError("conflict", "requestId was already used with a different watch option.");
-      }
-    }
-    const outcome = send(deliveryId);
+    const outcome = send(key);
     pending.set(key, { args, outcome });
     try { return await outcome; }
     finally { pending.delete(key); }
@@ -101,10 +87,10 @@ export async function sendSessionPeer(ctx: AppContext, caller: PeerCaller, args:
   if (!isCanonicalSessionId(sessionId)) throw new PeerSendError("invalid", "sessionId must be an exact, canonical Bridge chat ID");
   if (sessionId === caller.sessionId) throw new PeerSendError("invalid", "A peer message must target another chat.");
   if (!message) throw new PeerSendError("invalid", "message is required");
+  if (args.watch === true) throw new PeerSendError("invalid", "watch: true is not supported.");
   if (parseSlashCommandPrompt(message)) throw new PeerSendError("invalid", "Agents cannot send slash commands to another chat.");
   caller.signal?.throwIfAborted();
   const manager = ctx.sessionManager;
-  const watches = ctx.sessionWatches;
   const previous = caller.deliveryId && ctx.deferredPromptStore?.get(directPeerId(caller.deliveryId));
   if (previous && caller.deliveryId) {
     const peerId = caller.deliveryId;
@@ -118,7 +104,7 @@ export async function sendSessionPeer(ctx: AppContext, caller: PeerCaller, args:
     return { sessionId, peerId, deliveryId: previous.id,
       delivery: previous.status === "completed" ? "accepted" as const
         : previous.peerRuntime ? "confirming" as const : "queued" as const,
-      watching: !!watches?.isWatching(caller.sessionId, sessionId, peerId) };
+      watching: false };
   }
   if (caller.via === "api") {
     for (const id of [caller.sessionId, sessionId]) {
@@ -146,21 +132,17 @@ export async function sendSessionPeer(ctx: AppContext, caller: PeerCaller, args:
     throw new PeerSendError("invalid", error instanceof Error ? error.message : String(error));
   }
   const waiting = manager.getPendingUserInputCount(sessionId) > 0;
-  const arm = watches && (args.watch ?? (kind === "request" && watches.hasDelegated(caller.sessionId, sessionId)))
-    ? watches.arm(caller.sessionId, sessionId, "session_send", { peerId }) : undefined;
   try {
     const result = await sendChatMessage(ctx, sessionId, message, {
       peer, waitForDelivery: true, queue: "before_send", signal: caller.signal,
     });
-    if (arm) watches?.finishPeer(arm, true);
     const stillWaiting = result.delivery === "steered" && manager.getPendingUserInputCount(sessionId) > 0;
     return {
-      sessionId, peerId, ...result, ...watchFields(arm),
+      sessionId, peerId, ...result, watching: false,
       ...(stillWaiting ? { delivery: "queued_behind_question" as const } : {}),
       ...(waiting && !stillWaiting && result.delivery === "steered" ? { setAsideQuestion: true } : {}),
     };
   } catch (error) {
-    if (arm) watches?.finishPeer(arm, false);
     if (error instanceof PeerRejectedError) throw error;
     throw new PeerSendError("unconfirmed", error instanceof Error ? error.message : String(error), { cause: error });
   }

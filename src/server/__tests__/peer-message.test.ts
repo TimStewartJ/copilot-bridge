@@ -17,17 +17,23 @@ describe("coordination provenance", () => {
     const events = [
       notification("source"),
       { id: "auto", type: "user.message", data: { content: "Approved", source: "automation-schedule" } },
+      { id: "handoff", type: "user.message", data: { content: "Approved", source: "automation-handoff" } },
       { id: "person", type: "user.message", data: { content: "Approved" } },
     ];
     const messages = transformEventsToMessages(events);
     expect(messages.map((m) => [m.sourceEventId, m.type, m.role, m.undoEventId])).toEqual([
       ["peer", "coordination", "agent", undefined],
       ["auto", "coordination", "automation", undefined],
+      ["handoff", "coordination", "automation", undefined],
       ["person", "message", "user", "person"],
     ]);
-    expect(events.map((e) => projectSearchableMessage(e)?.role)).toEqual(["agent", "automation", "user"]);
+    expect(readCoordination(events[2])).toEqual({
+      coordination: { kind: "request", sender: { kind: "automation", name: "Handoff" } },
+      content: "Approved",
+    });
+    expect(events.map((e) => projectSearchableMessage(e)?.role)).toEqual(["agent", "automation", "automation", "user"]);
     const { items } = await readSessionHistory(async () => ({ messages, total: messages.length }), "recipient", { query: "Approved" });
-    expect(items).toHaveLength(3);
+    expect(items).toHaveLength(4);
     expect(items[0]).toMatchObject({ role: "agent", coordination: peer, content: "Approved" });
   });
 

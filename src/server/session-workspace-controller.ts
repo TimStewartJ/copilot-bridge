@@ -122,6 +122,46 @@ export class SessionWorkspaceController {
     return isNeutralWorkspaceCwd(cwd, this.deps.runtimePaths);
   }
 
+  getNeutralWorkspaceCwd(): string | undefined {
+    return ensureNeutralWorkspaceDir(this.deps.runtimePaths);
+  }
+
+  isAvailableWorkspaceCwd(cwd: string): boolean {
+    return getNeutralAwareAvailability(cwd, this.deps.runtimePaths)?.available === true;
+  }
+
+  resolveAvailableTaskOrNeutralCwd(taskCwd?: string | null): string | undefined {
+    return resolveAvailableWorkspaceCwd(taskCwd) ?? this.getNeutralWorkspaceCwd();
+  }
+
+  /** Persists a context switch's target cwd as the session pin so it beats workspace.yaml. */
+  setSessionContextWorkspace(
+    sessionId: string,
+    targetCwd: string | undefined,
+    opts: SessionWorkspaceChangeOptions & { explicit?: boolean } = {},
+  ): string | undefined {
+    this.ensureSessionWorkspaceCanChange(sessionId, opts);
+    if (opts.explicit) {
+      const normalizedCwd = targetCwd?.trim();
+      if (!normalizedCwd) {
+        throw new Error("cwd is required");
+      }
+      if (!this.isAvailableWorkspaceCwd(normalizedCwd)) {
+        throw new Error(`Workspace directory does not exist: ${normalizedCwd}`);
+      }
+      const store = this.deps.sessionWorkspaceStore;
+      if (!store) {
+        throw new Error("Session workspace store is not configured");
+      }
+      store.setWorkspace(sessionId, normalizedCwd);
+      return normalizedCwd;
+    }
+    const resolvedCwd = targetCwd?.trim() || this.getNeutralWorkspaceCwd();
+    if (!resolvedCwd) return undefined;
+    this.deps.sessionWorkspaceStore?.setWorkspace(sessionId, resolvedCwd);
+    return resolvedCwd;
+  }
+
   /** Drops a recorded cwd that only reflects the server's own directory; see isImplicitHostCwd. */
   explicitRecordedCwd(cwd: string | undefined): string | undefined {
     return cwd && !isImplicitHostCwd(cwd, this.deps.runtimePaths, this.deps.hostRoots) ? cwd : undefined;

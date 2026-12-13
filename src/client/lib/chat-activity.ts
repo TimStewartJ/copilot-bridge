@@ -314,7 +314,7 @@ export function findSupersededProgressBlockIndices(blocks: readonly ChatRenderBl
     }
     for (let nextIndex = index + 1; nextIndex < blocks.length; nextIndex += 1) {
       const next = blocks[nextIndex]!;
-      if (next.type === "continuation-segment" || next.type === "question") break;
+      if (next.type === "continuation-segment" || next.type === "context-boundary-segment" || next.type === "question") break;
       if (next.type === "coordination-segment" && next.entries.some((entry) => entry.type === "coordination")) break;
       if (next.type === "message") {
         if (next.entry.role === "user") break;

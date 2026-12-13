@@ -4,20 +4,6 @@ import { createTestApp, request } from "../test-support/api-routes.js";
 const sessionId = "22222222-2222-4222-8222-222222222222";
 
 describe("completion report routes", () => {
-  it("sets and clears a linked coordinator", async () => {
-    const { app, ctx } = createTestApp();
-    const { id } = ctx.taskStore.createTask("Review");
-    const url = `/api/tasks/${id}/team`;
-    await request(app).put(url).send({}).expect(400);
-    await request(app).put(url).send({ coordinatorId: sessionId }).expect(409);
-    ctx.taskStore.linkSession(id, sessionId);
-    expect((await request(app).get(url).expect(200)).body.coordinatorId).toBeNull();
-    await request(app).put(url).send({ coordinatorId: sessionId }).expect(200);
-    expect((await request(app).get(url).expect(200)).body).toMatchObject({ coordinatorId: sessionId, briefs: [] });
-    await request(app).put(url).send({ coordinatorId: null }).expect(200);
-    expect(ctx.teamStore?.context(sessionId, id)).toBeUndefined();
-  });
-
   it("keeps review decisions across reads, retries and later reports without altering the evidence", async () => {
     const { app, ctx } = createTestApp();
     vi.spyOn(ctx.sessionManager, "listSessionsFromDisk").mockResolvedValue([{ sessionId, summary: "Weekend run" }]);

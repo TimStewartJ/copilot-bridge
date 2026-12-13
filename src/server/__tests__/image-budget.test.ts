@@ -115,6 +115,25 @@ describe("readImageBudgetFromEvents", () => {
     expect(replay.eventIds.has("e7")).toBe(false);
     expect((await readImageBudgetFromEvents(join(makeTestDir("image-budget-missing"), "events.jsonl"))).state.bytes).toBe(0);
   });
+
+  it("resets tracked image bytes on main-agent context_cleared during replay and ignores sub-agent clears", async () => {
+    const eventsPath = join(makeTestDir("image-budget-clear-replay"), "events.jsonl");
+    const persisted = (id: string, bytes: number) =>
+      ({ type: "tool.execution_complete", id, data: { result: { binaryResultsForLlm: [{ type: "image", byteLength: bytes }] } } });
+    const lines = [
+      { id: "e1", ...event("session.start", { selectedModel: "claude-opus-5.5" }) },
+      persisted("e2", 15 * MB),
+      { id: "e3", ...event("session.compaction_start") },
+      { id: "e4", ...event("session.context_cleared", { messagesCleared: 6 }) },
+      persisted("e5", 300),
+      { id: "e6", agentId: "sub", ...event("session.context_cleared", { messagesCleared: 2 }) },
+    ];
+    writeFileSync(eventsPath, lines.map((line) => JSON.stringify(line)).join("\n"));
+    const replay = await readImageBudgetFromEvents(eventsPath);
+    expect(replay.state).toEqual({ bytes: 400, compactionsInFlight: 0, bytesAtCompactionStart: undefined, model: "claude-opus-5.5" });
+    expect(replay.eventIds.has("e4")).toBe(true);
+    expect(replay.eventIds.has("e6")).toBe(false);
+  });
 });
 
 describe("ImageBudgetController", () => {
@@ -284,6 +303,19 @@ describe("ImageBudgetController", () => {
     expect(steps).toEqual([]);
     controller.observe("s1", {}, images("other-handle", 30));
     controller.observe("s1", session, images("more", 2));
+    await flush();
+    expect(steps[0]).toBe("hold");
+  });
+
+  it("resets live tracked image bytes when session.context_cleared arrives", async () => {
+    const { controller, session, steps, view, ready } = setUp({ replayBytes: 18 * MB });
+    await ready();
+    controller.observe("s1", session, { id: "sub-clear", agentId: "sub", ...event("session.context_cleared", { messagesCleared: 3 }) });
+    controller.observe("s1", session, { id: "main-clear", ...event("session.context_cleared", { messagesCleared: 9 }) });
+    view("after-clear-1", 10);
+    await flush();
+    expect(steps).toEqual([]);
+    view("after-clear-2", 10);
     await flush();
     expect(steps[0]).toBe("hold");
   });
