@@ -22,6 +22,24 @@ import {
 
 /** After this window without a live refresh, a snapshot degrades to `lastSeen`. */
 const FRESHNESS_WINDOW_MS = 60_000;
+/** The runtime can hold an agent's wake notice for a minute while other work runs. */
+const AGENT_WAKE_WINDOW_MS = 90_000;
+
+export function agentWakeTime(
+  task: Pick<AgentBackgroundTask, "executionMode" | "status" | "idleSince" | "completedAt">,
+  now: number,
+  lastRun?: RegistryEntry["lastRun"],
+): number | undefined {
+  if (task.executionMode !== "background") return;
+  const settled = task.status === "idle"
+    ? task.idleSince
+    : task.status === "completed" || task.status === "failed" ? task.completedAt : undefined;
+  if (!settled) return;
+  const at = Date.parse(settled);
+  const wakeAt = lastRun && at >= lastRun.startedAt && at < lastRun.endedAt ? lastRun.endedAt : at;
+  if (Math.abs(now - wakeAt) <= AGENT_WAKE_WINDOW_MS) return at;
+}
+
 /** Covers the gap before the runtime's post-command turn; must stay below FRESHNESS_WINDOW_MS. */
 const COMMAND_SETTLE_MS = 10_000;
 /** Interval for the bounded in-flight poll. */
@@ -55,6 +73,8 @@ interface RegistryEntry {
   /** Last emitted counts signature, to suppress redundant bus traffic. */
   lastSignature?: string;
   refreshPromise?: Promise<void>;
+  change?: { owner: AgentSession; at: number };
+  lastRun?: { startedAt: number; endedAt: number };
   /** The reap or dismissal in flight. They change the runtime's list, so they run one at a time. */
   mutationPromise?: Promise<unknown>;
   pollTimer?: ReturnType<typeof setInterval>;
@@ -265,12 +285,25 @@ export class SessionAgentRegistry {
     });
   }
 
-  /** True while any tracked agent task is actively running. */
-  hasRunningAgents(sessionId: string): boolean {
+  /** Keep the handle through the wake window: a notice can precede the parent's next turn. */
+  hasProtectedAgents(sessionId: string): boolean {
+    const session = this.deps.getLiveSession(sessionId);
     const entry = this.entries.get(sessionId);
-    return !!entry
-      && this.deriveSource(entry) === "live"
-      && entry.tasks.some((task) => task.status === "running");
+    if (!entry || !session) return false;
+    const now = this.now();
+    if (entry.change?.owner === session && now - entry.change.at <= FRESHNESS_WINDOW_MS) return true;
+    if (entry.ownerSession !== session) return false;
+    const live = this.deriveSource(entry) === "live";
+    return entry.tasks.some((task) => (live && task.status === "running")
+      || agentWakeTime(task, now, entry.lastRun) !== undefined);
+  }
+
+  /** A busy parent can keep a finished child's response waiting beyond the usual window. */
+  noteParentIdle(sessionId: string, startedAt: number): void {
+    const entry = this.entries.get(sessionId);
+    if (entry?.ownerSession && entry.ownerSession === this.deps.getLiveSession(sessionId)) {
+      entry.lastRun = { startedAt, endedAt: this.now() };
+    }
   }
 
   /** True while a recent command runs or just ended; old ones don't count, so none pins forever. */
@@ -284,6 +317,19 @@ export class SessionAgentRegistry {
   /** Background commands running in the session's attached shells as of the last refresh. */
   getRunningCommands(sessionId: string): RunningBackgroundCommand[] {
     return (this.entries.get(sessionId)?.commands ?? []).map((command) => ({ ...command }));
+  }
+
+  /** A list already in flight may predate the change; take a trailing snapshot. */
+  async refreshAfterChange(sessionId: string, reason: string): Promise<void> {
+    const owner = this.deps.getLiveSession(sessionId);
+    if (!owner) return;
+    const entry = this.entries.get(sessionId) ?? this.createEntry();
+    this.entries.set(sessionId, entry);
+    const change = { owner, at: this.now() };
+    entry.change = change;
+    if (entry.refreshPromise) await entry.refreshPromise;
+    if (entry.change !== change || this.deps.getLiveSession(sessionId) !== owner) return;
+    await this.refresh(sessionId, reason);
   }
 
   /** No-op (prior snapshot ages into `lastSeen`) without a cached session or the tasks RPC. */
@@ -303,7 +349,9 @@ export class SessionAgentRegistry {
 
     const refreshPromise = (async (): Promise<void> => {
       try {
+        const change = entry.change;
         const result = await listTasks();
+        if (entry.change === change) entry.change = undefined;
         if (this.deps.getLiveSession(sessionId) !== session) {
           // Evicted mid-refresh: don't restore text or emit `live` for a session we can't vouch for
           return;
@@ -472,6 +520,7 @@ export class SessionAgentRegistry {
     entry.tasksSignature = tasksSignature;
     entry.commands = commands;
     entry.commandsSignature = commandsSignature;
+    if (entry.ownerSession !== session) entry.lastRun = undefined;
     entry.ownerSession = session;
     entry.refreshedAt = this.now();
     entry.hadLiveRefresh = true;

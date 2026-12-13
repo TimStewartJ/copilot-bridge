@@ -82,20 +82,24 @@ describe("CopilotBackend wrap fidelity", () => {
     expect((thrown.errors[0] as Error).cause).toBe(cause);
   });
 
-  it("switches with the session inventory id for the selected host and login", async () => {
-    const account = { login: "example", kind: "gitHub", switchable: true };
-    const switchActive = vi.fn();
-    const raw = createFakeSession({ accounts: {
-      list: async () => [
-        { ...account, host: "https://github.com", accountId: "other-host" },
-        { ...account, host: "https://git.example.com/", accountId: "session-id" },
-      ],
-      switchActive,
-    } });
-    const session = await new CopilotBackend(createFakeClient(raw) as any).createSession({});
+  it("switches only the session using the shared id for the selected GitHub host and login", async () => {
+    const account = { login: "example", kind: "gitHubEnterpriseCloud", host: "https://git.example.com/", accountId: "opaque-id", supportsInference: true };
+    const other = { ...account, kind: "gitHub", host: "https://github.com", accountId: "other-host" };
+    const inventory = [other, { ...account, kind: "entra", accountId: "other-provider" }, account];
+    const getActive = vi.fn().mockResolvedValueOnce(other).mockResolvedValue(account);
+    const setActive = vi.fn();
+    const client = createFakeClient(createFakeSession({ accounts: { getActive, setActive } }));
+    Object.assign(client.rpc, { account: { list: async () => inventory } });
+    const session = await new CopilotBackend(client as any).createSession({});
+    const target = { login: "Example", host: "https://GIT.example.com", id: "quota-id" };
 
-    await session.switchAccount!({ login: "Example", host: "https://git.example.com" });
-    expect(switchActive).toHaveBeenCalledWith({ accountId: "session-id" });
+    await session.switchAccount!(target);
+    expect(setActive).toHaveBeenCalledWith({ accountId: "opaque-id" });
+    await session.switchAccount!(target);
+    await expect(session.switchAccount!({ ...target, login: "missing" })).rejects.toThrow();
+    inventory.push({ ...account, accountId: "ambiguous" });
+    await expect(session.switchAccount!(target)).rejects.toThrow();
+    expect(setActive).toHaveBeenCalledOnce();
   });
 
   it("offers the runtime's Auto tiers as the auto model's effort levels and keeps the catalog for the client's life", async () => {

@@ -21,6 +21,7 @@ import { createSessionTitlesStore } from "../session-titles.js";
 import { createSessionMetaStore } from "../session-meta-store.js";
 import { createTelemetryStore } from "../telemetry-store.js";
 import { createSessionContextStore } from "../session-context-store.js";
+import { sendChatMessage } from "../chat-message-delivery.js";
 import { createChatMessageIdStore } from "../chat-message-id-store.js";
 import { createUnsentMessageStore } from "../unsent-message-store.js";
 import type { AgentSession } from "../agent-backend/index.js";
@@ -1053,6 +1054,22 @@ describe("SessionManager run state", () => {
       timestamp: "2026-04-24T12:00:02.000Z",
     });
     await flushMicrotasks();
+    manager.deps.taskStore.listSessionIdsForTask = () => ["session-agents"];
+    manager.invalidateTaskSessionConfig("task", "task instructions changed");
+    session.send.mockResolvedValueOnce("follow-up");
+    await manager.startWorkAndWaitForDelivery("session-agents", "check progress");
+    expect(manager.backend.resumeSession).toHaveBeenCalledTimes(1);
+    getHandler()?.({ type: "session.idle", data: {} });
+    await flushMicrotasks();
+
+    const idleSince = new Date().toISOString();
+    session.listTasks.mockResolvedValue({ tasks: [
+      { kind: "agent", id: "explore-docs", executionMode: "background", status: "idle", idleSince },
+    ] });
+    getHandler()?.({ type: "system.notification", data: { kind: { type: "agent_idle", agentId: "explore-docs" } } });
+    await manager.agentRegistry.refresh("session-agents", "notice");
+    // The runtime hasn't started the parent's response to the notice yet.
+    expect(await manager.evictIdleCachedSessions()).toMatchObject({ protectedSessions: 1 });
   });
 
   it("counts an opened idle chat the agent registry never checked as having no background work", async () => {
@@ -1836,30 +1853,37 @@ describe("SessionManager run state", () => {
     await flushMicrotasks();
   });
 
-  it("rejects steering if the active run completes before the immediate send returns", async () => {
-    const { manager, eventBusRegistry } = createManager();
-    const { session, getHandler, getReleaseSend } = makeSession();
-    manager.backend = {
-      resumeSession: vi.fn().mockResolvedValue(session),
+  it.each([
+    { echo: "before idle", messageId: "steer-id", delivery: "steered" },
+    { echo: "after idle", messageId: "steer-id", delivery: "steered" },
+    { echo: "after response", messageId: "steer-id", delivery: "steered" },
+    { echo: "never", messageId: undefined, delivery: "queued" },
+  ])("steering that returns after idle is $delivery (echo: $echo)", async ({ echo, messageId, delivery }) => {
+    const run = await startDeliveredRun("late-steer");
+    const { sessionId, bus, session, getHandler } = run;
+    const emit = getHandler()!;
+    const saved = {
+      id: "saved", type: "user.message", timestamp: at(run, echo === "before idle" ? 1 : 3),
+      data: { content: "please adjust", messageId, delivery: echo === "before idle" ? "steering" : "idle" },
     };
-
-    manager.startWork("session-1", "hello");
-    await flushMicrotasks();
-    getReleaseSend()?.();
-    await flushMicrotasks();
-
     session.send.mockImplementationOnce(async () => {
-      getHandler()?.({
-        type: "session.idle",
-        data: {},
-        timestamp: "2026-04-24T12:00:00.000Z",
-      });
+      if (echo === "before idle") emit(saved);
+      emit({ type: "session.idle", data: {}, timestamp: at(run, 2) });
       await flushMicrotasks();
+      if (echo === "after idle") emit(saved);
+      return messageId;
     });
 
-    await expect(manager.steerSession("session-1", "please adjust")).rejects.toThrow("ended before steering");
-    expect(eventBusRegistry.getBus("session-1")?.getSnapshot().pendingUserMessages.some((message) => message.pending))
-      .toBe(false);
+    const context = { ...run, sessionManager: run.manager, deferredPromptStore: createDeferredPromptStore(run.db) };
+    const result = await sendChatMessage(context, sessionId, "please adjust", {
+      sender: { kind: "user" }, clientMessageId: "client-steer", keepUndelivered: true,
+    });
+    if (echo === "after response") emit(saved);
+    expect(result.delivery).toBe(delivery);
+    expect(context.deferredPromptStore.listDeliveriesForSession(sessionId)).toHaveLength(delivery === "queued" ? 1 : 0);
+    expect(run.chatMessageIdStore.hasClientMessageId(sessionId, "client-steer")).toBe(delivery === "steered");
+    expect(bus.findUserMessage("client-steer")?.sourceEventId).toBe(delivery === "steered" ? "saved" : undefined);
+    expect(bus.getSnapshot().pendingUserMessages.some((message) => message.pending)).toBe(false);
   });
 
   it("discards the projected steering message when the immediate send fails", async () => {

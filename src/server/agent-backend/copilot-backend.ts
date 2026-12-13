@@ -292,6 +292,7 @@ class CopilotAgentSession implements AgentSession {
   private stopSubagentWatch: (() => void) | undefined;
   constructor(
     private readonly session: CopilotSession,
+    private readonly accountClient: Pick<CopilotClient, "rpc">,
     private readonly rpc: CopilotRpcGuard,
     private readonly onBackendDisconnect: (
       handler: (info: AgentBackendDisconnect) => void,
@@ -499,16 +500,21 @@ class CopilotAgentSession implements AgentSession {
 
   async switchAccount(target: Pick<CopilotAccount, "host" | "login">): Promise<void> {
     const accounts = this.session?.rpc?.accounts;
-    if (typeof accounts?.list !== "function" || typeof accounts.switchActive !== "function") {
+    const accountInventory = this.accountClient.rpc?.account;
+    if (typeof accountInventory?.list !== "function" || typeof accounts?.getActive !== "function"
+      || typeof accounts.setActive !== "function") {
       throw new Error("Account switching is not available in this Copilot SDK build");
     }
     // The quota selectionId and the session's accountId are different opaque identifiers.
     const key = accountKey(target.host, target.login);
-    const inventory = await this.rpc("session.listAccounts", () => accounts.list());
-    const account = inventory.find((entry) => entry.kind === "gitHub" && accountKey(entry.host, entry.login) === key);
-    if (account?.active) return;
-    if (!account?.switchable) throw new Error("Copilot cannot switch to that account. Sign in again.");
-    await this.rpc("session.switchAccount", () => accounts.switchActive({ accountId: account.accountId }));
+    const [inventory, active] = await this.rpc("session.listAccounts", () => Promise.all([
+      accountInventory.list(), accounts.getActive(),
+    ]));
+    const [account, duplicate] = inventory.filter((entry) =>
+      (entry.kind === "gitHub" || entry.kind === "gitHubEnterpriseCloud") && accountKey(entry.host, entry.login) === key);
+    if (!account || duplicate) throw new Error("Copilot cannot switch to that account. Sign in again.");
+    if (account.accountId === active?.accountId) return;
+    await this.rpc("session.switchAccount", () => accounts.setActive({ accountId: account.accountId }));
   }
 
   async setReasoningEffort(reasoningEffort: string): Promise<void> {
@@ -914,6 +920,7 @@ function prepareCopilotSessionConfig(config: AgentSessionConfig, fusionTiers?: F
 
 function wrapCopilotSession(
   session: CopilotSession,
+  accountClient: Pick<CopilotClient, "rpc">,
   pendingInteractionEvents: boolean,
   rpc: CopilotRpcGuard,
   onBackendDisconnect: (handler: (info: AgentBackendDisconnect) => void) => () => void,
@@ -927,7 +934,7 @@ function wrapCopilotSession(
     // The placeholder makes the SDK subscribe; drop it so only Bridge listeners answer requests.
     callMethod(session, "registerElicitationHandler", undefined);
   }
-  return new CopilotAgentSession(session, rpc, onBackendDisconnect, useNativeToolPermissions, excludedTools, logger, fusionContextTokens, fusionTiers);
+  return new CopilotAgentSession(session, accountClient, rpc, onBackendDisconnect, useNativeToolPermissions, excludedTools, logger, fusionContextTokens, fusionTiers);
 }
 
 /** Consecutive pings a runtime whose transport looks alive must miss before it is declared lost. */
@@ -1598,6 +1605,7 @@ export class CopilotBackend implements AgentBackend {
     await this.isolateAgentShells(session);
     const wrapped = wrapCopilotSession(
       session,
+      this.client,
       prepared.pendingInteractionEvents,
       this.rpc,
       (handler) => this.subscribeSessionDisconnect(handler),

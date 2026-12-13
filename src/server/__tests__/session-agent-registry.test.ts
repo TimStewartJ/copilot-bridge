@@ -27,6 +27,38 @@ describe("SessionAgentRegistry", () => {
   beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(0); });
   afterEach(() => { vi.useRealTimers(); });
 
+  it("does not lose a background launch behind an older empty tasks.list", async () => {
+    const { bus } = makeBus();
+    const listTasks = vi.fn().mockResolvedValueOnce({ tasks: [] })
+      .mockResolvedValue({ tasks: [agentTask({ id: "child", status: "running" })] });
+    let live = fakeSession(listTasks);
+    const registry = new SessionAgentRegistry({ globalBus: bus, getLiveSession: () => live });
+    const before = registry.refresh("s1", "endpoint");
+    const after = registry.refreshAfterChange("s1", "subagent.started");
+    expect(registry.hasProtectedAgents("s1")).toBe(true);
+    await Promise.all([before, after]);
+    expect(registry.getSummary("s1").running).toBe(1);
+    live = fakeSession(listTasks);
+    expect(registry.hasProtectedAgents("s1")).toBe(false);
+    registry.dispose();
+  });
+
+  it("allows a wake after a long parent turn, not after unrelated later turns", async () => {
+    const { bus } = makeBus();
+    const session = fakeSession(async () => ({ tasks: [
+      agentTask({ id: "child", status: "idle", idleSince: new Date(1_000).toISOString() }),
+    ] }));
+    const registry = new SessionAgentRegistry({ globalBus: bus, getLiveSession: () => session });
+    vi.setSystemTime(200_000);
+    await registry.refresh("s1", "finished");
+    registry.noteParentIdle("s1", 0);
+    expect(registry.hasProtectedAgents("s1")).toBe(true);
+    vi.setSystemTime(400_000);
+    registry.noteParentIdle("s1", 300_000);
+    expect(registry.hasProtectedAgents("s1")).toBe(false);
+    registry.dispose();
+  });
+
   it("reports tracked weight and running protection, notifying only on task changes", async () => {
     const { bus, events } = makeBus();
     let status = "running";
@@ -52,7 +84,7 @@ describe("SessionAgentRegistry", () => {
     expect(events.filter((event) => event.type === "session:agents")).toMatchObject([
       { backgroundAgents: { running: 1, idle: 1, source: "live" } },
     ]);
-    expect(registry.hasRunningAgents("s1")).toBe(true);
+    expect(registry.hasProtectedAgents("s1")).toBe(true);
     expect(onTasksChanged).toHaveBeenCalledTimes(1);
 
     await registry.refresh("s1", "unchanged");
@@ -61,7 +93,7 @@ describe("SessionAgentRegistry", () => {
 
     status = "idle";
     await registry.refresh("s1", "idle");
-    expect(registry.hasRunningAgents("s1")).toBe(false);
+    expect(registry.hasProtectedAgents("s1")).toBe(false);
     expect(onTasksChanged).toHaveBeenCalledTimes(2);
     registry.dispose();
   });
@@ -456,14 +488,14 @@ describe("SessionAgentRegistry", () => {
     await registry.refresh("s1", "test");
     await vi.advanceTimersByTimeAsync(11 * 60_000);
     expect(calls).toBeGreaterThan(2);
-    expect(registry.hasRunningAgents("s1")).toBe(true);
+    expect(registry.hasProtectedAgents("s1")).toBe(true);
 
     status = "completed";
     await vi.advanceTimersByTimeAsync(1_000);
     const callsAfterCompletion = calls;
     await vi.advanceTimersByTimeAsync(5_000);
     expect(calls).toBe(callsAfterCompletion);
-    expect(registry.hasRunningAgents("s1")).toBe(false);
+    expect(registry.hasProtectedAgents("s1")).toBe(false);
     registry.dispose();
   });
 
@@ -634,7 +666,7 @@ describe("SessionAgentRegistry", () => {
         { shellId: "1", startedAt: new Date(0).toISOString(), description: "Build", command: "npm run build" },
       ]);
       expect(registry.hasProtectedCommand("s1")).toBe(true);
-      expect(registry.hasRunningAgents("s1")).toBe(false);
+      expect(registry.hasProtectedAgents("s1")).toBe(false);
       expect(registry.getSnapshot("s1").tasks).toEqual([]);
       expect(registry.getSummary("s1")).toMatchObject({ running: 0, total: 0 });
       registry.dispose();

@@ -17,7 +17,8 @@ You own the answer and the evidence behind it. You change nothing: no edits, com
 1. Restate the question and the smallest answer that settles it. For task-linked work with a finish line and no doneWhen, set doneWhen with task_update as a pass/fail condition.
    - Load any skill that <skill_roles> lists as extending `investigate` and add its steps where it says.
 2. Write down what would count as an answer: a code path, a log line, a measured value, a reproduction. If the question is really a decision, name the options now.
-3. Find the entry points (code search, symbol lookup, logs, docs, task history) and follow the trace yourself to the code or record that decides the behavior.
+3. If the request contains several independent investigations, your first investigation tool call is `task`: keep one trace and launch the other substantial traces together with `mode: "background"`. Give each its own question and ask for evidence with references. For a single trace or quick lookups, work directly.
+   - Find the entry points (code search, symbol lookup, logs, docs, task history) and trace each question to the code or record that decides the behavior.
    - For "why is it like this" questions, read the commits and pull request discussions that introduced the code and each later change. Cite what the authors wrote, mark your own inferences, and say what the record does not answer.
 4. Prefer runtime evidence over reading when it is cheap: run the code, a read-only query, a test or a command, and keep the output.
    - Commands stay read-only. Scratch files go in the session folder, never in the repository.

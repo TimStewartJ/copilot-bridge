@@ -1871,7 +1871,9 @@ export class SessionManager {
   private evictExpiredSessionTreesUnsafe(protectedIds: Set<string>, now = Date.now()): void {
     for (const [sessionId, session] of this.sessionObjects) {
       if (protectedIds.has(sessionId)) continue;
-      if (this.isDrainingSession(session)) {
+      if (this.pendingSessionEvictions.delete(sessionId)) {
+        this.evictCachedSessionUnsafe(sessionId, session, "pending config refresh");
+      } else if (this.isDrainingSession(session)) {
         this.evictCachedSessionUnsafe(sessionId, session, "Copilot runtime changed");
       } else if (this.isSessionTreeIdleExpired(sessionId, now)) {
         this.evictCachedSessionUnsafe(sessionId, session, "session tree idle TTL");
@@ -2150,7 +2152,7 @@ export class SessionManager {
   }
 
   private hasProtectedBackgroundWork(sessionId: string): boolean {
-    return this.agentRegistry.hasRunningAgents(sessionId) || this.agentRegistry.hasProtectedCommand(sessionId);
+    return this.agentRegistry.hasProtectedAgents(sessionId) || this.agentRegistry.hasProtectedCommand(sessionId);
   }
 
   private getProtectedSessionTreeIds(extraProtectedId?: string): Set<string> {
@@ -2277,6 +2279,7 @@ export class SessionManager {
       if (!pending) break;
       await pending;
     }
+    if (this.agentRegistry.hasProtectedAgents(sessionId)) return;
     if (!this.isSessionBusy(sessionId) && this.pendingSessionEvictions.has(sessionId)) {
       this.pendingSessionEvictions.delete(sessionId);
       await this.evictCachedSession(sessionId, undefined, "flushing pending eviction");
@@ -2334,7 +2337,8 @@ export class SessionManager {
     const sessionIds = this.deps.taskStore.listSessionIdsForTask(taskId);
     let invalidatedSessions = 0;
     for (const sessionId of sessionIds) {
-      this.bumpConfigVersion(sessionId);
+      // A soft instruction refresh must not force the next turn off a live agent's handle.
+      if (!this.agentRegistry.hasProtectedAgents(sessionId)) this.bumpConfigVersion(sessionId);
       if (!this.sessionObjects.has(sessionId)) continue;
       this.markCachedSessionForEviction(sessionId, reason);
       invalidatedSessions += 1;
@@ -2358,12 +2362,19 @@ export class SessionManager {
     this.workspaceController.persistSessionWorkspace(sessionId, cwd);
   }
 
+  requireAgentsSettled(sessionId: string): void {
+    if (this.agentRegistry.hasProtectedAgents(sessionId)) {
+      throw new Error("Wait for this chat's agents to finish or dismiss them before switching tasks or folders.");
+    }
+  }
+
   setSessionWorkspace(sessionId: string, cwd: string, opts: { allowDuringActiveTurn?: boolean } = {}): {
     cwd: string;
     source: "explicit";
     message: string;
   } {
     if (isAnnexSession(sessionId)) throw new Error("Use paths on the worker, not this device.");
+    this.requireAgentsSettled(sessionId);
     return this.workspaceController.setSessionWorkspace(sessionId, cwd, opts);
   }
 
@@ -2376,6 +2387,7 @@ export class SessionManager {
     message: string;
   } {
     if (isAnnexSession(sessionId)) throw new Error("Use paths on the worker, not this device.");
+    this.requireAgentsSettled(sessionId);
     return this.workspaceController.resetSessionWorkspace(sessionId, opts);
   }
 
@@ -2384,7 +2396,8 @@ export class SessionManager {
     if (session && this.isDrainingSession(session)) {
       this.scheduleCacheOperation(this.trimSessionCache("runtime change"), "retiring idle sessions");
     }
-    if (!this.pendingSessionEvictions.has(sessionId) || this.isSessionBusy(sessionId)) return;
+    if (!this.pendingSessionEvictions.has(sessionId) || this.isSessionBusy(sessionId)
+      || this.agentRegistry.hasProtectedAgents(sessionId)) return;
     this.pendingSessionEvictions.delete(sessionId);
     this.trackPendingEviction(
       sessionId,
@@ -5285,6 +5298,7 @@ export class SessionManager {
         }
       }
 
+      this.requireAgentsSettled(sessionId);
       const { previousTaskIds, task } = this.deps.taskStore.setSessionTask(sessionId, normalizedTaskId);
       let promotedFromHelm = false;
       if (normalizedTaskId !== null && this.deps.helmStore?.isHelmSession(sessionId)) {
@@ -7345,6 +7359,9 @@ export class SessionManager {
   async evictAllCachedSessions(): Promise<void> {
     const cleanups = await this.enqueueCache("evict-all", undefined, () => {
       const busy = new Set(this.getActiveSessions());
+      for (const id of this.sessionObjects.keys()) {
+        if (this.agentRegistry.hasProtectedAgents(id)) busy.add(id);
+      }
       const scheduled: Promise<boolean>[] = [];
       for (const id of busy) {
         this.pendingSessionEvictions.add(id);

@@ -211,7 +211,8 @@ function assertBridgePrompt(prompt: string, model: string, projectFolder = true)
   const longRunning = prompt.indexOf("**Long-running commands and waiting**");
   const askUserContext = prompt.indexOf("<ask_user_context>");
   const browser = prompt.indexOf("<browser_escalation>");
-  expect(lifecycle).toBeGreaterThan(-1);
+  expect(lifecycle).toBeGreaterThan(prompt.indexOf("# Tool usage efficiency"));
+  expect(prompt.match(/delegate independent pieces with task/g)).toHaveLength(1);
   expect(longRunning).toBeGreaterThan(lifecycle);
   expect(askUserContext).toBeGreaterThan(longRunning);
   expect(browser).toBeGreaterThan(askUserContext);
@@ -303,6 +304,7 @@ describe("native Bridge system prompt", () => {
       expect(eventsFile).toBeDefined();
       const events = (await readFile(eventsFile!, "utf8")).split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
       const prompts = events.filter((event) => event.type === "system.message");
+      for (const event of prompts) expect(event.data.content.match(/delegate independent pieces with task/g)).toHaveLength(1);
       expect(prompts.some((event) => event.data.content.includes("<task_complete>"))).toBe(true);
       expect(prompts.at(-1)?.data.content).not.toContain("<task_complete>");
       expect(events.filter((event) => event.type === "user.message" && !event.agentId)

@@ -41,7 +41,7 @@ import {
   type SessionRunController,
   type SessionRunStateController,
 } from "./session-run-state-controller.js";
-import type { SessionAgentRegistry } from "./session-agent-registry.js";
+import { agentWakeTime, type SessionAgentRegistry } from "./session-agent-registry.js";
 import {
   buildSubagentInstructions,
   SubagentCorrelator,
@@ -127,26 +127,12 @@ const LIVE_RUN_TERMINAL_EVENT_TYPES = new Set([
 export type RuntimeAnswer = "working" | "idle" | "unknown";
 
 const SETTLED_AGENT_TASK_STATUSES = new Set(["idle", "completed", "failed", "cancelled"]);
-/** An agent the runtime will wake the main agent for; unknown statuses count as running. */
-const isRunningAgentTask = (task: AgentBackgroundTask): boolean =>
-  task.kind === "agent" && !SETTLED_AGENT_TASK_STATUSES.has(task.status);
-
-/** Runtime holds a finished agent's wake notice up to 60 s (CLI 1.0.88) while other work runs. */
-const AGENT_WAKE_WINDOW_MS = 90_000;
-
-/** A background agent that just finished and whose outcome the main agent has not heard yet. */
-function awaitsWake(
-  task: AgentBackgroundTask,
-  reportedAt: ReadonlyMap<string, number> | undefined,
-  now: number,
-): boolean {
-  if (task.kind !== "agent" || task.executionMode !== "background") return false;
-  const settled = task.status === "idle"
-    ? task.idleSince
-    : task.status === "completed" || task.status === "failed" ? task.completedAt : undefined;
-  const settledAt = settled ? Date.parse(settled) : Number.NaN;
-  if (!Number.isFinite(settledAt) || now - settledAt > AGENT_WAKE_WINDOW_MS) return false;
-  return (reportedAt?.get(task.id) ?? Number.NEGATIVE_INFINITY) < settledAt;
+/** A running agent or a recent finish the main agent has not heard about yet. */
+function awaitsWake(task: AgentBackgroundTask, reportedAt: ReadonlyMap<string, number> | undefined, now: number): boolean {
+  if (task.kind !== "agent") return false;
+  if (!SETTLED_AGENT_TASK_STATUSES.has(task.status)) return true;
+  const at = agentWakeTime(task, now);
+  return at !== undefined && (reportedAt?.get(task.id) ?? Number.NEGATIVE_INFINITY) < at;
 }
 
 /** One subscription per cached session, so runtime-started turns are seen with no run open. */
@@ -629,7 +615,7 @@ export class SessionRunner {
       if (!tasks) return "unknown";
       const now = Date.now();
       const reportedAt = this.sessionFeeds.get(sessionId)?.agentReportedAt;
-      return tasks.some((task: AgentBackgroundTask) => isRunningAgentTask(task) || awaitsWake(task, reportedAt, now))
+      return tasks.some((task: AgentBackgroundTask) => awaitsWake(task, reportedAt, now))
         ? "working"
         : "idle";
     } catch {
@@ -753,6 +739,11 @@ export class SessionRunner {
     if (feed.run && !feed.run.controller.isCompleted()) {
       feed.run.handleEvent(event);
       return;
+    }
+    // A steer can reach the runtime after idle detached the run's handler.
+    if (event?.type === "user.message" && event.data?.messageId && !isSdkAgentUserMessage(event)) {
+      const bus = this.deps.eventBusRegistry.getBus(sessionId);
+      if (bus?.complete) bus.recordSavedUserMessage(event.data.messageId, getSdkEventId(event), event.timestamp);
     }
     if (mainAgent && (event?.type === "session.context_cleared" || event?.type === "session.compaction_complete")) {
       const normalized = this.deps.sessionContextStore
@@ -916,7 +907,7 @@ export class SessionRunner {
 
   /** Fire-and-forget; the registry coalesces calls and emits only when counts change. */
   private refreshSessionAgents(sessionId: string, reason: string): void {
-    void this.deps.agentRegistry.refresh(sessionId, reason);
+    void this.deps.agentRegistry.refreshAfterChange(sessionId, reason);
   }
 
   private setSessionRunState(
@@ -1162,12 +1153,12 @@ export class SessionRunner {
         ...(sdkAttachments?.length ? { attachments: sdkAttachments } : {}),
         mode: "immediate",
       });
-      this.claimSentUserMessage(sessionId, bus, projectedUserMessageId, messageId, clientMessageId);
-      if (runController.isCompleted()) {
-        bus.discardPendingPrompt(projectedUserMessageId);
+      // An SDK id confirms admission even if idle wins the race. Retrying can send it twice.
+      if (runController.isCompleted() && !(typeof messageId === "string" && messageId.trim())) {
         throw new Error("Session ended before steering could attach; send a normal message instead");
       }
-      this.touchSessionRun(sessionId);
+      this.claimSentUserMessage(sessionId, bus, projectedUserMessageId, messageId, clientMessageId);
+      if (!runController.isCompleted()) this.touchSessionRun(sessionId);
       this.recordSpan("session.steer", Date.now() - t0, sessionId, {
         chars: prompt.length,
         attachments: attachCount,
@@ -1239,6 +1230,7 @@ export class SessionRunner {
     }).finally(() => {
       runController.clearAbortWait();
       if (this.deps.activeRunControllers.get(sessionId) === runController) {
+        this.deps.agentRegistry.noteParentIdle(sessionId, now);
         this.deps.activeRunControllers.delete(sessionId);
       }
       this.setSessionRunState(sessionId, "idle", {
@@ -3159,7 +3151,7 @@ export class SessionRunner {
         if (!tasks) return "unknown";
         const now = Date.now();
         const reportedAt = this.sessionFeeds.get(sessionId)?.agentReportedAt;
-        return tasks.some((task: AgentBackgroundTask) => isRunningAgentTask(task) || awaitsWake(task, reportedAt, now)) ? "working" : "idle";
+        return tasks.some((task: AgentBackgroundTask) => awaitsWake(task, reportedAt, now)) ? "working" : "idle";
       } catch (error) {
         console.warn(`[sdk] [${sid}] Could not ask the runtime whether the run is still going: ${getErrorMessage(error)}`);
         return "unknown";

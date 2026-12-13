@@ -3801,6 +3801,7 @@ export function createApiRouter(
       let task;
       switch (type) {
         case "session":
+          ctx.sessionManager.requireAgentsSettled(sessionId);
           task = ctx.taskStore.linkSession(req.params.id, sessionId);
           // The system prompt names the task and carries its instructions.
           ctx.sessionManager.invalidateSessionConfig(sessionId, "task link changed");
@@ -3834,6 +3835,7 @@ export function createApiRouter(
       let task;
       switch (type) {
         case "session":
+          ctx.sessionManager.requireAgentsSettled(sessionId);
           task = ctx.taskStore.unlinkSession(req.params.id, sessionId);
           ctx.sessionManager.invalidateSessionConfig(sessionId, "task link changed");
           await ctx.sessionManager.awaitPendingConfigRefresh(sessionId);

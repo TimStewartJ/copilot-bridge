@@ -268,6 +268,9 @@ describe("Session routes (mocked)", () => {
     // Swapping one link for another keeps the count but must change the revision.
     const invalidate = vi.spyOn(ctx.sessionManager, "invalidateSessionConfig");
     const awaitRefresh = vi.spyOn(ctx.sessionManager, "awaitPendingConfigRefresh");
+    vi.spyOn(ctx.sessionManager, "requireAgentsSettled").mockImplementationOnce(() => { throw new Error("Agent running"); });
+    await request(app).delete(`/api/tasks/${task.id}/link`).send({ type: "session", sessionId: "run-1" }).expect(400);
+    expect(ctx.taskStore.getTask(task.id)?.sessionIds).toContain("run-1");
     await request(app).delete(`/api/tasks/${task.id}/link`).send({ type: "session", sessionId: "run-1" }).expect(200);
     expect(invalidate).toHaveBeenLastCalledWith("run-1", "task link changed");
     expect(awaitRefresh).toHaveBeenLastCalledWith("run-1");

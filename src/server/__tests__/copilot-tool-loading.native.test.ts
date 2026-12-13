@@ -1,5 +1,5 @@
 import { CopilotClient, CopilotSession, defineTool } from "@microsoft/copilot-sdk";
-import { mkdir } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -25,7 +25,11 @@ const mcpTools = Array.from({ length: 35 }, (_, index) => ({
 
 const FIXTURE_AGENT_PROMPT = "Return the fixture response.";
 
-async function fixture(signal: AbortSignal) {
+async function fixture(
+  signal: AbortSignal,
+  reply?: (input: Record<string, unknown>) => Promise<Record<string, unknown>>,
+  commandOutput?: () => Promise<string>,
+) {
   const home = makeTestDir("copilot-tool-loading");
   const cwd = join(home, "workspace");
   const requests: Record<string, unknown>[] = [];
@@ -33,11 +37,15 @@ async function fixture(signal: AbortSignal) {
   /** Assistant messages the fixture model answers the next requests with, in order. */
   const scripted: Record<string, unknown>[] = [];
   const server = createServer((request, response) => {
+    if (request.method === "GET" && request.url === "/command" && commandOutput) {
+      void commandOutput().then((output) => response.end(output));
+      return;
+    }
     if (request.method !== "POST") { response.writeHead(405).end(); return; }
     let body = "";
     request.setEncoding("utf8");
     request.on("data", (chunk: string) => { body += chunk; });
-    request.on("end", () => {
+    request.on("end", async () => {
       const input: unknown = JSON.parse(body);
       if (!isRecord(input)) { response.writeHead(400).end(); return; }
       if (request.url === "/mcp") {
@@ -60,9 +68,9 @@ async function fixture(signal: AbortSignal) {
         return;
       }
       requests.push(input);
-      const scriptedMessage = scripted.shift();
-      const message = scriptedMessage ?? { role: "assistant", content: "Eager tools fixture finished." };
-      const finishReason = scriptedMessage ? "tool_calls" : "stop";
+      const message = scripted.shift() ?? await reply?.(input)
+        ?? { role: "assistant", content: "Eager tools fixture finished." };
+      const finishReason = "tool_calls" in message ? "tool_calls" : "stop";
       if (input.stream === true) {
         response.setHeader("Content-Type", "text/event-stream");
         response.end(`data: ${JSON.stringify({
@@ -111,6 +119,10 @@ async function fixture(signal: AbortSignal) {
   signal.throwIfAborted();
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Expected a loopback address");
+  if (commandOutput) {
+    await writeFile(join(cwd, "child.mjs"),
+      `console.log(await (await fetch("http://127.0.0.1:${address.port}/command")).text());`);
+  }
   const config = {
     model: "gpt-5-mini", workingDirectory: cwd,
     memory: { enabled: false }, enableConfigDiscovery: false, skillDirectories: [], instructionDirectories: [],
@@ -133,18 +145,16 @@ async function fixture(signal: AbortSignal) {
   return { client, backend, config, requests, fixtureErrors, scripted, cleanup };
 }
 
-function delegateToFixtureAgent(): Record<string, unknown> {
-  const call = {
-    id: "call_fixture_task", type: "function",
-    function: {
-      name: "task",
-      arguments: JSON.stringify({
-        description: "Check child tool definitions", prompt: FIXTURE_AGENT_PROMPT,
-        agent_type: "fixture-agent", name: "tool-loading-child", mode: "sync",
-      }),
-    },
-  };
-  return { role: "assistant", content: null, tool_calls: [{ index: 0, ...call }] };
+function toolCall(id: string, name: string, args: Record<string, unknown>) {
+  const call = { index: 0, id, type: "function", function: { name, arguments: JSON.stringify(args) } };
+  return { role: "assistant", content: null, tool_calls: [call] };
+}
+
+function delegateToFixtureAgent(mode: "sync" | "background" = "sync") {
+  return toolCall("call_fixture_task", "task", {
+    description: "Check child tool definitions", prompt: FIXTURE_AGENT_PROMPT,
+    agent_type: "fixture-agent", name: "tool-loading-child", mode,
+  });
 }
 
 function isFixtureAgentRequest(request: Record<string, unknown>): boolean {
@@ -208,4 +218,96 @@ describe("native tool loading policy", () => {
       expect(fixtureErrors).toEqual([]);
     } finally { await cleanup(); }
   });
+});
+
+function gate() {
+  let open!: () => void;
+  const promise = new Promise<void>((resolve) => { open = resolve; });
+  return { promise, open };
+}
+
+it("steering a busy parent preserves its child's sync command result and lets the child wake it", async ({ signal }) => {
+  const parent = { requested: gate(), reply: gate() };
+  const command = { started: gate(), release: gate() };
+  const shell = process.platform === "win32" ? "powershell" : "bash";
+  const output = JSON.stringify({ fixtureResult: 42 });
+  let firstChild = true;
+  let firstParent = true;
+  const { backend, config, requests, fixtureErrors, scripted, cleanup } = await fixture(signal, async (input) => {
+    if (isFixtureAgentRequest(input)) {
+      if (firstChild) {
+        firstChild = false;
+        return toolCall("call_child_shell", shell, {
+          command: "node child.mjs", mode: "sync", initial_wait: 120, description: "Read fixture result",
+        });
+      }
+      // If the call returns early, keep the child from waking the parent before the steer.
+      await command.release.promise;
+      return { role: "assistant", content: JSON.stringify({ child: true }) };
+    }
+    parent.requested.open();
+    await parent.reply.promise;
+    // A final answer here would queue the interjection instead of steering this turn.
+    if (firstParent) {
+      firstParent = false;
+      return toolCall("call_eager", "external_eager", {});
+    }
+    return { role: "assistant", content: JSON.stringify({ child: false }) };
+  }, async () => {
+    command.started.open();
+    await command.release.promise;
+    return output;
+  });
+  const unblock = () => { parent.reply.open(); command.release.open(); };
+  signal.addEventListener("abort", unblock, { once: true });
+  try {
+    config.availableTools.push(shell);
+    const session = await backend.createSession(config);
+    const raw = sdkSession(session);
+    const agents = async () => ((await session.listTasks())?.tasks ?? []).filter((task) => task.kind === "agent");
+    scripted.push(delegateToFixtureAgent("background"));
+    await session.send({ prompt: "Delegate to the fixture agent." });
+    await Promise.all([parent.requested.promise, command.started.promise]);
+    const tasks = await agents();
+    expect(tasks).toMatchObject([{ executionMode: "background", status: "running" }]);
+    const { id } = tasks[0];
+
+    const parentIdle = gate();
+    raw.on("assistant.idle", (event) => { if (!event.agentId) parentIdle.open(); });
+    const messageId = await session.send({ mode: "immediate", prompt: "Continue while the child works." });
+    parent.reply.open();
+    await parentIdle.promise;
+    const steering = (await raw.getEvents()).filter((event) =>
+      event.type === "user.message" && !event.agentId && event.data.messageId === messageId,
+    );
+    expect(steering).toMatchObject([{ data: { delivery: "steering" } }]);
+    expect(await agents()).toMatchObject([{ id, status: "running" }]);
+
+    const beforeWake = requests.length;
+    const sessionIdle = gate();
+    raw.on("session.idle", (event) => { if (!event.agentId) sessionIdle.open(); });
+    command.release.open();
+    await sessionIdle.promise;
+    const events = await raw.getEvents();
+    expect(events.filter((event) => event.type === "subagent.started")).toMatchObject([{ agentId: id }]);
+    expect(events.filter((event) => event.type === "subagent.completed")).toMatchObject([{ agentId: id }]);
+    expect(events.filter((event) => event.type === "system.notification" && !event.agentId))
+      .toMatchObject([{ data: { kind: { type: "agent_idle", agentId: id } } }]);
+    expect(await agents())
+      .toMatchObject([{ id, status: "idle", latestResponse: JSON.stringify({ child: true }) }]);
+    const childRequests = requests.filter(isFixtureAgentRequest);
+    expect(childRequests).toHaveLength(2);
+    const { messages } = childRequests[1];
+    const shellResult = Array.isArray(messages) && messages.find((message: unknown) =>
+      isRecord(message) && message.role === "tool" && message.tool_call_id === "call_child_shell",
+    );
+    expect(shellResult).toMatchObject({ content: expect.stringContaining(output) });
+    expect(requests.slice(beforeWake).some((input) => !isFixtureAgentRequest(input))).toBe(true);
+    expect(fixtureErrors).toEqual([]);
+    await session.release();
+  } finally {
+    signal.removeEventListener("abort", unblock);
+    unblock();
+    await cleanup();
+  }
 });

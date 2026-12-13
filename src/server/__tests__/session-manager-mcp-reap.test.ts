@@ -815,6 +815,38 @@ describe("SessionManager bounded session lifecycle", () => {
     expect([...manager.sessionObjects.keys()]).toEqual(["active", "running"]);
   });
 
+  it("defers a catalog refresh through an idle parent's running agent and its delayed wake", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { manager } = createManager();
+    const id = "waiting";
+    const parent = fakeSessionWithAgent(id, "running");
+    await manager.cacheResumedSession(id, parent);
+    await manager.agentRegistry.refresh(id, "launched");
+    await expect(manager.setSessionContext(id, { taskId: null })).rejects.toThrow("agents to finish");
+    expect(() => manager.resetSessionWorkspace(id)).toThrow("agents to finish");
+    await manager.evictAllCachedSessions();
+    await manager.awaitPendingConfigRefresh(id);
+    expect(parent.disconnect).not.toHaveBeenCalled();
+
+    parent.listTasks.mockResolvedValue({ tasks: [{
+      kind: "agent", id: `${id}-agent`, status: "idle", executionMode: "background", idleSince: new Date().toISOString(),
+    }] });
+    await manager.agentRegistry.refresh(id, "finished");
+    expect(manager.getLifecycleBlockingSessionIds()).toContain(id);
+    await manager.awaitPendingConfigRefresh(id);
+    expect(parent.disconnect).not.toHaveBeenCalled();
+
+    // Even a lost notification cannot pin the handle or lose the catalog change.
+    vi.setSystemTime(Date.now() + 75_000);
+    expect(manager.getLifecycleBlockingSessionIds()).toContain(id);
+    vi.setSystemTime(Date.now() + 45_000);
+    await manager.agentRegistry.refresh(id, "settled");
+    expect(manager.getLifecycleBlockingSessionIds()).not.toContain(id);
+    await manager.awaitPendingConfigRefresh(id);
+    await manager._drainCacheQueue();
+    expect(parent.disconnect).toHaveBeenCalledTimes(1);
+  });
+
   it("evicts by total parent plus agent context weight", async () => {
     const { manager } = createManager();
     manager.maxCachedSessions = 10;
