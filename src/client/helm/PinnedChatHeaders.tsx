@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
+import { ArrowUpRight } from "lucide-react";
 import type { Session } from "../api";
 import SessionContextMenu, { type SessionMenuActions } from "../components/SessionContextMenu";
 import { useUnlinkTaskChat } from "../components/TaskSessionList";
@@ -7,7 +8,7 @@ import { DS, cx } from "../design/tokens";
 import useLongPressMenu from "../hooks/useLongPressMenu";
 import { getSessionPath } from "../lib/session-path";
 import { findTaskForSession } from "../lib/task-session-links";
-import { paneSource, type HelmPane } from "./helm-panes";
+import { paneSource, paneTitle, type HelmPane } from "./helm-panes";
 import type { useHelmPins } from "./helm-pins";
 
 export interface PinnedChatActions extends Required<Pick<SessionMenuActions,
@@ -23,8 +24,9 @@ export function usePinnedChatHeaders(
   actions: PinnedChatActions,
   pins: ReturnType<typeof useHelmPins>,
   panes: HelmPane[],
-  visible: readonly string[],
+  previewId: string | null,
   exiting: ReadonlySet<string>,
+  preview: (id: string) => void,
 ) {
   const { menu, bind, closeMenu, isTarget } = useLongPressMenu<string>();
   const unlink = useUnlinkTaskChat(actions.onTasksChanged);
@@ -32,25 +34,28 @@ export function usePinnedChatHeaders(
   const session = sessions.find(chat => chat.sessionId === menu?.id);
   const taskFor = (chat: Session) => findTaskForSession(actions.tasks, chat.sessionId, chat);
   const task = session && taskFor(session);
-  if (menu && (!session || !visible.includes(menu.id) || exiting.has(menu.id))) closeMenu();
+  if (menu && (!session || (previewId && previewId !== menu.id) || exiting.has(menu.id))) closeMenu();
 
-  function title(pane: HelmPane | null, children: ReactNode, tooltip?: string) {
+  function title(pane: HelmPane | null, children: ReactNode, expanded = false, tooltip?: string) {
     const layout = "flex min-w-0 flex-1 items-center gap-[inherit]";
-    if (pane?.kind !== "chat") return <div className={layout} title={tooltip}>{children}</div>;
+    if (!pane) return <div className={layout}>{children}</div>;
     const { sessionId } = pane;
-    const taskId = taskFor(pane.session)?.id ?? pane.session.linkedTaskIds?.[0];
-    const label = `Open ${pane.title} · ${paneSource(pane)}`;
-    return (
-      <Link
-        to={getSessionPath({ sessionId, taskId })}
-        aria-label={label}
-        title={tooltip ? `Open ${tooltip}` : label}
-        data-chat-header=""
-        data-no-swipe=""
-        className={cx(layout, DS.focus, DS.row.touch, DS.row.interactive, "select-none no-callout self-stretch rounded text-left hover:underline", (isTarget(sessionId) || menu?.id === sessionId) && "bg-bg-hover")}
-        {...bind(sessionId, () => {})}
-      >{children}</Link>
-    );
+    const action = expanded ? "Open" : "Preview";
+    const label = `${action} ${paneTitle(pane)} · ${paneSource(pane)}`;
+    const onClick = () => { if (!expanded) preview(sessionId); };
+    const props = {
+      "aria-label": label,
+      title: tooltip ? `${action} ${tooltip}` : label,
+      "data-chat-header": sessionId,
+      "data-no-swipe": "",
+      className: cx(layout, DS.focus, DS.row.touch, DS.row.interactive, "select-none no-callout self-stretch rounded text-left hover:underline", (isTarget(sessionId) || menu?.id === sessionId) && "bg-bg-hover"),
+      ...(pane.kind === "chat" ? bind(sessionId, onClick) : { onClick }),
+    };
+    if (!expanded) return <button type="button" aria-haspopup="dialog" {...props}>{children}</button>;
+    const taskId = pane.kind === "chat" ? taskFor(pane.session)?.id ?? pane.session.linkedTaskIds?.[0] : undefined;
+    return <Link to={getSessionPath({ sessionId, taskId })} {...props}>
+      {children}<ArrowUpRight size={15} className="shrink-0 text-text-muted" aria-hidden />
+    </Link>;
   }
 
   // Fixed menus belong outside the grid's size containers and must survive pane changes.

@@ -78,11 +78,12 @@ export default function ContextMenu({ position, onClose, children, placement = "
     };
     document.addEventListener("mousedown", dismiss);
     document.addEventListener("touchstart", dismiss);
-    document.addEventListener("keydown", esc);
+    // A menu inside a dialog consumes Escape before the dialog's bubbling listener.
+    document.addEventListener("keydown", esc, true);
     return () => {
       document.removeEventListener("mousedown", dismiss);
       document.removeEventListener("touchstart", dismiss);
-      document.removeEventListener("keydown", esc);
+      document.removeEventListener("keydown", esc, true);
     };
   }, [stableClose]);
 

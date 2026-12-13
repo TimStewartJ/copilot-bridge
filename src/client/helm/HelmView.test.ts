@@ -430,8 +430,7 @@ describe("HelmView", () => {
     await show();
     const list = panes()[5];
     expect(labels()).toEqual(["A", "B", "C", "D", "E", "Overflow"]);
-    const row = findAllByTag(list, "BUTTON")[0];
-    expect(row.textContent).toContain("Reply G");
+    expect(list.textContent).toContain("Reply G");
     const target = panes()[1];
     const drop = async (from = "G", to = "2B") => {
       await harness.act(() => findButton(harness.dom.container, props => props["aria-label"] === `Rearrange ${from}`).onClick());
@@ -457,6 +456,13 @@ describe("HelmView", () => {
     await drop("C", "1A");
     expect(state.chatViewMounts).toBe(7);
     expect([...state.pins]).toEqual(pins);
+    const before = labels();
+    await harness.act(() => findButton(list, p => p["aria-label"]?.startsWith("Preview E")).onClick());
+    expect(state.chatViews.E!.urlOwner).toBe(true);
+    expect(state.chatViews.B!.urlOwner).toBe(false);
+    await harness.act(() => findButton(harness.dom.container, p => p["aria-label"] === "Close preview").onClick());
+    expect(labels()).toEqual(before);
+    expect(state.chatViews.B!.urlOwner).toBe(true);
   });
 
   it("restores existing task pins and keeps automatic and recent Helm toggles independent of session ownership", async () => {
@@ -490,6 +496,7 @@ describe("HelmView", () => {
     handsFree.active = true;
     handsFree.sessionId = SESSION_B;
     await render();
+    await click("Preview First estimate · Roof repair");
     const header = () => getReactProps(findAllByTag(root, "A").find(el => el.textContent?.includes("First estimate")))!;
     expect(header().href).toBe(`/tasks/survey/sessions/${SESSION_B}`);
     const openMenu = () => harness.act(() => header().onContextMenu({ preventDefault: vi.fn(), clientX: 90, clientY: 50 }));
@@ -498,6 +505,7 @@ describe("HelmView", () => {
     await harness.act(() => findButton(root, (_, text) => text === "Archive").onClick());
     await click(archive);
     expect(props.onArchiveSession).not.toHaveBeenCalled();
+    await click("Close preview");
     handsFree.active = false;
     await render();
     await click(archive, findAllByTag(root, "SECTION")[0]);
@@ -628,10 +636,13 @@ describe("HelmView", () => {
     await render();
     const root = harness.dom.container;
     const pane = findAllByTag(root, "SECTION").find((el) => getReactProps(el)?.["aria-label"] === next.title)!;
-    await harness.act(() => findButton(pane, (p) => p["aria-label"] === "Zoom").onClick());
-    const view = findButton(pane, (p) => p["aria-label"] === `View original card: ${card.title}`);
-    const dialog = () => findAllByTag(root, "DIV").find((el) => getReactProps(el)?.role === "dialog");
     const mounts = state.chatViewMounts;
+    await harness.act(() => findButton(pane, p => p["aria-label"] === "Preview Last departure · Open Helm").onClick());
+    const preview = () => findAllByTag(pane, "DIV").find(el => getReactProps(el)?.role === "dialog");
+    expect(getReactProps(findAllByTag(preview(), "A")[0])?.href).toBe(`/sessions/${SESSION_B}`);
+    expect(state.chatViews[SESSION_B]!.urlOwner).toBe(true);
+    const view = findButton(pane, (p) => p["aria-label"] === `View original card: ${card.title}`);
+    const dialog = () => findAllByTag(root, "DIV").find(el => getReactProps(el)?.role === "dialog" && el !== preview());
     expect(state.chatViews[SESSION_B]!.composerAccessory).toBeNull();
     await harness.act(() => view.onClick());
     expect(dialog()?.textContent).toContain(card.title);
@@ -639,9 +650,9 @@ describe("HelmView", () => {
     expect(findAllByTag(dialog(), "DETAILS")[0]?.textContent).toContain(card.sources[0]);
     await harness.act(() => keys.dispatchKeyDown("Escape"));
     expect(dialog()).toBeUndefined();
-    expect(findButton(pane, (p) => p["aria-label"] === "Back to the grid (Esc)")).toBeDefined();
+    expect(preview()).toBeDefined();
     await harness.act(() => keys.dispatchKeyDown("Escape"));
-    expect(findButton(pane, (p) => p["aria-label"] === "Zoom")).toBeDefined();
+    expect(preview()).toBeUndefined();
     expect(state.chatViewMounts).toBe(mounts);
     expect(state.chatViews[SESSION_B]!.draft).toEqual(SENT_DRAFT);
     expect(api.sendChatMessage).not.toHaveBeenCalled();
@@ -670,10 +681,10 @@ describe("HelmView", () => {
     expect(harness.dom.container.textContent).toContain("Active trigger");
     expect(harness.dom.container.textContent).toContain("Working");
 
-    await harness.cleanup();
-    state.chatViews = {};
-    harness = await createReactDomHarness();
-    await render(`/helm?c=${SESSION_B}`);
+    const root = harness.dom.container;
+    await harness.act(() => findButton(root, (_, text) => text.includes("Dealer quotes")).onClick());
+    const dialog = findAllByTag(root, "DIV").find(el => getReactProps(el)?.role === "dialog");
+    expect(getReactProps(findAllByTag(dialog, "A")[0])?.href).toBe(`/sessions/${SESSION_B}`);
     expect(Object.keys(state.chatViews)).toEqual([SESSION_B]);
     expect(state.chatViews[SESSION_B]!.urlOwner).toBe(true);
   });

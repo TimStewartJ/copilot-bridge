@@ -128,7 +128,9 @@ const HelmMemory = lazy(() => import("./helm/HelmMemory"));
 const UsageView = lazy(() => import("./components/UsageView"));
 import CalendarScreen from "./calendar/CalendarScreen";
 import { useCalendarPresentation } from "./calendar/calendar-entry";
-import { helmStateQueryKey, resumeHelmConversation, useHelmStateQuery } from "./helm/helm-api";
+import { helmStateQueryKey, useHelmStateQuery, type HelmConversation } from "./helm/helm-api";
+import { helmTitle } from "./helm/helm-panes";
+import { AttachedHelmCard } from "./helm/AskHelm";
 import { helmPaneIds, refreshHelmPins, useHelmPins } from "./helm/helm-pins";
 import { calendarRootKey } from "./calendar/calendar-api";
 import { helmBriefKey, helmBriefStatusKey, markHelmBriefSeen, useHelmBriefStatusQuery, useLoadedHelmBriefRunId } from "./helm/thinker-api";
@@ -395,28 +397,6 @@ function AppShell() {
   const helmSessionIdsRef = useRef<ReadonlySet<string>>(new Set());
   helmSessionIdsRef.current = new Set(helmDraftKeys ?? []);
 
-  // A deep link or search hit for a Helm conversation belongs in Helm, not in an orphan chat view.
-  const activeIsHelm = !!activeSessionId && !!helmDraftKeys?.includes(activeSessionId);
-  const helmLinkSearchRef = useRef(location.search);
-  helmLinkSearchRef.current = location.search;
-  useEffect(() => {
-    if (!activeSessionId || !activeIsHelm) return;
-    let cancelled = false;
-    // Message and search links keep their parameters, so the Helm opens at that message.
-    const keep = new URLSearchParams(helmLinkSearchRef.current);
-    keep.set("c", activeSessionId);
-    void resumeHelmConversation(activeSessionId)
-      .then(async () => {
-        await queryClient.invalidateQueries({ queryKey: helmStateQueryKey });
-        if (!cancelled) navigate(`/helm?${keep}`, { replace: true });
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) navigate("/helm", { replace: true, state: { helmError: error instanceof Error ? error.message : String(error) } });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeIsHelm, activeSessionId, navigate, queryClient]);
   const renderedReadThroughRef = useRef<Record<string, string>>({});
   const [renderedReadThroughState, setRenderedReadThroughState] = useState<Record<string, string>>({});
   const rememberRenderedReadThrough = useCallback((sessionId: string, readThroughActivityAt: string) => {
@@ -897,12 +877,16 @@ function AppShell() {
   const activeSessionForTitle = activeSessionId
     ? sessions.find((s) => s.sessionId === activeSessionId)
     : undefined;
+  // Helm sessions use the same chat route but are absent from the Quick Chats inventory.
+  const activeHelm = helmStateQuery.data?.open.find(c => c.sessionId === activeSessionId)
+    ?? helmStateQuery.data?.recent.find(c => c.sessionId === activeSessionId);
+  const sessionLabel = activeHelm ? helmTitle(activeHelm) : activeSessionForTitle?.summary || activeSessionForTitle?.intentText;
   const documentTitle = resolveDocumentTitle({
     route: mobileRouteMeta.route,
     pathname: location.pathname,
     isDraft: mobileRouteMeta.isDraft,
     taskTitle: selectedTask?.id === activeTaskId ? selectedTask?.title : null,
-    sessionLabel: activeSessionForTitle?.summary || activeSessionForTitle?.intentText,
+    sessionLabel,
     docTitle,
     docPath: mobileRouteMeta.docPath,
     // What Home's mark stands for counts too: Helm's reply and its brief are in no chat list.
@@ -2152,7 +2136,7 @@ function AppShell() {
             upLabel={mobileRouteMeta.upTarget?.label}
             title={mobileRouteMeta.detailHeader?.title
               ?? (mobileRouteMeta.route === "task-session" || mobileRouteMeta.route === "quick-chat"
-                ? mobileRouteMeta.isDraft ? "New chat" : activeSessionForTitle?.summary || activeSessionForTitle?.intentText || "Chat"
+                ? mobileRouteMeta.isDraft ? "New chat" : sessionLabel || "Chat"
                 : undefined)}
             metadata={mobileRouteMeta.detailHeader?.metadata}
           />
@@ -2367,6 +2351,7 @@ function AppShell() {
               path="sessions/:sessionId"
               element={
                 <SessionRoute
+                  helm={activeHelm}
                   onStartSuggestedChat={handleStartSuggestedChat}
                   tasks={tasks}
                   sessions={sessions}
@@ -2681,6 +2666,7 @@ function MobileTaskListView({
 
 // Thin wrapper to extract sessionId from URL and pass hasPlan + draft props
 function SessionRoute({
+  helm,
   tasks,
   sessions,
   onSessionHistoryChanged,
@@ -2715,6 +2701,7 @@ function SessionRoute({
   launchDefaultsLoading,
   onStartSuggestedChat,
 }: {
+  helm?: HelmConversation;
   tasks: Task[];
   sessions: Session[];
   onSessionHistoryChanged: (sessionId: string) => void;
@@ -2793,9 +2780,8 @@ function SessionRoute({
   const hasPlan = activeSession?.hasPlan;
   // Tied to the chat it was opened from: leaving that chat closes it instead of retargeting it.
   const [modelDialogSessionId, setModelDialogSessionId] = useState<string | null>(null);
-  const modelDialogSession = modelDialogSessionId
-    ? sessions.find((s) => s.sessionId === modelDialogSessionId)
-    : undefined;
+  const busy = Boolean(helm?.busy || helm?.replying || (activeSession && isSessionActive(activeSession)));
+  const title = helm ? helmTitle(helm) : activeSession?.summary || activeSession?.intentText || "Chat";
   const closeModelDialog = useCallback(() => setModelDialogSessionId(null), []);
   useEffect(() => {
     setModelDialogSessionId((current) => (current && current !== sessionId ? null : current));
@@ -3217,8 +3203,9 @@ function SessionRoute({
         <SessionModelDialog
           key={modelDialogSessionId}
           sessionId={modelDialogSessionId}
-          sessionSummary={modelDialogSession?.summary}
-          busy={!!modelDialogSession && isSessionActive(modelDialogSession)}
+          sessionSummary={title}
+          busy={busy}
+          modelOnly={!!helm}
           inTask={Boolean(taskId)}
           onClose={closeModelDialog}
         />
@@ -3232,7 +3219,8 @@ function SessionRoute({
         routedModel={modelUsesDynamicSelection(modelsQuery.data?.find((model) => model.id === sessionModelQuery.data?.model))}
         sessionModelSummary={sessionId ? (
           <SessionModelSummary
-            title={activeSession?.summary || activeSession?.intentText || "Chat"}
+            title={title}
+            modelOnly={!!helm}
             state={sessionModelQuery.data}
             models={modelsQuery.data}
             loading={sessionModelQuery.isLoading || sessionModelQuery.isFetching}
@@ -3241,7 +3229,7 @@ function SessionRoute({
               void sessionModelQuery.refetch();
             }}
             onEdit={() => setModelDialogSessionId(sessionId)}
-            editDisabledReason={activeSession && isSessionActive(activeSession)
+            editDisabledReason={busy
               ? "This session is busy"
               : undefined}
             modelHidden={modelHidden}
@@ -3253,7 +3241,7 @@ function SessionRoute({
             currentTaskId={currentTaskId}
             currentTaskTitle={currentTask?.title ?? null}
             tasks={tasks}
-            busy={Boolean(activeSession && isSessionActive(activeSession))}
+            busy={busy}
             unlinkedLabel="No task"
             onContextChanged={(result) => {
               navigate(
@@ -3290,7 +3278,7 @@ function SessionRoute({
         onDraftClear={handleDraftClear}
         onCreateAndSend={isDraft ? onCreateAndSend : undefined}
         onRestoreDraft={handleRestoreDraft}
-        emptyState={draftEmptyState}
+        emptyState={helm?.card && !helm.turnCount ? <AttachedHelmCard card={helm.card} fresh /> : draftEmptyState}
         defaultSendMode={isDraft ? launchMode : DEFAULT_SEND_MODE}
         voiceJob={voiceJob}
         onSubmitVoiceCapture={handleSubmitVoiceCapture}

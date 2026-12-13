@@ -10,9 +10,12 @@ export type HelmPane =
   | (PaneActivity & { kind: "chat"; title: string; source: string; session: Session })
   | (PaneActivity & { kind: "missing"; title: string; retry?: () => void });
 
-export function paneTitle(pane: HelmPane): string {
-  if (pane.kind !== "helm") return pane.title;
+export function helmTitle(pane: HelmConversation): string {
   return pane.turnCount ? pane.title?.trim() || "Untitled conversation" : pane.card?.title ?? "New Helm";
+}
+
+export function paneTitle(pane: HelmPane): string {
+  return pane.kind === "helm" ? helmTitle(pane) : pane.title;
 }
 
 export function paneSource(pane: HelmPane): string {
