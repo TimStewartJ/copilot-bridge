@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useRef } from "react";
 import { prefersReducedMotion } from "../lib/motion";
 
 function slotRect(frame: HTMLElement, id: string) {
-  // Overflow's floating section has no box; its list row or phone tile does.
+  // Overflow's floating section has no box; its list row does.
   const slots = frame.ownerDocument.querySelectorAll<HTMLElement>("[data-helm-slot]");
   for (const slot of slots) {
     if (slot.dataset.helmSlot !== id) continue;
@@ -80,7 +80,7 @@ export function usePreviewSpring(id: string | null, canClose: () => boolean, dis
   useLayoutEffect(() => { latest.current = { id, canClose, dismiss }; });
   const previewRef = useCallback((frame: HTMLDivElement | null) => {
     if (!frame || !id) return;
-    // A phone swipe replaces the chat in an already open frame.
+    // Switching chats in an open preview should not replay the entrance.
     const active = spring(frame, id, !latest.current.id || latest.current.id === id);
     motion.current = active;
     return () => {

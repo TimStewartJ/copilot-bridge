@@ -669,7 +669,9 @@ describe("HelmView", () => {
     expect(state.chatViewMounts).toBe(1);
   });
 
-  it("on a phone, lists open Helms as tiles and shows one chat when a Helm is picked", async () => {
+  it("opens a phone tile as a full chat and protects its attachment on return to Multiview", async () => {
+    await harness.cleanup();
+    harness = await createReactDomHarness({ installDom: installDialogDom });
     device.phone = true;
     const first = conversation({ triggerActive: true, preview: "Two things are waiting on you" });
     const second = conversation({ sessionId: SESSION_B, title: "Dealer quotes", replying: true, triggerActive: true, createdAt: "2026-09-18T08:30:00.000Z" });
@@ -683,10 +685,20 @@ describe("HelmView", () => {
 
     const root = harness.dom.container;
     await harness.act(() => findButton(root, (_, text) => text.includes("Dealer quotes")).onClick());
-    const dialog = findAllByTag(root, "DIV").find(el => getReactProps(el)?.role === "dialog");
-    expect(getReactProps(findAllByTag(dialog, "A")[0])?.href).toBe(`/sessions/${SESSION_B}`);
+    const chat = findAllByTag(root, "DIV").find(el => getReactProps(el)?.["data-helm-view"] === "chat")!;
+    expect(findAllByTag(root, "DIV").some(el => getReactProps(el)?.role === "dialog")).toBe(false);
+    expect(getReactProps(findAllByTag(chat, "A")[0])?.href).toBe(`/sessions/${SESSION_B}`);
     expect(Object.keys(state.chatViews)).toEqual([SESSION_B]);
     expect(state.chatViews[SESSION_B]!.urlOwner).toBe(true);
+
+    const back = () => harness.act(() => findButton(chat, p => p["aria-label"] === "Back to Multiview").onClick());
+    const upload = vi.spyOn(chat, "querySelector").mockReturnValue({ dataset: { draftInFlight: "busy" } });
+    await back();
+    expect(findAllByTag(root, "A")).toContain(findAllByTag(chat, "A")[0]);
+    upload.mockRestore();
+    await back();
+    expect(findAllByTag(root, "A")).toHaveLength(0);
+    expect(findButton(root, (_, text) => text.includes("Dealer quotes"))).toBeDefined();
   });
 
   it("shows why hands-free could not start, and lets the message be dismissed", async () => {

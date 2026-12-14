@@ -197,9 +197,10 @@ function AppShell() {
   const helmStateQuery = useHelmStateQuery();
   const { ids: helmPins, ready: pinsLoaded } = useHelmPins();
   const { data: settings, isLoading: settingsLoading } = useSettingsQuery();
+  const helmIds = helmPaneIds(helmStateQuery.data?.open, helmPins);
   const helmBriefVisible = isHelmBriefVisible({
     pane: isHelmRoute ? "talk" : isHelmBriefRoute ? "brief" : null,
-    wide: helmPageWide, openCount: helmPaneIds(helmStateQuery.data?.open, helmPins).size, mode: settings?.helmBriefMode,
+    wide: helmPageWide, openCount: helmIds.size, mode: settings?.helmBriefMode,
   });
   const { hasAttention, hasAttentionRef } = usePageAttention();
   const pageHasAttention = hasAttention && !searchOpen;
@@ -325,6 +326,8 @@ function AppShell() {
 
   // Derive active IDs and mode from URL
   const mobileRouteMeta = getMobileRouteMeta(location.pathname, location.search);
+  const showBottomNav = isMobile && mobileRouteMeta.showBottomNav
+    && !(isHelmRoute && helmIds.size > 1 && helmIds.has(homeSearch.get("c") ?? ""));
   const { entry: calendarEntry, homeBehind } = useCalendarPresentation(location, isMobile);
   const activeSessionId = mobileRouteMeta.sessionId;
   const activeTaskId = mobileRouteMeta.taskId;
@@ -2446,7 +2449,7 @@ function AppShell() {
       )}
 
       {/* ── Mobile bottom navigation ──────────────────────── */}
-      {isMobile && mobileRouteMeta.showBottomNav && (
+      {showBottomNav && (
         <MobileBottomNav
           activeTab={mobileActiveTab}
           onSelectTab={handleMobileTab}
@@ -2470,7 +2473,7 @@ function AppShell() {
         controller={handsFree}
         onOpen={handleOpenHandsFreeChat}
         onEnd={() => void handsFree.stop()}
-        bottomOffset={isMobile && mobileRouteMeta.showBottomNav
+        bottomOffset={showBottomNav
           ? "calc(4.25rem + env(safe-area-inset-bottom))"
           : "max(0.75rem, env(safe-area-inset-bottom))"}
       />
