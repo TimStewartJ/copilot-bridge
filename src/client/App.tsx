@@ -148,7 +148,7 @@ import { MobileWorkSegments } from "./components/MobileWorkSegments";
 import { MobileDetailHeader } from "./components/MobileDetailHeader";
 import { useIsMobile, useMediaQuery } from "./useIsMobile";
 import { HELM_PAGE_WIDE_QUERY } from "./helm/HelmPage";
-import { useHelmScreen } from "./helm/helm-screen";
+import { composerLeaveWarning, useHelmScreen } from "./helm/helm-screen";
 import { isHelmBriefVisible } from "./helm/helm-layout";
 import { useFavicon } from "./useFavicon";
 import { useDocumentTitle } from "./useDocumentTitle";
@@ -207,7 +207,7 @@ function AppShell() {
   const searchOpenRef = useRef(searchOpen);
   searchOpenRef.current = searchOpen;
   const queryClient = useQueryClient();
-  const { showToast, dismissToast } = useToast();
+  const { showToast, dismissToast, updateToast } = useToast();
   const monitoredForkJobIdsRef = useRef(new Set<string>());
 
   // ── React Query data ────────────────────────────────────────
@@ -1202,25 +1202,30 @@ function AppShell() {
     onVoiceSessionSettled: (settled) => {
       handleVoiceSessionSettled(settled);
       const heldToastId = `voice-held-${settled.sessionId}`;
-      if (settled.status !== "held") {
+      const { jobId } = settled;
+      const failedAway = settled.status === "error" && !!jobId && voiceComposerKey !== settled.sessionId;
+      if (settled.status !== "held" && !failedAway) {
         dismissToast(heldToastId);
         return;
       }
-      const { jobId } = settled;
       if (jobId && isHeldNoticeClosed(jobId)) return;
-      // No reply comes until the user checks the words, so tell them.
       showToast({
         id: heldToastId,
         ...(jobId ? { onClosed: () => rememberHeldNoticeClosed(jobId) } : {}),
-        tone: "info",
+        tone: failedAway ? "error" : "info",
         title: "Dictation not sent",
-        description: "It's waiting in its chat for you to check.",
+        description: failedAway ? "Open the chat to see what went wrong." : "It's waiting in its chat for you to check.",
         durationMs: 0,
         haptic: false,
         action: {
           label: "Open",
           icon: "open",
           onAction: () => {
+            const warning = composerLeaveWarning(document);
+            if (warning) {
+              updateToast(heldToastId, { description: warning });
+              return;
+            }
             dismissToast(heldToastId);
             // Read now: tasks may have loaded since, and a task chat's dictation names no task.
             const links = sessionLinksRef.current;

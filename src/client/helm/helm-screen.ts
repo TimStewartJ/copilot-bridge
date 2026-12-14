@@ -10,6 +10,12 @@ export interface HelmScreen {
   draftVisible: boolean;
 }
 
+export function composerLeaveWarning(root: ParentNode | undefined): string | null {
+  return root?.querySelector?.("[data-draft-in-flight]")
+    ? "Finish recording or send or remove the attachment first."
+    : null;
+}
+
 const EMPTY: HelmScreen = { focusedId: null, visibleIds: [], draftVisible: false };
 
 let screen: HelmScreen = EMPTY;

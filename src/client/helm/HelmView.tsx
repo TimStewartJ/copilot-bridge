@@ -65,7 +65,7 @@ import {
   type HelmState,
 } from "./helm-api";
 import { helmColors, helmGridClass, helmPaneStatus, helmTileGridClass, splitHelmGrid, type HelmPaneStatus } from "./helm-layout";
-import { clearHelmScreen, updateHelmScreen } from "./helm-screen";
+import { clearHelmScreen, composerLeaveWarning, updateHelmScreen } from "./helm-screen";
 import { paneSource, paneTitle, useHelmPanes, type HelmPane } from "./helm-panes";
 import { HelmGrip, HelmReorder, readPaneOrder, savePaneOrder, useHelmGrip } from "./HelmReorder";
 import { usePinnedChatHeaders, type PinnedChatActions } from "./PinnedChatHeaders";
@@ -936,11 +936,9 @@ export default function HelmView(props: HelmViewProps) {
     setZoomedId(id);
   };
   const canLeavePane = (id: string) => {
-    if (mountedPanes.current.get(id)?.querySelector?.("[data-draft-in-flight]")) {
-      showToast({ tone: "info", title: "Finish recording or send or remove the attachment first." });
-      return false;
-    }
-    return true;
+    const warning = composerLeaveWarning(mountedPanes.current.get(id));
+    if (warning) showToast({ tone: "info", title: warning });
+    return !warning;
   };
   const canClosePreview = () => !overflowPreview || canLeavePane(overflowPreview.sessionId);
   const { previewRef, closePreview } = usePreviewSpring(zoomed, canClosePreview, () => {

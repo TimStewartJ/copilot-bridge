@@ -1322,7 +1322,8 @@ export default function ChatInput({
         )}
         <div
           className={`relative flex flex-col ${DS.surface.composer} ${dragActive ? "ring-1 ring-text-secondary" : ""}`}
-          data-draft-in-flight={uploading > 0 || voice.phase !== "idle" || activeVoiceJob || sendAfterTranscriptRef.current === composerKey
+          data-draft-in-flight={uploading > 0 || voice.phase !== "idle" || (activeVoiceJob && !activeVoiceJob.safeToLeave)
+            || sendAfterTranscriptRef.current === composerKey
             ? "busy" : attachments.some((item) => item.type === "uploaded" && item.previewUrl) ? "image" : undefined}
           onDrop={handleDrop}
           onDragOver={handleDragOver}

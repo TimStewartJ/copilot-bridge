@@ -160,6 +160,19 @@ describe("ChatInput voice retry", () => {
     };
   }
 
+  it("lets Multiview leave a voice send only after the server accepts the recording", async () => {
+    const upload = { composerKey: "session-1", submitMode: "autosend", serverOwned: true } as const;
+    const blocksLeaving = () => findAllByTag(getHarness().dom.container, "DIV")
+      .some((node) => node.getAttribute("data-draft-in-flight") != null);
+
+    await renderChatInput({ voiceJob: { ...upload, status: "uploading", uploadPercent: 100 } });
+    expect(blocksLeaving()).toBe(true);
+    await renderChatInput({ voiceJob: { ...upload, status: "transcribing", serverJobId: "job-1", safeToLeave: true } });
+    expect(blocksLeaving()).toBe(false);
+    await renderChatInput({ voiceJob: { composerKey: "session-1", submitMode: "insert", status: "transcribing" } });
+    expect(blocksLeaving()).toBe(true);
+  });
+
   it("renders a retry action beside retryable voice upload errors", async () => {
     const retryVoiceJobUpload = vi.fn();
     await renderChatInput({
