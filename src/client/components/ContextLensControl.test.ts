@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ResetSessionResponse, SetSessionContextResponse, Task } from "../api";
+import type { ResetSessionResponse, SetSessionContextResponse, Task, TaskGroup } from "../api";
+import { queryKeys } from "../queryClient";
 import { createDialogTestHarness, clickDialogButton, dialogButton } from "../test-dialog-harness";
 import { findAllByTag, getReactProps, waitTick } from "../test-react-harness";
 
@@ -14,6 +15,7 @@ vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
   return {
     ...actual,
+    fetchTaskGroups: async () => [],
     setSessionContext: (...args: unknown[]) => apiMocks.setSessionContext(...args),
     resetSession: (...args: unknown[]) => apiMocks.resetSession(...args),
     forkSession: (...args: unknown[]) => apiMocks.forkSession(...args),
@@ -127,33 +129,47 @@ describe("ContextLensControl", () => {
     }
   });
 
-  it("filters tasks when more than five active tasks exist and shows errors without closing", async () => {
-    const manyTasks = Array.from({ length: 6 }, (_, index) => makeTask(`t-${index + 1}`, `Project ${index + 1}`));
+  it("keeps task-list order and selection when filtering by group or title, even after a switch fails", async () => {
+    const tasks: Task[] = [
+      { ...makeTask("t-1", "Estimate"), groupId: "Work", order: 2 },
+      { ...makeTask("t-2", "Paint"), groupId: "Home" },
+      { ...makeTask("t-3", "Planning"), groupId: "Work", kind: "ongoing", order: 5 },
+      makeTask("t-4", "Reading"),
+      { ...makeTask("t-5", "Draft"), groupId: "Work", muted: true },
+      { ...makeTask("t-6", "Renew"), groupId: "Work", deferred: true, nextTouchAt: "2000-01-01T00:00:00Z" },
+    ];
     apiMocks.setSessionContext.mockRejectedValueOnce(new Error("Context switch failed"));
     const harness = await createDialogTestHarness();
+    harness.queryClient.setQueryData<TaskGroup[]>(queryKeys.taskGroups, ["Work", "Home", "Empty"].map((name, i) => ({
+      id: name, name, order: 2 - i, color: "blue", collapsed: true, notes: "", createdAt: "", updatedAt: "",
+    })));
 
     try {
-      await harness.render(createElement(ContextLensControl, {
-        sessionId: "sess-1",
-        currentTaskId: null,
-        tasks: manyTasks,
-        unlinkedLabel: "No task",
-      }));
-
-      await clickDialogButton(harness, "Context: No task");
-      const filterInput = findAllByTag(harness.dom.container, "INPUT")
+      await harness.render(createElement(ContextLensControl, { sessionId: "sess-1", currentTaskId: "t-1", tasks }));
+      await clickDialogButton(harness, "Context: Estimate");
+      const sheet = findSheet(harness.dom.container);
+      const list = findAllByTag(sheet, "DIV").find((node) => node.getAttribute("aria-label") === "Tasks");
+      const sections = () => findAllByTag(list, "SECTION").map((section) => [
+        findAllByTag(section, "H3")[0].textContent,
+        ...findAllByTag(section, "BUTTON").map((button) => button.textContent),
+      ]);
+      const filterInput = findAllByTag(sheet, "INPUT")
         .find((node) => getReactProps(node)?.["aria-label"] === "Filter tasks");
-      expect(filterInput).toBeTruthy();
-
-      await harness.act(async () => {
-        getReactProps(filterInput)!.onChange({ target: { value: "Project 6" } });
+      const filter = (value: string) => harness.act(async () => {
+        getReactProps(filterInput)!.onChange({ target: { value } });
         await waitTick();
       });
-      expect(harness.dom.container.textContent).toContain("Project 6");
-      expect(harness.dom.container.textContent).not.toContain("Project 1");
-
-      await clickDialogButton(harness, "Project 6");
-      expect(harness.dom.container.textContent).toContain("Context switch failed");
+      const work = ["Work", "Planning", "Renew", "Estimate"];
+      const aside = ["Set aside", "Draft"];
+      expect(sections()).toEqual([work, ["Home", "Paint"], ["Ungrouped", "Reading"], aside]);
+      await filter("work");
+      expect(sections()).toEqual([work, aside]);
+      expect(dialogButton(sheet, "Estimate").getAttribute("aria-current")).toBe("true");
+      await filter("Renew");
+      await clickDialogButton(harness, "Renew");
+      expect(apiMocks.setSessionContext).toHaveBeenCalledWith("sess-1", { taskId: "t-6" });
+      expect(sheet.textContent).toContain("Context switch failed");
+      expect(sections()).toEqual([["Work", "Renew"]]);
     } finally {
       await harness.cleanup();
     }
@@ -177,6 +193,7 @@ describe("ContextLensControl", () => {
 
       await clickDialogButton(harness, "Context: Budget review");
       await clickDialogButton(harness, "Fork into task…");
+      expect(isDisabled(dialogButton(findSheet(harness.dom.container), "Budget review"))).toBe(false);
       await clickDialogButton(harness, "Release checklist");
 
       expect(apiMocks.forkSession).toHaveBeenCalledWith("sess-1", {

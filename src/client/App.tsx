@@ -394,9 +394,17 @@ function AppShell() {
     return [...new Set([helmState.current, ...helmState.open, ...helmState.recent]
       .flatMap((conversation) => (conversation ? [conversation.sessionId] : [])))];
   }, [helmStateQuery.data, helmStateQuery.isError]);
+  // A promoted chat can leave Helm before its pin or session appears in the other inventories.
+  const [pendingTaskPin, setPendingTaskPin] = useState<string | null>(null);
+  useEffect(() => {
+    if (pendingTaskPin && (helmPins.has(pendingTaskPin) || sessions.some(s => s.sessionId === pendingTaskPin))) {
+      setPendingTaskPin(null);
+    }
+  }, [pendingTaskPin, helmPins, sessions]);
   // An unpinned archive chat is still a draft owner. Only a full inventory can disprove that.
   const preservedDraftKeys = useMemo(() => archivedLoaded && hasArchive && helmDraftKeys && pinsLoaded
-    ? [...helmDraftKeys, ...helmPins] : null, [archivedLoaded, hasArchive, helmDraftKeys, pinsLoaded, helmPins]);
+    ? [...helmDraftKeys, ...helmPins, ...(pendingTaskPin ? [pendingTaskPin] : [])] : null,
+    [archivedLoaded, hasArchive, helmDraftKeys, pinsLoaded, helmPins, pendingTaskPin]);
   const helmSessionIdsRef = useRef<ReadonlySet<string>>(new Set());
   helmSessionIdsRef.current = new Set(helmDraftKeys ?? []);
 
@@ -1876,6 +1884,7 @@ function AppShell() {
     <Suspense fallback={<div className="flex flex-1 items-center justify-center text-sm text-text-muted">Loading Helm…</div>}>
       <HelmView
         sessions={activeSessions}
+        onPendingTaskPin={setPendingTaskPin}
         onArchiveSession={handleArchiveSession}
         onDeleteSession={handleDeleteSession}
         onForkChat={(id, taskId) => handleForkSession(id, undefined, taskId)}

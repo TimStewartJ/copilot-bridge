@@ -1,10 +1,9 @@
 import { useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   ArrowLeft,
-  Check,
   ChevronDown,
   ClipboardList,
   Compass,
@@ -26,8 +25,9 @@ import { queryKeys } from "../queryClient";
 import { helmStateQueryKey } from "../helm/helm-api";
 import { helmPinsQueryKey } from "../helm/helm-pins";
 import { DS, cx } from "../design/tokens";
-import { Button, EmptyHint, Notice, Section, TextInput } from "../design/primitives";
+import { Button, Notice, Section } from "../design/primitives";
 import Sheet from "../design/Sheet";
+import ContextTaskPicker from "./ContextTaskPicker";
 
 export interface ContextLensControlProps {
   sessionId: string;
@@ -53,6 +53,22 @@ function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+export async function refreshContextQueries(queryClient: QueryClient, sessionId: string, extraSessionId?: string) {
+  await Promise.allSettled([
+    queryClient.invalidateQueries({ queryKey: queryKeys.tasks }),
+    queryClient.invalidateQueries({ queryKey: ["sessions"] }),
+    queryClient.invalidateQueries({ queryKey: helmStateQueryKey }),
+    queryClient.invalidateQueries({ queryKey: helmPinsQueryKey }),
+    queryClient.invalidateQueries({ queryKey: ["dashboard"] }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.workMapRoot }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.chatMessages(sessionId) }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.sessionModel(sessionId) }),
+    ...(extraSessionId
+      ? [queryClient.invalidateQueries({ queryKey: queryKeys.chatMessages(extraSessionId) })]
+      : []),
+  ]);
+}
+
 /** Shared context lens trigger and sheet for task switching, forking, and context resets. */
 export default function ContextLensControl({
   sessionId,
@@ -71,7 +87,6 @@ export default function ContextLensControl({
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<"main" | "fork">("main");
-  const [search, setSearch] = useState("");
   const [carryForward, setCarryForward] = useState(true);
   const [pending, setPending] = useState<PendingAction>(null);
   const [error, setError] = useState<string | null>(null);
@@ -82,37 +97,10 @@ export default function ContextLensControl({
   );
   const resolvedTitle = currentTaskTitle ?? currentTask?.title ?? null;
   const contextLabel = resolvedTitle ?? unlinkedLabel;
-  const activeTasks = useMemo(
-    () => tasks.filter((task) => task.status === "active"),
-    [tasks],
-  );
-  const searchable = activeTasks.length > 5;
-  const filteredTasks = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    if (!query) return activeTasks;
-    return activeTasks.filter((task) => task.title.toLowerCase().includes(query));
-  }, [activeTasks, search]);
-
-  const invalidateRelated = async (extraSessionId?: string) => {
-    await Promise.allSettled([
-      queryClient.invalidateQueries({ queryKey: queryKeys.tasks }),
-      queryClient.invalidateQueries({ queryKey: ["sessions"] }),
-      queryClient.invalidateQueries({ queryKey: helmStateQueryKey }),
-      queryClient.invalidateQueries({ queryKey: helmPinsQueryKey }),
-      queryClient.invalidateQueries({ queryKey: ["dashboard"] }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.workMapRoot }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.chatMessages(sessionId) }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.sessionModel(sessionId) }),
-      ...(extraSessionId
-        ? [queryClient.invalidateQueries({ queryKey: queryKeys.chatMessages(extraSessionId) })]
-        : []),
-    ]);
-  };
 
   const openSheet = () => {
     onBeforeOpen?.();
     setView("main");
-    setSearch("");
     setError(null);
     setOpen(true);
   };
@@ -121,7 +109,6 @@ export default function ContextLensControl({
     if (pending !== null) return;
     setOpen(false);
     setView("main");
-    setSearch("");
     setError(null);
   };
 
@@ -131,10 +118,9 @@ export default function ContextLensControl({
     setPending("context");
     try {
       const result = await setSessionContext(sessionId, { taskId });
-      await invalidateRelated();
+      await refreshContextQueries(queryClient, sessionId);
       setOpen(false);
       setView("main");
-      setSearch("");
       onContextChanged?.(result);
     } catch (err) {
       setError(getErrorMessage(err));
@@ -152,10 +138,9 @@ export default function ContextLensControl({
         targetTaskId,
         ...(pinForkInMultiview ? { pinInMultiview: true } : {}),
       });
-      await invalidateRelated(newSessionId);
+      await refreshContextQueries(queryClient, sessionId, newSessionId);
       setOpen(false);
       setView("main");
-      setSearch("");
       onForked?.(newSessionId, targetTaskId);
     } catch (err) {
       setError(getErrorMessage(err));
@@ -173,10 +158,9 @@ export default function ContextLensControl({
         sessionId,
         mode === "fresh" ? { mode, carryForward } : { mode },
       );
-      await invalidateRelated(result.mode === "fresh" ? result.sessionId : undefined);
+      await refreshContextQueries(queryClient, sessionId, result.mode === "fresh" ? result.sessionId : undefined);
       setOpen(false);
       setView("main");
-      setSearch("");
       onReset?.(result);
     } catch (err) {
       setError(getErrorMessage(err));
@@ -187,156 +171,82 @@ export default function ContextLensControl({
 
   const isDisabled = pending !== null;
   const resetDisabled = busy || isDisabled;
+  const forking = view === "fork";
+  const pickerDisabled = forking ? resetDisabled : isDisabled;
+  const selectTarget = forking ? handleFork : handleSetContext;
+  const OverviewIcon = forking ? Compass : Unlink;
 
   const sheet = open ? (
     <Sheet
-      title={view === "fork" ? "Fork into task" : "Context"}
+      title={forking ? "Fork into task" : "Context"}
       detail={contextLabel}
       closeLabel="Close context menu"
       onClose={closeSheet}
-      bodyClassName="px-4 pt-3"
+      bodyClassName="flex flex-col px-4 pt-3"
     >
       {error && (
-        <Notice tone="danger" icon={<AlertTriangle size={14} aria-hidden="true" />} className="mb-3">
+        <Notice tone="danger" icon={<AlertTriangle size={14} aria-hidden="true" />} className="mb-3 shrink-0">
           {error}
         </Notice>
       )}
 
-      {view === "fork" ? (
-        <div className="space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <Button
-              size="sm"
-              variant="ghost"
-              icon={<ArrowLeft size={14} aria-hidden="true" />}
-              disabled={isDisabled}
-              onClick={() => {
-                setView("main");
-                setSearch("");
-                setError(null);
-              }}
-            >
-              Back
-            </Button>
-            {pending === "fork" && (
-              <span role="status" className={cx("inline-flex items-center gap-1.5", DS.text.meta)}>
-                <Loader2 size={13} className="animate-spin" aria-hidden="true" />
-                Forking…
-              </span>
-            )}
-          </div>
-          {searchable && (
-            <TextInput
-              inputSize="sm"
-              placeholder="Filter tasks…"
-              aria-label="Filter tasks"
-              value={search}
-              disabled={isDisabled}
-              onChange={(event) => setSearch(event.target.value)}
-            />
+      {forking && (
+        <div className="mb-2 flex shrink-0 items-center justify-between gap-2">
+          <Button
+            size="sm"
+            variant="ghost"
+            icon={<ArrowLeft size={14} aria-hidden="true" />}
+            disabled={isDisabled}
+            onClick={() => {
+              setView("main");
+              setError(null);
+            }}
+          >
+            Back
+          </Button>
+          {pending === "fork" && (
+            <span role="status" className={cx("inline-flex items-center gap-1.5", DS.text.meta)}>
+              <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+              Forking…
+            </span>
           )}
-          <div className="max-h-64 overflow-y-auto">
-            {currentTaskId && (
-              <button
-                type="button"
-                className={DS.menu.item}
-                disabled={resetDisabled}
-                onClick={() => void handleFork(null)}
-              >
-                <Compass size={14} aria-hidden="true" className="shrink-0 text-text-faint" />
-                <span className="min-w-0 flex-1 truncate">Overview</span>
-              </button>
-            )}
-            {filteredTasks.length === 0 ? (
-              <EmptyHint className="px-3 py-2">
-                {activeTasks.length === 0 ? "No active tasks." : "No matching tasks."}
-              </EmptyHint>
-            ) : (
-              filteredTasks.map((task) => (
-                <button
-                  key={task.id}
-                  type="button"
-                  className={DS.menu.item}
-                  disabled={resetDisabled}
-                  onClick={() => void handleFork(task.id)}
-                >
-                  <ClipboardList size={14} aria-hidden="true" className="shrink-0 text-text-faint" />
-                  <span className="min-w-0 flex-1 truncate">{task.title}</span>
-                </button>
-              ))
-            )}
-          </div>
         </div>
-      ) : (
-        <div className="space-y-4">
-          <Section label="Task">
-            {searchable && (
-              <TextInput
-                inputSize="sm"
-                placeholder="Filter tasks…"
-                aria-label="Filter tasks"
-                value={search}
-                disabled={isDisabled}
-                onChange={(event) => setSearch(event.target.value)}
-                className="mb-2"
-              />
-            )}
-            {currentTaskId && (
-              <button
-                type="button"
-                className={cx(DS.menu.item, "text-text-secondary")}
-                disabled={isDisabled}
-                onClick={() => void handleSetContext(null)}
-              >
-                <Unlink size={14} aria-hidden="true" className="shrink-0 text-text-faint" />
-                <span className="min-w-0 flex-1 truncate">Detach to Overview</span>
-              </button>
-            )}
-            <div className="max-h-56 overflow-y-auto">
-              {filteredTasks.length === 0 ? (
-                <EmptyHint className="px-3 py-2">
-                  {activeTasks.length === 0 ? "No active tasks." : "No matching tasks."}
-                </EmptyHint>
-              ) : (
-                filteredTasks.map((task) => {
-                  const selected = task.id === currentTaskId;
-                  return (
-                    <button
-                      key={task.id}
-                      type="button"
-                      aria-current={selected ? "true" : undefined}
-                      disabled={selected || isDisabled}
-                      className={cx(DS.menu.item, selected && DS.row.selected)}
-                      onClick={() => void handleSetContext(task.id)}
-                    >
-                      <ClipboardList size={14} aria-hidden="true" className="shrink-0 text-text-faint" />
-                      <span className="min-w-0 flex-1 truncate">{task.title}</span>
-                      {selected && <Check size={14} aria-hidden="true" className="shrink-0 text-text-secondary" />}
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </Section>
-
+      )}
+      <ContextTaskPicker
+        key={view}
+        tasks={tasks}
+        selectedTaskId={forking ? undefined : currentTaskId}
+        disabled={pickerDisabled}
+        onSelect={(id) => void selectTarget(id)}
+        overview={currentTaskId && (
+          <button
+            type="button"
+            className={DS.menu.item}
+            disabled={pickerDisabled}
+            onClick={() => void selectTarget(null)}
+          >
+            <OverviewIcon size={14} aria-hidden="true" className="shrink-0 text-text-faint" />
+            {forking ? "Overview" : "Detach to Overview"}
+          </button>
+        )}
+      />
+      {!forking && (
+        <>
           <div className={DS.menu.divider} />
 
-          <Section label="Branch">
-            <button
-              type="button"
-              className={DS.menu.item}
-              disabled={resetDisabled}
-              title={busy ? "Wait for reply to finish" : "Fork into another task"}
-              onClick={() => {
-                setView("fork");
-                setSearch("");
-                setError(null);
-              }}
-            >
-              <GitFork size={14} aria-hidden="true" className="shrink-0 text-text-faint" />
-              <span className="min-w-0 flex-1 truncate">Fork into task…</span>
-            </button>
-          </Section>
+          <button
+            type="button"
+            className={DS.menu.item}
+            disabled={resetDisabled}
+            title={busy ? "Wait for reply to finish" : "Fork into another task"}
+            onClick={() => {
+              setView("fork");
+              setError(null);
+            }}
+          >
+            <GitFork size={14} aria-hidden="true" className="shrink-0 text-text-faint" />
+            <span className="min-w-0 flex-1 truncate">Fork into task…</span>
+          </button>
 
           <div className={DS.menu.divider} />
 
@@ -386,7 +296,7 @@ export default function ContextLensControl({
               <span>Carry forward summary</span>
             </label>
           </Section>
-        </div>
+        </>
       )}
     </Sheet>
   ) : null;

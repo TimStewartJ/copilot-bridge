@@ -31,6 +31,9 @@ function conversation(overrides: Partial<HelmConversation>): HelmConversation {
 
 const POLICY = { maxOpen: 8 };
 const SENT_DRAFT = { text: "what needs me?" };
+const survey: Task = { id: "survey", title: "Roof repair", kind: "task", status: "active", notes: "",
+  muted: false, deferred: false, priority: 0, order: 0, createdAt: "", updatedAt: "", activeSessionIds: [],
+  sessionCount: 1, archivedSessionCount: 0, sessionLinksRevision: "1", workItems: [], pullRequests: [] };
 
 const state = vi.hoisted(() => ({
   helm: null as unknown,
@@ -50,6 +53,8 @@ const settings = vi.hoisted(() => ({
 
 const api = vi.hoisted(() => ({
   createHelmConversation: vi.fn(),
+  createTaskSession: vi.fn(),
+  setSessionContext: vi.fn(),
   startFreshHelm: vi.fn(),
   archiveHelmConversation: vi.fn(),
   resumeHelmConversation: vi.fn(),
@@ -92,6 +97,9 @@ vi.mock("@tanstack/react-query", async (original) => ({
 }));
 vi.mock("../api", async () => ({
   ...await vi.importActual<typeof import("../api")>("../api"),
+  createTaskSession: api.createTaskSession,
+  setSessionContext: api.setSessionContext,
+  fetchTaskGroups: async () => [],
   sendChatMessage: api.sendChatMessage,
   patchSettings: api.patchSettings,
 }));
@@ -157,6 +165,7 @@ function createProps() {
     onMarkUnread: vi.fn(),
     onLinkToTask: vi.fn(),
     onTasksChanged: vi.fn(),
+    onPendingTaskPin: vi.fn(),
     onSelectChats: vi.fn(),
     isUnread: () => false,
     exitingIds: new Set<string>(),
@@ -192,7 +201,8 @@ describe("HelmView", () => {
   let props: ReturnType<typeof createProps>;
 
   async function render(entry = "/helm") {
-    await harness.render(createElement(MemoryRouter, { initialEntries: [entry] }, createElement(HelmView, props)));
+    await harness.render(createElement(QueryClientProvider, { client: queryClient },
+      createElement(MemoryRouter, { initialEntries: [entry] }, createElement(HelmView, props))));
   }
 
   beforeEach(async () => {
@@ -345,6 +355,8 @@ describe("HelmView", () => {
     handsFree.sessionId = SESSION_A;
     const created = conversation({ sessionId: SESSION_B, turnCount: 0, title: null, createdAt: "2026-09-18T10:00:00.000Z" });
     api.createHelmConversation.mockResolvedValue(created);
+    await harness.cleanup();
+    harness = await createReactDomHarness({ installDom: installDialogDom });
     await render();
 
     const header = findAllByTag(harness.dom.container, "HEADER")[0];
@@ -356,6 +368,17 @@ describe("HelmView", () => {
     expect(api.startFreshHelm).not.toHaveBeenCalled();
     expect(api.deleteHelmConversation).not.toHaveBeenCalled();
     expect((state.helm as HelmState).open.map((entry) => entry.sessionId)).toEqual([SESSION_A, SESSION_B]);
+    expect(api.setSessionContext).not.toHaveBeenCalled();
+    props.tasks = [survey];
+    await render();
+    const click = (label: string) => harness.act(() => findButton(harness.dom.container, (_, text) => text === label).onClick());
+    await click("Start in a task");
+    await click(survey.title);
+    expect(api.setSessionContext).toHaveBeenCalledWith(SESSION_B, { taskId: survey.id });
+    expect(api.createTaskSession).not.toHaveBeenCalled();
+    expect(props.onPendingTaskPin).toHaveBeenCalledWith(SESSION_B);
+    expect(props.releaseDraft).not.toHaveBeenCalled();
+    expect(api.sendChatMessage).not.toHaveBeenCalled();
   });
 
   it("can hide and restore the brief beside one chat without losing either pane", async ({ onTestFinished }) => {
@@ -481,9 +504,7 @@ describe("HelmView", () => {
     state.helm = helmState({ current: conversation({}), recent: [recent] });
     props.sessions = [{ sessionId: SESSION_B, summary: "First estimate", runState: "idle",
       linkedTaskIds: ["survey"], triggerSummary: { count: 0, runningCount: 0, nextRunAt: null } }];
-    props.tasks = [{ id: "survey", title: "Roof repair", kind: "task", status: "active", notes: "",
-      muted: false, deferred: false, priority: 0, order: 0, createdAt: "", updatedAt: "", activeSessionIds: [],
-      sessionCount: 1, archivedSessionCount: 0, sessionLinksRevision: "1", workItems: [], pullRequests: [] }];
+    props.tasks = [survey];
     props.externallyInUse.add(SESSION_B);
     const root = harness.dom.container;
     const panes = () => findAllByTag(root, "SECTION").map((el) => getReactProps(el)?.["aria-label"]);
@@ -531,6 +552,34 @@ describe("HelmView", () => {
     expect(panes()).toEqual(["Yesterday", "Morning triage"]);
     expect(state.chatViews[recent.sessionId]!.warmOnOpen).toBe(false);
     for (const mutation of Object.values(api)) expect(mutation).not.toHaveBeenCalled();
+  });
+
+  it("keeps an unsent Helm draft on failure and carries it into the new pinned task chat on retry", async () => {
+    state.helm = helmState({});
+    props.tasks = [survey];
+    props.sessions = [{ sessionId: SESSION_B, linkedTaskIds: [survey.id], runState: "idle",
+      triggerSummary: { count: 0, runningCount: 0, nextRunAt: null } }];
+    let refuse!: (error: Error) => void;
+    api.createTaskSession.mockReturnValueOnce(new Promise((_, reject) => { refuse = reject; })).mockResolvedValueOnce(SESSION_B);
+    await harness.cleanup();
+    harness = await createReactDomHarness({ installDom: installDialogDom });
+    await render();
+    const click = (label: string) => harness.act(() => findButton(harness.dom.container, (_, text) => text === label).onClick());
+    await click("Start in a task");
+    expect(api.createTaskSession).not.toHaveBeenCalled();
+    await click(survey.title);
+    expect(state.chatViewProps!.newWorkDisabled).toBe(true);
+    await harness.act(() => refuse(new Error("No capacity")));
+    expect(harness.dom.container.textContent).toContain("No capacity");
+    expect(props.releaseDraft).not.toHaveBeenCalled();
+    await click("Start in a task");
+    await click(survey.title);
+    await waitUntilAct(harness.act, () => !!state.chatViews[SESSION_B]);
+    expect(api.createTaskSession).toHaveBeenCalledWith(survey.id, { waitForCreation: true });
+    expect(api.createHelmConversation).not.toHaveBeenCalled();
+    expect(state.pins.has(SESSION_B)).toBe(true);
+    expect(props.restoreDraft).toHaveBeenCalledWith(SESSION_B, SENT_DRAFT);
+    expect(props.releaseDraft).toHaveBeenCalledWith(HELM_DRAFT_COMPOSER_KEY, SENT_DRAFT);
   });
 
   it("waits for a linked phone pin rather than offering the open Helm's composer", async () => {

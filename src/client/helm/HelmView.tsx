@@ -7,6 +7,8 @@ import {
   ArchiveRestore,
   AudioLines,
   Brain,
+  ChevronDown,
+  ClipboardList,
   History,
   Layers,
   LayoutGrid,
@@ -25,10 +27,12 @@ import {
   X,
 } from "lucide-react";
 import type { Attachment } from "../api";
-import { fetchMessagesFast, isSessionActive, sendChatMessage } from "../api";
+import { createTaskSession, fetchMessagesFast, isSessionActive, sendChatMessage, setSessionContext } from "../api";
+import { getSessionPath } from "../lib/session-path";
 import { formatSearchExcerpt } from "../lib/search-text";
 import ChatView from "../components/ChatView";
-import ContextLensControl from "../components/ContextLensControl";
+import ContextLensControl, { refreshContextQueries } from "../components/ContextLensControl";
+import ContextTaskPicker from "../components/ContextTaskPicker";
 import SessionModelDialog from "../components/SessionModelDialog";
 import SessionModelSummary from "../components/SessionModelSummary";
 import TriggerSheet from "../components/TriggerSheet";
@@ -78,13 +82,12 @@ import Sheet from "../design/Sheet";
 const SUGGESTIONS = [
   "What needs me right now?",
   "What's running, and how is it going?",
-  "Review my oldest open Bridge tasks and help me close them out",
-  "Tidy up: archive finished sessions I've already read",
 ];
 
 type CreateAndSend = NonNullable<ComponentProps<typeof ChatView>["onCreateAndSend"]>;
 
 export interface HelmViewProps extends PinnedChatActions {
+  onPendingTaskPin: (sessionId: string | null) => void;
   exitingIds: ReadonlySet<string>;
   externallyInUse: ReadonlySet<string>;
   onMessageSent: () => void;
@@ -225,7 +228,9 @@ function HelmWelcome({
   pendingSuggestion,
   onResume,
   onSuggestion,
+  onChooseTask,
 }: {
+  onChooseTask?: () => void;
   resumable: HelmConversation | null;
   resuming: boolean;
   disabled: boolean;
@@ -257,6 +262,16 @@ function HelmWelcome({
           </button>
         )}
         <div className="mt-5 grid grid-cols-1 gap-2 @[28rem]/chat:grid-cols-2">
+          {onChooseTask && (
+            <button type="button" className={cx(DS.row.stacked, DS.surface.inset, "col-span-full disabled:opacity-50")}
+              aria-haspopup="dialog" disabled={disabled} onClick={onChooseTask}>
+              <span className="flex items-center gap-2">
+                <ClipboardList size={15} aria-hidden="true" />
+                Start in a task
+                <ChevronDown size={14} className="ml-auto text-text-faint" aria-hidden="true" />
+              </span>
+            </button>
+          )}
           {SUGGESTIONS.map((prompt) => {
             const sending = pendingSuggestion === prompt;
             return (
@@ -612,6 +627,7 @@ export default function HelmView(props: HelmViewProps) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [taskStarter, setTaskStarter] = useState<string | null>(null);
   const [pendingSuggestion, setPendingSuggestion] = useState<string | null>(null);
   const suggestionInFlight = useRef(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -722,7 +738,7 @@ export default function HelmView(props: HelmViewProps) {
   // A newly opened chat may land in overflow. Reveal it against the updated inventory.
   const [openedId, setOpenedId] = useState<string>();
   useEffect(() => {
-    if (!openedId || !byId.has(openedId)) return;
+    if (!openedId || !byId.has(openedId) || byId.get(openedId)?.kind === "missing") return;
     setOpenedId(undefined);
     requestFocus(openedId);
   }, [openedId, byId, requestFocus]);
@@ -894,14 +910,15 @@ export default function HelmView(props: HelmViewProps) {
 
   const sendingSuggestion = pendingSuggestion !== null;
   const newWorkDisabled = creating || sendingSuggestion || helmQuery.isLoading;
-  const newWorkDisabledHint = sendingSuggestion ? "Sending to Helm…" : creating ? "Opening a Helm…" : undefined;
+  const newWorkDisabledHint = sendingSuggestion ? "Sending to Helm…" : creating ? "Opening chat…" : undefined;
 
-  const welcome = useCallback((target: string | null) => (
+  const welcome = useCallback((target: string | null, fresh: boolean) => (
     <HelmWelcome
       resumable={target === null ? state?.resumable ?? state?.recent.find((entry) => entry.turnCount > 0) ?? null : null}
       resuming={pendingId !== null}
       disabled={newWorkDisabled}
       pendingSuggestion={pendingSuggestion}
+      onChooseTask={fresh ? () => setTaskStarter(target ?? HELM_DRAFT_COMPOSER_KEY) : undefined}
       onResume={(conversation) => void handleResume(conversation)}
       onSuggestion={(prompt) => void handleSuggestion(target, prompt)}
     />
@@ -1145,7 +1162,7 @@ export default function HelmView(props: HelmViewProps) {
         warmOnOpen={pinState.ready && (!sessionId || !pins.has(sessionId))}
         focused={options.focused}
         focusRequest={focusRequests[sessionId ?? HELM_DRAFT_COMPOSER_KEY] ?? 0}
-        emptyState={conversation?.kind === "chat" ? undefined : welcome(sessionId)}
+        emptyState={conversation?.kind === "chat" ? undefined : welcome(sessionId, !conversation?.turnCount)}
         onCreateAndSend={draftPane ? onCreateAndSend : undefined}
         ensureSessionId={sessionId ? undefined : ensureDraftConversation}
         onSubmitVoiceCapture={sessionId ? undefined : handleDraftVoiceCapture}
@@ -1215,7 +1232,64 @@ export default function HelmView(props: HelmViewProps) {
 
   const active = open.filter((pane) => pane.replying || pane.handsFree || pane.triggerActive).length;
   const openSummary = `${open.length} open${active ? ` · ${active} active` : ""}`;
-  const frameProps = { previewRef, onClose: closePreview, menuOpen: headers.open || menuOpen || historyOpen };
+  const starterPane = taskStarter ? byId.get(taskStarter) : undefined;
+  const showStarter = taskStarter === HELM_DRAFT_COMPOSER_KEY ? !open.length
+    : starterPane?.kind === "helm" && !starterPane.turnCount && renderedIds.includes(starterPane.sessionId);
+  if (taskStarter && !showStarter) setTaskStarter(null);
+
+  const startInTask = async (taskId: string) => {
+    if (!taskStarter || !showStarter || newWorkDisabled || creatingRef.current) return;
+    setTaskStarter(null);
+    if (!canLeavePane(taskStarter)) return;
+    if (starterPane?.handsFree) {
+      showToast({ tone: "info", title: "Stop hands-free before switching this chat." });
+      return;
+    }
+    setActionError(null);
+    setCreating(true);
+    try {
+      let sessionId: string;
+      if (starterPane) {
+        sessionId = starterPane.sessionId;
+        props.onPendingTaskPin(sessionId);
+        await setSessionContext(sessionId, { taskId });
+        await refreshContextQueries(queryClient, sessionId);
+      } else {
+        sessionId = await createTaskSession(taskId, { waitForCreation: true });
+        props.onPendingTaskPin(sessionId);
+        props.onTasksChanged();
+        void queryClient.invalidateQueries({ queryKey: ["sessions"] });
+        const draft = readDraft(HELM_DRAFT_COMPOSER_KEY);
+        if (draft) {
+          restoreDraft(sessionId, draft);
+          releaseDraft(HELM_DRAFT_COMPOSER_KEY, draft);
+        }
+        try {
+          await pinState.setPin(sessionId, true);
+        } catch (error) {
+          showToast({ tone: "error", title: "Chat created, but Multiview couldn’t open it.",
+            description: error instanceof Error ? error.message : String(error) });
+          navigate(getSessionPath({ taskId, sessionId }));
+          return;
+        }
+      }
+      setOpenedId(sessionId);
+    } catch (error) {
+      props.onPendingTaskPin(null);
+      reportError(error);
+    } finally {
+      setCreating(false);
+    }
+  };
+  const taskSheet = showStarter && (
+    <Sheet title="Start in a task" detail="This chat will be pinned to Multiview." closeLabel="Close task picker"
+      onClose={() => setTaskStarter(null)} bodyClassName="flex flex-col px-4 pt-3">
+      <ContextTaskPicker tasks={props.tasks} disabled={newWorkDisabled || pinState.disabled || starterPane?.replying}
+        onSelect={(id) => void startInTask(id)} />
+      {pinState.error && <p role="alert" className="text-xs text-error">{pinState.error}</p>}
+    </Sheet>
+  );
+  const frameProps = { previewRef, onClose: closePreview, menuOpen: headers.open || menuOpen || historyOpen || showStarter };
   const trackPane = (id: string) => (element: HTMLElement | null) => {
     if (element) mountedPanes.current.set(id, element);
     else mountedPanes.current.delete(id);
@@ -1259,7 +1333,7 @@ export default function HelmView(props: HelmViewProps) {
     const conversationTitle = shown ? paneTitle(shown) : helmQuery.isLoading ? "Loading…" : "New Helm";
     const conversationMeta = shown ? paneDetail(shown) : null;
     return <>{tiles}
-      <div ref={shown ? trackPane(shown.sessionId) : undefined} inert={!!shown && props.exitingIds.has(shown.sessionId)}
+      <div ref={trackPane(shown?.sessionId ?? HELM_DRAFT_COMPOSER_KEY)} inert={!!shown && props.exitingIds.has(shown.sessionId)}
         className={cx("@container/helm-pane relative flex min-h-0 flex-1 flex-col bg-surface-canvas", tiles && DS.motion.reveal, tiles && "pb-[env(safe-area-inset-bottom)]")}
         data-helm-view={handsFree.active && handsFree.sessionId === shown?.sessionId ? "hands-free" : "chat"}
         onTouchStart={tiles ? onTouchStart : undefined} onTouchEnd={tiles ? onTouchEnd : undefined}>
@@ -1357,7 +1431,7 @@ export default function HelmView(props: HelmViewProps) {
         </Link>
       </Sheet>
     )}
-    {historyPanel}{paneSheet}{headers.overlay}</>;
+    {historyPanel}{taskSheet}{paneSheet}{headers.overlay}</>;
   }
 
   const single = open.length <= 1 ? open[0] ?? null : null;
@@ -1390,7 +1464,7 @@ export default function HelmView(props: HelmViewProps) {
         <div className={cx("group/helm-grid grid min-h-0 flex-1 gap-px bg-border", helmGridClass(open.length, briefCollapsed))}>
           {/* One array: the draft keeps its key and slot when its send opens a Helm. */}
           {open.length === 0 ? [
-            <section key="draft" aria-label="New Helm" className="relative flex min-h-0 min-w-0 flex-col bg-surface-canvas">
+            <section key="draft" ref={trackPane(HELM_DRAFT_COMPOSER_KEY)} aria-label="New Helm" className="relative flex min-h-0 min-w-0 flex-col bg-surface-canvas">
               <PaneFrame {...frameProps}>{null}{null}{paneFor(null, { focused: true })}</PaneFrame>
             </section>,
           ] : (overflowPreview ? [...grid, overflowPreview] : grid).map((conversation) => {
@@ -1481,6 +1555,7 @@ export default function HelmView(props: HelmViewProps) {
         </div>
       </HelmReorder>
       {historyPanel}
+      {taskSheet}
       {paneSheet}
       {headers.overlay}
     </div>
