@@ -776,7 +776,7 @@ export default function HelmView(props: HelmViewProps) {
   /** The fresh composer's conversation, made on demand; concurrent callers share one. */
   const ensureDraftConversation = useCallback(async (): Promise<string> => {
     if (draftOwnerId && state?.open.some((entry) => entry.sessionId === draftOwnerId)) return draftOwnerId;
-    // The server picks Helm's model (Settings › Models), with its tier's effort and context.
+    // Omit the model so the server applies New chats, including effort and context.
     creatingRef.current ??= createHelmConversation().finally(() => {
       creatingRef.current = null;
     });

@@ -22,7 +22,7 @@ import { mapWithConcurrency } from "../map-with-concurrency.js";
 import type { HelmCard } from "../../shared/helm-card.js";
 import { buildHelmChatGuidance, HELM_CHAT_ROLE, renderHelmCard } from "./helm-prompt.js";
 import { applyHelmChatProfile, HELM_CHAT_EXCLUDED_TOOLS } from "./helm-session-profile.js";
-import { chooseHelmModel } from "./helm-model.js";
+import { resolveSessionCreationOptions } from "../session-creation-options.js";
 import { HELM_MAX_OPEN, HelmCapacityError, type HelmConversationRecord, type HelmStore } from "./helm-store.js";
 import {
   createHelmToolDefinitions,
@@ -30,9 +30,6 @@ import {
   type HelmBridgeFacade,
   type HelmToolRuntime,
 } from "./helm-tools.js";
-
-/** Effort for Helm when neither the Helm role nor the user's default sets one. */
-export const HELM_FALLBACK_REASONING_EFFORT = "high";
 
 export interface HelmConversationView {
   sessionId: string;
@@ -383,22 +380,14 @@ export class HelmService implements HelmToolRuntime {
 
   /** Opens a new conversation beside the others and makes it current. */
   async createConversation(options: { model?: string; card?: HelmCard } = {}): Promise<HelmConversationView> {
+    const creation = await resolveSessionCreationOptions(this.ctx, { model: options.model });
+    if (creation.error) throw new HelmError(creation.error, creation.status ?? 400);
     const previous = this.store.getCurrent();
-    const models = await this.ctx.sessionManager.listModels().catch(() => []);
-    const selection = chooseHelmModel(this.ctx.settingsStore.getSettings(), models, {
-      ...(options.model?.trim() ? { requested: options.model.trim() } : {}),
-      fallbackEffort: HELM_FALLBACK_REASONING_EFFORT,
-    });
     const sessionId = createListedSessionId();
     // Registered first so the session gets the Helm profile from its first config.
     if (!this.store.create(sessionId, new Date(this.now()).toISOString(), HELM_MAX_OPEN, options.card)) throw new HelmCapacityError();
     try {
-      await this.ctx.sessionManager.createSession({
-        expectedSessionId: sessionId,
-        ...(selection.model ? { model: selection.model } : {}),
-        ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}),
-        ...(selection.contextTier ? { contextTier: selection.contextTier } : {}),
-      });
+      await this.ctx.sessionManager.createSession({ ...creation.options, expectedSessionId: sessionId });
     } catch (error) {
       const failed = this.store.get(sessionId);
       this.store.remove(sessionId);

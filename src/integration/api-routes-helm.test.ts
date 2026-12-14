@@ -63,7 +63,7 @@ describe("Helm routes", () => {
     expect(changes).toEqual([[id], []]);
   });
 
-  it("takes a model and effort of Helm's own in the Helm role", async () => {
+  it("saves a separate model and effort for the Helm brief", async () => {
     const { app } = createTestApp();
     const patched = await request(app).patch("/api/settings").send({ modelRoles: { helm: { model: "claude-opus-5", reasoningEffort: "high" } } });
     expect(patched.status).toBe(200);
@@ -77,7 +77,7 @@ describe("Helm routes", () => {
     sessionManager.deleteSession = vi.fn(async () => undefined);
     const { app, ctx } = createTestApp({ sessionManager });
 
-    // A per-conversation effort is no longer a thing: each turn asks for its mode's effort.
+    // The Helm endpoint accepts an explicit model, not a separate effort setting.
     const created = await request(app).post("/api/helm/conversations").send({ model: "gpt-5-mini", reasoningEffort: "none" });
     expect(created.status).toBe(201);
     const sessionId: string = created.body.sessionId;

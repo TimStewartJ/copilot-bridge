@@ -95,7 +95,7 @@ export interface ImageGenerationSettings {
   enabled?: boolean;
 }
 
-/** Hands-free voice settings and Helm's names list; Helm's model is its role in `modelRoles`. */
+/** Hands-free voice settings and Helm's names list; `modelRoles.helm` is for briefs only. */
 export interface HelmSettings extends Partial<Omit<UnifiedHelmSettings, HelmLegacySettingKey>> {
   /** Names speech mishears or Helm can't know; given to Helm and the hands-free layer. */
   glossary?: string;

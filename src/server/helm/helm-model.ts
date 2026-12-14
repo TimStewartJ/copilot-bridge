@@ -7,13 +7,13 @@ import { resolveModelRole } from "../model-roles.js";
 /** Output price above which Automatic never picks a model (premium speed or research tiers). */
 export const HELM_MAX_AUTOMATIC_PRICE = 2_000;
 
-export interface HelmModelChoice {
+interface BriefModelChoice {
   model?: string;
   reasoningEffort?: string;
   contextTier?: CopilotContextTier;
 }
 
-export function usableModels(models: readonly AgentModelInfo[]): AgentModelInfo[] {
+function usableModels(models: readonly AgentModelInfo[]): AgentModelInfo[] {
   return models.filter((model) => {
     const policy = (model as { policy?: { state?: string } }).policy;
     return !policy || policy.state === "enabled";
@@ -29,37 +29,31 @@ function thinks(model: AgentModelInfo | undefined): model is AgentModelInfo {
   return !!model && typeof price(model) === "number" && (model.supportedReasoningEfforts?.length ?? 0) > 0;
 }
 
-/** Order: requested, Helm role, thinking user default, best model; effort clamped to the model. */
-export function chooseHelmModel(
-  settings: AppSettings,
+/** Home briefs prefer their own role, then a reasoning chat default or a priced model. */
+export function chooseBriefModel(
+  settings: Pick<AppSettings, "model" | "reasoningEffort" | "modelPresets" | "modelRoles">,
   allModels: readonly AgentModelInfo[],
-  options: { requested?: string; fallbackEffort?: string } = {},
-): HelmModelChoice {
+): BriefModelChoice {
   const models = usableModels(allModels);
   const find = (id: string | undefined) => (id ? models.find((model) => model.id === id) : undefined);
   const role = resolveModelRole(settings, "helm", models);
   const roleModel = role.source !== "automatic" ? find(role.model) : undefined;
   const userDefault = find(settings.model);
-  const requested = find(options.requested);
-  const chosen = requested
-    ?? roleModel
+  const chosen = roleModel
     ?? (thinks(userDefault) ? userDefault : undefined)
     ?? [...models].filter((model) => thinks(model) && price(model)! <= HELM_MAX_AUTOMATIC_PRICE).sort((a, b) => price(b)! - price(a)!)[0]
     ?? userDefault
     ?? models[0];
-  // No model list yet (runtime starting): name what was asked for and let the runtime decide.
-  if (!chosen) {
-    const fallback = options.requested ?? (role.source !== "automatic" ? role.model : undefined);
-    return fallback ? { model: fallback, ...(role.reasoningEffort && !options.requested ? { reasoningEffort: role.reasoningEffort } : {}) } : {};
-  }
-  const onRole = chosen === roleModel && !requested;
-  const wanted = (onRole ? role.reasoningEffort : undefined)
-    ?? (chosen.id === settings.model ? settings.reasoningEffort : undefined)
-    ?? options.fallbackEffort;
-  const reasoningEffort = resolveSupportedReasoningEffort(wanted, chosen.supportedReasoningEfforts);
+  // Keep the brief's selection when the catalog is still loading.
+  const model = chosen?.id ?? role.model;
+  if (!model) return {};
+  const onRole = model === role.model;
+  const wanted = (onRole ? role.reasoningEffort : userDefault === chosen ? settings.reasoningEffort : undefined) ?? "high";
+  const reasoningEffort = chosen ? resolveSupportedReasoningEffort(wanted, chosen.supportedReasoningEfforts) : wanted;
   return {
-    model: chosen.id,
+    model,
     ...(reasoningEffort ? { reasoningEffort } : {}),
-    ...(onRole && role.contextTier ? { contextTier: role.contextTier } : {}),
+    // Otherwise an unset brief context would inherit New chats' long context.
+    ...(onRole ? { contextTier: role.contextTier ?? "default" } : {}),
   };
 }

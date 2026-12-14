@@ -11,7 +11,7 @@ export interface ModelRoleInfo {
   description: string;
   /** What the role runs on when its tier has no model yet or its model can't be used. */
   automatic: string;
-  /** A real choice besides the tiers and Own, offered as its own option ("Same as chat"). */
+  /** An alternative to the tiers and Custom, such as "Same as chat". */
   automaticLabel?: string;
   /** The tier the role runs on until you choose another, and what Use recommended picks. */
   recommended?: ModelPresetSlot;
@@ -22,13 +22,13 @@ export interface ModelRoleInfo {
 export const MODEL_ROLE_INFO: Record<ModelRole, ModelRoleInfo> = {
   chat: {
     label: "New chats",
-    description: "Chats you start, plus ones Helm, agents or triggers start for you.",
+    description: "Includes Helm conversations and chats started by agents or triggers.",
     automatic: "The Copilot default model",
     recommended: "preset2",
   },
   helm: {
-    label: "Helm",
-    description: "Helm's chat, and the looks that write the brief on Home.",
+    label: "Helm brief",
+    description: "Writes the brief on Home.",
     automatic: "Your default chat model, or the strongest when that's a router",
     recommended: "preset3",
   },

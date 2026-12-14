@@ -32,18 +32,15 @@ function createHarness() {
     hasRunInFlight: vi.fn(() => false),
     isSessionStalled: vi.fn(() => false),
     getPendingUserInputCount: vi.fn(() => 0),
-    listModels: vi.fn(async () => [
-      { id: "claude-opus-5", billing: { tokenPrices: { inputPrice: 500, outputPrice: 2500, cachePrice: 50, batchSize: 1_000_000 } }, supportedReasoningEfforts: ["low", "high"] },
-      { id: "gpt-6-luna", billing: { tokenPrices: { inputPrice: 10, outputPrice: 50, cachePrice: 1, batchSize: 1_000_000 } }, supportedReasoningEfforts: ["none", "low"] },
-      { id: "gpt-5.6-luna", billing: { tokenPrices: { inputPrice: 20, outputPrice: 120, cachePrice: 2, batchSize: 1_000_000 } }, supportedReasoningEfforts: ["none", "low"] },
-    ]),
+    listModels: vi.fn(async () => [{ id: "claude-opus-5" }, { id: "gpt-6-luna" }]),
+    validateModelSelection: vi.fn(async () => ({ ok: true })),
     createSession: vi.fn(async (options: { expectedSessionId?: string }) => ({ sessionId: options.expectedSessionId! })),
   };
   const ctx = {
     ...history,
     globalBus,
     sessionManager,
-    settingsStore: { getSettings: () => ({ model: "claude-opus-5" }) },
+    settingsStore: { getSettings: () => ({ model: "claude-opus-5", modelRoles: { helm: { model: "gpt-6-luna" } } }) },
     taskStore: { getTask: () => undefined, listTasks: () => [] },
     eventBusRegistry: { getBus: () => undefined },
     runtimePaths: { dataDir, docsDir: join(dataDir, "docs"), env: {} },
@@ -124,9 +121,7 @@ describe("HelmService conversations", () => {
     expect((await helm.getSettings()).settings).toEqual({ ...desired, patience: 0 });
     expect(ctx.settingsStore.getSettings()).toMatchObject({ model: "claude-opus-5", theme: "dark" });
     expect(() => ctx.settingsStore.updateSettings({ helm: { speed: 9 } })).toThrow(SettingsValidationError);
-    await helm.createConversation();
-    expect(sessionManager.createSession).toHaveBeenLastCalledWith(expect.objectContaining({ model: "claude-opus-5", reasoningEffort: "high" }));
-    // The retired model and efforts are kept for Tether; nothing reads them.
+    // The retired phone preference must not become the brief model.
     expect(ctx.settingsStore.getSettings().modelRoles?.helm).toBeUndefined();
     // The hub sends exactly these fields, empty model included, and reads them back unchanged.
     const hubFixture = {
@@ -168,12 +163,8 @@ describe("HelmService conversations", () => {
       return { sessionId: options.expectedSessionId! };
     });
     const conversation = await helm.createConversation();
-    // Automatic: the user's default model, at the typed effort clamped to what it supports.
-    expect(sessionManager.createSession).toHaveBeenCalledWith({
-      expectedSessionId: conversation.sessionId,
-      model: "claude-opus-5",
-      reasoningEffort: "high",
-    });
+    // Leave the model, effort and context to the same defaults as an ordinary new chat.
+    expect(sessionManager.createSession).toHaveBeenCalledWith({ expectedSessionId: conversation.sessionId });
     expect(conversation).toMatchObject({ turnCount: 0, busy: false, handsFree: false, title: null });
     expect((await helm.getState()).current?.sessionId).toBe(conversation.sessionId);
     helm.recordTurn(conversation.sessionId);
@@ -189,11 +180,10 @@ describe("HelmService conversations", () => {
 
   it("honors a requested model and rolls back when creation fails", async () => {
     const { helm, store, sessionManager } = createHarness();
-    const first = await helm.createConversation({ model: "claude-opus-5" });
+    const first = await helm.createConversation({ model: "gpt-6-luna" });
     expect(sessionManager.createSession).toHaveBeenLastCalledWith({
       expectedSessionId: first.sessionId,
-      model: "claude-opus-5",
-      reasoningEffort: "high",
+      model: "gpt-6-luna",
     });
     helm.recordTurn(first.sessionId);
 

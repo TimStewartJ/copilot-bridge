@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chooseHelmModel } from "../helm-model.js";
+import { chooseBriefModel } from "../helm-model.js";
 
 const priced = (outputPrice: number) => ({ tokenPrices: { inputPrice: 1, outputPrice, cachePrice: 0, batchSize: 1_000_000 } });
 const MODELS = [
@@ -15,30 +15,28 @@ const PRESETS = {
   preset3: { model: "claude-opus-5.5", reasoningEffort: "high", contextTier: "long_context" as const },
 };
 
-describe("chooseHelmModel", () => {
-  it("runs on the Helm role with that choice's effort and context, for chat and looks alike", () => {
-    const tier = { model: "gpt-6-luna", modelPresets: PRESETS, modelRoles: { helm: { tier: "preset3" as const } } } as any;
-    expect(chooseHelmModel(tier, MODELS, { fallbackEffort: "low" })).toEqual({ model: "claude-opus-5.5", reasoningEffort: "high", contextTier: "long_context" });
-    const own = { model: "gpt-6-luna", modelRoles: { helm: { model: "gpt-6.1-sol", reasoningEffort: "max" } } } as any;
-    // The model has no max: it uses the nearest level below.
-    expect(chooseHelmModel(own, MODELS, { fallbackEffort: "low" })).toEqual({ model: "gpt-6.1-sol", reasoningEffort: "xhigh" });
+describe("chooseBriefModel", () => {
+  it("keeps brief options separate even when New chats uses the same model", () => {
+    const model = "gpt-6.1-sol";
+    const chat = { model, reasoningEffort: "low", contextTier: "long_context" as const };
+    expect(chooseBriefModel({ ...chat, modelRoles: { helm: { model } } }, MODELS))
+      .toEqual({ model, reasoningEffort: "high", contextTier: "default" });
+    expect(chooseBriefModel({ ...chat, modelRoles: { helm: { model, reasoningEffort: "max" } } }, MODELS))
+      .toEqual({ model, reasoningEffort: "xhigh", contextTier: "default" });
   });
 
   it("is Automatic when the role's model can't be used: the default model at its effort, unless that is a router", () => {
-    const gone = { model: "gpt-6-luna", reasoningEffort: "max", modelPresets: { preset3: { model: "old-model" } }, modelRoles: { helm: { tier: "preset3" as const } } } as any;
-    expect(chooseHelmModel(gone, MODELS, { fallbackEffort: "high" })).toEqual({ model: "gpt-6-luna", reasoningEffort: "max" });
+    const gone = { model: "gpt-6-luna", reasoningEffort: "max", modelPresets: { preset3: { model: "old-model" } }, modelRoles: { helm: { tier: "preset3" as const } } };
+    expect(chooseBriefModel(gone, MODELS)).toEqual({ model: "gpt-6-luna", reasoningEffort: "max" });
     // Automatic takes the most capable ordinary model, never a premium one.
-    expect(chooseHelmModel({ model: "auto" } as any, MODELS, { fallbackEffort: "high" })).toEqual({ model: "claude-opus-5.5", reasoningEffort: "high" });
+    expect(chooseBriefModel({ model: "auto" }, MODELS)).toEqual({ model: "claude-opus-5.5", reasoningEffort: "high" });
   });
 
-  it("starts a conversation on a requested model when it can be used", () => {
-    const settings = { model: "gpt-6-luna", modelPresets: PRESETS, modelRoles: { helm: { tier: "preset3" as const } } } as any;
-    expect(chooseHelmModel(settings, MODELS, { requested: "gpt-6.1-sol", fallbackEffort: "high" })).toEqual({ model: "gpt-6.1-sol", reasoningEffort: "high" });
-    expect(chooseHelmModel(settings, MODELS, { requested: "old-model", fallbackEffort: "high" })).toMatchObject({ model: "claude-opus-5.5" });
-  });
-
-  it("names the role's model when the model list isn't available yet", () => {
-    expect(chooseHelmModel({ modelRoles: { helm: { model: "gpt-6.1-sol", reasoningEffort: "high" } } } as any, [], {})).toEqual({ model: "gpt-6.1-sol", reasoningEffort: "high" });
-    expect(chooseHelmModel({} as any, [], {})).toEqual({});
+  it("keeps the brief tier's model, effort and context even while the catalog is loading", () => {
+    const settings = { model: "gpt-6-luna", modelPresets: PRESETS, modelRoles: { helm: { tier: "preset3" as const } } };
+    expect(chooseBriefModel(settings, [])).toEqual(PRESETS.preset3);
+    expect(chooseBriefModel({ reasoningEffort: "low", modelRoles: { helm: { model: "gpt-6.1-sol" } } }, []))
+      .toEqual({ model: "gpt-6.1-sol", reasoningEffort: "high", contextTier: "default" });
+    expect(chooseBriefModel({}, [])).toEqual({});
   });
 });

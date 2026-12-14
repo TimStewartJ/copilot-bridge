@@ -47,8 +47,6 @@ const state = vi.hoisted(() => ({
 const device = vi.hoisted(() => ({ phone: false }));
 
 const settings = vi.hoisted(() => ({
-  data: { helm: { spokenReasoningEffort: "xhigh" } } as { helm?: Record<string, string> },
-  mutate: vi.fn(),
   refetchSessionModel: vi.fn(),
 }));
 
@@ -210,7 +208,6 @@ describe("HelmView", () => {
     vi.clearAllMocks();
     state.pins.clear();
     queryClient.setQueryData(helmPinsQueryKey, []);
-    settings.mutate.mockResolvedValue({});
     state.chatViewProps = null;
     state.chatViews = {};
     state.chatViewMounts = 0;
@@ -242,7 +239,7 @@ describe("HelmView", () => {
     ));
     expect(api.createHelmConversation).toHaveBeenCalledOnce();
     expect(onSessionCreated).toHaveBeenCalledWith(SESSION_B);
-    // The server picks Helm's model, so the tier's effort and context apply.
+    // The server applies the New chats choice, including effort and context.
     expect(api.createHelmConversation).toHaveBeenCalledWith();
     expect(api.sendMaterializedFirstPrompt).toHaveBeenCalledWith({
       sessionId: SESSION_B,

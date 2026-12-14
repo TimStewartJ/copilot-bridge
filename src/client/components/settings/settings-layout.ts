@@ -46,7 +46,7 @@ export const SETTINGS_SECTIONS = [
   { id: "instructions", category: "assistant", title: "Instructions", keywords: ["identity", "custom instructions", "system prompt"] },
   { id: "image-generation", category: "assistant", title: "Image generation", keywords: ["images", "generate", "edit"] },
   { id: "computer-use", category: "assistant", title: "Computer use", keywords: ["desktop", "control apps", "cua"] },
-  { id: "models", category: "models", title: "Models", keywords: ["tiers", "fast", "standard", "deep", "effort", "context", "what runs on which tier", "chats", "hands-free", "trigger workers", "helpers", "reviewers", "small jobs"] },
+  { id: "models", category: "models", title: "Models", keywords: ["tiers", "fast", "standard", "deep", "effort", "context", "what runs on which tier", "new chats", "helm brief", "home brief", "hands-free", "trigger workers", "helpers", "reviewers", "small jobs"] },
   { id: "models-move", category: "models", title: "Move chats", keywords: ["switch model", "change tier", "all existing chats", "bulk", "migrate", "archived"] },
   { id: "models-advanced", category: "models", title: "Advanced models", keywords: ["best model per family", "compare models", "side by side", "a/b test", "judges", "refresh models", "model list"] },
   { id: "helm", category: "helm", title: "How Helm thinks", keywords: ["schedule", "times", "autonomy", "other bridges", "sources", "event watchers", "briefs"] },

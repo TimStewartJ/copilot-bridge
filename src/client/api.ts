@@ -2786,14 +2786,7 @@ export interface ModelPreset {
 
 export type ModelPresets = Partial<Record<ModelPresetSlot, ModelPreset>>;
 
-export interface HelmSettings extends Partial<UnifiedHelmSettings> {
-  /** Reasoning effort for Helm turns answered in the chat. */
-  typedReasoningEffort?: ReasoningEffort;
-  /** Reasoning effort for Helm turns answered out loud in hands-free. */
-  spokenReasoningEffort?: ReasoningEffort;
-  /** Names the user says that Helm should recognize (machines, projects, apps). */
-  glossary?: string;
-}
+export type HelmSettings = Partial<UnifiedHelmSettings>;
 
 export interface AppSettings {
   providers?: ProvidersConfig;

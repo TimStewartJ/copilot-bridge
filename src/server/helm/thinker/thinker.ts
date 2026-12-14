@@ -8,7 +8,6 @@ import type { AppContext } from "../../app-context.js";
 import { recordTaskEdit, toolEditActor, type TaskEditActor } from "../../task-edit-telemetry.js";
 import { defineBridgeTool, type BridgeToolInvocation } from "../../agent-tools-mcp/adapter.js";
 import type { BridgeToolDefinition } from "../../agent-tools-mcp/server.js";
-import type { AgentModelInfo } from "../../agent-backend/types.js";
 import type { SessionConfigProfile } from "../../session-manager.js";
 import { registerDeadlineJob, type DeadlineJob } from "../../scheduler-deadlines.js";
 import { peerDelivery } from "../../peer-message.js";
@@ -39,7 +38,7 @@ import {
   type HelmWatcherEvent,
 } from "../../../shared/helm-thinker.js";
 import { HelmError } from "../helm-service.js";
-import { chooseHelmModel, usableModels } from "../helm-model.js";
+import { chooseBriefModel } from "../helm-model.js";
 import { applyHelmSessionProfile, HELM_LOOK_EXCLUDED_TOOLS } from "../helm-session-profile.js";
 import { createHelmToolDefinitions, type HelmBridgeFacade, type HelmToolRuntime } from "../helm-tools.js";
 import { bridgeStatuses, buildThinkerPacket, countChanges, readBridgeForChat, renderThinkerPacket, tasksNeedingUser, type ChatBridgeView, type ThinkerPacket } from "./context.js";
@@ -64,8 +63,6 @@ const CATCH_UP_MS = 2 * 60 * 60_000;
 const KEEP_RUN_SESSIONS_MS = 7 * 86_400_000;
 const KEEP_RUNS_MS = 60 * 86_400_000;
 const KEEP_RECENT_SESSIONS = 5;
-/** Effort for a look when the Helm role doesn't set one. */
-const DEFAULT_LOOK_EFFORT = "high";
 /** Minimum gap between automatic event-triggered looks; manual runs bypass this. */
 const EVENT_COALESCE_MS = 5 * 60_000;
 
@@ -299,8 +296,11 @@ export class HelmThinker {
 
   /** The Helm role's model and effort, else the user's default, else high effort. */
   private async chooseModel(): Promise<{ model?: string; effort?: string; contextTier?: "default" | "long_context" }> {
-    const models = await this.ctx.sessionManager.listModels().catch(() => [] as AgentModelInfo[]);
-    const choice = chooseHelmModel(this.ctx.settingsStore.getSettings(), usableModels(models), { fallbackEffort: DEFAULT_LOOK_EFFORT });
+    const models = await this.ctx.sessionManager.listModels().catch((error) => {
+      console.warn("[helm-thinker] Model catalog unavailable; using saved settings:", error);
+      return [];
+    });
+    const choice = chooseBriefModel(this.ctx.settingsStore.getSettings(), models);
     return {
       ...(choice.model ? { model: choice.model } : {}),
       ...(choice.reasoningEffort ? { effort: choice.reasoningEffort } : {}),

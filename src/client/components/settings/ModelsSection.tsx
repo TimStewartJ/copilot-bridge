@@ -53,8 +53,8 @@ const ROLES_KEY = ["models", "roles"] as const;
 
 /** The roles, in the order and groups the page shows them. */
 const ROLE_GROUPS: ReadonlyArray<{ label: string; roles: readonly ModelRole[] }> = [
-  { label: "Chats", roles: ["chat", "helm", "handsFree"] },
-  { label: "Agent work", roles: ["background", "subagents", "reviewers", "helper"] },
+  { label: "Chats", roles: ["chat", "handsFree"] },
+  { label: "Agent work", roles: ["helm", "background", "subagents", "reviewers", "helper"] },
 ];
 
 /** New chats and Trigger workers keep their own model in older settings; empty means this. */
@@ -192,7 +192,10 @@ export function ModelsSection({ draft, setDraft, moveAction, advancedOpen = fals
   const roles = useQuery({ queryKey: ROLES_KEY, queryFn: ({ signal }) => fetchModelRoles(signal) });
   const resolved = new Map((roles.data?.roles ?? []).map((role) => [role.role, role]));
   const savedKey = JSON.stringify([draft.modelPresets, draft.modelRoles, draft.model, draft.reasoningEffort, draft.contextTier, draft.deferWorker]);
-  useEffect(() => { void queryClient.invalidateQueries({ queryKey: ROLES_KEY }); }, [savedKey, queryClient]);
+  useEffect(() => {
+    // The draft updates before the save; Helm shares this read of the saved roles.
+    void settingsWriter.whenIdle().then(() => queryClient.invalidateQueries({ queryKey: ROLES_KEY }));
+  }, [savedKey, queryClient]);
 
   const presets = draft.modelPresets ?? {};
   const [editing, setEditing] = useState<ModelPresetSlot>(draft.lastModelPreset ?? "preset2");

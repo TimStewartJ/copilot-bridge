@@ -100,21 +100,25 @@ describe("ModelsSection", () => {
     expect(setDraft.mock.lastCall?.[0].modelPresets.preset3).toEqual({ model: "gpt-6-luna", reasoningEffort: "high" });
   });
 
-  it("edits every role's own model in its row, wherever that role keeps it", async () => {
+  it("edits New chats and the Helm brief independently", async () => {
     mocks.useModelsQuery.mockReturnValue({ data: MODELS });
     const setDraft = vi.fn();
     harness = await createReactDomHarness({ installDom: installSelectAwareDomShim });
-    // New chats keeps its own model in the older setting (model); Helm in its role.
+    const brief = { model: "gpt-6-luna", reasoningEffort: "high" };
     await harness.render(createElement(ModelsSection, {
-      draft: { ...DRAFT, modelRoles: { helm: { model: "gpt-6-luna", reasoningEffort: "high" } } } as AppSettings,
+      draft: { ...DRAFT, modelRoles: { helm: brief } },
       setDraft,
     }));
     expect(getReactProps(select(harness.dom.container, "role-chat-model"))!.value).toBe("gpt-6.1-sol");
     expect(getReactProps(select(harness.dom.container, "role-helm-model"))!.value).toBe("gpt-6-luna");
     await harness.act(() => getReactProps(select(harness!.dom.container, "role-chat-model"))!.onChange({ target: { value: "claude-opus-5.5" } }));
-    expect(setDraft.mock.lastCall?.[0]).toMatchObject({ model: "claude-opus-5.5" });
-    await harness.act(() => getReactProps(button(group(harness!.dom.container, "Helm effort"), "Max"))!.onClick());
-    expect(setDraft.mock.lastCall?.[0].modelRoles.helm).toEqual({ model: "gpt-6-luna", reasoningEffort: "max" });
+    const changed = setDraft.mock.lastCall?.[0];
+    expect(changed).toMatchObject({ model: "claude-opus-5.5", modelRoles: { helm: brief } });
+    await harness.render(createElement(ModelsSection, { draft: changed, setDraft }));
+    await harness.act(() => getReactProps(button(group(harness!.dom.container, "Helm brief effort"), "Max"))!.onClick());
+    expect(setDraft.mock.lastCall?.[0]).toMatchObject({
+      model: "claude-opus-5.5", modelRoles: { helm: { ...brief, reasoningEffort: "max" } },
+    });
   });
 
   it("puts a role on a tier with one tap", async () => {
@@ -123,10 +127,10 @@ describe("ModelsSection", () => {
     harness = await createReactDomHarness({ installDom: installSelectAwareDomShim });
     await harness.render(createElement(ModelsSection, { draft: DRAFT, setDraft }));
 
-    const helm = group(harness.dom.container, "Helm runs on");
-    // No Auto: a role nobody set shows the tier it runs on (Helm: Deep).
+    const helm = group(harness.dom.container, "Helm brief runs on");
     expect(findAllByTag(helm, "button").map((element) => element.textContent)).toEqual(["Fast", "Standard", "Deep", "Custom"]);
-    expect(getReactProps(button(helm, "Deep"))!["aria-pressed"] ?? getReactProps(button(helm, "Deep"))!["aria-checked"]).toBe(true);
+    const deep = getReactProps(button(helm, "Deep"))!;
+    expect(deep["aria-pressed"] ?? deep["aria-checked"]).toBe(true);
     await harness.act(() => getReactProps(button(helm, "Standard"))!.onClick());
     expect(setDraft).toHaveBeenLastCalledWith(expect.objectContaining({ modelRoles: { helm: { tier: "preset2" } } }));
 
@@ -137,7 +141,9 @@ describe("ModelsSection", () => {
 
     // Use recommended leaves Reviewers on the chat's model.
     await harness.act(() => getReactProps(button(harness!.dom.container, "Use recommended"))!.onClick());
-    expect(setDraft.mock.lastCall?.[0].modelRoles).not.toHaveProperty("reviewers");
+    const recommended = setDraft.mock.lastCall?.[0].modelRoles;
+    expect(recommended).toMatchObject({ chat: { tier: "preset2" }, helm: { tier: "preset3" } });
+    expect(recommended).not.toHaveProperty("reviewers");
   });
 
   it("lists each family's priciest model, and edits or resets one family's choice", async () => {

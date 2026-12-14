@@ -1,4 +1,4 @@
-// Settings › Helm: schedule, Bridges read, autonomy and model; its memory has its own page.
+// Settings › Helm: schedule, Bridges read, autonomy and brief model; its memory has its own page.
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -7,7 +7,6 @@ import {
   createTrigger,
   fetchHelmTriggers,
   fetchMcpServers,
-  fetchModelRoles,
   updateTrigger,
   type McpServer,
   type TriggerCheckFireOn,
@@ -23,7 +22,7 @@ import {
 } from "../../../shared/helm-thinker";
 import { Badge, Button, Notice, Select, SettingList, SettingRow, Switch, TextArea, TextInput } from "../../design/primitives";
 import { DS, cx } from "../../design/tokens";
-import { useModelsQuery } from "../../hooks/queries/useModels";
+import { useModelRolesQuery, useModelsQuery } from "../../hooks/queries/useModels";
 import {
   fetchSourceTools,
   formatClock,
@@ -71,8 +70,8 @@ function HelmSettingsForm({ settings, preview, nextRunAt, onSave, onRefresh }: {
   onSave: (patch: Partial<HelmThinkerSettings>) => Promise<boolean>;
   onRefresh: () => Promise<unknown>;
 }) {
-  const models = useModelsQuery({ enabled: true });
-  const roles = useQuery({ queryKey: ["models", "roles"], queryFn: ({ signal }) => fetchModelRoles(signal) });
+  const models = useModelsQuery();
+  const roles = useModelRolesQuery();
   const helm = roles.data?.roles.find((role) => role.role === "helm");
   const helmModelInfo = helm?.model ? models.data?.find((model) => model.id === helm.model) : undefined;
   const helmEffort = helm?.reasoningEffort && (helmModelInfo?.reasoningEffortLabels?.[helm.reasoningEffort] ?? helm.reasoningEffort);
@@ -94,8 +93,8 @@ function HelmSettingsForm({ settings, preview, nextRunAt, onSave, onRefresh }: {
         <span className={DS.text.meta}>The last look on Sunday re-reads everything from scratch.</span>
       </label>
       <div className="space-y-1">
-        <p className="text-[13px] text-text-primary">Model</p>
-        <p className={DS.text.meta}>{helmModel ?? helm?.warning ?? "Loading…"}</p>
+        <p className={DS.setting.label}>Brief model</p>
+        <p className={DS.text.meta}>{roles.error ? "Couldn’t check the brief model." : helm?.warning ?? helmModel ?? "Loading…"}</p>
         <p className={DS.text.meta}>Change it in <Link to="/settings?group=models&section=models" className="text-accent hover:underline">Settings › Models</Link>.</p>
       </div>
       <label className="block space-y-1"><span className="text-[13px] text-text-primary">What Helm may do by itself</span>
