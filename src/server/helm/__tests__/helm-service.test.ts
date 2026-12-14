@@ -317,7 +317,19 @@ describe("HelmService conversations", () => {
     expect(store.get(conversation.sessionId)?.lastReplyAt).toBe("2026-09-18T09:05:00.000Z");
     expect(announced).toHaveLength(2);
 
-    globalBus.emit({ type: "session:idle", sessionId: "some-other-session" });
+    const pin = "some-other-session";
+    helm.setPin(pin, true);
+    const finished = "2026-09-18T09:12:00.000Z";
+    ctx.sessionMetaStore.setLastVisibleActivityAt(pin, finished);
+    globalBus.emit({ type: "session:idle", sessionId: pin });
+    globalBus.emit({ type: "session:idle", sessionId: pin, assistantPreview: "Quiet", quiet: true });
+    expect((await helm.getState()).pinnedReplyAt).toEqual({});
+    globalBus.emit({ type: "session:idle", sessionId: pin, assistantPreview: "Done." });
+    expect(announced.at(-1)).toEqual({ type: "helm:changed", reason: "conversation" });
+    expect((await helm.getState()).pinnedReplyAt).toEqual({ [pin]: finished });
+    helm.setPin(pin, false);
+    helm.setPin(pin, true);
+    expect((await helm.getState()).pinnedReplyAt).toEqual({});
     helm.dispose();
     advance(HOUR);
     globalBus.emit({ type: "session:idle", sessionId: conversation.sessionId });

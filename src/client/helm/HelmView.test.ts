@@ -5,6 +5,7 @@ import { HELM_DRAFT_COMPOSER_KEY } from "../lib/composer-key";
 import { createKeyEventDom } from "../test-modal-dialog-dom";
 import { createReactDomHarness, findAllByTag, getReactProps, waitUntilAct, type ReactDomHarness } from "../test-react-harness";
 import type { HelmConversation, HelmState } from "./helm-api";
+import type { HelmViewProps } from "./HelmView";
 import type { Session, Task } from "../api";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { queryClient, queryKeys } from "../queryClient";
@@ -198,7 +199,7 @@ function findButton(root: unknown, match: (props: Record<string, any>, text: str
 
 describe("HelmView", () => {
   let harness: ReactDomHarness;
-  let props: ReturnType<typeof createProps>;
+  let props: ReturnType<typeof createProps> & Pick<HelmViewProps, "isReplyUnread">;
 
   async function render(entry = "/helm") {
     await harness.render(createElement(QueryClientProvider, { client: queryClient },
@@ -580,6 +581,48 @@ describe("HelmView", () => {
     expect(state.pins.has(SESSION_B)).toBe(true);
     expect(props.restoreDraft).toHaveBeenCalledWith(SESSION_B, SENT_DRAFT);
     expect(props.releaseDraft).toHaveBeenCalledWith(HELM_DRAFT_COMPOSER_KEY, SENT_DRAFT);
+  });
+
+  it("banners a pinned chat's unread completed reply, not mid-turn activity or an empty idle", async () => {
+    device.phone = true;
+    state.pins.add(SESSION_B);
+    queryClient.setQueryData(helmPinsQueryKey, [SESSION_B]);
+    const current = conversation({});
+    const old = "2026-09-18T09:00:00.000Z";
+    const progress = "2026-09-18T09:05:00.000Z";
+    const done = "2026-09-18T09:10:00.000Z";
+    state.helm = helmState({ current, pinnedReplyAt: { [SESSION_B]: old } });
+    const chat = { sessionId: SESSION_B, summary: "Forecast", triggerSummary: { count: 0, runningCount: 0, nextRunAt: null } };
+    const banner = () => findAllByTag(harness.dom.container, "BUTTON").find(b => b.textContent === "Forecast replied");
+    props.isReplyUnread = pane => !!pane.lastReplyAt;
+    props.sessions = [{ ...chat, runState: "idle", lastVisibleActivityAt: old }];
+    await render(`/helm?c=${SESSION_A}`);
+    expect(banner()).toBeUndefined();
+    props.sessions = [{ ...chat, runState: "busy", lastVisibleActivityAt: progress }];
+    await render();
+    expect(banner()).toBeUndefined();
+    props.sessions = [{ ...chat, runState: "idle", lastVisibleActivityAt: progress }];
+    await render();
+    expect(banner()).toBeUndefined();
+
+    props.isReplyUnread = undefined;
+    state.helm = helmState({ current, pinnedReplyAt: { [SESSION_B]: done } });
+    await render();
+    expect(banner()).toBeUndefined();
+    props.isReplyUnread = pane => pane.lastReplyAt === done;
+    await render();
+    expect(banner()).toBeDefined();
+    props.isReplyUnread = () => false;
+    await render();
+    expect(banner()).toBeUndefined();
+    props.isReplyUnread = () => true;
+    await render();
+    expect(banner()).toBeUndefined();
+    state.helm = helmState({ current, pinnedReplyAt: { [SESSION_B]: "2026-09-18T09:15:00.000Z" } });
+    await render();
+    await harness.act(() => getReactProps(banner())!.onClick());
+    expect(state.chatViewProps?.sessionId).toBe(SESSION_B);
+    expect(banner()).toBeUndefined();
   });
 
   it("waits for a linked phone pin rather than offering the open Helm's composer", async () => {

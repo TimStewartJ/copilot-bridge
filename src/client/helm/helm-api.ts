@@ -30,6 +30,8 @@ export interface HelmState {
   current: HelmConversation | null;
   /** Conversations open side by side, oldest first. */
   open: HelmConversation[];
+  /** Completed replies, not the pinned chats' mid-turn activity. */
+  pinnedReplyAt?: Record<string, string>;
   /** Offered when Helm opened fresh: the most recent conversation with history. */
   resumable: HelmConversation | null;
   recent: HelmConversation[];

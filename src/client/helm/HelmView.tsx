@@ -641,7 +641,7 @@ export default function HelmView(props: HelmViewProps) {
   const [focusRequests, setFocusRequests] = useState<Record<string, number>>({});
   // The conversation the fresh composer started keeps that composer's chat instance.
   const [draftOwnerId, setDraftOwnerId] = useState<string | null>(null);
-  const [banner, setBanner] = useState<string | null>(null);
+  const [banner, setBanner] = useState<{ sessionId: string; at: number } | null>(null);
 
   const state = helmQuery.data;
   const pinState = useHelmPins();
@@ -1074,22 +1074,32 @@ export default function HelmView(props: HelmViewProps) {
     return () => document.removeEventListener("keydown", onKey);
   }, [open, phone, historyOpen, headers.open, requestFocus, sheetTarget]);
 
-  // On a phone, another Helm's new reply shows as a banner over the one being read.
-  const lastReplies = useRef(new Map<string, string | null>());
+  const lastReplies = useRef(new Map<string, number>());
   useEffect(() => {
-    const previous = lastReplies.current;
-    lastReplies.current = new Map(open.map((conversation) => [conversation.sessionId, conversation.lastReplyAt]));
-    if (!phoneChatId || previous.size === 0) return;
-    const fresh = open.find((conversation) => {
-      const before = previous.get(conversation.sessionId);
-      return conversation.sessionId !== phoneChatId && previous.has(conversation.sessionId) && !!conversation.lastReplyAt
-        && (!before || Date.parse(conversation.lastReplyAt) > Date.parse(before)) && unread(conversation);
-    });
-    if (fresh) setBanner(fresh.sessionId);
-  }, [open, phoneChatId, unread]);
-  useEffect(() => {
-    if (banner && banner === phoneChatId) setBanner(null);
-  }, [banner, phoneChatId]);
+    if (!state) return;
+    const next = new Map<string, number>();
+    let latest: typeof banner = null;
+    for (const pane of open) {
+      const { sessionId } = pane;
+      const lastReplyAt = pane.kind === "helm" ? pane.lastReplyAt : state.pinnedReplyAt?.[sessionId];
+      const at = lastReplyAt ? Date.parse(lastReplyAt) : 0;
+      const before = lastReplies.current.get(sessionId);
+      next.set(sessionId, at);
+      if (!phoneChatId || sessionId === phoneChatId || before === undefined || !lastReplyAt) continue;
+      // Don't consume a new reply until both the pin and its read state have loaded.
+      if (pane.kind === "missing" || !isReplyUnread) {
+        next.set(sessionId, before);
+        continue;
+      }
+      // Recheck the visible banner too: read state can catch up after a reconnect.
+      const showing = banner?.sessionId === sessionId && banner.at === at;
+      if ((showing || at > before) && (!latest || at > latest.at) && isReplyUnread({ ...pane, lastReplyAt })) {
+        latest = showing ? banner : { sessionId, at };
+      }
+    }
+    lastReplies.current = next;
+    if (latest !== banner) setBanner(latest);
+  }, [open, phoneChatId, isReplyUnread, state, banner]);
   useEffect(() => {
     if (!banner) return;
     const timer = setTimeout(() => setBanner(null), 8_000);
@@ -1326,7 +1336,7 @@ export default function HelmView(props: HelmViewProps) {
     if (tiles && !phoneChatId) return <>{tiles}</>;
 
     const shown = phoneChatId ? byId.get(phoneChatId) ?? null : open[0] ?? null;
-    const bannerConversation = banner ? byId.get(banner) : undefined;
+    const bannerConversation = banner ? byId.get(banner.sessionId) : undefined;
     const pinned = !!shown && pins.has(shown.sessionId);
     const conversationTitle = shown ? paneTitle(shown) : helmQuery.isLoading ? "Loading…" : "New Helm";
     const conversationMeta = shown ? paneDetail(shown) : null;

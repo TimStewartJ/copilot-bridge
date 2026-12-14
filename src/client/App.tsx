@@ -1927,7 +1927,7 @@ function AppShell() {
         sessionHistorySignals={sessionHistorySignals}
         onSessionHistoryChanged={bumpSessionHistorySignal}
         onRenderedReadThrough={rememberRenderedReadThrough}
-        isReplyUnread={isHelmConversationUnread}
+        isReplyUnread={readStateHydrated ? isHelmConversationUnread : undefined}
       />
     </Suspense>
   );

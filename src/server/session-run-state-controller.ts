@@ -321,6 +321,7 @@ export class SessionRunStateController {
           type: "session:idle",
           sessionId,
           ...(assistantPreview ? { assistantPreview } : {}),
+          ...(current.attentionMode === "quiet" ? { quiet: true } : {}),
         });
       }
       return;
@@ -337,6 +338,7 @@ export class SessionRunStateController {
       stalledAt: state === "stalled" ? current?.stalledAt ?? now : undefined,
       pendingPrompt: current?.pendingPrompt,
       promptAccepted: current?.promptAccepted,
+      attentionMode: current?.attentionMode,
     };
     this.sessionRuns.set(sessionId, next);
 

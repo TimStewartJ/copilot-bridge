@@ -24,6 +24,8 @@ export interface StatusEvent {
   pendingUserInputCount?: number;
   needsUserInput?: boolean;
   assistantPreview?: string;
+  /** A quiet run did not advance the chat's visible activity. */
+  quiet?: boolean;
   triggerSummary?: TriggerSummary;
   backgroundAgents?: BackgroundAgentsSummary;
   /** `session:mode`: the CLI mode the session's runs use. */

@@ -64,6 +64,8 @@ export interface HelmStateView {
   current: HelmConversationView | null;
   /** Conversations open side by side, oldest first. */
   open: HelmConversationView[];
+  /** Completed replies from ordinary pinned chats since this server started. */
+  pinnedReplyAt: Record<string, string>;
   /** The conversation to offer when Helm opened fresh: the most recent one with history. */
   resumable: HelmConversationView | null;
   /** All archived Helm conversations, most recently active first. */
@@ -101,6 +103,7 @@ export class HelmService implements HelmToolRuntime {
   private readonly titles = new Map<string, string | null>();
   /** The start of each conversation's latest reply, from idle events. */
   private readonly previews = new Map<string, string>();
+  private readonly pinnedReplyAt = new Map<string, string>();
   private readonly unsubscribeBus: () => void;
 
   constructor(options: HelmServiceOptions) {
@@ -110,13 +113,27 @@ export class HelmService implements HelmToolRuntime {
     this.deleteSession = options.deleteSession;
     this.now = options.now ?? Date.now;
     this.unsubscribeBus = this.ctx.globalBus.subscribe((event) => {
-      if (!event.sessionId || !this.store.isHelmSession(event.sessionId)) return;
+      if (this.pinnedReplyAt.size && (event.type === "session:archived" || (event.type === "helm:changed" && event.reason === "pins"))) {
+        const pins = new Set(this.listPins());
+        for (const id of this.pinnedReplyAt.keys()) if (!pins.has(id)) this.pinnedReplyAt.delete(id);
+      }
+      if (!event.sessionId) return;
+      const isHelm = this.store.isHelmSession(event.sessionId);
       if (event.type === "session:idle") {
-        this.store.touch(event.sessionId, new Date(this.now()).toISOString());
+        if (isHelm) this.store.touch(event.sessionId, new Date(this.now()).toISOString());
+        if (!event.assistantPreview || event.quiet) return;
+        if (!isHelm && !this.listPins().includes(event.sessionId)) return;
         // Only a reply counts, timed like the chat's read state so viewing the chat clears it.
-        const repliedAt = event.assistantPreview ? this.ctx.sessionMetaStore.getMeta(event.sessionId)?.lastVisibleActivityAt : undefined;
-        if (event.assistantPreview) this.previews.set(event.sessionId, event.assistantPreview);
-        if (repliedAt && this.store.recordReply(event.sessionId, repliedAt)) this.announce();
+        const repliedAt = this.ctx.sessionMetaStore.getMeta(event.sessionId)?.lastVisibleActivityAt;
+        if (isHelm) {
+          this.previews.set(event.sessionId, event.assistantPreview);
+          if (repliedAt && this.store.recordReply(event.sessionId, repliedAt)) this.announce();
+        } else if (repliedAt && repliedAt > (this.pinnedReplyAt.get(event.sessionId) ?? "")) {
+          this.pinnedReplyAt.set(event.sessionId, repliedAt);
+          this.announce();
+        }
+      } else if (!isHelm) {
+        if (event.type === "session:history-truncated" && this.pinnedReplyAt.delete(event.sessionId)) this.announce();
       } else if (event.type === "session:history-truncated") {
         const latest = this.ctx.sessionMetaStore.getMeta(event.sessionId)?.lastVisibleActivityAt;
         this.previews.delete(event.sessionId);
@@ -347,6 +364,7 @@ export class HelmService implements HelmToolRuntime {
       settingsSchemaVersion: 1,
       current: current ? await this.view(current) : null,
       open: await Promise.all(open.map((record) => this.view(record))),
+      pinnedReplyAt: Object.fromEntries(this.pinnedReplyAt),
       resumable: resumable ? await this.view(resumable) : null,
       recent: await mapWithConcurrency(others.filter((record) => !record.isOpen), 8, (record) => this.view(record)),
       policy: { maxOpen: HELM_MAX_OPEN },
