@@ -9,8 +9,8 @@ import {
   Compass,
   GitFork,
   Loader2,
+  MessageSquarePlus,
   Minimize2,
-  RotateCcw,
   Unlink,
 } from "lucide-react";
 import {
@@ -87,7 +87,6 @@ export default function ContextLensControl({
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<"main" | "fork">("main");
-  const [carryForward, setCarryForward] = useState(true);
   const [pending, setPending] = useState<PendingAction>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -156,7 +155,7 @@ export default function ContextLensControl({
     try {
       const result = await resetSession(
         sessionId,
-        mode === "fresh" ? { mode, carryForward } : { mode },
+        mode === "fresh" ? { mode, carryForward: true } : { mode },
       );
       await refreshContextQueries(queryClient, sessionId, result.mode === "fresh" ? result.sessionId : undefined);
       setOpen(false);
@@ -275,26 +274,11 @@ export default function ContextLensControl({
             >
               {pending === "fresh"
                 ? <Loader2 size={14} className="shrink-0 animate-spin text-text-faint" aria-hidden="true" />
-                : <RotateCcw size={14} aria-hidden="true" className="shrink-0 text-text-faint" />}
+                : <MessageSquarePlus size={14} aria-hidden="true" className="shrink-0 text-text-faint" />}
               <span className="min-w-0 flex-1 truncate">
-                {pending === "fresh" ? "Starting fresh…" : "Fresh window"}
+                {pending === "fresh" ? "Summarizing…" : "New chat with summary"}
               </span>
             </button>
-            <label
-              className={cx(
-                "flex min-h-10 cursor-pointer items-center gap-2.5 rounded-md px-3 text-xs text-text-secondary md:min-h-8",
-                resetDisabled && "cursor-not-allowed opacity-60",
-              )}
-            >
-              <input
-                type="checkbox"
-                className={DS.control.checkbox}
-                checked={carryForward}
-                disabled={resetDisabled}
-                onChange={(event) => setCarryForward(event.target.checked)}
-              />
-              <span>Carry forward summary</span>
-            </label>
           </Section>
         </>
       )}

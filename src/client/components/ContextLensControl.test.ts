@@ -206,7 +206,7 @@ describe("ContextLensControl", () => {
     }
   });
 
-  it("runs compact reset and fresh reset with carryForward default true and toggled false", async () => {
+  it("compacts the current chat or starts a new chat with a summary", async () => {
     const compactResp: ResetSessionResponse = {
       mode: "compact",
       sessionId: "sess-1",
@@ -219,17 +219,9 @@ describe("ContextLensControl", () => {
       taskId: "task-1",
       triggersRemainOnPrevious: true,
     };
-    const freshCleanResp: ResetSessionResponse = {
-      mode: "fresh",
-      previousSessionId: "sess-1",
-      sessionId: "sess-fresh-2",
-      taskId: "task-1",
-      triggersRemainOnPrevious: false,
-    };
     apiMocks.resetSession
       .mockResolvedValueOnce(compactResp)
-      .mockResolvedValueOnce(freshCarryResp)
-      .mockResolvedValueOnce(freshCleanResp);
+      .mockResolvedValueOnce(freshCarryResp);
     const onReset = vi.fn();
     const harness = await createDialogTestHarness();
 
@@ -248,21 +240,9 @@ describe("ContextLensControl", () => {
       expect(onReset).toHaveBeenNthCalledWith(1, compactResp);
 
       await clickDialogButton(harness, "Context: Budget review");
-      await clickDialogButton(harness, "Fresh window");
+      await clickDialogButton(harness, "New chat with summary");
       expect(apiMocks.resetSession).toHaveBeenNthCalledWith(2, "sess-1", { mode: "fresh", carryForward: true });
       expect(onReset).toHaveBeenNthCalledWith(2, freshCarryResp);
-
-      await clickDialogButton(harness, "Context: Budget review");
-      const checkbox = findAllByTag(harness.dom.container, "INPUT")
-        .find((node) => getReactProps(node)?.type === "checkbox");
-      expect(getReactProps(checkbox)?.checked).toBe(true);
-      await harness.act(async () => {
-        getReactProps(checkbox)!.onChange({ target: { checked: false } });
-        await waitTick();
-      });
-      await clickDialogButton(harness, "Fresh window");
-      expect(apiMocks.resetSession).toHaveBeenNthCalledWith(3, "sess-1", { mode: "fresh", carryForward: false });
-      expect(onReset).toHaveBeenNthCalledWith(3, freshCleanResp);
     } finally {
       await harness.cleanup();
     }
@@ -284,7 +264,7 @@ describe("ContextLensControl", () => {
       const sheet = findSheet(harness.dom.container);
       expect(sheet.textContent).toContain("Wait for reply to finish");
       expect(isDisabled(dialogButton(sheet, "Compact in place"))).toBe(true);
-      expect(isDisabled(dialogButton(sheet, "Fresh window"))).toBe(true);
+      expect(isDisabled(dialogButton(sheet, "New chat with summary"))).toBe(true);
       expect(isDisabled(dialogButton(sheet, "Fork into task…"))).toBe(true);
       expect(isDisabled(dialogButton(sheet, "Release checklist"))).toBe(false);
     } finally {
