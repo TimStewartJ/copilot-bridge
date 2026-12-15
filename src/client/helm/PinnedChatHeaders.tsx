@@ -32,8 +32,7 @@ export function usePinnedChatHeaders(
   const unlink = useUnlinkTaskChat(actions.onTasksChanged);
   const sessions = panes.flatMap(pane => pane.kind === "chat" ? [pane.session] : []);
   const session = sessions.find(chat => chat.sessionId === menu?.id);
-  const taskFor = (chat: Session) => findTaskForSession(actions.tasks, chat.sessionId, chat);
-  const task = session && taskFor(session);
+  const task = session && findTaskForSession(actions.tasks, session.sessionId, session);
   if (menu && (!session || (previewId && previewId !== menu.id) || exiting.has(menu.id))) closeMenu();
 
   function title(pane: HelmPane | null, children: ReactNode, expanded = false, tooltip?: string) {
@@ -52,7 +51,8 @@ export function usePinnedChatHeaders(
       ...(pane.kind === "chat" ? bind(sessionId, onClick) : { onClick }),
     };
     if (!expanded) return <button type="button" aria-haspopup="dialog" {...props}>{children}</button>;
-    const taskId = pane.kind === "chat" ? taskFor(pane.session)?.id ?? pane.session.linkedTaskIds?.[0] : undefined;
+    const chat = pane.kind === "chat" ? pane.session : actions.sessions.find(row => row.sessionId === sessionId);
+    const taskId = findTaskForSession(actions.tasks, sessionId, chat)?.id ?? chat?.linkedTaskIds?.[0];
     return <Link to={getSessionPath({ sessionId, taskId })} {...props}>
       {children}<ArrowUpRight size={15} className="shrink-0 text-text-muted" aria-hidden />
     </Link>;

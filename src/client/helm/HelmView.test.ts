@@ -1,5 +1,5 @@
 import { createElement, useEffect, type ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
+import { createPath, MemoryRouter, Router, type To } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { HELM_DRAFT_COMPOSER_KEY } from "../lib/composer-key";
 import { createKeyEventDom } from "../test-modal-dialog-dom";
@@ -92,7 +92,8 @@ const queryCache = vi.hoisted(() => ({
 }));
 
 vi.mock("@tanstack/react-query", async (original) => ({
-  ...await original<typeof import("@tanstack/react-query")>(), useQueryClient: () => queryCache, useQueries: () => [],
+  ...await original<typeof import("@tanstack/react-query")>(), useQueryClient: () => queryCache,
+  useQueries: ({ queries }: { queries: unknown[] }) => queries.map(() => ({ isFetching: true })),
 }));
 vi.mock("../api", async () => ({
   ...await vi.importActual<typeof import("../api")>("../api"),
@@ -620,6 +621,32 @@ describe("HelmView", () => {
     await harness.act(() => getReactProps(banner())!.onClick());
     expect(state.chatViewProps?.sessionId).toBe(SESSION_B);
     expect(banner()).toBeUndefined();
+  });
+
+  it("opens a loading pin in its task without replaying the desktop pane link", async () => {
+    state.helm = helmState({ current: conversation({}) });
+    state.pins.add(SESSION_B);
+    queryClient.setQueryData(helmPinsQueryKey, [SESSION_B]);
+    props.tasks = [{ ...survey, activeSessionIds: [SESSION_B] }];
+    const paths: string[] = [];
+    const createHref = (to: To) => typeof to === "string" ? to : createPath(to);
+    const navigator = {
+      createHref, go: vi.fn(), push: (to: To) => paths.push(createHref(to)),
+      replace: (to: To) => {
+        expect(paths).toEqual([]);
+        paths.push(createHref(to));
+      },
+    };
+    // Hold the old location while the router's transition is pending.
+    const show = () => harness.render(createElement(QueryClientProvider, { client: queryClient },
+      createElement(Router, { navigator, location: `/helm?c=${SESSION_B}` }, createElement(HelmView, props))));
+    await show();
+    const root = harness.dom.container;
+    await harness.act(() => findButton(root, p => p["data-chat-header"] === SESSION_B).onClick());
+    const title = findAllByTag(root, "A").find(el => getReactProps(el)?.["data-chat-header"] === SESSION_B);
+    await harness.act(() => getReactProps(title)!.onClick({ button: 0, preventDefault: vi.fn() }));
+    await show();
+    expect(paths).toEqual(["/helm", `/tasks/survey/sessions/${SESSION_B}`]);
   });
 
   it("waits for a linked phone pin rather than offering the open Helm's composer", async () => {

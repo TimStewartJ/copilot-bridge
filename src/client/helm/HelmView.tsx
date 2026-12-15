@@ -764,14 +764,17 @@ export default function HelmView(props: HelmViewProps) {
     if (activeId && focusedId !== activeId) setFocusedId(activeId);
   }, [focusedId, activeId]);
 
-  // A phone chat link focuses the same pane when opened on desktop.
+  // Focus changes can rerender before the router commits the removal of c.
+  const consumedPaneLink = useRef<string | null>(null);
   useEffect(() => {
-    if (phone || !linkedPane) return;
+    if (!phoneParam) consumedPaneLink.current = null;
+    if (phone || !linkedPane || consumedPaneLink.current === location.key) return;
+    consumedPaneLink.current = location.key;
     requestFocus(linkedPane);
     const next = new URLSearchParams(searchParams);
     next.delete("c");
     navigate({ pathname: location.pathname, search: next.size ? `?${next}` : "" }, { replace: true });
-  }, [linkedPane, location.pathname, navigate, phone, requestFocus, searchParams]);
+  }, [linkedPane, location.key, location.pathname, navigate, phone, phoneParam, requestFocus, searchParams]);
 
   /** The fresh composer's conversation, made on demand; concurrent callers share one. */
   const ensureDraftConversation = useCallback(async (): Promise<string> => {
