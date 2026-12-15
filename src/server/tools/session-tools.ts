@@ -1,3 +1,4 @@
+import { randomInt } from "node:crypto";
 import { open, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -5,6 +6,7 @@ import { formatBridgeLink } from "../../shared/bridge-links.js";
 import type { CopilotContextTier } from "../../shared/copilot-context.js";
 import { isRecord } from "../../shared/is-record.js";
 import { normalizeSessionTitle } from "../../shared/session-title-utils.js";
+import { drawReviewers, resolveReviewPool, reviewTaskArgs, reviewVendor } from "../../shared/subagent-settings.js";
 import { toolFailure } from "../tool-results.js";
 import type { AppContext } from "../app-context.js";
 import { isCustomContinuationMessage } from "../custom-autopilot.js";
@@ -822,6 +824,47 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
         message: `${verb} ${result.sessionIds.length} of ${sessionIds.length} session(s)`
           + (alreadyInState > 0 ? `; ${alreadyInState} already ${archived ? "archived" : "active"}` : "")
           + (skipped.length > 0 ? `; ${skipped.length} skipped` : ""),
+      };
+    },
+  }),
+  defineSessionBridgeTool("draw_reviewers", {
+    description: "Draw Best models at random for a panel or a second opinion on another author's work. "
+      + "Call once per review; pass each reviewer's task fields exactly to a fresh task. "
+      + "For one opinion on your own work use rubber-duck without overrides if offered. "
+      + "Vendor is the catalog's label or null if unknown, not proof of independence.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      required: ["count"],
+      properties: {
+        count: { type: "integer", minimum: 1, maximum: 4 },
+        authorModels: {
+          type: "array", minItems: 1, items: { type: "string", minLength: 1 },
+          description: "All actual authors' observed model IDs, replacing the caller's model. Omit only for your own work; never guess.",
+        },
+      },
+    },
+    handler: async ({ count, authorModels }: { count: number; authorModels?: string[] }, { sessionId, agentId }) => {
+      const unavailable = (note: string) => ({ reviewers: [], shortfall: count, note });
+      const comparison = ctx.modelComparisons?.view(sessionId);
+      if (comparison && !comparison.revealed) return unavailable("Comparison models are hidden.");
+      if (!authorModels) {
+        const author = agentId
+          ? (await ctx.sessionManager.readMessagesFromDisk(sessionId, { limit: 1 })).agents.find((a) => a.agentId === agentId)?.model
+          : (await ctx.sessionManager.getSessionModelState(sessionId)).model;
+        if (!author) return unavailable("The caller's model is unknown.");
+        authorModels = [author];
+      }
+      const authors = [...new Set(authorModels.map((id) => id.trim()))];
+      const models = await ctx.sessionManager.listModels();
+      if (!models.length) return unavailable("The model catalog is empty.");
+      const pool = resolveReviewPool(models, ctx.settingsStore.getSettings().bestModels);
+      const picks = drawReviewers(pool, authors, count, randomInt);
+      if (!picks.length) return unavailable("No eligible reviewers, or an author model is unknown or dynamically routed.");
+      return {
+        authors: authors.map((model) => ({ model, vendor: reviewVendor(pool, model) ?? null })),
+        reviewers: picks.map((pick) => ({ task: reviewTaskArgs(pick), vendor: pick.vendor ?? null })),
+        shortfall: count - picks.length,
       };
     },
   }),

@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { isRecord } from "../../shared/is-record.js";
+import { buildSubagentPlan } from "../../shared/subagent-settings.js";
 import { subagentOrigin } from "../session-config-builder.js";
 import { CopilotBackend } from "../agent-backend/copilot-backend.js";
 import type { AgentSession } from "../agent-backend/types.js";
@@ -218,6 +219,27 @@ describe("native tool loading policy", () => {
       expect(fixtureErrors).toEqual([]);
     } finally { await cleanup(); }
   });
+});
+
+it("dispatches the drawn reviewer rather than the SDK's default", async ({ signal }) => {
+  const { backend, config, scripted, requests, cleanup } = await fixture(signal);
+  try {
+    const id = "gemini-4-neon";
+    const session = await backend.createSession({
+      ...config,
+      inference: { ...config.inference, models: [config.model, id].map((id) => ({ id, provider: "fixture" })) },
+      subagents: buildSubagentPlan({}, [{ id: config.model }, { id, supportedReasoningEfforts: ["high"] }]),
+    });
+    scripted.push(toolCall("call_review", "task", {
+      agent_type: "rubber-duck", description: "Check the fixture", name: "critic", mode: "sync", prompt: FIXTURE_AGENT_PROMPT,
+    }));
+    await session.sendAndWait({ prompt: "Review the fixture." }, null);
+    const events = await sdkSession(session).getEvents();
+    expect(events.find((event) => event.type === "subagent.configured")?.data).toMatchObject({ reasoningEffort: "high", contextTier: "default" });
+    expect(events.find((event) => event.type === "subagent.completed")?.data).toMatchObject({ firstDispatchedModel: id, explicitModelOverride: id });
+    expect(requests.some((request) => request.model === id)).toBe(true);
+    await session.release();
+  } finally { await cleanup(); }
 });
 
 function gate() {

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { setupTestDb } from "./helpers.js";
 import { createSettingsStore } from "../settings-store.js";
 import { resolveModelRole } from "../model-roles.js";
-import { buildSubagentPlan, subagentSettingsForModel } from "../../shared/subagent-settings.js";
+import { buildSubagentPlan, drawReviewers, eligibleReviewers, reviewTaskArgs } from "../../shared/subagent-settings.js";
 
 const PRESETS = {
   preset1: { model: "gpt-6-luna", reasoningEffort: "max", contextTier: "long_context" as const },
@@ -152,13 +152,11 @@ describe("resolveModelRole", () => {
 });
 
 describe("sub-agent plan", () => {
-  const TIERS = [PRESETS.preset3, PRESETS.preset2, PRESETS.preset1];
   const plan = (modelRoles: Record<string, unknown>) => {
     const settings = { modelPresets: PRESETS, modelRoles } as never;
     return buildSubagentPlan({
       helpers: resolveModelRole(settings, "subagents", MODELS),
       reviewers: resolveModelRole(settings, "reviewers", MODELS),
-      tiers: TIERS,
     }, MODELS);
   };
 
@@ -173,25 +171,44 @@ describe("sub-agent plan", () => {
     expect(tiered["security-review"]).toEqual({ model: "claude-opus-5.5", effortLevel: "high" });
   });
 
-  it.each([
-    ["claude-opus-5.5", { model: "gpt-6.1-sol", effortLevel: "max" }],
-    ["gpt-6-luna", { model: "claude-opus-5.5", effortLevel: "high" }],
-    // A router's family is unknown, so Copilot picks the critic itself.
-    ["auto", undefined],
-    [undefined, undefined],
-  ])("gives rubber-duck in a %s chat the strongest tier from the other family", (chat, expected) => {
-    expect(subagentSettingsForModel(plan({}), chat).agents["rubber-duck"]).toEqual(expected);
+  it("uses saved family picks and checks the author's vendor even outside the shortlist", () => {
+    const catalog = [
+      { id: "opaque", vendor: "Experimental", billing: { tokenPrices: { outputPrice: 900 } } },
+      { id: "gemini-3", vendor: "Google", billing: { tokenPrices: { outputPrice: 500 } } },
+      { id: "gemini-2", vendor: "Google", supportedReasoningEfforts: ["low"],
+        billing: { tokenPrices: { outputPrice: 300, longContext: { maxPromptTokens: 500000 } } } },
+      { id: "alias-2", vendor: "GOOGLE" },
+      { id: "alias-1", vendor: "GOOGLE" },
+      { id: "grok-1", vendor: "xAI" },
+      { id: "router", selectionMode: "dynamic" as const },
+    ];
+    const plan = buildSubagentPlan({ bestModels: {
+      gemini: { model: "gemini-2", reasoningEffort: "low", contextTier: "long_context" },
+    } }, catalog);
+    const picks = [0, 1, 2].map((index) => drawReviewers(plan.reviews, ["opaque"], 1, (size) => {
+      expect(size).toBe(3);
+      return index;
+    })[0]!);
+    expect(picks.map((pick) => pick.model).sort()).toEqual(["alias-2", "gemini-2", "grok-1"]);
+    expect(reviewTaskArgs(picks.find((pick) => pick.maker === "gemini")!)).toEqual({
+      model: "gemini-2", reasoning_effort: "low", context_tier: "long_context",
+    });
+    const panel = (authors: string[]) => drawReviewers(plan.reviews, authors, 4, () => 0).map((pick) => pick.model);
+    expect(panel(["opaque"])).toEqual(["gemini-2", "grok-1"]);
+    expect(panel(["provider/alias-1"])).toEqual(["grok-1", "opaque"]);
+    expect(panel(["gemini-3", "grok-1"])).toEqual(["opaque"]);
+    for (const authors of [["auto"], ["router"], []]) expect(panel(authors)).toEqual([]);
   });
 
-  it("leaves rubber-duck to Copilot when every tier is from the chat's family", () => {
-    const gptOnly = buildSubagentPlan({ tiers: [PRESETS.preset2, PRESETS.preset1] }, MODELS);
-    expect(subagentSettingsForModel(gptOnly, "gpt-6.1-sol").agents).not.toHaveProperty("rubber-duck");
-    expect(subagentSettingsForModel(gptOnly, "claude-opus-5.5").agents["rubber-duck"]).toEqual({ model: "gpt-6.1-sol", effortLevel: "max" });
+  it("never fills a review seat with the same maker, even without vendor data", () => {
+    const { reviews } = buildSubagentPlan({}, MODELS.slice(0, 2));
+    expect(eligibleReviewers(reviews, ["gpt-6-luna"])).toEqual([]);
+    expect(eligibleReviewers(reviews, ["claude-opus-5.5"])).toMatchObject([{ model: "gpt-6.1-sol" }]);
   });
 
   it("runs Copilot Fusion sub-agents at its default level, because sub-agent settings carry no Auto tier", () => {
     const fusion = { id: "auto", selectionMode: "dynamic" as const, supportedReasoningEfforts: ["balance", "hydrafusion"] };
-    const agents = buildSubagentPlan({ helpers: { model: "auto", reasoningEffort: "hydrafusion" }, tiers: [] }, [...MODELS, fusion]).agents;
+    const agents = buildSubagentPlan({ helpers: { model: "auto", reasoningEffort: "hydrafusion" } }, [...MODELS, fusion]).agents;
     expect(agents.task).toEqual({ model: "auto" });
   });
 });

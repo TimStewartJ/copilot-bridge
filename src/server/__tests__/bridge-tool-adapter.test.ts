@@ -195,6 +195,7 @@ describe("native tool catalog", () => {
       "session_fork_to_task",
       "session_open_task_chat",
       "session_reset_context",
+      "draw_reviewers",
       "agent_stop",
       "send_attachment",
       "publish_visual",

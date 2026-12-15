@@ -23,6 +23,7 @@ export const DEFERRED_BRIDGE_TOOL_NAMES: ReadonlySet<string> = new Set([
   "checklist_add", "checklist_list", "checklist_remove", "checklist_update",
   "docs_db_add", "docs_db_create", "docs_db_delete", "docs_delete",
   "docs_snapshot_create", "docs_snapshot_list", "docs_snapshot_restore",
+  "draw_reviewers",
   "git_worktree_release",
   "self_restart", "self_update", "staging_cleanup",
   "session_archive", "session_rename", "session_set_workspace",

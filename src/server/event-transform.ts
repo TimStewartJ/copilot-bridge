@@ -236,6 +236,7 @@ export const TRANSCRIPT_EVENT_TYPES: ReadonlySet<string> = new Set([
   "assistant.message",
   "assistant.turn_start",
   "assistant.turn_end",
+  "assistant.usage",
   "session.usage_record",
   "session.fusion_resolved",
   "session.fusion_completed",

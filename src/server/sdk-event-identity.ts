@@ -1,5 +1,28 @@
 import { isCustomContinuationMessage } from "./custom-autopilot.js";
 
+export function concreteModel(value: unknown): string | undefined {
+  const id = typeof value === "string" ? value.trim() : undefined;
+  return !id || id === "auto" || id === "unknown" ? undefined : id;
+}
+
+export interface InferenceModel {
+  model: string;
+  modelAlias?: string;
+}
+
+/** A message can repeat the API alias after usage has identified the responding model. */
+export function changedInferenceModel(
+  previous: Partial<InferenceModel> | undefined, data: { model?: unknown; responseModel?: unknown },
+): InferenceModel | undefined {
+  const apiModel = concreteModel(data.model);
+  const response = concreteModel(data.responseModel);
+  const model = response ?? apiModel;
+  if (!model || (!response && (model === previous?.modelAlias || model === previous?.model))) return undefined;
+  const modelAlias = response && response !== apiModel ? apiModel : undefined;
+  if (model === previous?.model && modelAlias === previous.modelAlias) return undefined;
+  return { model, modelAlias };
+}
+
 export function getSdkEventId(event: unknown): string | undefined {
   if (!event || typeof event !== "object") return undefined;
   const record = event as Record<string, unknown>;

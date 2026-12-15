@@ -285,6 +285,7 @@ type ListSessionsArgs = {
   limit?: number;
 };
 type ReadSessionArgs = {
+  agentModels?: boolean;
   session?: string;
   task?: string;
   markRead?: boolean;
@@ -400,6 +401,7 @@ export function createReadSessionTool(ctx: AppContext, options: ReadSessionToolO
     parameters: {
       type: "object",
       properties: {
+        agentModels: { type: "boolean", description: "Use alone to check which models your recent sub-agents actually ran. Returns only their identities, status and model evidence." },
         session: { type: "string", description: "Session ref, id, link, or title words." },
         task: { type: "string", description: "Instead of session: a task id, link, or topic words." },
         markRead: { type: "boolean", description: "Mark this reply read when relaying it. Requires an exact session ID, link or unique short ref; defaults to false." },
@@ -410,6 +412,23 @@ export function createReadSessionTool(ctx: AppContext, options: ReadSessionToolO
       },
     },
     handler: async (args: ReadSessionArgs, invocation) => {
+      if (args.agentModels === true) {
+        if (!invocation.sessionId || args.session || args.task || args.markRead) {
+          return toolFailure("Use agentModels alone in the chat that launched the reviewers.");
+        }
+        const comparison = ctx.modelComparisons?.view(invocation.sessionId);
+        if (comparison && !comparison.revealed) return { agents: [], note: "Comparison models are hidden." };
+        const { agents } = await ctx.sessionManager.readMessagesFromDisk(invocation.sessionId, { limit: 1 });
+        const caller = invocation.agentId ? agents.find((agent) => agent.agentId === invocation.agentId) : undefined;
+        if (invocation.agentId && !caller) return toolFailure("No record of the calling agent yet.");
+        const recent = agents.filter((agent) => caller ? agent.parentToolCallId === caller.toolCallId : agent.mainChatLaunch)
+          .sort((a, b) => (b.endedAt ?? b.activeSince ?? b.startedAt ?? "").localeCompare(a.endedAt ?? a.activeSince ?? a.startedAt ?? ""))
+          .slice(0, 20);
+        return { agents: recent.map(({ agentId, toolCallId, name, status, model, dispatchedModel, requestedModel }) => ({
+          agentId: agentId ?? toolCallId, name, status, observedModel: model ?? null, dispatchedModel, requestedModel,
+          reportedVendor: model ? ctx.sessionManager.getReportedModelVendor(model) ?? null : null,
+        })) };
+      }
       const facade = options.getFacade();
       if (!facade) return toolFailure("Chats can't be read until the Bridge has finished starting.");
       const { findDestination, searchTasks, resolutionFailure } = sessionLookups(ctx, facade);

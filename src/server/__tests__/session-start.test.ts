@@ -92,6 +92,49 @@ function createHarness(opts: { copilotHome?: string; helmCaller?: boolean; searc
   return { call, ctx, db, getTool, taskStore, settingsStore, sessionMetaStore, helmStore, helm, sessionManager };
 }
 
+describe("draw_reviewers", () => {
+  it("draws against the caller or the actual authors and returns task-ready Best model settings", async () => {
+    const { call, getTool, sessionManager, settingsStore } = createHarness();
+    expect(createNativeBridgeTools([getTool("draw_reviewers")], { deferRarelyUsed: true })[0].defer).toBe("auto");
+    sessionManager.getSessionModelState = vi.fn().mockResolvedValue({ model: "gpt-2", source: "live" });
+    sessionManager.listModels = vi.fn().mockResolvedValue([
+      { id: "gpt-2", vendor: "One" },
+      { id: "gpt-1", vendor: "One", supportedReasoningEfforts: ["low"], billing: { tokenPrices: { longContext: { maxPromptTokens: 400_000 } } } },
+      { id: "second", vendor: "Two" },
+      { id: "preview", vendor: "Experimental" },
+    ]);
+    settingsStore.updateSettings({ bestModels: { gpt: { model: "gpt-1", reasoningEffort: "low", contextTier: "long_context" } } });
+    expect(await call("draw_reviewers", { count: 3 })).toEqual({
+      authors: [{ model: "gpt-2", vendor: "One" }],
+      reviewers: [
+        { task: { model: "second", context_tier: "default" }, vendor: "Two" },
+        { task: { model: "preview", context_tier: "default" }, vendor: null },
+      ],
+      shortfall: 1,
+    });
+    expect(await call("draw_reviewers", { count: 1, authorModels: ["second", "preview"] })).toMatchObject({
+      reviewers: [{ task: { model: "gpt-1", reasoning_effort: "low", context_tier: "long_context" }, vendor: "One" }],
+      shortfall: 0,
+    });
+  });
+
+  it("uses only the calling agent's observed model and never exposes a blind comparison", async () => {
+    const { call, ctx, sessionManager } = createHarness();
+    sessionManager.getSessionModelState = vi.fn().mockResolvedValue({ model: "parent", source: "live" });
+    sessionManager.listModels = vi.fn().mockResolvedValue([{ id: "parent" }, { id: "child" }]);
+    sessionManager.readMessagesFromDisk = vi.fn().mockResolvedValue({ agents: [
+      { agentId: "unobserved", dispatchedModel: "parent" },
+      { agentId: "worker", model: "child", requestedModel: "parent" },
+    ] });
+    const draw = (agentId?: string) => call("draw_reviewers", { count: 1 }, { agentId });
+    expect(await draw("worker")).toMatchObject({ reviewers: [{ task: { model: "parent" } }] });
+    const unavailable = { reviewers: [], shortfall: 1, note: expect.any(String) };
+    expect(await draw("unobserved")).toEqual(unavailable);
+    Object.assign(ctx, { modelComparisons: { view: () => ({ revealed: false }) } });
+    expect(await draw()).toEqual(unavailable);
+  });
+});
+
 describe("session_open_task_chat", () => {
   it("suggests live tasks without starting a chat when both taskId and noTask are omitted", async () => {
     const { call, taskStore, sessionManager } = createHarness({

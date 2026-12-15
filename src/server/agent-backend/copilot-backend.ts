@@ -4,7 +4,9 @@ import { CopilotClient, type CopilotSession, type FusionTier, type MessageOption
 import { ChildProcess } from "node:child_process";
 import { isRecord } from "../../shared/is-record.js";
 import { isAnnexSession } from "../../shared/annex.js";
-import { subagentSettingsForModel, type SubagentPlan } from "../../shared/subagent-settings.js";
+import { randomInt } from "node:crypto";
+import type { SessionHooks } from "@microsoft/copilot-sdk";
+import { drawReviewers, reviewTaskArgs, SECOND_OPINION_SUBAGENT, type SubagentPlan } from "../../shared/subagent-settings.js";
 
 import {
   AUTO_MODEL_ID,
@@ -19,7 +21,7 @@ import {
   type FusionTierNames,
 } from "./copilot-fusion.js";
 import { BACKEND_DISCONNECTED_MESSAGE } from "../backend-availability.js";
-import { isSdkPersistenceSessionError } from "../sdk-event-identity.js";
+import { changedInferenceModel, isSdkPersistenceSessionError, type InferenceModel } from "../sdk-event-identity.js";
 import { writeAgentShellInitScripts, type AgentShellInitScript } from "../agent-shell-env.js";
 import { accountKey, authAccountKey, signedInAccountIds, toCopilotAccounts } from "../copilot-accounts.js";
 import { buildCopilotQuotaStatus, buildGitHubQuotaStatus, type CopilotQuotaStatus } from "../copilot-quota.js";
@@ -286,9 +288,6 @@ class CopilotAgentSession implements AgentSession {
   private releasePromise: Promise<AgentSessionRelease> | undefined;
   private toolPermissionsReady: Promise<void> | undefined;
   private subagentTail: Promise<void> = Promise.resolve();
-  private subagentModel: string | undefined;
-  private subagentModelFromEvent = false;
-  private appliedSubagents: string | undefined;
   private stopSubagentWatch: (() => void) | undefined;
   constructor(
     private readonly session: CopilotSession,
@@ -306,53 +305,34 @@ class CopilotAgentSession implements AgentSession {
     private readonly fusionTiers: () => FusionTierNames = () => new Map(),
   ) {}
 
-  /** Re-applied on each session model change; agentId-tagged sub-agent changes are ignored. */
-  async startSubagentPlan(plan: SubagentPlan, initialModel: string | undefined): Promise<void> {
-    if (plan.secondOpinion.length > 0 && typeof this.session.on === "function") {
-      this.stopSubagentWatch = this.session.on((event) => {
-        if (event?.type !== "session.model_change" || (typeof event.agentId === "string" && event.agentId)) return;
-        const model = event.data?.newModel;
-        if (typeof model !== "string" || !model) return;
-        this.subagentModel = model;
-        this.subagentModelFromEvent = true;
-        void this.applySubagentPlan(plan);
+  async startSubagentPlan(plan: SubagentPlan, initialModel: string | undefined, authors: ReviewAuthors): Promise<void> {
+    const sid = this.session.sessionId.slice(0, 8);
+    if (plan.reviews.candidates.length) {
+      this.stopSubagentWatch = this.session.on?.((event) => {
+        const id = event.agentId;
+        if (event.type === "session.model_change") authors.set(id, { model: event.data.newModel });
+        else if (id && (event.type === "subagent.configured" || event.type === "assistant.message" || event.type === "assistant.usage")) {
+          const observation = changedInferenceModel(authors.get(id), event.data);
+          if (observation) authors.set(id, observation);
+        } else if (id && (event.type === "subagent.completed" || event.type === "subagent.failed")) {
+          authors.delete(id);
+        }
       });
+      // A model change seen while reading is newer than the read.
+      const model = initialModel ?? (await this.getCurrentModel().catch((error) => {
+        this.logger.warn(`[copilot-backend] [${sid}] Cannot identify the chat model for reviews: ${String(error)}`);
+      }))?.modelId;
+      if (model && !authors.has(undefined)) authors.set(undefined, { model });
     }
-    const model = initialModel ?? (plan.secondOpinion.length > 0 ? await this.readModelForSubagents() : undefined);
-    // A model change seen while reading is newer than the read.
-    if (!this.subagentModelFromEvent) this.subagentModel = model;
-    await this.applySubagentPlan(plan);
-  }
-
-  private async readModelForSubagents(): Promise<string | undefined> {
-    try {
-      return (await this.getCurrentModel())?.modelId;
-    } catch {
-      return undefined;
+    const tools = this.session.rpc?.tools;
+    if (!tools?.updateSubagentSettings) {
+      this.logger.warn(`[copilot-backend] [${sid}] Runtime cannot apply Bridge sub-agent settings; using CLI user settings`);
+      return;
     }
-  }
-
-  // Queues the update, not the caller's timed wait, so a slow one can't land after a newer one.
-  private applySubagentPlan(plan: SubagentPlan): Promise<void> {
-    const sid = typeof this.session?.sessionId === "string" ? this.session.sessionId.slice(0, 8) : "unknown";
-    const raw = this.subagentTail.then(async () => {
-      if (this.releasePromise) return;
-      const subagents = subagentSettingsForModel(plan, this.subagentModel);
-      const key = JSON.stringify(subagents);
-      if (key === this.appliedSubagents) return;
-      const update = this.session?.rpc?.tools?.updateSubagentSettings;
-      if (typeof update !== "function") {
-        this.logger.warn(`[copilot-backend] [${sid}] Runtime cannot apply Bridge sub-agent settings; using CLI user settings`);
-        this.stopSubagentWatch?.();
-        return;
-      }
-      // The runtime override replaces the CLI user's sub-agent settings for this session only.
-      await update.call(this.session.rpc.tools, { subagents });
-      this.appliedSubagents = key;
-    });
-    this.subagentTail = raw.catch(() => undefined);
-    // A failed apply leaves the session usable on the CLI user's settings, so it is only logged.
-    return this.rpc("session.updateSubagentSettings", () => raw).catch((error) => {
+    // Pin ordinary roles once. A session-wide critic preference would race parallel draws.
+    const raw = tools.updateSubagentSettings({ subagents: { agents: plan.agents } });
+    this.subagentTail = raw.then(() => undefined, () => undefined);
+    await this.rpc("session.updateSubagentSettings", () => raw).catch((error) => {
       this.logger.warn(
         `[copilot-backend] [${sid}] Failed to apply Bridge sub-agent settings; using CLI user settings: ${
           error instanceof Error ? error.message : String(error)
@@ -881,8 +861,30 @@ function keepMcpToolsLoaded(servers: unknown): unknown {
   ]));
 }
 
+// The root chat has no agentId. Nested reviewers must not borrow its model.
+type ReviewAuthors = Map<string | undefined, InferenceModel>;
+
+function withReviewDraw(hooks: SessionHooks | undefined, plan: SubagentPlan, authors: ReviewAuthors): SessionHooks {
+  return {
+    ...hooks,
+    onPreToolUse: async (input, invocation) => {
+      const prior = await hooks?.onPreToolUse?.(input, invocation);
+      if (input.toolName !== "task" || prior?.permissionDecision === "deny" || prior?.permissionDecision === "ask") return prior;
+      const args = prior?.modifiedArgs ?? input.toolArgs;
+      if (!isRecord(args) || args.agent_type !== SECOND_OPINION_SUBAGENT) return prior;
+      if (args.model !== undefined || args.reasoning_effort !== undefined || args.context_tier !== undefined) return prior;
+      const author = authors.get(input.agentId)?.model;
+      if (!author) return prior;
+      const [pick] = drawReviewers(plan.reviews, [author], 1, randomInt);
+      if (!pick) return prior;
+      return { ...prior, modifiedArgs: { ...args, ...reviewTaskArgs(pick) } };
+    },
+  };
+}
+
 function prepareCopilotSessionConfig(config: AgentSessionConfig, fusionTiers?: FusionTierNames): {
   sdkConfig: Record<string, unknown>;
+  authors: ReviewAuthors;
   pendingInteractionEvents: boolean;
   useNativeToolPermissions: boolean;
   subagents: SubagentPlan | undefined;
@@ -909,8 +911,11 @@ function prepareCopilotSessionConfig(config: AgentSessionConfig, fusionTiers?: F
     sdkConfig.onElicitationRequest = PENDING_INTERACTION_PLACEHOLDER;
     sdkConfig.askUserVariant = PENDING_INTERACTION_ASK_USER_VARIANT;
   }
+  const authors: ReviewAuthors = new Map();
+  if (subagents?.reviews.candidates.length) sdkConfig.hooks = withReviewDraw(config.hooks, subagents, authors);
   return {
     sdkConfig,
+    authors,
     pendingInteractionEvents,
     useNativeToolPermissions: !sdkConfig.onPermissionRequest,
     subagents,
@@ -1615,7 +1620,7 @@ export class CopilotBackend implements AgentBackend {
       prepared.fusionContextTokens,
       () => this.fusionTierNames,
     );
-    if (prepared.subagents) await wrapped.startSubagentPlan(prepared.subagents, initialModel);
+    if (prepared.subagents) await wrapped.startSubagentPlan(prepared.subagents, initialModel, prepared.authors);
     return wrapped;
   }
 

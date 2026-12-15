@@ -24,6 +24,7 @@ import { formatDuration } from "../lib/tool-presentation";
 import { timeAgo } from "../time";
 import { useIsMobile } from "../useIsMobile";
 import ToolResultModal from "./ToolResultModal";
+import { AgentModelDetail } from "./SubAgentGroup";
 import { AGENT_PROSE } from "./shared/prose-classes";
 import { DS, cx } from "../design/tokens";
 import { Button, Details, EmptyHint, MetaLine, Notice, StatusIcon } from "../design/primitives";
@@ -236,6 +237,7 @@ function AgentRow({ sessionId, task, agent, latestStep, loadedStepCount, now, op
       {open && (
         // The rows run the width of the bar; what a row opens onto keeps a measure that reads.
         <div className={cx(DS.rail, DS.motion.reveal, "max-w-3xl space-y-3 pb-2")}>
+          <AgentModelDetail agent={agent} taskModel={task.model} />
           {step && description && <p className={DS.text.prose}>{description}</p>}
           {task.status === "failed" && shown.error && (
             <Notice tone="danger" title="This agent failed">{shown.error}</Notice>
@@ -268,7 +270,6 @@ function AgentRow({ sessionId, task, agent, latestStep, loadedStepCount, now, op
           <MetaLine
             items={[
               task.agentType && task.agentType !== name ? task.agentType : undefined,
-              task.model,
               stepCount > 0 ? plural(stepCount, "step") : undefined,
               task.startedAt ? `started ${timeAgo(task.startedAt)}` : undefined,
               wentIdle ? `went idle ${wentIdle}` : undefined,

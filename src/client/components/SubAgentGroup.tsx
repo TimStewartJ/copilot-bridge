@@ -4,7 +4,8 @@ import remarkGfm from "remark-gfm";
 import remarkBreaks from "remark-breaks";
 import { Bot, ChevronRight, CircleAlert, Loader2 } from "lucide-react";
 import type { ToolArgs, ToolCall } from "../api";
-import { getTranscriptAgentActiveMs } from "../../shared/transcript-agents.js";
+import { getTranscriptAgentActiveMs, type TranscriptAgent } from "../../shared/transcript-agents.js";
+import { useModelHidden } from "./chat/model-hidden-context";
 import type { ToolCallTreeNode } from "../lib/tool-call-tree";
 import { getToolCallStatus, getToolCallStatusLabel } from "../lib/tool-call-status";
 import { formatDuration, getToolDurationMs } from "../lib/tool-presentation";
@@ -41,6 +42,21 @@ function summarizeInstruction(content: string): string {
 
 function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+export function AgentModelDetail({ agent, taskModel }: { agent?: TranscriptAgent; taskModel?: string }) {
+  const hidden = useModelHidden();
+  const model = agent?.model ?? agent?.dispatchedModel;
+  const requested = agent?.requestedModel ?? (!model ? taskModel : undefined);
+  if (!model && !requested) return null;
+  return (
+    <p className={cx(DS.usage.meta, "flex flex-wrap gap-x-2 [overflow-wrap:anywhere]")}>
+      {hidden ? "Model hidden" : model ? <>
+        <span>{agent?.model ? "Model" : "Dispatched model"}: {model}</span>
+        {requested && requested !== model && <span className={DS.tone.warning}>Requested: {requested}</span>}
+      </> : `Requested model: ${requested}`}
+    </p>
+  );
 }
 
 function SectionLabel({ children }: { children: ReactNode }) {
@@ -101,7 +117,8 @@ export default memo(function SubAgentGroup({ agentTool, childNodes = [], loadedS
       : getToolDurationMs(agentTool);
 
   // A row that counts steps opens, if only to say which stretches they are in.
-  const hasContent = stepCount > 0 || Boolean(result) || !!progressText || instructions.length > 0;
+  const hasContent = stepCount > 0 || Boolean(result) || !!progressText || instructions.length > 0
+    || !!agent?.model || !!agent?.dispatchedModel || !!agent?.requestedModel;
   const [expanded, setExpanded] = useState(defaultExpanded && hasContent);
   const [showFullModal, setShowFullModal] = useState(false);
   const autoExpandedRef = useRef(defaultExpanded && hasContent);
@@ -155,6 +172,7 @@ export default memo(function SubAgentGroup({ agentTool, childNodes = [], loadedS
       </button>
       {expanded && (
         <div className="mb-2 ml-[7px] mt-1 space-y-3 border-l pl-4" style={{ borderLeftColor: "var(--color-agent-border)" }}>
+          <AgentModelDetail agent={agent} />
           {instructions.length > 0 && (
             <div className="max-h-72 space-y-2 overflow-auto">
               {instructions.map((instruction, index) => (

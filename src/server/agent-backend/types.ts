@@ -10,6 +10,7 @@ import type {
   PermissionRequest,
   PermissionRequestResult,
   SectionOverride,
+  SessionHooks,
 } from "@microsoft/copilot-sdk";
 import type { CopilotAccount } from "../../shared/copilot-accounts.js";
 import type { CopilotQuotaStatus } from "../copilot-quota.js";
@@ -65,7 +66,8 @@ export interface AgentSessionConfig {
   preserveModelOnResume?: boolean;
   /** Surface native pending-interaction events without an in-process responder; may be ignored. */
   pendingInteractionEvents?: boolean;
-  /** Applied after every create/resume (the runtime doesn't persist it) and on model changes. */
+  hooks?: SessionHooks;
+  /** Ordinary role settings and the pool for per-launch second opinions. */
   subagents?: SubagentPlan;
   /** Experimental Fusion prompt-token limit, applied on create, resume and switch to Fusion. */
   fusionContextTokens?: number;

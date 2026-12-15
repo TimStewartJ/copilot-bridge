@@ -804,6 +804,7 @@ describe("readMessagesFromDisk latest-page path", () => {
         name: "moves-agent",
         agentType: "general-purpose",
         description: "Refactor move generation",
+        mainChatLaunch: true,
         background: true,
         status: "running",
         startedAt: at(0, 2),
@@ -829,12 +830,16 @@ describe("readMessagesFromDisk latest-page path", () => {
     appendFileSync(eventsPath, [
       { type: "assistant.turn_start", agentId: moves.agentId, timestamp: at(29), data: { parentToolCallId: moves.toolCallId } },
       { type: "assistant.message", agentId: moves.agentId, timestamp: at(30), data: { parentToolCallId: moves.toolCallId, content: "Move generation is refactored.", toolRequests: [] } },
-      { type: "subagent.completed", agentId: moves.agentId, timestamp: at(30, 2), data: { toolCallId: moves.toolCallId } },
+      { type: "session.usage_record", agentId: moves.agentId, data: { usage: { model: "worker-model" } } },
+      { type: "subagent.completed", agentId: moves.agentId, timestamp: at(30, 2), data: { toolCallId: moves.toolCallId, configuredModelPreference: "preferred" } },
     ].map((event) => `${JSON.stringify(event)}\n`).join(""));
     const afterReport = await readMessagesFromDisk(deps, sessionId, { limit: 50 });
 
     expect(spans.filter((span) => span.name === "session.readFromDisk.stats").at(-1)?.metadata?.cacheResult).toBe("resumed");
-    expect(afterReport.agents[0]).toMatchObject({ status: "finished", endedAt: at(30, 2), activeMs: 30 * 60_000, toolCount: 60 });
+    expect(afterReport.agents[0]).toMatchObject({
+      status: "finished", endedAt: at(30, 2), activeMs: 30 * 60_000, toolCount: 60,
+      model: "worker-model", requestedModel: "preferred",
+    });
     expect(afterReport.agents[0]).not.toHaveProperty("activeSince");
     expect(afterReport.agents[1]).toMatchObject({ toolCallId: "task-saves", status: "running" });
     clearEventLogStatsCache(sessionId);

@@ -89,14 +89,16 @@ describe("skill pack settings", () => {
 });
 
 describe("model roles block", () => {
-  it("lists helpers, reviewers and a panel, and says when the panel has one model family", () => {
-    const presets = { preset1: { model: "gpt-fast" }, preset2: { model: "gpt-standard" }, preset3: { model: "claude-deep" } };
-    const block = formatModelRolesBlock({ modelPresets: presets, modelRoles: { reviewers: { tier: "preset3" } } })!;
+  it("separates routine defaults from fresh reviewer draws even before the catalog loads", () => {
+    const block = formatModelRolesBlock({
+      modelPresets: { preset1: { model: "gpt-fast" }, preset3: { model: "claude-deep" } },
+      modelRoles: { reviewers: { tier: "preset3" } },
+    });
     expect(block).toContain("- helpers (searches, commands, routine sub-tasks): gpt-fast");
     expect(block).toContain("- reviewers (review and judgment): claude-deep");
-    expect(block).toContain("The panel covers 2 model families.");
-    const single = formatModelRolesBlock({ modelPresets: { preset2: { model: "gpt-standard" } } })!;
-    expect(single).toContain("panel review is degraded");
+    expect(block).toContain("rubber-duck");
+    expect(block).toContain("draw_reviewers");
+    expect(block).toContain("read_session(agentModels: true)");
   });
 });
 

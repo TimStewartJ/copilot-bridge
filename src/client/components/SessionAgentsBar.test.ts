@@ -173,7 +173,7 @@ describe("SessionAgentsBar", () => {
 
   it("opens an idle agent’s full brief and rereads its report when the listing changes", async () => {
     const listed = (latestResponse: string) => listing([
-      task("a-moves", { status: "idle", toolCallId: "call-moves", name: "moves-agent", description: "Refactor move generation", latestResponse }),
+      task("a-moves", { status: "idle", toolCallId: "call-moves", name: "moves-agent", description: "Refactor move generation", model: "selected", latestResponse }),
     ]);
     const detail = (latestResponse: string): SessionAgentDetailResponse => ({
       source: "live",
@@ -195,16 +195,20 @@ describe("SessionAgentsBar", () => {
     expect(text(harness)).toContain("Brief");
     expect(text(harness)).toContain("Refactor move generation without changing behaviour.");
     expect(text(harness)).not.toContain("(truncated)");
+    expect(text(harness)).toContain("Requested model: selected");
 
     // Same state, new words: the counts moving makes the bar read the list again.
     fetchSessionAgents.mockResolvedValue(listed("Moved the gen…"));
     fetchSessionAgentDetail.mockResolvedValue(detail("Moved the generator into its own module."));
     await harness.render(createElement(SessionAgentsBar, {
       ...props,
+      agents: buildTranscriptAgentDirectory([record("call-moves", { model: "selected", requestedModel: "selected" })]),
       backgroundAgents: liveSummary({ running: 1, idle: 1, total: 2 }),
     }));
     await waitUntilAct(harness.act, () => text(harness).includes("into its own module"), { label: "newer report" });
 
+    expect(text(harness)).toContain("Model: selected");
+    expect(text(harness)).not.toContain("Requested");
     expect(fetchSessionAgentDetail).toHaveBeenCalledTimes(2);
   });
 

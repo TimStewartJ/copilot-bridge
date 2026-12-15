@@ -1,4 +1,4 @@
-import { getSdkAgentId, isSdkAgentUserMessage, isSdkPersistenceSessionError } from "./sdk-event-identity.js";
+import { changedInferenceModel, concreteModel, getSdkAgentId, isSdkAgentUserMessage, isSdkPersistenceSessionError } from "./sdk-event-identity.js";
 import { isHiddenTool } from "../shared/tool-visibility.js";
 import type { TranscriptAgent, TranscriptAgentStatus } from "../shared/transcript-agents.js";
 
@@ -7,9 +7,11 @@ const MAX_TRACKED_AGENTS = 200;
 /** Launching calls seen whose agent has not reported in yet. */
 const MAX_PENDING_LAUNCHES = 32;
 
-export type AgentLifecycleChange = "started" | "resumed" | "finished" | "failed" | "stopped";
+export type AgentLifecycleChange = "started" | "resumed" | "finished" | "failed" | "stopped" | "model";
 
 interface FoldAgent extends TranscriptAgent {
+  /** API name paired with a different provider-reported model on the same usage receipt. */
+  modelAlias?: string;
   /** Whether the agent's latest model call asked for tools; unknown until it makes one. */
   lastCallAskedForTools?: boolean;
 }
@@ -22,6 +24,7 @@ interface PendingLaunch {
   agentType?: string;
   description?: string;
   background?: boolean;
+  mainChatLaunch?: true;
   parentToolCallId?: string;
 }
 
@@ -35,6 +38,30 @@ function nonEmptyString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
+function recordInference(agent: FoldAgent, data: Record<string, unknown>): AgentLifecycleChange | undefined {
+  const observation = changedInferenceModel(agent, data);
+  if (!observation) return undefined;
+  delete agent.dispatchedModel;
+  Object.assign(agent, observation);
+  return "model";
+}
+
+function recordDispatch(agent: FoldAgent, data: Record<string, unknown>): AgentLifecycleChange | undefined {
+  const dispatched = concreteModel(data.firstDispatchedModel);
+  const dispatchOnly = agent.model ? undefined : dispatched ?? agent.dispatchedModel;
+  const explicit = nonEmptyString(data.explicitModelOverride);
+  const preference = data.modelSelectionSource === "explicit_override" ? undefined : data.configuredModelPreference;
+  const requested = concreteModel(explicit ?? preference) ?? agent.requestedModel;
+  const matchesPreference = data.configuredModelMatchesActual === true
+    && (!explicit || data.explicitModelMatchesPreference === true);
+  const request = (agent.model || dispatchOnly) && (requested === dispatched || matchesPreference) ? undefined : requested;
+  if (dispatchOnly === agent.dispatchedModel && request === agent.requestedModel) return undefined;
+  if (dispatchOnly) agent.dispatchedModel = dispatchOnly;
+  if (request) agent.requestedModel = request;
+  else delete agent.requestedModel;
+  return "model";
+}
+
 function timeOf(value: string | undefined): number | undefined {
   if (!value) return undefined;
   const ms = Date.parse(value);
@@ -46,7 +73,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function toPublicAgent(agent: FoldAgent): TranscriptAgent {
-  const { lastCallAskedForTools: _lastCallAskedForTools, ...record } = agent;
+  const { lastCallAskedForTools: _lastCallAskedForTools, modelAlias, ...record } = agent;
+  if (record.requestedModel && (record.requestedModel === modelAlias || record.requestedModel === record.model)) {
+    delete record.requestedModel;
+  }
   return record;
 }
 
@@ -105,12 +135,12 @@ export class TranscriptAgentFold {
     return this.toolCallByAgentId.get(agentId);
   }
 
-  /** Takes the next event; returns the agent change when it started or ended work, else nothing. */
+  /** Returns changes in activity or model that warrant refreshing the transcript. */
   observe(event: unknown): AgentLifecycleChange | undefined {
     this.tookOnAgent = false;
     const change = this.apply(event);
     // A fold started mid-session first meets an earlier run's agent when a follow-up resumes it.
-    return change ?? (this.tookOnAgent ? "resumed" : undefined);
+    return this.tookOnAgent ? "resumed" : change;
   }
 
   private apply(event: unknown): AgentLifecycleChange | undefined {
@@ -122,16 +152,19 @@ export class TranscriptAgentFold {
     switch (type) {
       case "subagent.started":
         return this.start(event, data, at);
-      case "subagent.completed": {
-        const agent = this.agentOfLaunch(data.toolCallId);
-        // Fires after turn 1 and again, cancelled, when let go; later turns end on a no-tool call.
-        if (!agent || agent.status !== "running") return undefined;
-        // Let go while still at work, it was cut short.
-        return this.end(agent, at, data.cancelled === true ? "stopped" : "finished");
-      }
+      case "subagent.completed":
       case "subagent.failed": {
         const agent = this.agentOfLaunch(data.toolCallId);
-        return agent && agent.status !== "failed" ? this.end(agent, at, "failed") : undefined;
+        if (!agent || (data.cancelled === true && agent.status !== "running")) return undefined;
+        // The last turn can end before the SDK reports which model it dispatched.
+        const change = recordDispatch(agent, data);
+        if (type === "subagent.failed") {
+          return agent.status !== "failed" ? this.end(agent, at, "failed") : change;
+        }
+        // Fires after turn 1 and again, cancelled, when let go; later turns end on a no-tool call.
+        if (agent.status !== "running") return change;
+        // Let go while still at work, it was cut short.
+        return this.end(agent, at, data.cancelled === true ? "stopped" : "finished");
       }
       case "session.error": {
         if (isSdkPersistenceSessionError(event)) return undefined;
@@ -164,7 +197,14 @@ export class TranscriptAgentFold {
         if (!agent) return undefined;
         const change = this.resume(agent, at);
         agent.lastCallAskedForTools = Array.isArray(data.toolRequests) && data.toolRequests.length > 0;
-        return change;
+        const modelChange = recordInference(agent, data);
+        return change ?? modelChange;
+      }
+      case "assistant.usage":
+      case "session.usage_record": {
+        const agent = this.agentOfEvent(event, data);
+        if (!agent) return undefined;
+        return recordInference(agent, isRecord(data.usage) ? data.usage : data);
       }
       case "assistant.turn_end": {
         const agent = this.agentOfEvent(event, data);
@@ -206,6 +246,8 @@ export class TranscriptAgentFold {
       if (agentId) this.identify(existing, agentId);
       if (launch?.description && !existing.description) existing.description = launch.description;
       if (launch?.parentToolCallId && !existing.parentToolCallId) existing.parentToolCallId = launch.parentToolCallId;
+      if (existing.parentToolCallId || data.parentId) delete existing.mainChatLaunch;
+      else if (launch?.mainChatLaunch) existing.mainChatLaunch = true;
       if (background) existing.background = true;
       return this.resume(existing, at);
     }
@@ -218,6 +260,7 @@ export class TranscriptAgentFold {
       ...(agentType ? { agentType } : {}),
       ...(launch?.description ? { description: launch.description } : {}),
       ...(launch?.parentToolCallId ? { parentToolCallId: launch.parentToolCallId } : {}),
+      ...(launch?.mainChatLaunch && !data.parentId ? { mainChatLaunch: true as const } : {}),
       ...(background ? { background: true } : {}),
       status: "running",
       ...(launchedAt ? { startedAt: launchedAt } : {}),
@@ -256,6 +299,7 @@ export class TranscriptAgentFold {
         ...(description ? { description } : {}),
         ...(args?.mode === "background" ? { background: true } : {}),
         ...(owner ? { parentToolCallId: owner.toolCallId } : {}),
+        ...(!owner && !getSdkAgentId(event) && !data.parentToolCallId ? { mainChatLaunch: true as const } : {}),
       });
       while (this.pending.size > MAX_PENDING_LAUNCHES) {
         const oldest = this.pending.keys().next().value;
@@ -316,6 +360,10 @@ export class TranscriptAgentFold {
   private resume(agent: FoldAgent, at: string | undefined): AgentLifecycleChange | undefined {
     if (agent.status === "running") return undefined;
     agent.status = "running";
+    delete agent.model;
+    delete agent.dispatchedModel;
+    delete agent.modelAlias;
+    delete agent.requestedModel;
     delete agent.endedAt;
     if (at) agent.activeSince = at;
     else delete agent.activeSince;

@@ -271,6 +271,31 @@ describe("Helm tools", () => {
       .handler({}, { sessionId: workerChat })).toMatchObject({ resultType: "failure" });
   });
 
+  it("reads only the caller's reviewers and never counts a dispatch as a response", async () => {
+    const { ctx } = createContext();
+    const sessionId = HELM_SESSION_ID;
+    const reader = createReadSessionTool(ctx, { getFacade: () => createFacade() });
+    const base = { status: "finished" as const, activeMs: 0, toolCount: 0, failedToolCount: 0 };
+    const history = await ctx.sessionManager.readMessagesFromDisk(sessionId);
+    vi.mocked(ctx.sessionManager.readMessagesFromDisk).mockResolvedValue({ ...history, agents: [
+      { ...base, name: "orphan", toolCallId: "lost-launch", model: "unrelated" },
+      { ...base, name: "one", agentId: "a", toolCallId: "first", mainChatLaunch: true, model: "observed", requestedModel: "preferred" },
+      { ...base, name: "two", agentId: "b", toolCallId: "second", parentToolCallId: "first", dispatchedModel: "only" },
+    ] });
+    ctx.sessionManager.getReportedModelVendor = (id) => id === "observed" ? "Example" : undefined;
+    const args = { agentModels: true };
+    expect(await reader.handler(args, { sessionId })).toEqual({ agents: [
+      { name: "one", agentId: "a", status: "finished", observedModel: "observed", reportedVendor: "Example", requestedModel: "preferred" },
+    ] });
+    expect(await reader.handler(args, { sessionId, agentId: "a" })).toEqual({ agents: [
+      { name: "two", agentId: "b", status: "finished", observedModel: null, reportedVendor: null, dispatchedModel: "only" },
+    ] });
+    expect(await reader.handler({ ...args, session: "another" }, { sessionId })).toMatchObject({ resultType: "failure" });
+    expect(await reader.handler(args, { sessionId, agentId: "unknown" })).toMatchObject({ resultType: "failure" });
+    Object.assign(ctx, { modelComparisons: { view: () => ({}) } });
+    expect(await reader.handler(args, { sessionId })).toMatchObject({ agents: [], note: expect.any(String) });
+  });
+
   it("finds a task by what it is about, and retries with any word when every word misses", async () => {
     const { ctx } = createContext();
     const search = vi.fn(async (request: { anyWord?: boolean }) => (request.anyWord

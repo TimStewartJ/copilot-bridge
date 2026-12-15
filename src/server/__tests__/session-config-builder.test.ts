@@ -362,24 +362,31 @@ describe("session-config-builder", () => {
       callbacks: createCallbacks(),
     });
 
-    it("plans Helpers and Reviewers from their roles and rubber-duck's candidates from the tiers, on create and resume", () => {
+    it("uses off-tier review choices without changing role defaults on create and resume", () => {
+      const models = [...catalog, { id: "gpt-review", supportedReasoningEfforts: allEfforts }];
+      const settings = {
+        modelPresets,
+        modelRoles: { reviewers: { tier: "preset2" } },
+        bestModels: { gpt: { model: "gpt-review", reasoningEffort: "low" } },
+      };
       for (const forResume of [false, true]) {
-        const plan = build({ modelPresets, modelRoles: { reviewers: { tier: "preset2" } } }, { forResume, models: catalog }).subagents!;
+        const cfg = build(settings, { forResume, models });
+        const plan = cfg.subagents!;
         expect(plan.agents.task).toEqual({ model: "gpt-6-luna", effortLevel: "max" });
         expect(plan.agents["code-review"]).toEqual({ model: "gpt-6.1-sol", effortLevel: "max" });
-        // Strongest first: Deep, Standard, Fast.
-        expect(plan.secondOpinion.map((entry: { model: string }) => entry.model)).toEqual(["claude-opus-5.5", "gpt-6.1-sol", "gpt-6-luna"]);
+        expect(plan.reviews.candidates.map((entry) => entry.model)).toEqual(["claude-opus-5.5", "gpt-review"]);
+        expect(cfg.systemMessage.content).toContain("draw_reviewers");
       }
     });
 
     it("omits unavailable models and sends no effort the model list does not confirm", () => {
       const missing = build({ modelPresets }, { models: [{ id: "gpt-6.1-sol", supportedReasoningEfforts: allEfforts }, { id: "gpt-6-luna", policy: { state: "disabled" } }] }).subagents!;
       expect(missing.agents).not.toHaveProperty("task");
-      expect(missing.secondOpinion).toEqual([{ model: "gpt-6.1-sol", effortLevel: "max" }]);
+      expect(missing.reviews.candidates).toMatchObject([{ model: "gpt-6.1-sol", reasoningEffort: "high" }]);
       for (const models of [undefined, []]) {
         const unknown = build({ modelPresets }, { models }).subagents!;
         expect(unknown.agents.task).toEqual({ model: "gpt-6-luna" });
-        expect(unknown.secondOpinion[0]).toEqual({ model: "claude-opus-5.5" });
+        expect(unknown.reviews.candidates).toEqual([]);
       }
     });
 

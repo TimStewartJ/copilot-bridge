@@ -7,9 +7,6 @@ import {
 } from "./skills-registry.js";
 import { resolveModelRole, type RoleModelInfo } from "./model-roles.js";
 import type { AppSettings } from "./settings-store.js";
-import { MODEL_PRESET_SLOTS } from "../shared/model-presets.js";
-import { MODEL_TIER_INFO } from "../shared/model-roles.js";
-import { getModelFamily, getModelFamilyLabel } from "../shared/model-families.js";
 import { SKILL_ROLES, SKILL_ROLE_DESCRIPTIONS } from "../shared/workflow-vocabulary.js";
 
 export const SKILL_CATALOG_REFRESH_MS = 5 * 60_000;
@@ -131,7 +128,7 @@ Playbooks name roles instead of services. No installed skill fills a role on thi
   ].join("\n");
 }
 
-/** Models playbooks name by role: helpers, reviewers, and a cross-model panel from the tiers. */
+/** Stable across chat model changes: the reviewer may be checking a different worker. */
 export function formatModelRolesBlock(
   settings: Pick<AppSettings, "modelRoles" | "modelPresets" | "model"> | undefined,
   models?: readonly RoleModelInfo[],
@@ -142,28 +139,14 @@ export function formatModelRolesBlock(
   const describe = (resolved: { model?: string; reasoningEffort?: string }, fallback: string) => resolved.model
     ? `${resolved.model}${resolved.reasoningEffort ? ` (${resolved.reasoningEffort})` : ""}`
     : fallback;
-  const panel = new Map<string, string>();
-  const addToPanel = (model: string | undefined, label: string) => {
-    if (!model || panel.has(model)) return;
-    if (models && models.length > 0 && !models.some((candidate) => candidate.id === model && candidate.policy?.state !== "disabled")) return;
-    panel.set(model, label);
-  };
-  addToPanel(reviewers.model, "reviewers");
-  for (const slot of [...MODEL_PRESET_SLOTS].reverse()) {
-    addToPanel(settings.modelPresets?.[slot]?.model, `${MODEL_TIER_INFO[slot].label} tier`);
-  }
-  addToPanel(settings.model, "new chats");
-  const families = new Set([...panel.keys()].map((model) => getModelFamily(model)));
-  const panelLines = [...panel.entries()].map(([model, label]) => `${model} (${getModelFamilyLabel(getModelFamily(model))}, ${label})`);
   return [
     "<model_roles>",
-    "Playbooks ask for models by role. Pass the model to the task tool when a step names a role.",
+    "Routine task calls use these defaults without overrides:",
     `- helpers (searches, commands, routine sub-tasks): ${describe(helpers, "the runtime's default for sub-agents")}`,
     `- reviewers (review and judgment): ${describe(reviewers, "the chat's own model")}`,
-    `- panel (cross-model review, different families first): ${panelLines.length > 0 ? panelLines.join("; ") : "only the chat's own model is configured"}`,
-    families.size < 2
-      ? "The panel has one model family, so a panel review is degraded: say so in its result."
-      : `The panel covers ${families.size} model families.`,
+    "For one second opinion on your own work, launch rubber-duck without overrides. Bridge inserts the random pick at launch; the runtime shows those fields as overrides too.",
+    "For a panel, another author or no rubber-duck, call draw_reviewers once (count: 1–4; authorModels: all observed author IDs if different). Never guess. Pass each returned task's model, reasoning_effort if present and context_tier exactly to an overridable role. Do not redraw; use write_agent for follow-ups.",
+    "Check read_session(agentModels: true). Count only observedModel and reported vendors for those IDs. Flag shortfalls, unknowns, fallbacks and shared makers or vendors.",
     "</model_roles>",
   ].join("\n");
 }

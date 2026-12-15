@@ -28,8 +28,6 @@ import {
   type ModelRoles,
   type ResolvedModelRole,
 } from "../../../shared/model-roles.js";
-import { pickSecondOpinion } from "../../../shared/subagent-settings.js";
-import { getModelFamilyLabel, type ModelFamily } from "../../../shared/model-families.js";
 import {
   DEFAULT_MODEL_AB_TEST_ARMS,
   MODEL_AB_TEST_ARMS,
@@ -67,21 +65,6 @@ interface ModelChoice {
   model: string;
   reasoningEffort?: string;
   contextTier?: CopilotContextTier;
-}
-
-/** Which tier rubber-duck uses in Claude and GPT chats: the strongest of the other family. */
-function describeSecondOpinion(presets: NonNullable<AppSettings["modelPresets"]>, models: readonly ModelInfo[]): string {
-  // As on the server: with a model list, a tier whose model is not on it is skipped.
-  const usable = (model: string) => models.length === 0 || models.some((entry) => entry.id === model);
-  const tiers = [...MODEL_PRESET_SLOTS].reverse().flatMap((slot) => presets[slot]?.model && usable(presets[slot]!.model) ? [{ slot, model: presets[slot]!.model }] : []);
-  const parts = (["claude", "gpt"] as const satisfies readonly ModelFamily[]).flatMap((family) => {
-    const pick = pickSecondOpinion(tiers, family);
-    if (!pick) return [];
-    const name = models.find((model) => model.id === pick.model)?.name ?? pick.model;
-    return [`${MODEL_TIER_INFO[pick.slot].label} (${name}) in ${getModelFamilyLabel(family)} chats`];
-  });
-  if (!parts.length) return "Rubber-duck runs on Copilot's pick from another model family.";
-  return `Rubber-duck uses your strongest tier from the other family: ${parts.join(", ")}. Otherwise Copilot's pick.`;
 }
 
 type RoleValue = ModelPresetSlot | "automatic" | "custom";
@@ -310,7 +293,7 @@ export function ModelsSection({ draft, setDraft, moveAction, advancedOpen = fals
   </SettingsSection>;
 }
 
-/** Each maker's best model, which Compare models judges with; the user can change any of them. */
+/** Family choices shared by second opinions, review panels and model comparison judges. */
 function BestModelsBlock({ draft, setDraft, models }: {
   draft: AppSettings;
   setDraft: (draft: AppSettings) => void;
@@ -329,6 +312,7 @@ function BestModelsBlock({ draft, setDraft, models }: {
   return (
     <div>
       <h3 className={cx(DS.text.sectionLabel, "mb-1")}>Best model per family</h3>
+      <p className={DS.setting.hint}>Second opinions and panels pick reviewers at random from other families.</p>
       <SettingList>
         {makers.map((maker) => {
           const entry = resolved.find((candidate) => candidate.maker === maker);
@@ -593,11 +577,6 @@ function RoleRow({ role, draft, view, models, available, onRole, onCustom }: {
         : runsOn && <p className={cx(DS.text.meta, "mt-2")}>
           {value === "automatic" ? runsOn : `Runs on ${runsOn}`}{view?.isDefault && value !== "custom" ? " · default" : ""}{note ? `. ${note}` : ""}
         </p>}
-      {role === "reviewers" && (
-        <Details label="Second opinion" className="mt-1">
-          <p className={cx(DS.text.meta, "pt-1")}>{describeSecondOpinion(presets, available)}</p>
-        </Details>
-      )}
       {custom && (
         <div className={cx(DS.surface.inset, "mt-3 space-y-2 p-3")}>
           <ModelChoiceFields idPrefix={`role-${role}`} name={info.label} models={available} value={custom} onChange={onCustom}

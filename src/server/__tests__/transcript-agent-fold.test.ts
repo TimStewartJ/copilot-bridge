@@ -82,7 +82,7 @@ describe("TranscriptAgentFold", () => {
     ]);
     expect(agents[0]).toEqual({
       toolCallId: "call-moves", agentId: "agent-moves", name: "moves-agent", agentType: "general-purpose",
-      description: "Refactor move generation", background: true, status: "running", startedAt: at(0), activeSince: at(4),
+      description: "Refactor move generation", mainChatLaunch: true, background: true, status: "running", startedAt: at(0), activeSince: at(4),
       activeMs: 0, toolCount: 0, failedToolCount: 0,
     });
     expect(agents[1]).toMatchObject({ agentId: "agent-review", agentType: "code-review", startedAt: at(1), activeSince: at(5) });
@@ -99,6 +99,59 @@ describe("TranscriptAgentFold", () => {
     expect(changes.filter(Boolean)).toEqual(["started", "finished"]);
     expect(fold.get("call-moves")).toMatchObject({ status: "finished", endedAt: at(90), activeMs: 90_000, toolCount: 1 });
     expect(fold.get("call-moves")).not.toHaveProperty("activeSince");
+  });
+
+  it("keeps the worker's observed model when dispatch metadata arrives after its answer", () => {
+    const fold = new TranscriptAgentFold();
+    observeAll(fold, [
+      launch(MOVES.toolCallId, 0, { model: "preferred" }),
+      started(MOVES.toolCallId, MOVES.agentId, 0, { model: "preferred" }),
+      { type: "assistant.usage", data: { model: "parent" } },
+    ]);
+    expect(fold.get(MOVES.toolCallId)?.model).toBeUndefined();
+    expect(fold.observe(own("assistant.usage", MOVES, 1, { model: "initial" }))).toBe("model");
+    expect(fold.observe(own("assistant.message", MOVES, 2, { model: "answer" }))).toBe("model");
+    fold.observe(own("assistant.turn_end", MOVES, 3));
+    const completion = {
+      type: "subagent.completed", timestamp: at(4),
+      data: { toolCallId: MOVES.toolCallId, firstDispatchedModel: "initial", configuredModelPreference: "preferred" },
+    };
+    expect(fold.observe(completion)).toBe("model");
+    expect(fold.get(MOVES.toolCallId)).toMatchObject({ model: "answer", requestedModel: "preferred", endedAt: at(3) });
+    expect(fold.observe(completion)).toBeUndefined();
+  });
+
+  it.each([
+    [{ firstDispatchedModel: "chosen", explicitModelOverride: "chosen" }, "chosen", undefined],
+    [{ firstDispatchedModel: "preferred-v2", configuredModelMatchesActual: true }, "preferred-v2", undefined],
+    [{ model: "preferred" }, undefined, "preferred"],
+    [{ firstDispatchedModel: "chosen", explicitModelOverride: "auto" }, "chosen", undefined],
+  ] as const)("distinguishes first dispatch from a preference or override: %o", (data, model, requested) => {
+    const fold = new TranscriptAgentFold();
+    fold.observe(started(MOVES.toolCallId, MOVES.agentId, 0));
+    fold.observe({ type: "subagent.completed", data: { toolCallId: MOVES.toolCallId, configuredModelPreference: "preferred", ...data } });
+    const agent = fold.get(MOVES.toolCallId);
+    expect(agent?.model).toBeUndefined();
+    expect(agent?.dispatchedModel).toBe(model);
+    expect(agent?.requestedModel).toBe(requested);
+  });
+
+  it("keeps the provider's response over its API alias, but not across a resumed run", () => {
+    const fold = new TranscriptAgentFold();
+    observeAll(fold, [
+      started(MOVES.toolCallId, MOVES.agentId, 0),
+      own("session.usage_record", MOVES, 1, { usage: { model: "alias", responseModel: "model-v2" } }),
+      own("assistant.message", MOVES, 2, { model: "alias" }),
+      { type: "subagent.completed", data: { toolCallId: MOVES.toolCallId, configuredModelPreference: "alias" } },
+    ]);
+    expect(fold.get(MOVES.toolCallId)?.model).toBe("model-v2");
+    expect(fold.get(MOVES.toolCallId)?.requestedModel).toBeUndefined();
+
+    fold.observe(own("assistant.turn_start", MOVES, 3));
+    fold.observe({ type: "subagent.completed", data: { toolCallId: MOVES.toolCallId, firstDispatchedModel: "next" } });
+    expect(fold.get(MOVES.toolCallId)?.model).toBeUndefined();
+    expect(fold.get(MOVES.toolCallId)?.dispatchedModel).toBe("next");
+    expect(fold.get(MOVES.toolCallId)?.requestedModel).toBeUndefined();
   });
 
   it("takes a follow-up as work again, and reads its end from the agent's own turn", () => {
@@ -225,6 +278,7 @@ describe("TranscriptAgentFold", () => {
 
     fold.observe({ type: "tool.execution_start", agentId: "agent-lost", timestamp: at(1), data: { toolCallId: "t2", toolName: "view", parentToolCallId: "call-lost" } });
     expect(fold.list()).toMatchObject([{ toolCallId: "call-lost", agentId: "agent-lost", name: "agent", status: "running", toolCount: 1 }]);
+    expect(fold.get("call-lost")?.mainChatLaunch).toBeUndefined();
   });
 
   it("reports an agent going back to work when it was launched before the fold began", () => {

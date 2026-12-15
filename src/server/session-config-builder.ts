@@ -10,7 +10,6 @@ import type { Task } from "./task-store.js";
 import type { ChecklistStore } from "./checklist-store.js";
 import { isImageGenerationEnabled, type SettingsStore } from "./settings-store.js";
 import { buildSubagentPlan, type SubagentPlan } from "../shared/subagent-settings.js";
-import { MODEL_PRESET_SLOTS } from "../shared/model-presets.js";
 import { isModelUsable, resolveModelRole, resolveModelTier } from "./model-roles.js";
 import type { ModelPresetSlot } from "../shared/model-presets.js";
 import type { TagStore } from "./tag-store.js";
@@ -339,13 +338,13 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
   }
 
   const settings = deps.settingsStore?.getSettings();
-  // Sent again on resume (the runtime drops it) and on model change (rubber-duck's depends on it).
+  // Resume replaces the SDK handle, including its role overrides and review hook.
   if (settings) {
     const models = params.options?.modelMetadata;
     cfg.subagents = buildSubagentPlan({
       helpers: resolveModelRole(settings, "subagents", models),
       reviewers: resolveModelRole(settings, "reviewers", models),
-      tiers: [...MODEL_PRESET_SLOTS].reverse().map((slot) => settings.modelPresets?.[slot]),
+      bestModels: settings.bestModels,
     }, models);
   }
 
@@ -502,7 +501,7 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
     ...(imageGenerationEnabled ? [IMAGE_GENERATION_GUIDANCE] : []),
     // Changes only when skills, packs or Settings › Models change, which reach a chat on resume.
     ...(deps.skillCatalog ? [formatSkillRolesBlock(catalogSkills, new Set(activePacks.map((pack) => pack.id)))] : []),
-    ...(settings ? [formatModelRolesBlock(settings)] : []),
+    ...(settings ? [formatModelRolesBlock(settings, params.options?.modelMetadata)] : []),
   ].filter((part): part is string => !!part);
 
   if (task) {

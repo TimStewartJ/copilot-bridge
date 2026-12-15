@@ -18,9 +18,17 @@ export interface TranscriptAgent {
   name: string;
   /** The kind of agent, such as "code-review" or "general-purpose". */
   agentType?: string;
+  /** Model from the latest observed inference. */
+  model?: string;
+  /** First dispatch when no inference identified its model. */
+  dispatchedModel?: string;
+  /** An SDK-reported override or preference not confirmed to match the dispatch. */
+  requestedModel?: string;
   /** The one-line brief from the launching call. */
   description?: string;
-  /** The launching call of the agent that launched this one; absent when the main agent did. */
+  /** True only when a launch from the main chat was observed. */
+  mainChatLaunch?: true;
+  /** The launching call of the agent that launched this one, when known. */
   parentToolCallId?: string;
   /** Launched to outlive the turn that launched it. */
   background?: boolean;

@@ -209,6 +209,7 @@ import { ImageBudgetController } from "./image-budget.js";
 import { SessionHolds, type SessionHoldReason } from "./session-holds.js";
 import { SessionAgentRegistry } from "./session-agent-registry.js";
 import { settleTranscriptAgents } from "./transcript-agent-settle.js";
+import { reviewVendor } from "../shared/subagent-settings.js";
 import type {
   AgentCountsSource,
   AgentDismissResult,
@@ -4483,6 +4484,10 @@ export class SessionManager {
       });
       console.warn(`[sdk] Disposable defer worker sweep failed: ${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+
+  getReportedModelVendor(modelId: string): string | undefined {
+    return reviewVendor({ catalog: this.modelMetadata ?? [] }, modelId);
   }
 
   /** List available models from the Copilot SDK */

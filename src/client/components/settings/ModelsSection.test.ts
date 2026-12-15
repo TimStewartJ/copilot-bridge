@@ -134,10 +134,8 @@ describe("ModelsSection", () => {
     await harness.act(() => getReactProps(button(helm, "Standard"))!.onClick());
     expect(setDraft).toHaveBeenLastCalledWith(expect.objectContaining({ modelRoles: { helm: { tier: "preset2" } } }));
 
-    // Reviewers offer the chat's model, not one of their own; rubber-duck is described, not set.
     const reviewers = group(harness.dom.container, "Reviewers and delegated work runs on");
     expect(findAllByTag(reviewers, "button").map((element) => element.textContent)).toEqual(["Fast", "Standard", "Deep", "Same as chat"]);
-    expect(harness.dom.container.textContent).toContain("Standard (GPT-6.1 Sol) in Claude chats, Deep (Claude Opus 5.5) in GPT chats");
 
     // Use recommended leaves Reviewers on the chat's model.
     await harness.act(() => getReactProps(button(harness!.dom.container, "Use recommended"))!.onClick());

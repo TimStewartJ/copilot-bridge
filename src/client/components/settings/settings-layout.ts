@@ -48,7 +48,7 @@ export const SETTINGS_SECTIONS = [
   { id: "computer-use", category: "assistant", title: "Computer use", keywords: ["desktop", "control apps", "cua"] },
   { id: "models", category: "models", title: "Models", keywords: ["tiers", "fast", "standard", "deep", "effort", "context", "what runs on which tier", "new chats", "helm brief", "home brief", "hands-free", "trigger workers", "helpers", "reviewers", "small jobs"] },
   { id: "models-move", category: "models", title: "Move chats", keywords: ["switch model", "change tier", "all existing chats", "bulk", "migrate", "archived"] },
-  { id: "models-advanced", category: "models", title: "Advanced models", keywords: ["best model per family", "compare models", "side by side", "a/b test", "judges", "refresh models", "model list"] },
+  { id: "models-advanced", category: "models", title: "Advanced models", keywords: ["best model per family", "second opinions", "review panels", "rubber-duck", "compare models", "side by side", "a/b test", "judges", "refresh models", "model list"] },
   { id: "helm", category: "helm", title: "How Helm thinks", keywords: ["schedule", "times", "autonomy", "other bridges", "sources", "event watchers", "briefs"] },
   { id: "hands-free", category: "voice", title: "Hands-free", keywords: ["voice", "speaking speed", "patience", "interrupt", "announce", "echo-safe", "connection", "names to know"] },
   { id: "speech-engine", category: "voice", title: "Speech engine", keywords: ["microphone", "mic", "dictation", "speech model", "parakeet", "recordings"] },

@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { CopilotBackend } from "../copilot-backend.js";
+import { resolveReviewPool } from "../../../shared/subagent-settings.js";
 import { AGENT_RPC_TIMEOUTS_MS } from "../rpc-timeouts.js";
 import { makeTestDir } from "../../__tests__/helpers.js";
 
@@ -206,25 +207,38 @@ describe("CopilotBackend wrap fidelity", () => {
 
   const subagentPlan = {
     agents: { task: { model: "gpt-6-luna" }, "code-review": { model: "inherit" } },
-    secondOpinion: [{ model: "claude-opus-5.5", effortLevel: "high" }, { model: "gpt-6.1-sol", effortLevel: "max" }],
+    reviews: resolveReviewPool([
+      { id: "claude-opus-5.5", supportedReasoningEfforts: ["high"] },
+      { id: "gpt-6.1-sol", supportedReasoningEfforts: ["max"] },
+    ], { gpt: { model: "gpt-6.1-sol", reasoningEffort: "max" } }),
   };
-  const withSecondOpinion = (model: string) => ({ subagents: { agents: { ...subagentPlan.agents, "rubber-duck": model === "claude" ? { model: "gpt-6.1-sol", effortLevel: "max" } : { model: "claude-opus-5.5", effortLevel: "high" } } } });
-
-  it("re-applies rubber-duck's model when the session's own model changes, not a sub-agent's", async () => {
+  it("draws at launch against the current caller without changing explicit picks or follow-ups", async () => {
     const updateSubagentSettings = vi.fn(async () => ({}));
     const session = createFakeSession({ tools: { updateSubagentSettings } });
     let emit: (event: any) => void = () => undefined;
     session.on.mockImplementation((handler: (event: any) => void) => { emit = handler; return () => undefined; });
-    const backend = new CopilotBackend(createFakeClient(session) as any);
-    await backend.createSession({ model: "claude-opus-5.5", subagents: subagentPlan });
-    expect(updateSubagentSettings).toHaveBeenCalledWith(withSecondOpinion("claude"));
-
+    const guard = vi.fn();
+    const createSession = vi.fn(async (_config: { hooks: { onPreToolUse: typeof guard } }) => session);
+    const backend = new CopilotBackend({ ...createFakeClient(session), createSession } as any);
+    await backend.createSession({ model: "claude-opus-5.5", subagents: subagentPlan, hooks: { onPreToolUse: guard } });
+    const hook = createSession.mock.calls[0][0].hooks.onPreToolUse;
+    const launch = { toolName: "task", toolArgs: { agent_type: "rubber-duck", name: "check" } };
     emit({ type: "session.model_change", agentId: "sub-1", data: { newModel: "gpt-6-luna" } });
-    // Still Claude, so rubber-duck keeps its GPT pick and nothing is sent for this one.
-    emit({ type: "session.model_change", data: { newModel: "claude-sonnet-5" } });
+    expect(await hook(launch)).toEqual({ modifiedArgs: { ...launch.toolArgs, model: "gpt-6.1-sol", reasoning_effort: "max", context_tier: "default" } });
+    expect((await hook({ ...launch, agentId: "sub-1" })).modifiedArgs.model).toBe("claude-opus-5.5");
+    emit({ type: "assistant.usage", agentId: "sub-1", data: { model: "gpt-6-luna", responseModel: "claude-opus-5.5" } });
+    emit({ type: "assistant.message", agentId: "sub-1", data: { model: "gpt-6-luna" } });
+    expect((await hook({ ...launch, agentId: "sub-1" })).modifiedArgs.model).toBe("gpt-6.1-sol");
     emit({ type: "session.model_change", data: { newModel: "gpt-6.1-sol" } });
-    await vi.waitFor(() => expect(updateSubagentSettings).toHaveBeenCalledTimes(2));
-    expect(updateSubagentSettings).toHaveBeenLastCalledWith(withSecondOpinion("gpt"));
+    expect((await hook(launch)).modifiedArgs.model).toBe("claude-opus-5.5");
+    for (const override of [{ model: "gemini-4" }, { reasoning_effort: "low" }, { context_tier: "default" }]) {
+      expect(await hook({ ...launch, toolArgs: { ...launch.toolArgs, ...override } })).toBeUndefined();
+    }
+    expect(await hook({ ...launch, toolName: "write_agent" })).toBeUndefined();
+    expect(await hook({ ...launch, toolArgs: { agent_type: "general-purpose" } })).toBeUndefined();
+    guard.mockResolvedValueOnce({ permissionDecision: "deny" });
+    expect(await hook(launch)).toEqual({ permissionDecision: "deny" });
+    expect(updateSubagentSettings).toHaveBeenCalledExactlyOnceWith({ subagents: { agents: subagentPlan.agents } });
   });
 
   it.each([
@@ -234,7 +248,7 @@ describe("CopilotBackend wrap fidelity", () => {
     const logger = { warn: vi.fn(), error: vi.fn() };
     const session = createFakeSession(updateSubagentSettings ? { tools: { updateSubagentSettings } } : {});
     const backend = new CopilotBackend(createFakeClient(session) as any, { logger });
-    const created = await backend.createSession({ subagents: { agents: { task: { model: "gpt-6-luna" } }, secondOpinion: [] } });
+    const created = await backend.createSession({ subagents: { agents: { task: { model: "gpt-6-luna" } }, reviews: resolveReviewPool() } });
     expect(created.sessionId).toBe("fake-session-id");
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("using CLI user settings"));
   });
@@ -265,6 +279,7 @@ describe("CopilotBackend wrap fidelity", () => {
     else await backend.resumeSession("existing", planned);
     const expected = {
       ...config,
+      hooks: { onPreToolUse: expect.any(Function) },
       toolSearch: { enabled: true },
       disabledMcpServers: ["github-mcp-server"],
       mcpServers: {
@@ -276,7 +291,7 @@ describe("CopilotBackend wrap fidelity", () => {
     else expect(client.resumeSession).toHaveBeenCalledWith("existing", expected);
     expect(config.toolSearch).toEqual({ enabled: false, deferThreshold: 1 });
     expect(config.mcpServers.demo).not.toHaveProperty("deferTools");
-    expect(updateSubagentSettings).toHaveBeenCalledWith(withSecondOpinion(operation === "create" ? "gpt" : "claude"));
+    expect(updateSubagentSettings).toHaveBeenCalledWith({ subagents: { agents: subagentPlan.agents } });
     expect(calls).toEqual([operation, "update"]);
   });
 
