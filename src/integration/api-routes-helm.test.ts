@@ -17,7 +17,7 @@ describe("Helm routes", () => {
     const baseTools = createNativeBridgeTools(createSessionToolDefinitions(ctx));
     const config = ctx.helm!.getSessionProfile().apply({ tools: baseTools });
     const tool = config.tools.find((candidate) => candidate.name === "session_open_task_chat");
-    if (!tool?.handler) throw new Error("Universal session_open_task_chat missing from Helm profile");
+    if (!tool?.handler) throw new Error("session_open_task_chat missing from Helm profile");
     const result = await tool.handler({ prompt: "Continue the proposal.", noTask: true, reason: "One-off check" }, {
       sessionId: helmId,
       toolName: "session_open_task_chat", toolCallId: "helm-open-1", arguments: {},

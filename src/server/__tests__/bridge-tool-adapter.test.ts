@@ -193,7 +193,6 @@ describe("native tool catalog", () => {
     expect(server.getToolNames("session").filter((name) => !global.has(name))).toEqual(expect.arrayContaining([
       "session_set_context",
       "session_fork_to_task",
-      "session_open_task_chat",
       "session_reset_context",
       "draw_reviewers",
       "agent_stop",
@@ -201,6 +200,7 @@ describe("native tool catalog", () => {
       "publish_visual",
     ]));
     expect(tools.has("session_start")).toBe(false);
+    expect(tools.has("session_open_task_chat")).toBe(false);
     expect(tools.get("session_reset_context")?.isTerminal).toBe(true);
     const nativeReset = createNativeBridgeTools([tools.get("session_reset_context")!], { deferRarelyUsed: true })[0];
     expect(nativeReset.isTerminal).toBe(true);

@@ -227,10 +227,7 @@ function recordOpenTaskChatCall(
   }
 }
 
-export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinition[] {
-  const openTaskChatCalls = new Map<string, OpenTaskChatRecord>();
-  const inFlightOpenTaskChatCalls = new Map<string, InFlightOpenTaskChatCall>();
-
+function sessionContextTools(ctx: AppContext): BridgeToolDefinition[] {
   return [
   defineSessionBridgeTool("session_set_context", {
     description: "Attach or switch this chat to a task (or detach to Overview with taskId: null). "
@@ -370,7 +367,16 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
       }
     },
   }),
-  defineSessionBridgeTool("session_open_task_chat", {
+  ];
+}
+
+export function createHelmOpenTaskChatTool(ctx: AppContext): BridgeToolDefinition {
+  const openTaskChatCalls = new Map<string, OpenTaskChatRecord>();
+  const inFlightOpenTaskChatCalls = new Map<string, InFlightOpenTaskChatCall>();
+  const isInteractiveHelm = (id: string) => ctx.helmStore?.isHelmSession(id) && !ctx.helmThinkerStore?.isRunSession(id);
+  const helmOnly = "Open detached chats from an interactive Helm conversation.";
+
+  return defineSessionBridgeTool("session_open_task_chat", {
     description: "Open a separate, persistent Bridge chat pinned in Multiview with no relay loop back to this chat. "
       + "Pass taskId for the target task, or noTask with a reason when no task fits; omitting both returns suggested live tasks without starting a chat. "
       + "For single-task follow-through from this conversation, prefer session_set_context or session_fork_to_task. "
@@ -422,6 +428,7 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
       if (invocation.agentId) {
         return toolFailure("Sub-agents cannot open detached chats.");
       }
+      if (!isInteractiveHelm(invocation.sessionId)) return toolFailure(helmOnly);
       const rawTaskId = args.taskId;
       if (rawTaskId !== undefined && !rawTaskId.trim()) {
         return toolFailure("taskId must not be empty.");
@@ -558,11 +565,18 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
           if (creation.error) return toolFailure(creation.error);
           invocation.signal?.throwIfAborted();
 
+          const options = {
+            ...creation.options,
+            onCreateStarting: () => {
+              // Attaching to a task can end Helm ownership while creation waits for capacity.
+              if (!isInteractiveHelm(invocation.sessionId)) throw new Error(helmOnly);
+            },
+          };
           const result = task
             ? await ctx.sessionManager.createTaskSession(
-              task.id, task.title, task.workItems, task.notes, task.cwd, undefined, creation.options,
+              task.id, task.title, task.workItems, task.notes, task.cwd, undefined, options,
             )
-            : await ctx.sessionManager.createSession(creation.options);
+            : await ctx.sessionManager.createSession(options);
           sessionId = result.sessionId;
           if (callKey) {
             persistRecord(callKey, {
@@ -681,7 +695,12 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
         }
       }
     },
-  }),
+  });
+}
+
+export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinition[] {
+  return [
+  ...sessionContextTools(ctx),
   defineSessionBridgeTool("session_rename", {
     description: "Rename a chat session. Use this to give a session a more descriptive title.",
     parameters: { type: "object", properties: { sessionId: { type: "string", description: "The session ID to rename. Defaults to the current session." }, title: { type: "string", description: "The new title (3-6 words recommended)" } }, required: ["title"] },

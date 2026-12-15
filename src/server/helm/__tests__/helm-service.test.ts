@@ -388,7 +388,7 @@ describe("Helm session profiles", () => {
       extraGuidance: expect.stringContaining("(claude-opus-5)"),
     });
     const expected = profile.expectedToolNames([
-      "task_list", "session_set_context", "session_fork_to_task", "session_open_task_chat",
+      "task_list", "session_set_context", "session_fork_to_task",
       "session_reset_context", "playbook_select", "verify_complete", "ask_user",
     ]);
     expect(expected).toEqual(expect.arrayContaining([
@@ -400,7 +400,7 @@ describe("Helm session profiles", () => {
       sessionId: "abc",
       tools: [
         { name: "task_list" }, { name: "bridge_overview" },
-        { name: "session_set_context" }, { name: "session_open_task_chat" },
+        { name: "session_set_context" },
       ],
       excludedTools: ["report_intent"],
       mcpServers: { github: {} },
@@ -423,7 +423,7 @@ describe("Helm session profiles", () => {
     expect(applied.availableTools).toBeUndefined();
     expect(applied.systemMessage).toEqual({ mode: "customize", content: "ordinary guidance" });
 
-    // Thinker looks exclude all four universal session mutation tools.
+    // A Thinker look must not inherit session mutations, even from a Helm chat.
     const look = applyHelmSessionProfile({
       tools: [
         { name: "task_list" },

@@ -23,6 +23,7 @@ import type { HelmCard } from "../../shared/helm-card.js";
 import { buildHelmChatGuidance, HELM_CHAT_ROLE, renderHelmCard } from "./helm-prompt.js";
 import { applyHelmChatProfile, HELM_CHAT_EXCLUDED_TOOLS } from "./helm-session-profile.js";
 import { resolveSessionCreationOptions } from "../session-creation-options.js";
+import { createHelmOpenTaskChatTool } from "../tools/session-tools.js";
 import { HELM_MAX_OPEN, HelmCapacityError, type HelmConversationRecord, type HelmStore } from "./helm-store.js";
 import {
   createHelmToolDefinitions,
@@ -250,7 +251,10 @@ export class HelmService implements HelmToolRuntime {
   /** Helm's own tools; the chat already has the Bridge's ordinary tools. */
   private getTools(): BridgeToolDefinition[] {
     const own = new Set<string>(HELM_TOOL_NAMES);
-    this.tools ??= createHelmToolDefinitions(this.ctx, this.facade, this).filter((tool) => own.has(tool.name));
+    this.tools ??= [
+      ...createHelmToolDefinitions(this.ctx, this.facade, this).filter((tool) => own.has(tool.name)),
+      createHelmOpenTaskChatTool(this.ctx),
+    ];
     return this.tools;
   }
 

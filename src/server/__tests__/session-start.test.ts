@@ -9,7 +9,7 @@ import { createHelmStore } from "../helm/helm-store.js";
 import { createSessionMetaStore } from "../session-meta-store.js";
 import { createSettingsStore } from "../settings-store.js";
 import { createTaskStore } from "../task-store.js";
-import { createSessionToolDefinitions } from "../tools/session-tools.js";
+import { createHelmOpenTaskChatTool, createSessionToolDefinitions } from "../tools/session-tools.js";
 import { createMockSessionManager, makeTestDir, setupTestDb } from "./helpers.js";
 
 const SESSION_ID = "00000000-0000-4000-8000-000000000001";
@@ -27,15 +27,19 @@ function writeCallerEvents(copilotHome: string, sessionId: string, events: unkno
   );
 }
 
-function createHarness(opts: { copilotHome?: string; helmCaller?: boolean; searchTasks?: Array<{ taskId: string }> } = {}) {
+function createHarness(opts: { copilotHome?: string; searchTasks?: Array<{ taskId: string }> } = {}) {
   const db = setupTestDb();
   const globalBus = createGlobalBus();
   const taskStore = createTaskStore(db, globalBus);
   const settingsStore = createSettingsStore(db);
   const sessionMetaStore = createSessionMetaStore(db);
   const helmStore = createHelmStore(db);
+  helmStore.create(CALLER_ID);
   const sessionManager = createMockSessionManager();
-  sessionManager.createSession = vi.fn().mockResolvedValue({ sessionId: SESSION_ID });
+  sessionManager.createSession = vi.fn(async (options?: { onCreateStarting?: () => void }) => {
+    options?.onCreateStarting?.();
+    return { sessionId: SESSION_ID };
+  });
   sessionManager.createTaskSession = vi.fn().mockResolvedValue({ sessionId: SESSION_ID });
   sessionManager.startWorkAndWaitForDelivery = vi.fn().mockResolvedValue(undefined);
   sessionManager.deleteSession = vi.fn().mockResolvedValue(undefined);
@@ -45,7 +49,7 @@ function createHarness(opts: { copilotHome?: string; helmCaller?: boolean; searc
   sessionManager.clearActiveSessionContext = vi.fn().mockResolvedValue({ messagesCleared: 7 });
 
   const helm = {
-    isHelmSession: vi.fn((id: string) => opts.helmCaller === true && id === CALLER_ID),
+    isHelmSession: helmStore.isHelmSession,
     watchSession: vi.fn(),
     notifyPresentationChanged: vi.fn(),
   };
@@ -72,7 +76,7 @@ function createHarness(opts: { copilotHome?: string; helmCaller?: boolean; searc
     ...(searchIndex ? { searchIndex } : {}),
   } as unknown as AppContext;
 
-  const definitions = createSessionToolDefinitions(ctx);
+  const definitions = [createHelmOpenTaskChatTool(ctx), ...createSessionToolDefinitions(ctx)];
   const getTool = (name: string) => {
     const found = definitions.find((candidate) => candidate.name === name);
     if (!found) throw new Error(`${name} tool not found`);
@@ -173,7 +177,7 @@ describe("session_open_task_chat", () => {
       { type: "user.message", id: "s1", data: { source: "skill-debug", content: "Skill prompt" } },
       { type: "user.message", id: "a1", agentId: "sub-1", data: { content: "Subagent message" } },
     ]);
-    const { call, taskStore, helmStore, helm, sessionManager } = createHarness({ copilotHome, helmCaller: true });
+    const { call, taskStore, helmStore, helm, sessionManager } = createHarness({ copilotHome });
     const task = taskStore.createTask("Parser work");
     taskStore.updateTask(task.id, { notes: "Parser notes", instructions: "Keep changes small." });
 
@@ -278,9 +282,8 @@ describe("session_open_task_chat", () => {
     expect(sessionManager.createTaskSession).toHaveBeenCalledTimes(1);
     expect(sessionManager.startWorkAndWaitForDelivery).toHaveBeenCalledTimes(1);
 
-    // A fresh tool definition set simulates a server restart with empty in-memory maps.
-    const restartedTool = createSessionToolDefinitions(ctx)
-      .find((candidate) => candidate.name === "session_open_task_chat")!;
+    // A fresh tool simulates a server restart with empty in-memory maps.
+    const restartedTool = createHelmOpenTaskChatTool(ctx);
     const afterRestart = await restartedTool.handler(
       { taskId: task.id, prompt: "Run once." },
       { sessionId: CALLER_ID, requestId: "race-1" },
@@ -294,19 +297,34 @@ describe("session_open_task_chat", () => {
     expect(sessionManager.createTaskSession).toHaveBeenCalledTimes(1);
   });
 
-  it("rejects sub-agents before creating a detached chat", async () => {
-    const { call, taskStore, sessionManager } = createHarness();
-    const task = taskStore.createTask("Guarded task");
+  it("rejects Helm sub-agents and stale calls from a promoted, still-pinned chat", async () => {
+    const { getTool, taskStore, helmStore, sessionManager } = createHarness();
+    const args = { taskId: taskStore.createTask("Guarded task").id, prompt: "Open detached" };
+    const [tool] = createNativeBridgeTools([getTool("session_open_task_chat")]);
+    const invocation = { sessionId: CALLER_ID, toolName: tool.name, toolCallId: "launch", arguments: args };
 
-    const result = await call(
-      "session_open_task_chat",
-      { taskId: task.id, prompt: "Open detached" },
-      { agentId: "sub-1" },
-    );
-    expect(result).toMatchObject({ resultType: "failure" });
-    expect(convertBridgeToolResultToSdk(result).textResultForLlm).toContain("Sub-agents");
+    expect(await tool.handler!(args, { ...invocation, agentId: "sub-1" })).toMatchObject({ resultType: "failure" });
+
+    helmStore.promoteToTaskSession(CALLER_ID);
+    expect(helmStore.listPins()).toContain(CALLER_ID);
+    expect(await tool.handler!(args, invocation)).toMatchObject({ resultType: "failure" });
     expect(sessionManager.createTaskSession).not.toHaveBeenCalled();
     expect(sessionManager.createSession).not.toHaveBeenCalled();
+  });
+
+  it("blocks creation if the Helm caller is promoted while waiting for admission", async () => {
+    const { call, ctx, taskStore, helmStore, sessionManager } = createHarness();
+    const task = taskStore.createTask("Queued task");
+    vi.mocked(ctx.sessionManager.createTaskSession).mockImplementation(async (...args) => {
+      helmStore.promoteToTaskSession(CALLER_ID);
+      args[6]?.onCreateStarting?.();
+      return { sessionId: SESSION_ID };
+    });
+
+    const result = await call("session_open_task_chat", { taskId: task.id, prompt: "Open detached" });
+    expect(result).toMatchObject({ resultType: "failure" });
+    expect(result).not.toHaveProperty("sessionId");
+    expect(sessionManager.startWorkAndWaitForDelivery).not.toHaveBeenCalled();
   });
 
   it("validates explicit model settings and forwards only overrides", async () => {
@@ -325,6 +343,7 @@ describe("session_open_task_chat", () => {
       contextTier: "long_context",
     });
     expect(sessionManager.createSession).toHaveBeenCalledWith({
+      onCreateStarting: expect.any(Function),
       model: "selected-model",
       reasoningEffort: "high",
       contextTier: "long_context",

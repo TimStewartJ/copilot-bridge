@@ -486,7 +486,7 @@ describe("Helm tools", () => {
     for (const name of [
       "task_list", "task_update", "task_group_create", "task_link_pr", "action_add",
       "trigger_create", "trigger_list", "docs_write", "docs_db_query",
-      "session_rename", "session_set_context", "session_fork_to_task", "session_open_task_chat",
+      "session_rename", "session_set_context", "session_fork_to_task",
       "session_reset_context", "publish_visual", "tag_list",
     ]) {
       expect(isHelmBridgeToolName(name), name).toBe(true);

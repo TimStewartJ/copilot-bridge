@@ -61,7 +61,6 @@ const HELM_BRIDGE_TOOL_NAMES = new Set([
   "session_rename",
   "session_set_context",
   "session_fork_to_task",
-  "session_open_task_chat",
   "session_reset_context",
   "publish_visual",
 ]);
