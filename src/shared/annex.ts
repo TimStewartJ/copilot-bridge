@@ -1,5 +1,20 @@
 export const ANNEX_PROTOCOL = 2;
 
+export const MAX_ANNEX_INSTALLER_BYTES = 4 * 1024 * 1024;
+export type AnnexUpdateState = "current" | "manual" | "failed" | "unavailable" | "updating" | "legacy";
+export type AnnexOffer =
+  | { kind: "current" | "blocked"; release: string }
+  | { kind: "install"; release: string; sha256: string; installer: string };
+
+export function isAnnexRelease(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+}
+
+export function annexInstallerRelease(platform: "linux" | "win32", text: string): string | undefined {
+  const pattern = platform === "linux" ? /^release=([0-9a-f]{64})$/m : /^\$release = '([0-9a-f]{64})'$/m;
+  return pattern.exec(text)?.[1];
+}
+
 export interface AnnexDevice {
   id: string;
   name: string;
@@ -8,6 +23,8 @@ export interface AnnexDevice {
   capacity?: { used: number; limit: number };
   platform?: string;
   models?: string[];
+  update?: AnnexUpdateState;
+  release?: string;
 }
 
 export interface AnnexStatus {

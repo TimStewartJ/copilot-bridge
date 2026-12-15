@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { copyFile, cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { copyFile, cp, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "esbuild";
@@ -38,8 +38,12 @@ try {
   await writeFile(join("dist", "annex-worker.tgz"), bytes);
   for (const file of ["install-annex.sh", "install-annex.ps1"]) {
     const template = (await readFile(join("scripts", file), "utf8")).replaceAll("\r\n", "\n");
-    await writeFile(join("dist", file), template.replace("__PAYLOAD__", bytes.toString("base64"))
-      .replace("__HASH__", digest(bytes)).replace("__RELEASE__", digest(digest(bytes) + template)));
+    const temp = join("dist", `.installer-${randomUUID()}`);
+    try {
+      await writeFile(temp, template.replace("__PAYLOAD__", bytes.toString("base64"))
+        .replace("__HASH__", digest(bytes)).replace("__RELEASE__", digest(digest(bytes) + template)));
+      await rename(temp, join("dist", file));
+    } finally { await rm(temp, { force: true }); }
   }
 } finally {
   await rm(dir, { recursive: true, force: true });

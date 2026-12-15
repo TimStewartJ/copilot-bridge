@@ -2,16 +2,18 @@ import { CopilotClient } from "@microsoft/copilot-sdk";
 import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type WebSocket from "ws";
 import { applyAdaptiveReplyDirective, applyConciseReplyDirective, removeConciseReplyDirective,
   createCodingModeStatementRemover, removeCliOutputSurfaceNote, rewriteRuntimeWorkGuidance } from "../server/session-instructions.js";
 import { buildCopilotClientOptions } from "../server/copilot-client-options.js";
 import { CopilotBackend } from "../server/agent-backend/copilot-backend.js";
-import { RUNTIME_FENCE_BUDGET_MS } from "../server/agent-backend/runtime-fence.js";
+import { isRetryableRuntimeFenceError, RUNTIME_FENCE_BUDGET_MS } from "../server/agent-backend/runtime-fence.js";
 import { createDeadline, settleByDeadline } from "../server/deadline.js";
-import type { AgentSession, AgentSessionConfig } from "../server/agent-backend/types.js";
-import { isAnnexSession, isWireId } from "../shared/annex.js";
+import type { AgentModelInfo, AgentSession, AgentSessionConfig } from "../server/agent-backend/types.js";
+import { isAnnexSession, isWireId, type AnnexUpdateState } from "../shared/annex.js";
+import type { WorkerRelease } from "./update.js";
 import { isRecord } from "../shared/is-record.js";
 import { createChannel, MAX_FRAME, sessionMethods, type Channel, type Method } from "./channel.js";
 
@@ -85,12 +87,40 @@ async function journal(home: string, id: string, offset: unknown) {
   } finally { await file.close(); }
 }
 
-export async function runConnection(socket: WebSocket, home: string, pairing: string) {
+export async function waitToRetry(delayMs: number, signal: AbortSignal) {
+  try { await sleep(delayMs, undefined, { signal }); }
+  catch (error) { if (!signal.aborted) throw error; }
+}
+
+export class UnconfirmedWorkerShutdown extends Error {}
+
+async function retireBackend(backend: CopilotBackend, signal: AbortSignal) {
+  let delayMs = 1000;
+  for (;;) {
+    const stopping = signal.aborted;
+    const deadline = createDeadline(RUNTIME_FENCE_BUDGET_MS);
+    // Keep the worker alive; a late fence is joined on the same owner, never bypassed.
+    const result = await settleByDeadline(() => backend.fence({ deadline }), deadline, { keepAlive: true });
+    if (result.status === "fulfilled") return;
+    const error = result.status === "rejected" ? result.error : new Error("Copilot shutdown timed out.");
+    if (stopping || (result.status === "rejected" && !isRetryableRuntimeFenceError(error))) {
+      throw new UnconfirmedWorkerShutdown(`Copilot shutdown unconfirmed. ${String(error)}`, { cause: error });
+    }
+    console.warn(`[annex] Retrying Copilot shutdown in ${delayMs}ms: ${String(error)}`);
+    await waitToRetry(delayMs, signal);
+    delayMs = Math.min(30_000, delayMs * 2);
+  }
+}
+
+export async function runConnection(socket: WebSocket, home: string, pairing: string, signal: AbortSignal,
+  release?: WorkerRelease, supportsUpdates = false): Promise<boolean | "restart" | "fallback"> {
   const backend = getBackend(home);
   const handles = new Map<string, { session: AgentSession; dir: string; unsubscribe(): void }>();
   const configPath = join(home, "mcp.json");
   let servers: Record<string, unknown> = {};
+  let accepting = false;
   const channel = createChannel(socket, async (method, data) => {
+    if (!accepting) throw new Error("Worker not ready.");
     const { handle, config, id, args } = data;
     if (method === "probe") return backend.probeHealth();
     if (method === "models") return backend.listModels();
@@ -111,7 +141,7 @@ export async function runConnection(socket: WebSocket, home: string, pairing: st
       const session = method === "create" ? await backend.createSession({ ...options, sessionId: id })
         : await backend.resumeSession(id, options);
       if (session.sessionId !== id) throw new Error("Runtime returned a different chat.");
-      const unsubscribe = session.on(event => channel.notify("event", { handle, event }));
+      const unsubscribe = session.on(event => { if (channel.online()) channel.notify("event", { handle, event }); });
       handles.set(handle, { session, unsubscribe, dir });
       return { dir, excluded: session.excludedTools };
     }
@@ -127,27 +157,56 @@ export async function runConnection(socket: WebSocket, home: string, pairing: st
     }
     return result;
   });
-  backend.onDisconnect(() => channel.terminate());
-  try {
+  let runtimeLost = false;
+  backend.onDisconnect(() => { runtimeLost = true; channel.terminate(); });
+  async function register(update: AnnexUpdateState) {
     const mcp: unknown = JSON.parse(await readFile(configPath, "utf8").catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
       return "{}";
     }));
     if (!isRecord(mcp)) throw new Error("Invalid mcp.json.");
     servers = mcp;
-    await backend.start();
-    const models = (await backend.listModels()).filter(m => m.policy?.state !== "disabled");
-    if (!models.length) throw new Error("No models available. Sign in with bridge-annex login.");
+    if (!channel.online()) return;
+    let models: AgentModelInfo[];
+    try {
+      await backend.start();
+      if (!channel.online()) return;
+      models = await backend.listModels();
+    } catch (error) {
+      console.warn("[annex] Copilot startup failed:", error);
+      return;
+    }
+    if (!channel.online()) return;
+    const enabled = models.filter(m => m.policy?.state !== "disabled").map(m => m.id);
+    if (!enabled.length) throw new Error("No models available. Sign in with bridge-annex login.");
     const localServers = Object.values(servers).filter(s => isRecord(s) && typeof s.command === "string").length;
-    await channel.call("ready", { models: models.map(m => m.id), platform: process.platform, localServers });
+    accepting = true;
+    await channel.call("ready", { models: enabled, platform: process.platform, localServers, release: release?.id, update });
+    return true;
+  }
+  try {
+    const update = release ? await release.check(channel, supportsUpdates, signal) : "manual";
+    if (signal.aborted) return false;
+    if (update === "restart") return "restart";
+    if (!channel.online()) return false;
+    if (release?.trial && update !== "current") return "fallback";
+    if (!await Promise.race([register(update), channel.closed])) {
+      return release?.trial && (runtimeLost || channel.online()) ? "fallback" : false;
+    }
+    await release?.confirm();
     console.log("Connected. Ctrl+C to stop.");
     await channel.closed;
+    return true;
+  } catch (error) {
+    if (release?.trial && (runtimeLost || channel.online())) {
+      console.warn("[annex] Trial failed:", error);
+      return "fallback";
+    }
+    if (channel.online()) throw error;
+    console.warn("[annex] Disconnected during startup:", error);
+    return false;
   } finally {
     channel.terminate();
-    // No listener keeps the CLI alive once the socket closes and the last child exits.
-    const deadline = createDeadline(RUNTIME_FENCE_BUDGET_MS);
-    const result = await settleByDeadline(() => backend.fence({ deadline }), deadline, { keepAlive: true });
-    if (result.status === "rejected") throw result.error;
-    if (result.status === "timed-out") throw new Error("Copilot shutdown unconfirmed. Check the worker before restarting.");
+    await retireBackend(backend, signal);
   }
 }

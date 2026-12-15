@@ -1,4 +1,4 @@
-param([ValidateSet('install','rollback','startup')] [string] $Action = 'install')
+param([ValidateSet('install','stage','rollback','startup')] [string] $Action = 'install')
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $root = if ($env:ANNEX_HOME) { $env:ANNEX_HOME } else { Join-Path $HOME '.bridge-annex' }
@@ -19,9 +19,10 @@ if ($Action -eq 'startup') {
 }
 if ($Action -eq 'rollback') {
   $release = (Get-Content -LiteralPath $previous -Raw).Trim()
-  if ($release -notmatch '^[a-f0-9]{64}$' -or !(Test-Path -LiteralPath "$root\releases\$release")) { throw 'No previous release.' }
 }
+if ($release -cnotmatch '^[a-f0-9]{64}$') { throw 'Invalid release.' }
 $destination = Join-Path $root "releases\$release"
+if ($Action -eq 'rollback' -and !(Test-Path -LiteralPath $destination -PathType Container)) { throw 'No previous release.' }
 $tmp = Join-Path $root ([guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Path $tmp | Out-Null
 function Check-Hash ($file, $expected) {
@@ -53,7 +54,8 @@ try {
     New-Item -ItemType Directory -Path $slot | Out-Null
     Fetch-Zip "https://nodejs.org/dist/v24.24.0/node-v24.24.0-win-$arch.zip" $nodeHash $slot
     Rename-Item -LiteralPath "$slot\node-v24.24.0-win-$arch" -NewName 'node'
-    if (!(Get-Command pwsh.exe -ErrorAction SilentlyContinue)) {
+    $pwsh = Get-Command pwsh.exe -CommandType Application -ErrorAction SilentlyContinue
+    if (!$pwsh -or $pwsh.Path -match '\\releases\\[a-f0-9]{64}\\pwsh\\pwsh\.exe$') {
       New-Item -ItemType Directory -Path "$slot\pwsh" | Out-Null
       Fetch-Zip "https://github.com/PowerShell/PowerShell/releases/download/v7.7.1/PowerShell-7.7.1-win-$arch.zip" $psHash "$slot\pwsh"
     }
@@ -67,27 +69,62 @@ try {
     & "$slot\node\node.exe" "$slot\package\worker.mjs" check
     if ($LASTEXITCODE) { throw 'Worker check failed.' }
     [IO.Directory]::CreateDirectory("$root\releases") | Out-Null
+    if ($Action -eq 'stage') { [IO.File]::WriteAllText("$slot\.automatic", $release) }
     [IO.Directory]::Move($slot, $destination)
+  } elseif ($Action -eq 'stage') {
+    $env:PATH = "$destination\node;$destination\pwsh;$oldPath"
+    & "$destination\node\node.exe" "$destination\package\worker.mjs" check
+    if ($LASTEXITCODE) { throw 'Worker check failed.' }
   }
+  if ($Action -eq 'stage') { return }
   @'
 $ErrorActionPreference = 'Stop'
-$release = (Get-Content -LiteralPath "$PSScriptRoot\current" -Raw).Trim()
-$slot = "$PSScriptRoot\releases\$release"
+$PSNativeCommandUseErrorActionPreference = $false
 $oldPath = $env:PATH
 $oldHome = $env:ANNEX_HOME
+$oldSupervisor = $env:ANNEX_SUPERVISOR
+$oldTrial = $env:ANNEX_TRIAL
+$start = $args.Count -gt 0 -and $args[0] -ceq 'start'
+$pointer = 'current'
 try {
   $env:ANNEX_HOME = $PSScriptRoot
-  $env:PATH = "$slot\node;$slot\pwsh;$oldPath"
-  & "$slot\node\node.exe" "$slot\package\worker.mjs" @args
-  exit $LASTEXITCODE
-} finally { $env:PATH = $oldPath; $env:ANNEX_HOME = $oldHome }
+  $env:ANNEX_SUPERVISOR = if ($start) { '1' } else { $null }
+  while ($true) {
+    $release = (Get-Content -LiteralPath "$PSScriptRoot\$pointer" -Raw).TrimEnd([char[]]"`r`n")
+    if ($release -cnotmatch '^[a-f0-9]{64}$') { throw "Invalid $pointer release." }
+    $slot = "$PSScriptRoot\releases\$release"
+    $env:PATH = "$slot\node;$slot\pwsh;$oldPath"
+    $env:ANNEX_TRIAL = if ($pointer -eq 'update-target') { '1' } else { $null }
+    & "$slot\node\node.exe" "$slot\package\worker.mjs" @args
+    if ($start -and $LASTEXITCODE -eq 75) { $pointer = 'update-target' }
+    elseif ($pointer -eq 'update-target' -and $LASTEXITCODE -eq 76) { $pointer = 'current' }
+    else { exit $LASTEXITCODE }
+  }
+} finally {
+  $env:PATH = $oldPath
+  $env:ANNEX_HOME = $oldHome
+  $env:ANNEX_SUPERVISOR = $oldSupervisor
+  $env:ANNEX_TRIAL = $oldTrial
+}
 '@ | Set-Content -Encoding ASCII -LiteralPath "$tmp\annex.ps1"
   Move-Item -LiteralPath "$tmp\annex.ps1" -Destination $wrapper -Force
+  if ($Action -eq 'rollback') { [IO.File]::WriteAllText("$root\manual-updates", '') }
   [IO.File]::WriteAllText("$tmp\current", $release)
   if (!(Test-Path -LiteralPath $current)) { [IO.File]::Move("$tmp\current", $current) }
   elseif ((Get-Content -LiteralPath $current -Raw).Trim() -ne $release) { [IO.File]::Replace("$tmp\current", $current, $previous) }
+  if ($Action -eq 'rollback') {
+    Write-Output 'Automatic updates are paused until you run the installer again.'
+  } else {
+    [IO.File]::Delete("$destination\.automatic")
+    [IO.File]::Delete("$root\update-target")
+    [IO.File]::Delete("$root\trial-pending")
+    [IO.File]::Delete("$root\manual-updates")
+    Write-Output 'On startup or reconnect, this worker automatically installs and runs updates from its paired Bridge.'
+  }
   Write-Output "Installed $wrapper. Restart a running worker to switch versions."
-  Write-Output 'Run annex.ps1 login, annex.ps1 pair <private-url> "Device name", then annex.ps1 start.'
+  if (!(Test-Path -LiteralPath "$root\pairing.json")) {
+    Write-Output 'Run annex.ps1 login, annex.ps1 pair <private-url> "Device name", then annex.ps1 start.'
+  }
 } finally {
   $env:PATH = $oldPath
   Remove-Item -LiteralPath $tmp -Recurse -Force

@@ -1,10 +1,13 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { open as openFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { getProcessHost } from "./process-host.js";
 import express from "express";
 import { WebSocketServer } from "ws";
-import { ANNEX_PROTOCOL, type AnnexDevice, type AnnexStatus } from "../shared/annex.js";
+import { ANNEX_PROTOCOL, MAX_ANNEX_INSTALLER_BYTES, annexInstallerRelease, isAnnexRelease,
+  type AnnexDevice, type AnnexOffer, type AnnexStatus } from "../shared/annex.js";
 import { createChannel, MAX_FRAME, type Channel } from "../annex/channel.js";
 import { createListedSessionId } from "./unlisted-sessions.js";
 import { AnnexBackend } from "./annex-backend.js";
@@ -13,12 +16,30 @@ import type { DatabaseSync } from "./db.js";
 import type { SessionManager } from "./session-manager.js";
 import type { DiskSession } from "./session-disk-reader.js";
 
-const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+const hash = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 type Device = { id: string; name: string; approved: number; keyHash: string | null };
 type Chat = { id: string; device: string; title: string | null; created: string };
-type Link = { channel: Channel; backend: AnnexBackend; manager?: SessionManager; platform?: string; models?: string[]; retired?: Promise<void> };
+type Link = Pick<AnnexDevice, "platform" | "models" | "update" | "release"> & {
+  channel: Channel; backend: AnnexBackend; manager?: SessionManager; retired?: Promise<void>;
+};
+type Platform = "linux" | "win32";
+type Installer = Extract<AnnexOffer, { kind: "install" }>;
 
-export function createAnnexService(db: DatabaseSync, ctx: AppContext, dataDir: string) {
+async function readInstaller(dir: string, platform: Platform): Promise<Installer> {
+  const file = await openFile(join(dir, platform === "linux" ? "install-annex.sh" : "install-annex.ps1"));
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.size > MAX_ANNEX_INSTALLER_BYTES) throw new Error("Invalid installer size.");
+    const bytes = await file.readFile();
+    if (bytes.length !== stat.size) throw new Error("Installer changed while reading.");
+    const release = annexInstallerRelease(platform, new TextDecoder("utf8", { fatal: true }).decode(bytes));
+    if (!release) throw new Error("Missing installer release.");
+    return { kind: "install", release, sha256: hash(bytes), installer: bytes.toString("base64") };
+  } finally { await file.close(); }
+}
+
+export function createAnnexService(db: DatabaseSync, ctx: AppContext, dataDir: string,
+  installerDir = fileURLToPath(new URL("../../dist/", import.meta.url))) {
   // Protocol 1 approvals never grant shell access. Staging must not accept production keys.
   const scope = `${ANNEX_PROTOCOL}:${ctx.isStaging ? dataDir : "live"}`;
   const home = join(dataDir, "annex-mirror");
@@ -40,16 +61,34 @@ export function createAnnexService(db: DatabaseSync, ctx: AppContext, dataDir: s
     if (!row) throw new Error("Chat not found on this Bridge.");
     return row;
   }
+  const installers: Partial<Record<Platform, Promise<Installer>>> = {};
+  async function offer(link: Link, { platform, release, blocked }: Record<string, unknown>): Promise<AnnexOffer> {
+    if (link.manager || (platform !== "linux" && platform !== "win32") || !isAnnexRelease(release)
+      || (blocked !== undefined && !isAnnexRelease(blocked))) throw new Error("Invalid worker update request.");
+    const target = await (installers[platform] ??= readInstaller(installerDir, platform).catch(error => {
+      delete installers[platform];
+      console.warn("[annex] Installer unavailable:", error);
+      throw new Error("Worker installer unavailable.");
+    }));
+    // The link may have become ready or been revoked during the read.
+    if (link.manager || !link.channel.online()) throw new Error("Worker updates require a new connection.");
+    if (target.release === release) return { kind: "current", release };
+    if (target.release === blocked) return { kind: "blocked", release: target.release };
+    link.update = "updating";
+    return target;
+  }
   function devices(): AnnexDevice[] {
     const rows = db.prepare("SELECT * FROM annex_devices WHERE scope=? ORDER BY name").all(scope) as Device[];
     return rows.map(({ id, name, approved, keyHash }) => {
       const link = connections.get(id);
-      if (!keyHash || !approved || !link?.manager || !link.channel.online()) {
+      if (!keyHash || !approved || !link?.channel.online()) {
         return { id, name, state: !keyHash ? "revoked" : !approved ? "pending" : "offline" };
       }
+      if (!link.manager) return { id, name, state: "offline", update: link.update };
       const { capacity } = link.manager.getRuntimeActivity();
       return { id, name, state: link.manager.getSessionCapacityWait() ? "full" : "ready",
-        active: link.manager.getActiveSessions().length, capacity: capacity.contexts, platform: link.platform, models: link.models };
+        active: link.manager.getActiveSessions().length, capacity: capacity.contexts,
+        platform: link.platform, models: link.models, update: link.update, release: link.release };
     });
   }
   const savedPort = () => (db.prepare("SELECT port FROM annex_listener WHERE scope=?").get(scope) as { port: number } | undefined)?.port;
@@ -79,6 +118,7 @@ export function createAnnexService(db: DatabaseSync, ctx: AppContext, dataDir: s
       const http = createServer(listener);
       server = http;
       const gateway = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME });
+      gateway.on("headers", headers => headers.push("X-Annex-Updates: 1"));
       http.on("upgrade", (req, socket, head) => {
         const refuse = (status: number) => socket.end(`HTTP/1.1 ${status} Refused\r\nConnection: close\r\n\r\n`);
         if (req.url !== `/connect/${ANNEX_PROTOCOL}`) return refuse(426);
@@ -91,15 +131,22 @@ export function createAnnexService(db: DatabaseSync, ctx: AppContext, dataDir: s
         if (connections.has(id)) return refuse(409);
         gateway.handleUpgrade(req, socket, head, ws => {
           const channel = createChannel(ws, async (method, data) => {
+            if (method === "update") return offer(link, data);
             if (method !== "ready") return backend.dispatch(method, data);
-            const { platform, models, localServers } = data;
+            const { platform, models, localServers, update, release } = data;
             if (link.manager || !Array.isArray(models) || !models.length || models.length > 256
               || !models.every(m => typeof m === "string" && m.length <= 128)
               || (platform !== "linux" && platform !== "win32") || typeof localServers !== "number"
-              || !Number.isInteger(localServers) || localServers < 0 || localServers > 256) throw new Error("Invalid worker capabilities.");
+              || !Number.isInteger(localServers) || localServers < 0 || localServers > 256
+              || (release !== undefined && !isAnnexRelease(release))
+              || (update !== undefined && update !== "current" && update !== "manual" && update !== "failed" && update !== "unavailable")) {
+              throw new Error("Invalid worker capabilities.");
+            }
             link.platform = platform;
             link.models = models;
             link.manager = ctx.sessionManager.attachAnnex(backend, home, localServers);
+            link.update = update ?? "legacy";
+            link.release = release;
             const rows = db.prepare("SELECT id FROM annex_chats WHERE device=? ORDER BY created DESC").all(id) as { id: string }[];
             void backend.catchUp(rows.map(row => row.id), s => ctx.eventBusRegistry.getBus(s)?.announceHistoryChange());
             changed();
