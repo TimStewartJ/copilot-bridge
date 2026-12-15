@@ -1,11 +1,12 @@
-import { useEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
+import { useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { useModalDialog } from "../components/shared/useModalDialog";
 import { IconButton } from "./primitives";
 import { DS, cx } from "./tokens";
 
-export default function Sheet({ title, detail, closeLabel = "Close", onClose, bodyClassName = "px-5 pt-2", children }: {
+export default function Sheet({ title, detail, closeLabel = "Close", focusFirstInput, onClose, bodyClassName = "px-5 pt-2", children }: {
   title: ReactNode;
+  focusFirstInput?: boolean;
   /** One quiet line under the title, such as a count or an age. */
   detail?: ReactNode;
   closeLabel?: string;
@@ -18,9 +19,10 @@ export default function Sheet({ title, detail, closeLabel = "Close", onClose, bo
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    closeButtonRef.current?.focus();
+    const input = focusFirstInput ? dialogRef.current?.querySelector<HTMLInputElement>('input:not([disabled])') : null;
+    (input ?? closeButtonRef.current)?.focus();
     return () => {
       if (previous?.isConnected) previous.focus();
     };

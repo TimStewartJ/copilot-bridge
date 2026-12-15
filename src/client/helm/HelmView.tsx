@@ -1,5 +1,6 @@
 // Helm: open conversations side by side (auto grid on a desktop, overview and swipe on a phone).
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type TouchEvent } from "react";
+import { flushSync } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
@@ -921,7 +922,10 @@ export default function HelmView(props: HelmViewProps) {
       resuming={pendingId !== null}
       disabled={newWorkDisabled}
       pendingSuggestion={pendingSuggestion}
-      onChooseTask={fresh ? () => setTaskStarter(target ?? HELM_DRAFT_COMPOSER_KEY) : undefined}
+      onChooseTask={fresh ? () => {
+        // Mount and focus search during the tap so iOS can show the keyboard.
+        flushSync(() => setTaskStarter(target ?? HELM_DRAFT_COMPOSER_KEY));
+      } : undefined}
       onResume={(conversation) => void handleResume(conversation)}
       onSuggestion={(prompt) => void handleSuggestion(target, prompt)}
     />
@@ -1294,7 +1298,7 @@ export default function HelmView(props: HelmViewProps) {
   };
   const taskSheet = showStarter && (
     <Sheet title="Start in a task" detail="This chat will be pinned to Multiview." closeLabel="Close task picker"
-      onClose={() => setTaskStarter(null)} bodyClassName="flex flex-col px-4 pt-3">
+      focusFirstInput onClose={() => setTaskStarter(null)} bodyClassName="flex flex-col px-4 pt-3">
       <ContextTaskPicker tasks={props.tasks} disabled={newWorkDisabled || pinState.disabled || starterPane?.replying}
         onSelect={(id) => void startInTask(id)} />
       {pinState.error && <p role="alert" className="text-xs text-error">{pinState.error}</p>}

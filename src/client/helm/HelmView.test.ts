@@ -370,9 +370,13 @@ describe("HelmView", () => {
     expect(api.setSessionContext).not.toHaveBeenCalled();
     props.tasks = [survey];
     await render();
-    const click = (label: string) => harness.act(() => findButton(harness.dom.container, (_, text) => text === label).onClick());
-    await click("Start in a task");
-    await click(survey.title);
+    const click = (label: string) => findButton(harness.dom.container, (_, text) => text === label).onClick();
+    await harness.act(() => {
+      click("Start in a task");
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Filter tasks");
+    });
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Filter tasks");
+    await harness.act(() => click(survey.title));
     expect(api.setSessionContext).toHaveBeenCalledWith(SESSION_B, { taskId: survey.id });
     expect(api.createTaskSession).not.toHaveBeenCalled();
     expect(props.onPendingTaskPin).toHaveBeenCalledWith(SESSION_B);
