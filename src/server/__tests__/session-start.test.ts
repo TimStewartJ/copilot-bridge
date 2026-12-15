@@ -407,8 +407,9 @@ describe("session_open_task_chat", () => {
 
 describe("session_set_context", () => {
   it("attaches, switches with cwd, and detaches to Overview while rejecting sub-agents", async () => {
-    const { call, taskStore, sessionManager } = createHarness();
+    const { call, taskStore, sessionManager, helmStore } = createHarness();
     const task = taskStore.createTask("Target task");
+    helmStore.promoteToTaskSession(CALLER_ID);
 
     const attached = await call("session_set_context", { taskId: task.id, cwd: "/work/repo" });
     expect(sessionManager.setSessionContext).toHaveBeenCalledWith(CALLER_ID, {
@@ -419,11 +420,14 @@ describe("session_set_context", () => {
       success: true,
       taskId: task.id,
       taskLink: `bridge://task/${task.id}`,
+      pinnedInMultiview: true,
+      openHelm: false,
     });
 
+    helmStore.setPin(CALLER_ID, "unpinned");
     const detached = await call("session_set_context", { taskId: null });
     expect(sessionManager.setSessionContext).toHaveBeenLastCalledWith(CALLER_ID, { taskId: null });
-    expect(detached).toMatchObject({ success: true, taskId: null });
+    expect(detached).toMatchObject({ success: true, taskId: null, pinnedInMultiview: false });
     expect(detached).not.toHaveProperty("taskLink");
 
     const subagent = await call("session_set_context", { taskId: task.id }, { agentId: "sub-1" });

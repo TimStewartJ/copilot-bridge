@@ -431,6 +431,7 @@ describe("Helm session profiles", () => {
         { name: "session_fork_to_task" },
         { name: "session_open_task_chat" },
         { name: "session_reset_context" },
+        { name: "helm_pins" },
       ],
       excludedTools: [],
     }, { tools: [], workingDirectory: "/work", systemPrompt: "look" }) as Record<string, any>;

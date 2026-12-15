@@ -18,7 +18,7 @@ export function isComparisonTwinSessionId(sessionId: string): boolean {
 const OUTWARD_TOOLS: ReadonlySet<string> = new Set([
   "staging_deploy", "staging_cleanup", "self_restart", "self_update",
   "session_set_context", "session_fork_to_task", "session_open_task_chat", "session_reset_context",
-  "session_archive", "session_rename", "session_set_workspace",
+  "helm_pins", "session_archive", "session_rename", "session_set_workspace",
   "trigger_create", "trigger_update", "trigger_run", "trigger_cancel", "trigger_delete",
   "task_create", "task_update", "task_update_momentum", "task_history_add",
   "task_link_pr", "task_unlink_pr", "task_link_work_item", "task_unlink_work_item", "task_page_publish",

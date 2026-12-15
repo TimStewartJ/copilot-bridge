@@ -1,6 +1,9 @@
 import type { AppContext } from "../app-context.js";
 import type { Coordination } from "../../shared/coordination.js";
-import { defineBridgeTool, type BridgeToolInvocation } from "../agent-tools-mcp/adapter.js";
+import { defineBridgeTool, defineSessionBridgeTool, type BridgeToolInvocation } from "../agent-tools-mcp/adapter.js";
+import { isHelmPinId } from "../../shared/helm-pins.js";
+import { mapWithConcurrency } from "../map-with-concurrency.js";
+import { isUnlistedSessionId } from "../unlisted-sessions.js";
 import type { BridgeToolDefinition } from "../agent-tools-mcp/server.js";
 import { toolFailure, toolFailureWithContext } from "../tool-results.js";
 import { setSessionsArchived } from "../session-archive.js";
@@ -28,7 +31,8 @@ export interface HelmSessionSummary {
 
 /** Bridge operations shared with the REST API so Helm actions behave exactly like the UI. */
 export interface HelmBridgeFacade {
-  listSessions(options?: { includeArchived?: boolean }): Promise<HelmSessionSummary[]>;
+  /** Exact sessionIds include archived and unnamed chats, but never invent missing rows. */
+  listSessions(options?: { includeArchived?: boolean; sessionIds?: readonly string[] }): Promise<HelmSessionSummary[]>;
   markRead(sessionIds: string[]): void;
   listArchiveCandidateIds(): Promise<Set<string>>;
 }
@@ -331,14 +335,88 @@ function sessionLookups(ctx: AppContext, facade: HelmBridgeFacade) {
   return { destination, shortRef, findDestination, searchTasks, resolutionFailure };
 }
 
-function archiveSessions(ctx: AppContext, ids: Set<string>, { sessions, archived = true }: ArchiveSessionsArgs) {
-  // Index once for the batch. Archived and state-only chats also make short refs ambiguous.
+function indexShortRefs(ids: Set<string>) {
   const shortIds = new Map<string, string | null>();
   for (const id of ids) {
     const ref = sessionRef(id);
     shortIds.set(ref, shortIds.has(ref) ? null : id);
   }
+  return shortIds;
+}
 
+interface HelmPinsArgs {
+  action: "list" | "pin" | "unpin";
+  session?: string;
+}
+
+export function createHelmPinsTool(ctx: AppContext): BridgeToolDefinition {
+  return defineSessionBridgeTool<HelmPinsArgs>("helm_pins", {
+    description: "List saved Helm Multiview pins in order, or pin or unpin an existing chat across devices. "
+      + "openHelm means the chat is also open as a Helm conversation. Unpinning does not close, archive or move it.",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        action: { type: "string", enum: ["list", "pin", "unpin"] },
+        session: { type: "string", description: "For pin or unpin only: full chat ID, link or unique eight-character ref. Defaults to this chat." },
+      },
+      required: ["action"],
+    },
+    handler: async ({ action, session }, invocation) => {
+      const { helm, helmStore, sessionFacade } = ctx;
+      if (!helm || !helmStore || !sessionFacade) return toolFailure("Helm pins are unavailable on this Bridge.");
+      const describe = (sessionId: string) => ({
+        sessionId,
+        link: formatBridgeLink({ kind: "session", sessionId }),
+        openHelm: helmStore.get(sessionId)?.isOpen === true,
+        archived: ctx.sessionMetaStore.isArchived(sessionId),
+      });
+      if (action === "list") {
+        if (session !== undefined) return toolFailure("Omit session to list all saved pins.");
+        const ids = helm.listPins();
+        const chats = await sessionFacade.listSessions({ sessionIds: ids });
+        const titles = new Map(chats.map((chat) => [chat.sessionId, chat.title]));
+        const pins = await mapWithConcurrency(ids, 8, async (id) => {
+          const conversation = await helm.getConversation(id);
+          return { ...describe(id), title: conversation?.title ?? titles.get(id) ?? null };
+        });
+        return { pins };
+      }
+      if (session === undefined && invocation.agentId) {
+        return toolFailure("A sub-agent must specify the chat to pin or unpin.");
+      }
+      let id = session === undefined ? invocation.sessionId : sessionReferenceId(session).toLowerCase();
+      if (id.length === SESSION_REF_LENGTH) {
+        // The ordinary chat list omits Helm conversations and can omit an unavailable pin.
+        const ids = await sessionFacade.listArchiveCandidateIds();
+        ids.add(invocation.sessionId);
+        for (const record of helmStore.list()) ids.add(record.sessionId);
+        for (const pin of helm.listPins()) ids.add(pin);
+        const match = indexShortRefs(ids).get(id);
+        if (!match) return toolFailure(match === null ? AMBIGUOUS_SESSION_REF : "Chat not found. Use its full session link.");
+        id = match;
+      }
+      if (!isHelmPinId(id)) return toolFailure("Use a full chat ID, session link or unique eight-character ref.");
+      const pin = action === "pin";
+      if (pin && (isUnlistedSessionId(id) || ctx.helmThinkerStore?.isRunSession(id))) {
+        return toolFailure("Internal and temporary chats cannot be pinned.");
+      }
+      // Allow removal of a saved pin even if the chat is no longer available.
+      if (id !== invocation.sessionId && !helmStore.isHelmSession(id) && (pin || !helm.listPins().includes(id))) {
+        const chats = await sessionFacade.listSessions({ sessionIds: [id] });
+        if (!chats.some((chat) => chat.sessionId === id) && !ctx.sessionManager.listPendingSessionCreationIds().includes(id)) {
+          return toolFailure("Chat not found. Check the session link.");
+        }
+      }
+      helm.setPin(id, pin);
+      return { ...describe(id), pinnedInMultiview: helm.listPins().includes(id) };
+    },
+  });
+}
+
+function archiveSessions(ctx: AppContext, ids: Set<string>, { sessions, archived = true }: ArchiveSessionsArgs) {
+  // Index once for the batch. Archived and state-only chats also make short refs ambiguous.
+  const shortIds = indexShortRefs(ids);
   const skipped: Array<{ ref: string; reason: string }> = [];
   const targets = new Map<string, string>();
   const alreadyInState = new Set<string>();

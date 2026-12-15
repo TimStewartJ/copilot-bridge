@@ -29,7 +29,7 @@ import type {
   BridgeToolHandlerResult,
   BridgeToolsMcpServer,
 } from "../agent-tools-mcp/server.js";
-import { createReadSessionTool, topicWords } from "../helm/helm-tools.js";
+import { createHelmPinsTool, createReadSessionTool, topicWords } from "../helm/helm-tools.js";
 
 export interface RegisterSessionToolsOptions {
   hiddenTools?: ReadonlySet<string>;
@@ -231,7 +231,8 @@ function sessionContextTools(ctx: AppContext): BridgeToolDefinition[] {
   return [
   defineSessionBridgeTool("session_set_context", {
     description: "Attach or switch this chat to a task (or detach to Overview with taskId: null). "
-      + "Updates the task link, workspace, and system prompt so the conversation carries straight into the target task.",
+      + "Updates the task link, workspace, and system prompt. Moving an open Helm chat to a task keeps it pinned. "
+      + "Check pinnedInMultiview in the result and use helm_pins to change it after the move.",
     parameters: {
       type: "object",
       additionalProperties: false,
@@ -267,6 +268,8 @@ function sessionContextTools(ctx: AppContext): BridgeToolDefinition[] {
         return {
           success: true,
           ...result,
+          pinnedInMultiview: ctx.helmStore?.listPins().includes(result.sessionId) ?? null,
+          openHelm: ctx.helmStore?.get(result.sessionId)?.isOpen === true,
           ...(result.taskId ? { taskLink: formatBridgeLink({ kind: "task", taskId: result.taskId }) } : {}),
           message: result.taskId
             ? `Switched this chat to task "${result.taskTitle ?? result.taskId}".`
@@ -701,6 +704,7 @@ export function createHelmOpenTaskChatTool(ctx: AppContext): BridgeToolDefinitio
 export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinition[] {
   return [
   ...sessionContextTools(ctx),
+  createHelmPinsTool(ctx),
   defineSessionBridgeTool("session_rename", {
     description: "Rename a chat session. Use this to give a session a more descriptive title.",
     parameters: { type: "object", properties: { sessionId: { type: "string", description: "The session ID to rename. Defaults to the current session." }, title: { type: "string", description: "The new title (3-6 words recommended)" } }, required: ["title"] },

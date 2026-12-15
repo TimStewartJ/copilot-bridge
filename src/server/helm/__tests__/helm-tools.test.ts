@@ -1,5 +1,6 @@
 import { createTestApp } from "../../__tests__/test-app.js";
 import { createTaskToolDefinitions } from "../../tools/task-tools.js";
+import { createSessionToolDefinitions } from "../../tools/session-tools.js";
 import { createActionToolDefinitions } from "../../tools/action-tools.js";
 import { createNativeBridgeTools } from "../../bridge-native-tools.js";
 import { HelmThinker } from "../thinker/thinker.js";
@@ -130,6 +131,36 @@ describe("resolveSession", () => {
 });
 
 describe("Helm tools", () => {
+  it("manages shared pins without closing Helm, restoring archived chats or guessing ambiguous refs", async () => {
+    const { ctx } = createTestApp();
+    const archived = "99999999-1111-4000-8000-000000000001";
+    const missing = "aaaaaaaa-1111-4000-8000-000000000002";
+    ctx.helmStore!.create(HELM_SESSION_ID);
+    ctx.sessionMetaStore.setArchived(archived, true);
+    vi.spyOn(ctx.cliSessionCatalog!, "listSessions").mockResolvedValue([{ sessionId: archived, summary: "Old draft" }]);
+    const pins = createSessionToolDefinitions(ctx).find((tool) => tool.name === "helm_pins")!;
+    const run = (args: Record<string, unknown>) => pins.handler(args, { sessionId: HELM_SESSION_ID });
+    const changes: string[][] = [];
+    ctx.globalBus.subscribe((event) => {
+      if (event.type === "helm:changed" && event.reason === "pins") changes.push(ctx.helm!.listPins());
+    });
+    for (const session of ["99999999", "Old draft", "", missing]) {
+      expect(await run({ action: "pin", session })).toMatchObject({ resultType: "failure" });
+    }
+    expect(await run({ action: "pin" })).toMatchObject({ pinnedInMultiview: true, openHelm: true });
+    expect(await run({ action: "pin", session: `bridge://session/${archived}` })).toMatchObject({ archived: true });
+    await run({ action: "pin" });
+    ctx.helm!.setPin(missing, true);
+    expect(await run({ action: "list" })).toMatchObject({ pins: [
+      { sessionId: HELM_SESSION_ID, openHelm: true },
+      { sessionId: archived, title: "Old draft", archived: true, openHelm: false },
+      { link: `bridge://session/${missing}`, title: null },
+    ] });
+    await run({ action: "unpin", session: "aaaaaaaa" });
+    expect(await run({ action: "unpin" })).toMatchObject({ pinnedInMultiview: false, openHelm: true, archived: false });
+    expect(changes).toEqual([[HELM_SESSION_ID], [HELM_SESSION_ID, archived], [HELM_SESSION_ID, archived, missing], [HELM_SESSION_ID, archived], [archived]]);
+  });
+
   it.each(["schedule", "event"] as const)("scopes inherited task tools in a %s look and stops writes on downgrade", async trigger => {
     const { ctx, db } = createTestApp({ isStaging: true });
     const definitions = [...createTaskToolDefinitions(ctx), ...createActionToolDefinitions(ctx)];

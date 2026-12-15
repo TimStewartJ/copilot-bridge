@@ -128,7 +128,9 @@ export function createApiServices(ctx: AppContext, options: ApiServiceOptions = 
 
   const facade: HelmBridgeFacade = {
     listSessions: async (options) => {
-      const sessions = await sessionList.read(options?.includeArchived === true);
+      const sessions = options?.sessionIds
+        ? await sessionList.readSessions(options.sessionIds, "lookup")
+        : await sessionList.read(options?.includeArchived === true);
       const readState = ctx.readStateStore.getReadStateFor(sessions.map((session) => session.sessionId));
       return sessions.map((session): HelmSessionSummary => {
         const activity: string | undefined = session.lastActivityAt ?? session.modifiedTime ?? session.startTime;
