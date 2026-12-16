@@ -9,7 +9,7 @@ import { createHelmRouter } from "../helm-router.js";
 import type { AppContext } from "../../app-context.js";
 import { createTestBus, makeTestDir, setupTestDb } from "../../__tests__/helpers.js";
 import { HelmError, HelmService } from "../helm-service.js";
-import { HELM_MAX_OPEN, createHelmStore } from "../helm-store.js";
+import { createHelmStore } from "../helm-store.js";
 import { retentionFixture } from "./retention-fixture.js";
 import { applyHelmSessionProfile } from "../helm-session-profile.js";
 import { defineBridgeTool } from "../../agent-tools-mcp/adapter.js";
@@ -193,23 +193,26 @@ describe("HelmService conversations", () => {
     expect(store.getCurrent()?.sessionId).toBe(first.sessionId);
   });
 
-  it("opens new conversations beside the others, up to the limit, and archiving deletes nothing", async () => {
+  it("opens more than eight conversations beside each other, and archiving deletes nothing", async () => {
     const { helm, deleted } = createHarness();
     const first = await helm.createConversation();
     const opened = [first.sessionId];
-    for (let index = 1; index < HELM_MAX_OPEN; index++) opened.push((await helm.createConversation()).sessionId);
+    for (let index = 1; index < 10; index++) opened.push((await helm.createConversation()).sessionId);
     const state = await helm.getState();
     expect(state.open.map((conversation) => conversation.sessionId)).toEqual(opened);
     expect(state.current?.sessionId).toBe(opened.at(-1));
     expect(state.recent).toEqual([]);
-    await expect(helm.createConversation()).rejects.toMatchObject({ status: 409 });
 
     const archived = await helm.archiveConversation(first.sessionId);
     expect(archived.open.map((conversation) => conversation.sessionId)).toEqual(opened.slice(1));
     expect(archived.recent.map((conversation) => conversation.sessionId)).toEqual([first.sessionId]);
-    // Resuming reopens it in its old place, and an open one can be resumed at the limit.
-    await helm.createConversation();
-    await expect(helm.resumeConversation(first.sessionId)).rejects.toMatchObject({ status: 409 });
+    // Resuming reopens it in its old place even when more than eight others are open.
+    const extra = await helm.createConversation();
+    await helm.resumeConversation(first.sessionId);
+    expect((await helm.getState()).open.map((conversation) => conversation.sessionId)).toEqual([
+      ...opened,
+      extra.sessionId,
+    ]);
     await helm.resumeConversation(opened[1]);
     expect(deleted).toEqual([]);
   });

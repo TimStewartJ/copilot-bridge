@@ -35,7 +35,6 @@ export interface HelmState {
   /** Offered when Helm opened fresh: the most recent conversation with history. */
   resumable: HelmConversation | null;
   recent: HelmConversation[];
-  policy: { maxOpen?: number };
 }
 
 async function helmRequest<T>(path: string, init?: RequestInit): Promise<T> {

@@ -67,13 +67,6 @@ describe("helm store", () => {
     expect(desktop.isHelmSession(B)).toBe(false);
   });
 
-  it("never opens past the limit, even for a new row", () => {
-    const store = createHelmStore(setupTestDb());
-    expect(store.create(A, "2026-09-18T10:00:00.000Z", 1)?.isOpen).toBe(true);
-    expect(store.create(B, "2026-09-18T11:00:00.000Z", 1)).toBeUndefined();
-    expect(store.isHelmSession(B)).toBe(false);
-  });
-
   it("promotes a Helm conversation to a pinned task session without retiring its triggers", () => {
     const db = setupTestDb();
     const store = createHelmStore(db);
@@ -143,7 +136,7 @@ describe("helm store", () => {
     const sameCreatedAt = "2026-09-18T10:00:00.000Z";
     const card = { section: "On you", title: "Release", details: ["Check tests"], sources: [] };
     helm.create(A, sameCreatedAt);
-    helm.create(B, sameCreatedAt, Infinity, card);
+    helm.create(B, sameCreatedAt, card);
     helm.create(C, sameCreatedAt);
     helm.recordTurn(B, "2026-09-18T10:05:00.000Z");
     helm.setCurrent(B);

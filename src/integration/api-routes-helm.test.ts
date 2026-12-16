@@ -34,12 +34,11 @@ describe("Helm routes", () => {
     expect(ctx.deferredPromptStore?.listDeliveriesForSession(targetId)).toEqual([]);
   });
 
-  it("starts empty and reports the active pane limit", async () => {
+  it("starts empty", async () => {
     const { app } = createTestApp();
     const res = await request(app).get("/api/helm");
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ current: null, open: [], resumable: null, recent: [] });
-    expect(res.body.policy).toEqual({ maxOpen: 8 });
   });
 
   it("shares archived chat pins, rejects invalid writes and unpins on permanent deletion", async () => {
@@ -156,7 +155,7 @@ describe("Helm routes", () => {
     expect(res.body.sessions.map((session: { summary: string }) => session.summary)).toEqual(["Ordinary chat"]);
   });
 
-  it("restores a pinned legacy Helm on send, but never starts work if every pane is taken", async () => {
+  it("restores a pinned legacy Helm on send even when many panes are already open", async () => {
     const sessionManager = createMockSessionManager();
     sessionManager.createSession = vi.fn(async (options: { expectedSessionId?: string }) => ({ sessionId: options.expectedSessionId! }));
     sessionManager.startWork = vi.fn();
@@ -167,14 +166,9 @@ describe("Helm routes", () => {
     ctx.helm!.setPin(body.sessionId, true);
     ctx.helm!.reconcileArchives();
     expect(ctx.helm!.listPins()).toContain(body.sessionId);
-    const { policy } = await ctx.helm!.getState();
-    for (let i = 0; i < policy.maxOpen; i++) ctx.helmStore!.create(`pane-${i}`);
-    const send = () => request(app).post("/api/chat").send({ sessionId: body.sessionId, prompt: "what needs me?", clientMessageId: "client-1" });
-    await send().expect(409);
-    expect(sessionManager.startWork).not.toHaveBeenCalled();
-    expect(ctx.sessionMetaStore.isArchived(body.sessionId)).toBe(true);
-    await request(app).patch("/api/sessions/pane-0").send({ archived: true }).expect(200);
-    const res = await send();
+    for (let i = 0; i < 10; i++) ctx.helmStore!.create(`pane-${i}`);
+    const res = await request(app).post("/api/chat").send({ sessionId: body.sessionId, prompt: "what needs me?", clientMessageId: "client-1" });
+    expect(ctx.sessionMetaStore.isArchived(body.sessionId)).toBe(false);
     expect(ctx.helmStore!.getCurrent()?.sessionId).toBe(body.sessionId);
     expect(res.status).toBe(202);
     expect(res.body).toEqual({ status: "accepted" });

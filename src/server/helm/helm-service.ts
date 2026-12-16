@@ -24,7 +24,7 @@ import { buildHelmChatGuidance, HELM_CHAT_ROLE, renderHelmCard } from "./helm-pr
 import { applyHelmChatProfile, HELM_CHAT_EXCLUDED_TOOLS } from "./helm-session-profile.js";
 import { resolveSessionCreationOptions } from "../session-creation-options.js";
 import { createHelmOpenTaskChatTool } from "../tools/session-tools.js";
-import { HELM_MAX_OPEN, HelmCapacityError, type HelmConversationRecord, type HelmStore } from "./helm-store.js";
+import type { HelmConversationRecord, HelmStore } from "./helm-store.js";
 import {
   createHelmToolDefinitions,
   HELM_TOOL_NAMES,
@@ -68,7 +68,6 @@ export interface HelmStateView {
   resumable: HelmConversationView | null;
   /** All archived Helm conversations, most recently active first. */
   recent: HelmConversationView[];
-  policy: { maxOpen: number };
 }
 
 export class HelmError extends Error {
@@ -364,11 +363,10 @@ export class HelmService implements HelmToolRuntime {
     return {
       settingsSchemaVersion: 1,
       current: current ? await this.view(current) : null,
-      open: await Promise.all(open.map((record) => this.view(record))),
+      open: await mapWithConcurrency(open, 8, (record) => this.view(record)),
       pinnedReplyAt: Object.fromEntries(this.pinnedReplyAt),
       resumable: resumable ? await this.view(resumable) : null,
       recent: await mapWithConcurrency(others.filter((record) => !record.isOpen), 8, (record) => this.view(record)),
-      policy: { maxOpen: HELM_MAX_OPEN },
     };
   }
 
@@ -389,7 +387,7 @@ export class HelmService implements HelmToolRuntime {
     const previous = this.store.getCurrent();
     const sessionId = createListedSessionId();
     // Registered first so the session gets the Helm profile from its first config.
-    if (!this.store.create(sessionId, new Date(this.now()).toISOString(), HELM_MAX_OPEN, options.card)) throw new HelmCapacityError();
+    this.store.create(sessionId, new Date(this.now()).toISOString(), options.card);
     try {
       await this.ctx.sessionManager.createSession({ ...creation.options, expectedSessionId: sessionId });
     } catch (error) {

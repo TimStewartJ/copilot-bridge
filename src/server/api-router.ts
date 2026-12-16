@@ -140,7 +140,6 @@ import {
 } from "./device-hibernate.js";
 import { SESSION_HOLD_INTENT } from "./session-holds.js";
 import { createHelmRouter } from "./helm/helm-router.js";
-import { HelmCapacityError } from "./helm/helm-store.js";
 import { describeModelRoles } from "./model-roles.js";
 import { CHAT_GRADES_MAX_EXCERPT_CHATS, parseChatGradesFilters } from "./chat-grading.js";
 import { MODEL_ROLES, isTierChoice } from "../shared/model-roles.js";
@@ -425,7 +424,7 @@ function truncateAgentTaskText(task: SessionAgentTask, maxLength = AGENT_TEXT_MA
 
 function getChatDeliveryErrorStatus(error: unknown): number {
   if (isBridgeRestartingError(error)) return 503;
-  if (error instanceof ChatMessageIdConflictError || error instanceof HelmCapacityError) return 409;
+  if (error instanceof ChatMessageIdConflictError) return 409;
   const message = error instanceof Error ? error.message : String(error);
   // agent-text-audit: error (the Bridge's own error messages)
   if (/stalled|not accepting steering|\breconnecting\b|not busy|ended before steering/i.test(message)) return 409;
@@ -3253,7 +3252,7 @@ export function createApiRouter(
       setSessionArchived(req.params.id, archived);
       res.json({ ok: true, archived });
     } catch (err) {
-      res.status(err instanceof HelmCapacityError ? 409 : 500).json({ error: String(err) });
+      res.status(500).json({ error: String(err) });
     }
   });
 

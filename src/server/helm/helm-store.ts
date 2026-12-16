@@ -43,22 +43,9 @@ function hydrate(row: HelmConversationRow): HelmConversationRecord {
   };
 }
 
-export const HELM_MAX_OPEN = 8;
-
-export class HelmCapacityError extends Error {
-  readonly status = 409;
-  constructor() {
-    super(`${HELM_MAX_OPEN} Helm chats are open. Archive one to open another.`);
-  }
-}
-
 function writeCurrent(db: DatabaseSync, sessionId: string | null): void {
   db.prepare("UPDATE helm_conversations SET isCurrent = 0 WHERE isCurrent = 1").run();
   if (sessionId) db.prepare("UPDATE helm_conversations SET isCurrent = 1 WHERE sessionId = ? AND isOpen = 1").run(sessionId);
-}
-
-function openCount(db: DatabaseSync): number {
-  return Number((db.prepare("SELECT COUNT(*) AS count FROM helm_conversations WHERE isOpen = 1").get() as { count: number }).count);
 }
 
 /** Runs in the session archive transaction, after the trigger retirement reason is set. */
@@ -70,7 +57,6 @@ export function syncHelmArchive(db: DatabaseSync, sessionId: string, archived: b
       "UPDATE helm_conversations SET isOpen = 0, isCurrent = 0, superseded = 0 WHERE sessionId = ? AND (isOpen = 1 OR superseded = 1)",
     ).run(sessionId);
   } else if (db.prepare("SELECT 1 FROM helm_conversations WHERE sessionId = ? AND isOpen = 0").get(sessionId)) {
-    if (openCount(db) >= HELM_MAX_OPEN) throw new HelmCapacityError();
     db.prepare("UPDATE helm_conversations SET isOpen = 1, superseded = 0 WHERE sessionId = ?").run(sessionId);
     writeCurrent(db, sessionId);
   }
@@ -139,20 +125,17 @@ export function createHelmStore(db: DatabaseSync) {
     runImmediateTransaction(db, () => writeCurrent(db, sessionId));
   }
 
-  /** Records a new open conversation and makes it current; undefined when maxOpen are open. */
-  function create(sessionId: string, now = new Date().toISOString(), maxOpen = Infinity, card?: HelmCard): HelmConversationRecord | undefined {
-    const created = runImmediateTransaction(db, () => {
-      if (openCount(db) >= maxOpen) return false;
+  /** Records a new open conversation and makes it current. */
+  function create(sessionId: string, now = new Date().toISOString(), card?: HelmCard): HelmConversationRecord {
+    runImmediateTransaction(db, () => {
       db.prepare(
         `INSERT INTO helm_conversations (sessionId, createdAt, lastActiveAt, turnCount, isCurrent, isOpen, cardJson)
          VALUES (?, ?, ?, 0, 0, 1, ?)`,
       ).run(sessionId, now, now, card ? JSON.stringify(card) : null);
       writeCurrent(db, sessionId);
-      return true;
     });
-    if (!created) return undefined;
     ownership.added(sessionId);
-    return get(sessionId);
+    return get(sessionId)!;
   }
 
   function recordTurn(sessionId: string, now = new Date().toISOString()): void {

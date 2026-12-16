@@ -30,7 +30,6 @@ function conversation(overrides: Partial<HelmConversation>): HelmConversation {
   };
 }
 
-const POLICY = { maxOpen: 8 };
 const SENT_DRAFT = { text: "what needs me?" };
 const survey: Task = { id: "survey", title: "Roof repair", kind: "task", status: "active", notes: "",
   muted: false, deferred: false, priority: 0, order: 0, createdAt: "", updatedAt: "", activeSessionIds: [],
@@ -152,7 +151,7 @@ const { default: HelmPage } = await import("./HelmPage");
 function helmState(overrides: Partial<HelmState>): HelmState {
   // As on the server, the phone app's current conversation is one of the open ones.
   const open = overrides.open ?? (overrides.current ? [overrides.current] : []);
-  return { current: null, resumable: null, recent: [], policy: POLICY, ...overrides, open };
+  return { current: null, resumable: null, recent: [], ...overrides, open };
 }
 
 function createProps() {

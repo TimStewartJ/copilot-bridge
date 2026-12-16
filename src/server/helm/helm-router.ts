@@ -1,12 +1,11 @@
 // Helm conversation routes under /api/helm; messages use the ordinary chat routes.
-import { HelmCapacityError } from "./helm-store.js";
 import express from "express";
 import { parseHelmCard } from "../../shared/helm-card.js";
 import { HELM_PIN_IMPORT_BATCH, isHelmPinId } from "../../shared/helm-pins.js";
 import { HelmError, type HelmService } from "./helm-service.js";
 
 function sendError(res: express.Response, error: unknown): void {
-  if (error instanceof HelmError || error instanceof HelmCapacityError) {
+  if (error instanceof HelmError) {
     res.status(error.status).json({ error: error.message });
     return;
   }
