@@ -24,6 +24,8 @@ export interface StatusEvent {
   pendingUserInputCount?: number;
   needsUserInput?: boolean;
   assistantPreview?: string;
+  /** True when a non-quiet run persisted a compact UI reply preview (e.g. code/table-only). */
+  hasReply?: boolean;
   /** A quiet run did not advance the chat's visible activity. */
   quiet?: boolean;
   triggerSummary?: TriggerSummary;

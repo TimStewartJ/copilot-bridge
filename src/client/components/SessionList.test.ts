@@ -42,7 +42,7 @@ vi.mock("../api", async () => {
   return { ...actual, ...apiMocks };
 });
 
-vi.mock("../helm/helm-api", () => ({ fetchHelmPins: vi.fn(), putHelmPin: vi.fn() }));
+vi.mock("../helm/helm-api", () => ({ fetchHelmPins: vi.fn(), putHelmPin: vi.fn(), refreshHelmState: vi.fn() }));
 
 vi.mock("./TriggerSheet", () => ({
   default: (props: unknown) => triggerSheetMock(props),

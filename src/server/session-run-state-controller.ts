@@ -2,6 +2,7 @@ import type { SessionEventBus } from "./event-bus.js";
 import type { GlobalBus } from "./global-bus.js";
 import type { TerminalCompletion } from "../shared/terminal-completion.js";
 import type { SyntheticTerminalOverlay } from "../shared/session-stream.js";
+import { formatReplyPreview } from "./helm/helm-preview.js";
 
 export type SessionRunState = "busy" | "stalled" | "idle";
 
@@ -77,6 +78,8 @@ export interface SessionRunStateControllerDeps {
   promptDeliveryShutdownMessage: string;
   persistTerminalOverlay(sessionId: string, overlay: SyntheticTerminalOverlay): void;
   clearTerminalOverlay(sessionId: string): void;
+  /** Durably records the compact UI reply preview on a non-quiet completed turn. */
+  persistLastReplyPreview?(sessionId: string, preview: string): void;
   /** Durably records an accepted run so a server kill or crash can be resumed on the next boot. */
   persistAcceptedRun?(sessionId: string, attentionMode: "normal" | "quiet"): void;
   clearAcceptedRun?(sessionId: string): void;
@@ -85,7 +88,7 @@ export interface SessionRunStateControllerDeps {
 
 export class SessionRunStateController {
   private readonly sessionRuns = new Map<string, SessionRunRecord>();
-  private readonly completedAssistantPreviews = new Map<string, string>();
+  private readonly completedPreviews = new Map<string, { assistantPreview?: string; uiPreview?: string }>();
   private readonly logger: Pick<Console, "warn">;
 
   constructor(private readonly deps: SessionRunStateControllerDeps) {
@@ -200,8 +203,14 @@ export class SessionRunStateController {
         settlePromptDelivery({ status: "accepted" });
       },
       completeDone: (content, options) => {
-        const preview = normalizeAssistantPreview(content);
-        if (preview) this.completedAssistantPreviews.set(sessionId, preview);
+        const assistantPreview = normalizeAssistantPreview(content);
+        const uiPreview = formatReplyPreview(content);
+        if (assistantPreview || uiPreview) {
+          this.completedPreviews.set(sessionId, {
+            ...(assistantPreview ? { assistantPreview } : {}),
+            ...(uiPreview ? { uiPreview } : {}),
+          });
+        }
         settlePromptDelivery({ status: "accepted" });
         finish((timestamp) => {
           bus.emit({
@@ -218,7 +227,7 @@ export class SessionRunStateController {
         });
       },
       completeError: (message, options) => {
-        this.completedAssistantPreviews.delete(sessionId);
+        this.completedPreviews.delete(sessionId);
         const mode = bus.getRunMode();
         const run = this.sessionRuns.get(sessionId);
         // A rejected fresh user prompt belongs in Not sent. A failed Resume is still resumable.
@@ -237,7 +246,7 @@ export class SessionRunStateController {
         });
       },
       completeAborted: (content, options) => {
-        this.completedAssistantPreviews.delete(sessionId);
+        this.completedPreviews.delete(sessionId);
         settlePromptDelivery({ status: "failed", reason: "aborted", message: this.deps.promptDeliveryAbortedMessage });
         finish((timestamp) => {
           bus.emit({
@@ -253,7 +262,7 @@ export class SessionRunStateController {
         });
       },
       completeShutdown: (content, options) => {
-        this.completedAssistantPreviews.delete(sessionId);
+        this.completedPreviews.delete(sessionId);
         settlePromptDelivery({ status: "failed", reason: "shutdown", message: this.deps.promptDeliveryShutdownMessage });
         finish((timestamp) => {
           bus.emit({
@@ -314,13 +323,24 @@ export class SessionRunStateController {
       this.sessionRuns.delete(sessionId);
       this.runMarkerHook(sessionId, "clear", () => this.deps.clearAcceptedRun?.(sessionId));
       this.deps.onRunIdle?.(sessionId, now);
-      const assistantPreview = this.completedAssistantPreviews.get(sessionId);
-      this.completedAssistantPreviews.delete(sessionId);
+      const completed = this.completedPreviews.get(sessionId);
+      this.completedPreviews.delete(sessionId);
+      if (current.attentionMode !== "quiet" && completed?.uiPreview) {
+        try {
+          this.deps.persistLastReplyPreview?.(sessionId, completed.uiPreview);
+        } catch (error) {
+          this.logger.warn(
+            `[sdk] [${sessionId.slice(0, 8)}] Failed to persist reply preview:`,
+            error instanceof Error ? error.message : error,
+          );
+        }
+      }
       if (opts.emitIdle !== false) {
         this.deps.globalBus.emit({
           type: "session:idle",
           sessionId,
-          ...(assistantPreview ? { assistantPreview } : {}),
+          ...(completed?.assistantPreview ? { assistantPreview: completed.assistantPreview } : {}),
+          ...(current.attentionMode !== "quiet" && completed?.uiPreview ? { hasReply: true } : {}),
           ...(current.attentionMode === "quiet" ? { quiet: true } : {}),
         });
       }
@@ -328,7 +348,7 @@ export class SessionRunStateController {
     }
 
     if (state === "busy" && !current) {
-      this.completedAssistantPreviews.delete(sessionId);
+      this.completedPreviews.delete(sessionId);
     }
 
     const next: SessionRunRecord = {

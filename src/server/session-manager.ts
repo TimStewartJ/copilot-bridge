@@ -224,9 +224,11 @@ import {
   turnOrModelChangeSince,
 } from "./session-events-model.js";
 import {
+  createLastReplyTracker,
   createVisibleActivityTracker,
   getUndoBoundaryEventId,
 } from "./event-transform.js";
+import { formatReplyPreview } from "./helm/helm-preview.js";
 import { createSessionContextTruncationMarker } from "./session-context-normalizer.js";
 import {
   BACKEND_DISCONNECTED_MESSAGE,
@@ -1221,6 +1223,9 @@ export class SessionManager {
       },
       clearTerminalOverlay: (sessionId) => {
         this.deps.sessionMetaStore?.clearTerminalOverlay(sessionId);
+      },
+      persistLastReplyPreview: (sessionId, preview) => {
+        this.deps.sessionMetaStore?.setLastReplyPreview(sessionId, preview);
       },
       chatGeneration: deps.chatGeneration,
       persistAcceptedRun: (sessionId, attentionMode) => {
@@ -5832,11 +5837,15 @@ export class SessionManager {
       // Stream events.jsonl to bound memory; the CLI's eventsRemoved wins, this only cross-checks.
       const eventsPath = this.getSessionEventsPath(sessionId);
       const remainingActivity = createVisibleActivityTracker(sessionId);
+      const remainingReply = createLastReplyTracker({ assumeCompleteFromStart: true });
       let boundary: Awaited<ReturnType<typeof findSessionEventIndex>>;
       try {
         boundary = await findSessionEventIndex(eventsPath, boundaryEventId, {
           matches: (event) => getUndoBoundaryEventId(event) === boundaryEventId,
-          onEventBefore: (event) => remainingActivity.observe(event),
+          onEventBefore: (event) => {
+            remainingActivity.observe(event);
+            remainingReply.observe(event);
+          },
         });
       } catch (error) {
         if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
@@ -5906,6 +5915,14 @@ export class SessionManager {
       }
       try {
         this.deps.sessionMetaStore?.replaceLastVisibleActivityAt(sessionId, lastVisibleActivityAt);
+        const retainedReply = remainingReply.getLastReply();
+        if (retainedReply) {
+          this.deps.sessionMetaStore?.setLastReplyPreview(sessionId, formatReplyPreview(retainedReply));
+        } else if (lastVisibleActivityAt) {
+          this.deps.sessionMetaStore?.setLastReplyPreview(sessionId, "");
+        } else {
+          this.deps.sessionMetaStore?.clearLastReplyPreview(sessionId);
+        }
         const lastAttentionAt = this.deps.sessionMetaStore?.getMeta(sessionId)?.lastAttentionAt;
         if (
           lastAttentionAt

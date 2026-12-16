@@ -443,7 +443,7 @@ describe("HelmView", () => {
   it("swaps only the chosen slot even when every pane is pinned and activity changes", async () => {
     await harness.cleanup();
     harness = await createReactDomHarness({ installDom: installDialogDom });
-    const open = Array.from("ABCDEFG", (id) => conversation({ sessionId: id, title: id, preview: `Reply ${id}`, waiting: id === "G" }));
+    const open = Array.from("ABCDEFG", (id) => conversation({ sessionId: id, title: id, preview: { text: `Reply ${id}`, tone: "normal" }, waiting: id === "G" }));
     state.helm = helmState({ open });
     const pins = open.map(({ sessionId }) => sessionId);
     state.pins = new Set(pins);
@@ -792,7 +792,7 @@ describe("HelmView", () => {
     await harness.cleanup();
     harness = await createReactDomHarness({ installDom: installDialogDom });
     device.phone = true;
-    const first = conversation({ triggerActive: true, preview: "Two things are waiting on you" });
+    const first = conversation({ triggerActive: true, preview: { text: "Two things are waiting on you", tone: "normal" } });
     const second = conversation({ sessionId: SESSION_B, title: "Dealer quotes", replying: true, triggerActive: true, createdAt: "2026-09-18T08:30:00.000Z" });
     state.helm = helmState({ current: first, open: [first, second] });
     await render();
@@ -818,6 +818,52 @@ describe("HelmView", () => {
     await back();
     expect(findAllByTag(root, "A")).toHaveLength(0);
     expect(findButton(root, (_, text) => text.includes("Dealer quotes"))).toBeDefined();
+  });
+
+  it("renders unified server previews and task context for pinned chats on both phone tiles and Overflow", async () => {
+    await harness.cleanup();
+    harness = await createReactDomHarness({ installDom: installDialogDom });
+    const pinnedChat = {
+      sessionId: "pinned-task-chat",
+      summary: "Weekend trip",
+      lastVisibleActivityAt: "2026-09-18T08:00:00.000Z",
+      runState: "idle" as const,
+      needsUserInput: false,
+      triggerSummary: { count: 0, activeCount: 0, pausedCount: 0, runningCount: 0 },
+      linkedTaskIds: ["task-1"],
+    };
+    const tasks = [{ id: "task-1", title: "Summer planning", activeSessionIds: ["pinned-task-chat"] }];
+    const open = Array.from("ABCDEF", (id) => conversation({
+      sessionId: id,
+      title: `Helm ${id}`,
+      preview: { text: `Helm reply ${id}`, tone: "normal" },
+    }));
+    state.helm = helmState({
+      open,
+      pinnedPreviews: {
+        "pinned-task-chat": { text: "Last train leaves at 8:45.", tone: "normal" },
+      },
+    });
+    state.pins = new Set(["pinned-task-chat"]);
+    queryClient.setQueryData(helmPinsQueryKey, ["pinned-task-chat"]);
+    const viewProps = { ...props, sessions: [pinnedChat] as unknown as HelmViewProps["sessions"], tasks: tasks as unknown as HelmViewProps["tasks"] };
+
+    // Phone tile shows both task context and server-computed reply preview.
+    device.phone = true;
+    await harness.render(createElement(QueryClientProvider, { client: queryClient },
+      createElement(MemoryRouter, { initialEntries: ["/helm"] }, createElement(HelmView, viewProps))));
+    expect(harness.dom.container.textContent).toContain("Summer planning");
+    expect(harness.dom.container.textContent).toContain("Last train leaves at 8:45.");
+
+    // Desktop Overflow renders the same unified preview without fetching history.
+    device.phone = false;
+    state.pins = new Set(["A", "B", "C", "D", "E", "F", "pinned-task-chat"]);
+    queryClient.setQueryData(helmPinsQueryKey, ["A", "B", "C", "D", "E", "F", "pinned-task-chat"]);
+    await harness.render(createElement(QueryClientProvider, { client: queryClient },
+      createElement(MemoryRouter, { initialEntries: ["/helm"] }, createElement(HelmView, viewProps))));
+    const overflow = findAllByTag(harness.dom.container, "SECTION").find((s) => getReactProps(s)?.["aria-label"] === "Overflow");
+    expect(overflow?.textContent).toContain("Summer planning");
+    expect(overflow?.textContent).toContain("Last train leaves at 8:45.");
   });
 
   it("shows why hands-free could not start, and lets the message be dismissed", async () => {

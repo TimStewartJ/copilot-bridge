@@ -128,7 +128,7 @@ const HelmMemory = lazy(() => import("./helm/HelmMemory"));
 const UsageView = lazy(() => import("./components/UsageView"));
 import CalendarScreen from "./calendar/CalendarScreen";
 import { useCalendarPresentation } from "./calendar/calendar-entry";
-import { helmStateQueryKey, useHelmStateQuery, type HelmConversation } from "./helm/helm-api";
+import { helmStateQueryKey, refreshHelmState, useHelmStateQuery, type HelmConversation } from "./helm/helm-api";
 import { helmTitle } from "./helm/helm-panes";
 import { AttachedHelmCard } from "./helm/AskHelm";
 import { helmPaneIds, refreshHelmPins, useHelmPins } from "./helm/helm-pins";
@@ -634,7 +634,7 @@ function AppShell() {
         if (event.reason === "brief") refetch(helmBriefStatusKey, helmBriefKey, calendarRootKey);
         else if (event.reason === "pins") void refreshHelmPins();
         else if (event.reason === "layout") refetch(queryKeys.settings);
-        else refetch(helmStateQueryKey);
+        else void refreshHelmState(queryClient);
         break;
       case "status:connected":
         void refetchRestartStatus();

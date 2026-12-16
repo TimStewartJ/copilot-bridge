@@ -1,7 +1,10 @@
 import { useCallback } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { API_BASE } from "../api";
 import type { HelmCard } from "../../shared/helm-card";
+import type { HelmPanePreview } from "../../shared/helm-preview";
+
+export type { HelmPanePreview, HelmPreviewTone } from "../../shared/helm-preview";
 
 export interface HelmConversation {
   sessionId: string;
@@ -20,8 +23,8 @@ export interface HelmConversation {
   open?: boolean;
   /** Stopped to ask the user something. */
   waiting?: boolean;
-  /** The start of Helm's latest reply, when the server has it. */
-  preview?: string;
+  /** Compact Multi-view preview, computed on the server. */
+  preview?: HelmPanePreview;
 }
 
 export interface HelmState {
@@ -32,6 +35,8 @@ export interface HelmState {
   open: HelmConversation[];
   /** Completed replies, not the pinned chats' mid-turn activity. */
   pinnedReplyAt?: Record<string, string>;
+  /** Compact Multi-view previews for non-Helm pinned chats. */
+  pinnedPreviews?: Record<string, HelmPanePreview>;
   /** Offered when Helm opened fresh: the most recent conversation with history. */
   resumable: HelmConversation | null;
   recent: HelmConversation[];
@@ -80,6 +85,13 @@ export function upsertOpen(previous: HelmState, conversation: HelmConversation):
 }
 
 export const helmStateQueryKey = ["helm", "state"] as const;
+
+/** Cancels an unpopulated initial fetch so a mid-flight backfill announcement is never dropped. */
+export async function refreshHelmState(client: QueryClient) {
+  const filter = { queryKey: helmStateQueryKey };
+  if (!client.getQueryData(helmStateQueryKey)) await client.cancelQueries(filter);
+  await client.invalidateQueries(filter);
+}
 
 export function useHelmStateQuery() {
   return useQuery({

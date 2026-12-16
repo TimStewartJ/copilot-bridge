@@ -504,6 +504,51 @@ describe("Helm session profiles", () => {
     expect(pins.get(elsewhere.sessionId)).toBe("/projects/site");
   });
 
+  it("serves durable previews for open/pinned Helms and pinned chats and lazily backfills NULL rows", async () => {
+    const { helm, ctx, copilotHome, globalBus } = createHarness();
+    const openHelm = await helm.createConversation();
+    helm.recordTurn(openHelm.sessionId);
+    const archivedPinnedHelm = await helm.createConversation();
+    helm.recordTurn(archivedPinnedHelm.sessionId);
+    await helm.archiveConversation(archivedPinnedHelm.sessionId);
+    helm.setPin(archivedPinnedHelm.sessionId, true);
+
+    const pinnedChat = "pinned-task-chat";
+    helm.setPin(pinnedChat, true);
+    ctx.sessionMetaStore.setLastReplyPreview(openHelm.sessionId, "Persisted Helm reply");
+
+    for (const [id, reply] of [[archivedPinnedHelm.sessionId, "Archived Helm reply"], [pinnedChat, "## Status\n\nPinned chat reply"]] as const) {
+      const dir = join(copilotHome, "session-state", id);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "events.jsonl"), [
+        JSON.stringify({ id: "u1", type: "user.message", data: { content: "Hi" } }),
+        JSON.stringify({ id: "a1", type: "assistant.message", data: { content: reply } }),
+        JSON.stringify({ id: "t1", type: "assistant.turn_end", data: {} }),
+      ].join("\n"));
+    }
+
+    const announced: unknown[] = [];
+    globalBus.subscribe((event) => { if (event.type === "helm:changed") announced.push(event); });
+
+    const first = await helm.getState();
+    expect(first.open.find((entry) => entry.sessionId === openHelm.sessionId)?.preview).toEqual({
+      text: "Persisted Helm reply",
+      tone: "normal",
+    });
+    expect(first.pinnedPreviews[pinnedChat]).toBeUndefined();
+
+    await vi.waitFor(async () => {
+      const refreshed = await helm.getState();
+      expect(refreshed.pinnedPreviews[pinnedChat]).toEqual({ text: "Pinned chat reply", tone: "normal" });
+      expect(refreshed.recent.find((entry) => entry.sessionId === archivedPinnedHelm.sessionId)?.preview).toEqual({
+        text: "Archived Helm reply",
+        tone: "normal",
+      });
+    });
+    expect(announced.length).toBeGreaterThanOrEqual(1);
+    helm.dispose();
+  });
+
   it("makes a look an ordinary session with Helm's prompt and tools, no questions and no signed-in browser", () => {
     const onPermissionRequest = () => undefined;
     const tools = [defineBridgeTool("read_session", { description: "Helm's read_session", handler: async () => "ok" })];

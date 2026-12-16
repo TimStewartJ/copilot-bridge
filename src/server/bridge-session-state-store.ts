@@ -25,6 +25,7 @@ type BridgeSessionStateRow = {
   pendingHandoffSummary: string | null;
   playbook: string | null;
   playbookSource: string | null;
+  lastReplyPreview: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -56,6 +57,7 @@ export interface BridgeSessionState {
   /** The chat's active playbook, or NO_PLAYBOOK for the direct path. */
   playbook?: string;
   playbookSource?: PlaybookSource;
+  lastReplyPreview?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -103,6 +105,7 @@ export function createBridgeSessionStateStore(db: DatabaseSync) {
       pendingHandoffSummary: row.pendingHandoffSummary ?? undefined,
       playbook: isPlaybookName(row.playbook) ? row.playbook : undefined,
       playbookSource: isPlaybookName(row.playbook) && isPlaybookSource(row.playbookSource) ? row.playbookSource : undefined,
+      lastReplyPreview: row.lastReplyPreview !== null ? row.lastReplyPreview : undefined,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
     };
@@ -173,6 +176,7 @@ export function createBridgeSessionStateStore(db: DatabaseSync) {
         AND pendingHandoffSummary IS NULL
         AND promptProfile IS NULL
         AND playbook IS NULL
+        AND lastReplyPreview IS NULL
     `).run(sessionId);
   }
 
@@ -256,6 +260,7 @@ export function createBridgeSessionStateStore(db: DatabaseSync) {
         AND pendingHandoffSummary IS NULL
         AND promptProfile IS NULL
         AND playbook IS NULL
+        AND lastReplyPreview IS NULL
     `).run();
   }
 
@@ -530,6 +535,42 @@ export function createBridgeSessionStateStore(db: DatabaseSync) {
     pruneIfDefault(sessionId);
   }
 
+  function setLastReplyPreview(sessionId: string, preview: string): void {
+    const now = nowIso();
+    db.prepare(`
+      INSERT INTO bridge_session_state (sessionId, lastReplyPreview, createdAt, updatedAt)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(sessionId) DO UPDATE SET
+        lastReplyPreview = excluded.lastReplyPreview,
+        updatedAt = excluded.updatedAt
+    `).run(sessionId, preview, now, now);
+  }
+
+  /** Stores a backfilled preview only when the column is still NULL; returns true if written. */
+  function setLastReplyPreviewIfNull(sessionId: string, preview: string): boolean {
+    const now = nowIso();
+    const result = db.prepare(`
+      INSERT INTO bridge_session_state (sessionId, lastReplyPreview, createdAt, updatedAt)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(sessionId) DO UPDATE SET
+        lastReplyPreview = excluded.lastReplyPreview,
+        updatedAt = excluded.updatedAt
+      WHERE bridge_session_state.lastReplyPreview IS NULL
+    `).run(sessionId, preview, now, now);
+    return Number(result.changes) > 0;
+  }
+
+  function clearLastReplyPreview(sessionId: string): void {
+    const now = nowIso();
+    db.prepare(`
+      UPDATE bridge_session_state
+      SET lastReplyPreview = NULL,
+          updatedAt = ?
+      WHERE sessionId = ?
+    `).run(now, sessionId);
+    pruneIfDefault(sessionId);
+  }
+
   function deleteState(sessionId: string): void {
     db.prepare("DELETE FROM bridge_session_state WHERE sessionId = ?").run(sessionId);
   }
@@ -558,6 +599,9 @@ export function createBridgeSessionStateStore(db: DatabaseSync) {
     clearHidden,
     setTerminalOverlay,
     clearTerminalOverlay,
+    setLastReplyPreview,
+    setLastReplyPreviewIfNull,
+    clearLastReplyPreview,
     setPendingAutoName,
     clearPendingAutoName,
     setPendingHandoffSummary,

@@ -41,6 +41,7 @@ export interface SessionMeta {
   lastVisibleActivityAt?: string;
   lastAttentionAt?: string;
   terminalOverlay?: SyntheticTerminalOverlay;
+  lastReplyPreview?: string;
 }
 
 export interface ScheduleRunRecord {
@@ -86,7 +87,8 @@ export function createSessionMetaStore(db: DatabaseSync) {
       || state.scheduleName !== undefined
       || state.lastVisibleActivityAt !== undefined
       || state.lastAttentionAt !== undefined
-      || state.terminalOverlay !== undefined;
+      || state.terminalOverlay !== undefined
+      || state.lastReplyPreview !== undefined;
   }
 
   function hydrate(state: BridgeSessionState): SessionMeta {
@@ -99,6 +101,7 @@ export function createSessionMetaStore(db: DatabaseSync) {
       lastVisibleActivityAt: state.lastVisibleActivityAt,
       lastAttentionAt: state.lastAttentionAt,
       terminalOverlay: state.terminalOverlay,
+      lastReplyPreview: state.lastReplyPreview,
     };
   }
 
@@ -153,6 +156,18 @@ export function createSessionMetaStore(db: DatabaseSync) {
 
   function clearTerminalOverlay(sessionId: string): void {
     bridgeSessionStateStore.clearTerminalOverlay(sessionId);
+  }
+
+  function setLastReplyPreview(sessionId: string, preview: string): void {
+    bridgeSessionStateStore.setLastReplyPreview(sessionId, preview);
+  }
+
+  function setLastReplyPreviewIfNull(sessionId: string, preview: string): boolean {
+    return bridgeSessionStateStore.setLastReplyPreviewIfNull(sessionId, preview);
+  }
+
+  function clearLastReplyPreview(sessionId: string): void {
+    bridgeSessionStateStore.clearLastReplyPreview(sessionId);
   }
 
   function setPendingAutoName(sessionId: string, replaceTitle?: string): void {
@@ -313,6 +328,9 @@ export function createSessionMetaStore(db: DatabaseSync) {
     getTerminalOverlay,
     setTerminalOverlay,
     clearTerminalOverlay,
+    setLastReplyPreview,
+    setLastReplyPreviewIfNull,
+    clearLastReplyPreview,
     setPendingAutoName,
     consumePendingAutoName,
     clearPendingAutoName,

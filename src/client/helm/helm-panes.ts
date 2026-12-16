@@ -1,13 +1,13 @@
 import { useMemo } from "react";
 import { useQueries } from "@tanstack/react-query";
 import { getSessionActivityTime, lookupSession, type Session, type Task } from "../api";
-import type { HelmConversation, HelmState } from "./helm-api";
+import type { HelmConversation, HelmPanePreview, HelmState } from "./helm-api";
 import type { PaneActivity } from "./helm-layout";
 import { helmPaneIds } from "./helm-pins";
 
 export type HelmPane =
   | (HelmConversation & { kind: "helm"; open: boolean })
-  | (PaneActivity & { kind: "chat"; title: string; source: string; session: Session })
+  | (PaneActivity & { kind: "chat"; title: string; source: string; session: Session; preview?: HelmPanePreview })
   | (PaneActivity & { kind: "missing"; title: string; retry?: () => void });
 
 export function helmTitle(pane: HelmConversation): string {
@@ -34,6 +34,7 @@ function sessionLookup(id: string) {
 export type PaneTask = Pick<Task, "id" | "title" | "activeSessionIds">;
 
 export function useHelmPanes(state: HelmState | undefined, pins: ReadonlySet<string>, sessions: readonly Session[], tasks: readonly PaneTask[], listeningId: string | null) {
+  const pinnedPreviews = state?.pinnedPreviews;
   const chatPane = useMemo(() => {
     const names = new Map(tasks.map((task) => [task.id, task.title]));
     const links = new Map<string, string[]>();
@@ -44,15 +45,17 @@ export function useHelmPanes(state: HelmState | undefined, pins: ReadonlySet<str
       const sessionId = session.sessionId;
       const linked = new Set([...links.get(sessionId) ?? [], ...session.linkedTaskIds ?? []]);
       const source = [...linked].map((id) => names.get(id) ?? `Task ${id.slice(0, 8)}`).join(", ") || "Quick Chat";
+      const preview = pinnedPreviews?.[sessionId];
       return {
         kind: "chat", session, sessionId, source, title: session.summary || session.intentText || "Untitled chat",
         lastActiveAt: getSessionActivityTime(session) ?? "", lastReplyAt: session.lastVisibleActivityAt ?? null,
         waiting: session.needsUserInput, replying: session.runState === "busy", stalled: session.runState === "stalled",
         triggerActive: !!(session.triggerSummary?.nextRunAt || session.triggerSummary?.runningCount),
         handsFree: sessionId === listeningId,
+        ...(preview ? { preview } : {}),
       };
     };
-  }, [tasks, listeningId]);
+  }, [tasks, listeningId, pinnedPreviews]);
 
   const catalog = useMemo(() => {
     const byId = new Map<string, HelmPane>();

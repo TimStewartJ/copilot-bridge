@@ -19,7 +19,11 @@ import { parseWorkspaceYamlSessionName } from "../session-workspace-yaml.js";
 import { ensureNeutralWorkspaceDir } from "../neutral-workspace.js";
 import { pathsEqual } from "../path-utils.js";
 import { mapWithConcurrency } from "../map-with-concurrency.js";
+import { extractLastReplyFromEvents } from "../event-transform.js";
+import { readSessionEventsTail } from "../session-disk-reader.js";
 import type { HelmCard } from "../../shared/helm-card.js";
+import type { HelmPanePreview } from "../../shared/helm-preview.js";
+import { buildHelmPanePreview, formatReplyPreview } from "./helm-preview.js";
 import { buildHelmChatGuidance, HELM_CHAT_ROLE, renderHelmCard } from "./helm-prompt.js";
 import { applyHelmChatProfile, HELM_CHAT_EXCLUDED_TOOLS } from "./helm-session-profile.js";
 import { resolveSessionCreationOptions } from "../session-creation-options.js";
@@ -51,8 +55,8 @@ export interface HelmConversationView {
   open: boolean;
   /** Stopped to ask the user something. */
   waiting: boolean;
-  /** The start of Helm's latest reply since the server started, when known. */
-  preview?: string;
+  /** Compact Multi-view preview, computed from live state and persisted reply history. */
+  preview?: HelmPanePreview;
 }
 
 export interface HelmStateView {
@@ -64,6 +68,8 @@ export interface HelmStateView {
   open: HelmConversationView[];
   /** Completed replies from ordinary pinned chats since this server started. */
   pinnedReplyAt: Record<string, string>;
+  /** Compact Multi-view previews for non-Helm pinned chats, keyed by session id. */
+  pinnedPreviews: Record<string, HelmPanePreview>;
   /** The conversation to offer when Helm opened fresh: the most recent one with history. */
   resumable: HelmConversationView | null;
   /** All archived Helm conversations, most recently active first. */
@@ -98,9 +104,14 @@ export class HelmService implements HelmToolRuntime {
   private readonly watched = new Map<string, Set<string>>();
   /** Session names, fed by title events; null means the session is known to be unnamed. */
   private readonly titles = new Map<string, string | null>();
-  /** The start of each conversation's latest reply, from idle events. */
-  private readonly previews = new Map<string, string>();
   private readonly pinnedReplyAt = new Map<string, string>();
+  private readonly pinnedBusy = new Set<string>();
+  private readonly backfillQueued = new Set<string>();
+  private readonly backfillAttempted = new Set<string>();
+  private readonly truncationGen = new Map<string, number>();
+  private readonly backfillQueue: string[] = [];
+  private activeBackfills = 0;
+  private disposed = false;
   private readonly unsubscribeBus: () => void;
 
   constructor(options: HelmServiceOptions) {
@@ -110,32 +121,58 @@ export class HelmService implements HelmToolRuntime {
     this.deleteSession = options.deleteSession;
     this.now = options.now ?? Date.now;
     this.unsubscribeBus = this.ctx.globalBus.subscribe((event) => {
-      if (this.pinnedReplyAt.size && (event.type === "session:archived" || (event.type === "helm:changed" && event.reason === "pins"))) {
+      if ((this.pinnedReplyAt.size || this.pinnedBusy.size)
+        && (event.type === "session:archived" || (event.type === "helm:changed" && event.reason === "pins"))) {
         const pins = new Set(this.listPins());
         for (const id of this.pinnedReplyAt.keys()) if (!pins.has(id)) this.pinnedReplyAt.delete(id);
+        for (const id of this.pinnedBusy) if (!pins.has(id)) this.pinnedBusy.delete(id);
       }
       if (!event.sessionId) return;
       const isHelm = this.store.isHelmSession(event.sessionId);
+      const isPinned = !isHelm && this.listPins().includes(event.sessionId);
       if (event.type === "session:idle") {
         if (isHelm) this.store.touch(event.sessionId, new Date(this.now()).toISOString());
-        if (!event.assistantPreview || event.quiet) return;
-        if (!isHelm && !this.listPins().includes(event.sessionId)) return;
+        if (!isHelm && !isPinned) return;
+        const wasPinnedBusy = isPinned && this.pinnedBusy.delete(event.sessionId);
+        if (event.quiet) {
+          if (wasPinnedBusy) this.announce();
+          return;
+        }
+        const hasNotice = !!this.ctx.sessionMetaStore.getTerminalOverlay(event.sessionId)?.notice;
+        if (!event.assistantPreview && !event.hasReply) {
+          if (wasPinnedBusy || hasNotice) this.announce();
+          return;
+        }
         // Only a reply counts, timed like the chat's read state so viewing the chat clears it.
         const repliedAt = this.ctx.sessionMetaStore.getMeta(event.sessionId)?.lastVisibleActivityAt;
         if (isHelm) {
-          this.previews.set(event.sessionId, event.assistantPreview);
-          if (repliedAt && this.store.recordReply(event.sessionId, repliedAt)) this.announce();
-        } else if (repliedAt && repliedAt > (this.pinnedReplyAt.get(event.sessionId) ?? "")) {
-          this.pinnedReplyAt.set(event.sessionId, repliedAt);
+          if (repliedAt) this.store.recordReply(event.sessionId, repliedAt);
+          this.announce();
+        } else {
+          if (repliedAt && repliedAt > (this.pinnedReplyAt.get(event.sessionId) ?? "")) {
+            this.pinnedReplyAt.set(event.sessionId, repliedAt);
+          }
           this.announce();
         }
-      } else if (!isHelm) {
-        if (event.type === "session:history-truncated" && this.pinnedReplyAt.delete(event.sessionId)) this.announce();
+      } else if (event.type === "session:busy" || event.type === "session:stalled") {
+        if (isPinned) {
+          this.pinnedBusy.add(event.sessionId);
+          this.announce();
+        }
+      } else if (event.type === "session:user-input") {
+        if (isHelm || isPinned) this.announce();
       } else if (event.type === "session:history-truncated") {
-        const latest = this.ctx.sessionMetaStore.getMeta(event.sessionId)?.lastVisibleActivityAt;
-        this.previews.delete(event.sessionId);
-        if (this.store.clampReply(event.sessionId, latest)) this.announce();
-      } else if (event.type === "session:title" && typeof event.title === "string") {
+        this.truncationGen.set(event.sessionId, (this.truncationGen.get(event.sessionId) ?? 0) + 1);
+        this.backfillAttempted.delete(event.sessionId);
+        if (isHelm) {
+          const latest = this.ctx.sessionMetaStore.getMeta(event.sessionId)?.lastVisibleActivityAt;
+          this.store.clampReply(event.sessionId, latest);
+          this.announce();
+        } else if (isPinned) {
+          this.pinnedReplyAt.delete(event.sessionId);
+          this.announce();
+        }
+      } else if (isHelm && event.type === "session:title" && typeof event.title === "string") {
         this.titles.set(event.sessionId, event.title.trim() || null);
       }
     });
@@ -167,6 +204,9 @@ export class HelmService implements HelmToolRuntime {
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.backfillQueue.length = 0;
+    this.backfillQueued.clear();
     this.unsubscribeBus();
   }
 
@@ -178,6 +218,9 @@ export class HelmService implements HelmToolRuntime {
   notifyPresentationChanged(sessionId?: string): void {
     if (sessionId && !this.store.isHelmSession(sessionId)) {
       this.forgetConversation(sessionId);
+      if (this.listPins().includes(sessionId) && this.ctx.sessionManager.getSessionRunState(sessionId) !== "idle") {
+        this.pinnedBusy.add(sessionId);
+      }
     }
     this.announce("conversation");
     this.announce("pins");
@@ -190,6 +233,9 @@ export class HelmService implements HelmToolRuntime {
   setPin(sessionId: string, pinned: boolean): void {
     const result = this.store.setPin(sessionId, pinned ? "pinned" : "unpinned");
     if (pinned && result === "deleted") throw new HelmError("Chat was deleted. Refresh the list.", 404);
+    if (pinned && !this.store.isHelmSession(sessionId) && this.ctx.sessionManager.getSessionRunState(sessionId) !== "idle") {
+      this.pinnedBusy.add(sessionId);
+    }
     if (result === "changed") this.announce("pins");
   }
 
@@ -333,11 +379,82 @@ export class HelmService implements HelmToolRuntime {
     return this.titles.get(sessionId) ?? title;
   }
 
-  private async view(record: HelmConversationRecord): Promise<HelmConversationView> {
+  private isPreviewVisible(sessionId: string): boolean {
+    return this.store.get(sessionId)?.isOpen === true || this.listPins().includes(sessionId);
+  }
+
+  private schedulePreviewBackfill(sessionId: string): void {
+    if (this.disposed || this.backfillQueued.has(sessionId) || this.backfillAttempted.has(sessionId)) return;
+    if (this.ctx.sessionManager.getSessionRunState(sessionId) !== "idle") return;
+    if (this.ctx.sessionManager.getPendingUserInputCount(sessionId) > 0) return;
+    if (this.ctx.sessionMetaStore.getMeta(sessionId)?.lastReplyPreview !== undefined) return;
+    this.backfillQueued.add(sessionId);
+    this.backfillQueue.push(sessionId);
+    setImmediate(() => this.drainPreviewBackfill());
+  }
+
+  private drainPreviewBackfill(): void {
+    while (!this.disposed && this.activeBackfills < 2 && this.backfillQueue.length > 0) {
+      const sessionId = this.backfillQueue.shift()!;
+      this.activeBackfills += 1;
+      void this.backfillSessionPreview(sessionId).finally(() => {
+        this.activeBackfills -= 1;
+        this.backfillQueued.delete(sessionId);
+        if (!this.disposed) this.drainPreviewBackfill();
+      });
+    }
+  }
+
+  private async backfillSessionPreview(sessionId: string): Promise<void> {
+    const gen = this.truncationGen.get(sessionId) ?? 0;
+    const eventsPath = join(
+      this.ctx.copilotHome ?? join(homedir(), ".copilot"),
+      "session-state",
+      sessionId,
+      "events.jsonl",
+    );
+    let reply: string | undefined;
+    let conclusive = false;
+    try {
+      const tail = await readSessionEventsTail(eventsPath, {
+        hasEnough: (events) => extractLastReplyFromEvents(events, { complete: false }) !== undefined,
+      });
+      reply = extractLastReplyFromEvents(tail.events, { complete: tail.complete });
+      conclusive = tail.complete || reply !== undefined;
+    } catch {
+      // Missing or unreadable transcript does not prove empty history (e.g. preview snapshots).
+      this.backfillAttempted.add(sessionId);
+      return;
+    }
+    if (this.disposed || !this.isPreviewVisible(sessionId)) return;
+    if ((this.truncationGen.get(sessionId) ?? 0) !== gen) return;
+    if (this.ctx.sessionManager.getSessionRunState(sessionId) !== "idle") return;
+    this.backfillAttempted.add(sessionId);
+    if (!conclusive) return;
+    const formatted = reply ? formatReplyPreview(reply) : "";
+    if (this.ctx.sessionMetaStore.setLastReplyPreviewIfNull(sessionId, formatted)) {
+      this.announce();
+    }
+  }
+
+  private async view(record: HelmConversationRecord, pinnedIds?: ReadonlySet<string>): Promise<HelmConversationView> {
     const triggerActive = record.isOpen && !!this.ctx.triggerStore?.hasScheduledWork(record.sessionId);
+    const title = await this.resolveTitle(record.sessionId, !record.isOpen) ?? record.card?.title.slice(0, 160) ?? null;
+    const visible = record.isOpen || (pinnedIds?.has(record.sessionId) ?? false);
+    const preview = visible
+      ? buildHelmPanePreview(this.ctx, record.sessionId, {
+        isHelm: true,
+        turnCount: record.turnCount,
+        cardSection: record.card?.section,
+        title,
+      })
+      : undefined;
+    if (visible && preview === undefined && record.turnCount > 0) {
+      this.schedulePreviewBackfill(record.sessionId);
+    }
     return {
       sessionId: record.sessionId,
-      title: await this.resolveTitle(record.sessionId, !record.isOpen) ?? record.card?.title.slice(0, 160) ?? null,
+      title,
       ...(record.isOpen && record.card ? { card: record.card } : {}),
       createdAt: record.createdAt,
       lastActiveAt: record.lastActiveAt,
@@ -350,23 +467,32 @@ export class HelmService implements HelmToolRuntime {
       lastReplyAt: record.lastReplyAt,
       open: record.isOpen,
       waiting: this.ctx.sessionManager.getPendingUserInputCount(record.sessionId) > 0,
-      ...(this.previews.has(record.sessionId) ? { preview: this.previews.get(record.sessionId) } : {}),
+      ...(preview ? { preview } : {}),
     };
   }
 
   async getState(): Promise<HelmStateView> {
     const records = this.store.list();
+    const pinnedIds = new Set(this.listPins());
     const current = records.find((record) => record.isCurrent);
     const others = records.filter((record) => record !== current);
     const resumable = current ? undefined : others.find((record) => record.turnCount > 0);
     const open = this.store.listOpen();
+    const pinnedPreviews: Record<string, HelmPanePreview> = {};
+    for (const id of pinnedIds) {
+      if (this.store.isHelmSession(id)) continue;
+      const preview = buildHelmPanePreview(this.ctx, id, { isHelm: false });
+      if (preview) pinnedPreviews[id] = preview;
+      else this.schedulePreviewBackfill(id);
+    }
     return {
       settingsSchemaVersion: 1,
-      current: current ? await this.view(current) : null,
-      open: await mapWithConcurrency(open, 8, (record) => this.view(record)),
+      current: current ? await this.view(current, pinnedIds) : null,
+      open: await mapWithConcurrency(open, 8, (record) => this.view(record, pinnedIds)),
       pinnedReplyAt: Object.fromEntries(this.pinnedReplyAt),
-      resumable: resumable ? await this.view(resumable) : null,
-      recent: await mapWithConcurrency(others.filter((record) => !record.isOpen), 8, (record) => this.view(record)),
+      pinnedPreviews,
+      resumable: resumable ? await this.view(resumable, pinnedIds) : null,
+      recent: await mapWithConcurrency(others.filter((record) => !record.isOpen), 8, (record) => this.view(record, pinnedIds)),
     };
   }
 
@@ -455,6 +581,7 @@ export class HelmService implements HelmToolRuntime {
   private forgetConversation(sessionId: string): void {
     this.watched.delete(sessionId);
     this.titles.delete(sessionId);
-    this.previews.delete(sessionId);
+    this.backfillAttempted.delete(sessionId);
+    this.pinnedBusy.delete(sessionId);
   }
 }

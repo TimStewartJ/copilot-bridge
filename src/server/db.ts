@@ -1096,6 +1096,7 @@ function initSchema(db: DatabaseSync): void {
   // Playbooks replace prompt profiles; Monitor chats and schedules become Watch.
   addColumn("bridge_session_state", "playbook", "TEXT");
   addColumn("bridge_session_state", "playbookSource", "TEXT");
+  addColumn("bridge_session_state", "lastReplyPreview", "TEXT");
   addColumn("schedules", "playbook", "TEXT");
   addColumn("tasks", "playbook", "TEXT");
   db.exec(`

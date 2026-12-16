@@ -1,7 +1,7 @@
 // Helm: open conversations side by side (auto grid on a desktop, overview and swipe on a phone).
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type TouchEvent } from "react";
 import { flushSync } from "react-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   Archive,
@@ -28,9 +28,8 @@ import {
   X,
 } from "lucide-react";
 import type { Attachment } from "../api";
-import { createTaskSession, fetchMessagesFast, isSessionActive, sendChatMessage, setSessionContext } from "../api";
+import { createTaskSession, isSessionActive, sendChatMessage, setSessionContext } from "../api";
 import { getSessionPath } from "../lib/session-path";
-import { formatSearchExcerpt } from "../lib/search-text";
 import ChatView from "../components/ChatView";
 import ContextLensControl, { refreshContextQueries } from "../components/ContextLensControl";
 import ContextTaskPicker from "../components/ContextTaskPicker";
@@ -63,6 +62,7 @@ import {
   upsertOpen,
   useHelmStateQuery,
   type HelmConversation,
+  type HelmPanePreview,
   type HelmState,
 } from "./helm-api";
 import { helmColors, helmGridClass, helmPaneStatus, helmTileGridClass, splitHelmGrid, type HelmPaneStatus } from "./helm-layout";
@@ -533,6 +533,43 @@ function HelmPaneHeader({
   );
 }
 
+function resolvePanePreview(pane: HelmPane): HelmPanePreview | null {
+  if (pane.kind === "missing") return null;
+  if (pane.preview) return pane.preview;
+  if (pane.kind === "helm") {
+    return {
+      text: pane.turnCount > 0 ? describeConversation(pane) : pane.card?.section ?? "Ask Helm anything.",
+      tone: "muted",
+    };
+  }
+  if (pane.waiting) return { text: "Needs your answer", tone: "attention" };
+  if (pane.stalled) return { text: "Stalled", tone: "muted" };
+  if (pane.replying) return { text: "Working…", tone: "muted" };
+  return null;
+}
+
+function previewToneClass(tone: HelmPanePreview["tone"], surface: "tile" | "overflow"): string {
+  switch (tone) {
+    case "attention": return DS.text.attention;
+    case "error": return cx("text-[13px] leading-snug", DS.tone.danger);
+    case "muted": return DS.text.meta;
+    default: return surface === "tile" ? DS.text.prose : DS.text.rowLabel;
+  }
+}
+
+function PanePreview({ pane, surface }: { pane: HelmPane; surface: "tile" | "overflow" }) {
+  const preview = resolvePanePreview(pane);
+  if (!preview) return null;
+  return (
+    <span className={cx(
+      previewToneClass(preview.tone, surface),
+      surface === "tile" ? "line-clamp-3 break-words" : "ml-4 mt-1 block line-clamp-2 break-words",
+    )}>
+      {preview.text}
+    </span>
+  );
+}
+
 /** A Helm on the phone's overview: what it is doing and the start of its latest reply. */
 function HelmTile({
   conversation,
@@ -548,22 +585,22 @@ function HelmTile({
   onOpen(): void;
 }) {
   const title = paneTitle(conversation);
+  const context = conversation.kind === "chat" ? paneSource(conversation) : null;
   return (
     <div data-helm-slot={conversation.sessionId} className="relative min-h-0 min-w-0 rounded-xl">
       <button
         type="button"
         onClick={onOpen}
         data-chat-header={conversation.sessionId}
-        className={cx(DS.surface.group, DS.focus, "flex h-full w-full min-h-0 flex-col gap-1.5 overflow-hidden rounded-xl p-3 text-left transition-colors hover:bg-surface-selected")}
+        className={cx(DS.surface.group, DS.focus, "flex h-full w-full min-h-0 flex-col gap-1 overflow-hidden rounded-xl p-3 text-left transition-colors hover:bg-surface-selected")}
       >
         <span className="flex min-w-0 items-center gap-2">
           <IdentitySwatch color={color} size="md" />
           <span className={cx("min-w-0 flex-1 truncate text-sm text-text-primary", status === "unread" ? "font-semibold" : "font-medium")}>{title}</span>
           {pinned && <Pin size={13} fill="currentColor" aria-label="Pinned" className="shrink-0 text-text-secondary" />}
         </span>
-        <span className={cx(DS.text.prose, "line-clamp-4 break-words")}>
-          {conversation.kind === "helm" ? conversation.preview ?? (conversation.turnCount > 0 ? describeConversation(conversation) : conversation.card?.section ?? "Ask Helm anything.") : paneSource(conversation)}
-        </span>
+        {context && <span className={cx(DS.text.meta, "block truncate")}>{context}</span>}
+        <PanePreview pane={conversation} surface="tile" />
         <span className="mt-auto flex min-h-5 pr-8 items-center gap-2">
           <HelmStatus status={status} />
           <span className={cx(DS.text.meta, "ml-auto")}>{timeAgo(conversation.lastActiveAt)}</span>
@@ -572,42 +609,6 @@ function HelmTile({
       <HelmGrip pane={conversation} className="absolute bottom-0.5 right-0.5" />
     </div>
   );
-}
-
-function OverflowReply({ pane, historySignal }: { pane: HelmPane; historySignal: number }) {
-  const ref = useRef<HTMLSpanElement>(null);
-  const [visible, setVisible] = useState(typeof IntersectionObserver === "undefined");
-  const preview = pane.kind === "helm" && !historySignal ? pane.preview?.trim() : undefined;
-  const needsHistory = !preview && (pane.kind === "chat" || (pane.kind === "helm" && pane.turnCount > 0));
-  useEffect(() => {
-    if (!needsHistory || !ref.current || typeof IntersectionObserver === "undefined") return;
-    const observer = new IntersectionObserver(([entry]) => setVisible(!!entry?.isIntersecting));
-    observer.observe(ref.current);
-    return () => observer.disconnect();
-  }, [needsHistory]);
-  const reply = useQuery({
-    queryKey: ["helm", "overflow-reply", pane.sessionId, pane.lastReplyAt ?? pane.lastActiveAt, pane.replying, historySignal],
-    enabled: needsHistory && visible,
-    staleTime: 60_000,
-    queryFn: async () => {
-      const { messages, hasMore } = await fetchMessagesFast(pane.sessionId, { limit: 16 });
-      for (const entry of messages.reverse()) {
-        if (entry.type === "completion" || ((!entry.type || entry.type === "message") && entry.role === "assistant")) {
-          const text = entry.content.trim();
-          if (text) return text.slice(0, 300);
-        }
-      }
-      return hasMore ? "No recent reply" : "";
-    },
-  });
-  const text = preview || (needsHistory ? reply.data : undefined);
-  const fallback = pane.kind === "missing" ? paneSource(pane)
-    : needsHistory && reply.isError ? "Preview unavailable"
-    : pane.replying ? "Replying…"
-    : needsHistory && reply.isPending ? "Loading reply…" : "No reply yet";
-  return <span ref={ref} className={cx(DS.text.rowLabel, "ml-4 mt-1 line-clamp-2 break-words")}>
-    {text ? formatSearchExcerpt(text) : fallback}
-  </span>;
 }
 
 const SWIPE_MIN_PX = 70;
@@ -1558,7 +1559,8 @@ export default function HelmView(props: HelmViewProps) {
                         <button type="button" className={cx(DS.focus, "helm-overflow-row w-full cursor-grab text-left active:cursor-grabbing")}
                           title={`Bring ${paneTitle(pane)} into the grid · Drag to any pane`}
                           aria-description={`Replaces ${paneTitle(automaticTarget)}`} onClick={() => requestFocus(pane.sessionId)}>
-                          <OverflowReply pane={pane} historySignal={props.sessionHistorySignals[pane.sessionId] ?? 0} />
+                          {pane.kind === "chat" && <span className={cx(DS.text.meta, "ml-4 mt-0.5 block truncate")}>{paneSource(pane)}</span>}
+                          <PanePreview pane={pane} surface="overflow" />
                         </button>
                       </div>
                     )}</HelmGrip>

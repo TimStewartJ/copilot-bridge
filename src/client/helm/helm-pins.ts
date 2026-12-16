@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { HELM_PIN_IMPORT_BATCH, isHelmPinId } from "../../shared/helm-pins";
 import { API_BASE } from "../api";
 import { queryClient } from "../queryClient";
-import { fetchHelmPins, importHelmPins, putHelmPin, type HelmConversation } from "./helm-api";
+import { fetchHelmPins, importHelmPins, putHelmPin, refreshHelmState, type HelmConversation } from "./helm-api";
 
 // Preview paths share an origin with production but must not import its pins.
 const PREFIX = `bridge:helm-pins:${API_BASE}:`;
@@ -58,6 +58,7 @@ export async function refreshHelmPins() {
   // Invalidation alone reuses an in-flight first read, even one older than the event.
   if (!queryClient.getQueryData(helmPinsQueryKey)) await queryClient.cancelQueries(filter);
   await queryClient.invalidateQueries(filter);
+  await refreshHelmState(queryClient);
 }
 
 export function useHelmPins() {

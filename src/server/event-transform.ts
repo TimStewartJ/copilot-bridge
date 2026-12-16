@@ -723,6 +723,103 @@ export function getLastVisibleActivityAt(events: readonly unknown[], sessionId?:
   return tracker.getLastVisibleActivityAt();
 }
 
+/** Tracks the latest completed, non-quiet root reply across persisted session events. */
+export function createLastReplyTracker(options: { assumeCompleteFromStart?: boolean } = {}) {
+  let seenTurnBoundary = options.assumeCompleteFromStart === true;
+  let quietTurn = false;
+  let pendingTerminalCompletion: PendingToolCompletion | undefined;
+  let turnAssistantText: string | undefined;
+  let lastCompletedReply: string | undefined;
+  let turnBaselineReply: string | undefined;
+  let turnEndedNormally = false;
+
+  function observe(event: unknown): void {
+    const type = eventType(event);
+    const data = eventData(event);
+    if (type === "session.start") {
+      seenTurnBoundary = true;
+      return;
+    }
+    if (type === "user.message") {
+      const isQuiet = isQuietIntervalDeferEvent(event);
+      if (!isQuiet && !isSdkUserAuthoredMessage(event)) return;
+      seenTurnBoundary = true;
+      quietTurn = isQuiet;
+      turnAssistantText = undefined;
+      pendingTerminalCompletion = undefined;
+      turnBaselineReply = lastCompletedReply;
+      turnEndedNormally = false;
+      return;
+    }
+    if (quietTurn) {
+      if (type !== "assistant.turn_end" && isRootTerminalEvent(event)) {
+        quietTurn = false;
+        turnAssistantText = undefined;
+        pendingTerminalCompletion = undefined;
+      }
+      return;
+    }
+    if (!seenTurnBoundary) return;
+
+    if (type === "assistant.turn_start" && !isAgentOwnedEvent(event)) {
+      turnEndedNormally = false;
+    }
+
+    pendingTerminalCompletion = advancePendingToolCompletion(event, pendingTerminalCompletion);
+    const completion = getTranscriptCompletion(event, pendingTerminalCompletion?.completion);
+
+    if (type === "assistant.message" && !isAgentOwnedEvent(event)) {
+      const content = stringField(data, "content");
+      if (content?.trim()) turnAssistantText = content;
+    }
+    if (completion) {
+      if (completion.completion.status === "error") {
+        lastCompletedReply = turnBaselineReply;
+        turnEndedNormally = false;
+      } else if (completion.completion.content?.trim()) {
+        lastCompletedReply = completion.completion.content;
+        turnEndedNormally = true;
+      }
+      turnAssistantText = undefined;
+      pendingTerminalCompletion = undefined;
+      return;
+    }
+    if (type === "assistant.turn_end" && !isAgentOwnedEvent(event)) {
+      if (turnAssistantText) lastCompletedReply = turnAssistantText;
+      turnEndedNormally = true;
+      return;
+    }
+    if (isRootTerminalEvent(event)) {
+      if (type === "session.error" || type === "abort" || data?.aborted === true) {
+        lastCompletedReply = turnBaselineReply;
+        turnEndedNormally = false;
+      } else if (type === "session.shutdown") {
+        if (!turnEndedNormally) lastCompletedReply = turnBaselineReply;
+      } else {
+        const finalContent = pendingTerminalCompletion?.completion.content ?? turnAssistantText;
+        if (finalContent?.trim()) lastCompletedReply = finalContent;
+        turnEndedNormally = true;
+      }
+      turnAssistantText = undefined;
+      pendingTerminalCompletion = undefined;
+    }
+  }
+
+  return {
+    observe,
+    getLastReply: () => lastCompletedReply,
+  };
+}
+
+export function extractLastReplyFromEvents(
+  events: readonly unknown[],
+  options: { complete?: boolean } = {},
+): string | undefined {
+  const tracker = createLastReplyTracker({ assumeCompleteFromStart: options.complete === true });
+  for (const event of events) tracker.observe(event);
+  return tracker.getLastReply();
+}
+
 /** State just before an event; resuming from it transforms the rest exactly like a full pass. */
 export interface TranscriptCursor {
   turnIndex: number;

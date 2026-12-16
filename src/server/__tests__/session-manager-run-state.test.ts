@@ -2243,6 +2243,7 @@ describe("SessionManager run state", () => {
     expect(truncateHistory).toHaveBeenCalledWith({ eventId: "user-2" });
     expect(sessionMetaStore.getMeta("session-1")?.lastVisibleActivityAt)
       .toBe("2026-05-09T10:00:01.000Z");
+    expect(sessionMetaStore.getMeta("session-1")?.lastReplyPreview).toBe("Answer one");
     expect(sessionMetaStore.getMeta("session-1")?.lastAttentionAt).toBeUndefined();
     expect(statusEvents).toEqual(expect.arrayContaining([
       { type: "session:history-truncated", sessionId: "session-1" },
@@ -3223,7 +3224,7 @@ describe("SessionManager run state", () => {
   });
 
   it("projects the final assistant message identity through terminal events and snapshots", async () => {
-    const { manager, globalBus, eventBusRegistry } = createManager();
+    const { manager, globalBus, eventBusRegistry, sessionMetaStore } = createManager();
     const { session, getHandler, getReleaseSend } = makeSession();
     manager.backend = {
       resumeSession: vi.fn().mockResolvedValue(session),
@@ -3295,6 +3296,7 @@ describe("SessionManager run state", () => {
     expect(idleEvents).toContainEqual(expect.objectContaining({
       sessionId: "session-1", assistantPreview: "Done. Here's the fix:",
     }));
+    expect(sessionMetaStore.getMeta("session-1")?.lastReplyPreview).toBe("Done. Here's the fix:");
     expect(bus.getTerminalState()).toMatchObject({
       complete: true,
       terminalEventId: "terminal-event-1",
