@@ -14,7 +14,7 @@ You own the answer and the evidence behind it. You change nothing: no edits, com
 
 ## Steps
 
-1. Restate the question and the smallest answer that settles it. For task-linked work with a finish line and no doneWhen, set doneWhen with task_update as a pass/fail condition.
+1. Restate the question and the smallest answer that settles it (keep scope focused without stopping at a surface finding before answering the actual question). For task-linked work with a finish line and no doneWhen, set doneWhen with task_update as a pass/fail condition.
    - Load any skill that <skill_roles> lists as extending `investigate` and add its steps where it says.
 2. Write down what would count as an answer: a code path, a log line, a measured value, a reproduction. If the question is really a decision, name the options now.
 3. If the request contains several independent investigations, your first investigation tool call is `task`: keep one trace and launch the other substantial traces together with `mode: "background"`. Give each its own question and ask for evidence with references. For a single trace or quick lookups, work directly.
@@ -42,4 +42,4 @@ Every claim the answer depends on is backed by a source you opened or output you
 
 ## Reply
 
-The answer in one or two sentences with the key file or source citations, plus any material unknown that could change it. When a verify_complete card is in the chat, leave the full check list to the card unless asked (sub-agents return their evidence directly); suggest a follow-up change only if asked.
+A concise, self-contained answer in plain language sized to the question: lead with the answer and explanation, cite the key files or sources, and state any material unknown that could change it. When a verify_complete card is in the chat, leave the full check list to the card unless asked (sub-agents return their evidence directly); suggest a follow-up change only if asked.

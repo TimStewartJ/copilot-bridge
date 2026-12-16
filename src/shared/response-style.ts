@@ -37,7 +37,7 @@ const DETAIL_GUIDANCE: Record<ResponseDetail, string> = {
     "Keep narrow questions, status checks, and follow-ups to a few lines without repeating context already in the chat, task panel, or UI cards; expand for substantive explanations, reports, creative work, and sensitive support.",
   ].join("\n"),
   concise: [
-    "Lead with the direct answer or outcome in 1-2 sentences, then stop once the request is met.",
+    "Lead with the direct answer or outcome and stop once the request is met. Brevity cuts filler, never plain-language clarity.",
     "Scale to the prompt: answer a simple question, follow-up, or confirmation in a few lines, not a multi-section breakdown. Prefer tight bullets or a compact table over multi-paragraph prose.",
     "Skip background the user already has, step-by-step code or tool walkthroughs, repeats of UI cards, diagrams, or attachments, and unasked-for side sections or next-step pitches.",
     "Keep the outcome, key references, caveats, and trade-offs needed for correctness, safety, or the user's decision. Explicit requests for detail or long-form work still win.",

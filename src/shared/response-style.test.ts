@@ -35,7 +35,10 @@ describe("response style", () => {
   });
 
   it("keeps concise and detailed defaults subordinate to explicit requests", () => {
-    expect(renderResponseStyle({ detail: "concise", guidance: "" })).toContain("Explicit requests for detail or long-form work still win");
+    const concise = renderResponseStyle({ detail: "concise", guidance: "" });
+    expect(concise).toContain("Explicit requests for detail or long-form work still win");
+    expect(concise).not.toContain("in 1-2 sentences");
+    expect(concise).toContain("Brevity cuts filler, never plain-language clarity.");
     expect(renderResponseStyle({ detail: "detailed", guidance: "" })).toContain("Honor explicit requests for a short answer");
   });
 

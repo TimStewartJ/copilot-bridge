@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { join } from "node:path";
-import { buildSessionConfig, type SessionConfigBuilderCallbacks, type SessionConfigBuilderDeps } from "../session-config-builder.js";
+import { buildSessionConfig, subagentOrigin, type SessionConfigBuilderCallbacks, type SessionConfigBuilderDeps } from "../session-config-builder.js";
 import type { Task } from "../task-store.js";
 import { createSettingsStore, type SettingsStore } from "../settings-store.js";
 import { DEFAULT_RESPONSE_STYLE_GUIDANCE } from "../../shared/response-style.js";
@@ -9,6 +9,7 @@ import {
   applyAdaptiveReplyDirective,
   applyConciseReplyDirective,
   BROWSER_GUIDANCE,
+  createCodeChangeRulesTransform,
   DEFAULT_IDENTITY,
   ASK_OR_PROCEED_GUIDANCE,
   HOME_GUIDANCE,
@@ -126,7 +127,7 @@ describe("session-config-builder base method", () => {
       .toBeLessThan(project.sections.tone.content.indexOf(BASE_METHOD_REPORTING));
     expect(project.sections.guidelines).toEqual({ action: "append", content: BASE_METHOD });
     expect(project.sections.last_instructions).toEqual({ action: applyAdaptiveReplyDirective });
-    expect(project.sections.code_change_rules).toBeUndefined();
+    expect(project.sections.code_change_rules).toEqual({ action: createCodeChangeRulesTransform(false) });
 
     const detailedStore = createSettingsStore(setupTestDb());
     detailedStore.updateSettings({ responseStyle: { detail: "detailed", guidance: "" } });
@@ -135,6 +136,8 @@ describe("session-config-builder base method", () => {
 
     expect(sectionsFor({}, {}, { isNeutralWorkspaceCwd: () => true }).sections.code_change_rules).toEqual({ action: "remove" });
     expect(sectionsFor({}, {}, { resolveEffectiveSessionCwd: () => undefined }).sections.code_change_rules).toEqual({ action: "remove" });
+    expect(subagentOrigin().additionalContext).toContain("Proceed with delegated reversible work");
+    expect(subagentOrigin().additionalContext).toContain("not human answers or approvals");
   });
 
   it("keeps the Bridge staging workflow in the Bridge repo", () => {
@@ -143,7 +146,9 @@ describe("session-config-builder base method", () => {
       callbacks: createCallbacks({ resolveEffectiveSessionCwd: () => TEST_REPO_ROOT }),
       options: {},
     });
-    expect(cfg.systemMessage.sections.code_change_rules).toEqual({ action: "append", content: STAGING_INSTRUCTIONS });
+    expect(cfg.systemMessage.sections.code_change_rules).toEqual({ action: createCodeChangeRulesTransform(true) });
+    const transform = cfg.systemMessage.sections.code_change_rules?.action;
+    expect(typeof transform === "function" && transform("<rules_for_code_changes>\n</rules_for_code_changes>")).toContain(STAGING_INSTRUCTIONS);
   });
 
   it.each([false, true])("preserves user guidance alongside the base method (resume: %s)", (forResume) => {
@@ -328,12 +333,24 @@ describe("session-config-builder", () => {
     expect(cfg.systemMessage.content).not.toMatch(/does not authorize|Confirm those first/);
     expect(cfg.systemMessage.content.indexOf("<asking_and_proceeding>"))
       .toBeGreaterThan(cfg.systemMessage.content.indexOf("</response_quality>"));
-    expect(cfg.systemMessage.sections.code_change_rules).toBeUndefined();
+    expect(cfg.systemMessage.sections.code_change_rules).toEqual({ action: createCodeChangeRulesTransform(false) });
     expect(cfg.systemMessage.content).toContain("Prefer concise summaries.");
     expect(cfg.systemMessage.content).toContain("<research_behavior>");
-    expect(cfg.systemMessage.content).toContain("<work_reference_links>");
-    expect(cfg.systemMessage.content).toContain("full Markdown link instead of only a numeric ID");
+    expect(cfg.systemMessage.content).not.toContain("<work_reference_links>");
     expect(cfg.systemMessage.content ?? "").not.toContain("call `session_rename`");
+
+    const withAdo = buildSessionConfig({
+      deps: createDeps({
+        settingsStore: {
+          getSettings: () => ({ providers: { ado: { org: "exampleorg", project: "ExampleProject" } } }),
+          updateSettings: vi.fn(),
+          getMcpServers: () => ({}),
+        } as unknown as SettingsStore,
+      }),
+      callbacks: createCallbacks(),
+    });
+    expect(withAdo.systemMessage.content).toContain("<work_reference_links>");
+    expect(withAdo.systemMessage.content).toContain("full Markdown link instead of only a numeric ID");
   });
 
   describe("sub-agent settings", () => {
@@ -617,7 +634,9 @@ describe("session-config-builder", () => {
       callbacks: createCallbacks({ resolveEffectiveSessionCwd: () => TEST_REPO_ROOT }),
     });
 
-    expect(cfg.systemMessage.sections.code_change_rules?.content).toContain("staging_deploy");
+    expect(cfg.systemMessage.sections.code_change_rules).toEqual({ action: createCodeChangeRulesTransform(true) });
+    const transform = cfg.systemMessage.sections.code_change_rules?.action;
+    expect(typeof transform === "function" && transform("")).toContain("staging_deploy");
   });
 
   it("omits staging instructions when source management is unavailable", () => {
@@ -632,7 +651,9 @@ describe("session-config-builder", () => {
       callbacks: createCallbacks({ resolveEffectiveSessionCwd: () => TEST_REPO_ROOT }),
     });
 
-    expect(cfg.systemMessage.sections.code_change_rules).toBeUndefined();
+    expect(cfg.systemMessage.sections.code_change_rules).toEqual({ action: createCodeChangeRulesTransform(false) });
+    const transform = cfg.systemMessage.sections.code_change_rules?.action;
+    expect(typeof transform === "function" && transform("")).not.toContain("staging_deploy");
   });
 
   it("uses default-enabled registry MCP servers for unlinked sessions", () => {

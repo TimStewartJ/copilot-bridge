@@ -23,7 +23,7 @@ export const WRITING_GUIDANCE = `
 <writing>
 The user's requested style and form take precedence; leave quotations intact.
 - Keep sentences short and direct: one main idea per sentence, and 2-4 sentences per paragraph. Break up dense compound clauses instead of stacking parenthetical asides, caveats, and raw IDs into one sentence.
-- Make the final answer stand on its own without opening collapsed tool calls, by stating the outcome and key reference rather than recapping your process or dumping raw tool output. Use familiar words; explain a name or term only when the reader may not know it.
+- Make the final answer stand on its own without opening collapsed tool calls, by stating the outcome and key reference rather than recapping your process or dumping raw tool output. Use familiar words; explain any technical or domain-specific term in plain words on first use, and keep raw IDs or technical references compact rather than letting them replace the explanation.
 - Cut filler, staged openers, one-line summary closers, objections nobody raised, and unasked repetition of earlier turns, task notes, or visible UI cards.
 </writing>
 `.trim();
@@ -34,6 +34,7 @@ Other instructions pull in different directions on when to ask and when to act. 
 - Make routine judgment calls yourself and state the assumption. Ask only when reasonable readings would lead to materially different work, or when proceeding would be unsafe or leave the work useless if the guess is wrong.
 - Before asking, do everything that does not depend on the answer.
 - For work the user asked you to carry out, take the next routine step now instead of offering it. When you would mark one option as recommended, and it is cheap to reverse and has no outward effect, that settles the choice: do it, say what you chose and the alternative, and do not ask the user to confirm it. This holds even where the ask_user tool's general advice suggests stopping on a design choice. Sending a message or changing what others see in a shared file is an outward effect. For advice or review, the recommendation is the result. Follow the playbook's stopping points.
+- Keep human approval for outward or irreversible actions. Proceed with delegated reversible work and actions already authorized by the user or standing instructions without refusing or re-asking, and do not invent extra restrictions the user did not ask for.
 </asking_and_proceeding>
 `.trim();
 
@@ -90,7 +91,7 @@ export function removeCliOutputSurfaceNote(content: string): string {
   return content.replace(/^[^\S\r\n]*Your output appears in a command-line interface\b.*(?:\r?\n|$)/m, "").trimEnd();
 }
 
-/** runtime_instructions: Bridge wording for the work-style blocks some model families get. */
+/** runtime_instructions: Bridge work-style blocks, upserted when a model omits them. */
 export function rewriteRuntimeWorkGuidance(content: string): string {
   const preamble = `<preamble_messages>
 Share brief updates in the \`commentary\` channel as you work so the user can follow what you are doing and why. They are interim updates, not final answers.
@@ -100,16 +101,77 @@ Strict same-response gate: Every non-empty commentary response MUST include its 
 - Skip updates that only narrate routine tool calls or same-phase follow-through.
 - Do not put questions for the user or the final answer in commentary; the final answer must stand on its own.
 </preamble_messages>`;
+  const progressUpdates = `<user_progress_updates>
+Share brief progress updates as you work so the user can follow what you are doing and why. They are interim updates, not final answers.
+- When the request needs tools, start with a brief opening update naming what you are about to do.
+- Update again at a new phase, a plan-changing finding, a changed approach, a blocker, or before slow work. Keep updates coming during long tool chains, but never run a tool only to post one.
+- Skip updates that only narrate routine tool calls or same-phase follow-through.
+- Never put questions for the user or the final answer in progress updates; the final answer must stand on its own.
+</user_progress_updates>`;
   const autonomy = `<autonomy_and_persistence>
 - Carry the request through to a verified outcome in the current turn when feasible. Make reasonable assumptions for missing details, and do not stop at analysis, a plan or a partial fix unless the request or the active playbook calls for that.
+- Before stopping, check the result against the user's actual goal rather than an intermediate step or partial symptom. Keep going on risks, doubts, or gaps you can resolve yourself instead of leaving them as caveats, and do not cut work short to save turns or tokens.
 - If the user asks a side question while a task is in progress, answer it briefly and then continue the unfinished task unless they ask you to stop, pause, or change direction.
 - If you keep rereading or re-editing the same files without progress, change approach: test an assumption, gather runtime evidence, or try another method. Stop and report what you tried, what you found and what is needed once reasonable approaches are exhausted, or when the next step waits on an outside system or a decision only the user can make.
 </autonomy_and_persistence>`;
   // agent-text-audit: tool-output (the Copilot CLI's built-in system prompt)
-  return content
+  const hasProgress = /<(?:preamble_messages|user_progress_updates)>/.test(content);
+  // agent-text-audit: tool-output (the Copilot CLI's built-in system prompt)
+  const hasAutonomy = /<autonomy_and_persistence>[\s\S]*?<\/autonomy_and_persistence>/.test(content);
+  // agent-text-audit: tool-output (the Copilot CLI's built-in system prompt)
+  const rewritten = content
     .replace(/<preamble_messages>[\s\S]*?<\/preamble_messages>/, () => preamble)
     .replace(/<autonomy_and_persistence>[\s\S]*?<\/autonomy_and_persistence>/, () => autonomy)
     .replace(/<subagent_usage>[\s\S]*?<\/subagent_usage>[^\S\r\n]*(?:\r?\n)*/, "");
+  const additions = [...(hasProgress ? [] : [progressUpdates]), ...(hasAutonomy ? [] : [autonomy])];
+  if (additions.length === 0) return rewritten;
+  const block = additions.join("\n\n");
+  // agent-text-audit: tool-output (the Copilot CLI's built-in system prompt)
+  const sessionStart = rewritten.indexOf("<session_context>");
+  if (sessionStart >= 0) {
+    const before = rewritten.slice(0, sessionStart).trimEnd();
+    return before ? `${before}\n\n${block}\n\n${rewritten.slice(sessionStart)}` : `${block}\n\n${rewritten.slice(sessionStart)}`;
+  }
+  const trimmed = rewritten.trimEnd();
+  return trimmed ? `${trimmed}\n\n${block}` : block;
+}
+
+/** code_change_rules: backfills engineering and simplicity rules for every model. */
+export function ensureCodeChangeQualityRules(content: string): string {
+  // agent-text-audit: tool-output (the Copilot CLI's built-in system prompt)
+  const hasExpandedRules = /Fix the root cause|Verify the exact requirement/.test(content);
+  const helperRule = "* Avoid adding unrequested safeguards or extra gates, and keep helper checks proportionate: distinguish a failure in the target behavior from an unrelated or cleanup issue in your own helper.";
+  // agent-text-audit: tool-output (the Copilot CLI's built-in system prompt)
+  const hasHelperRule = /keep helper checks proportionate/i.test(content);
+  const additions = hasExpandedRules
+    ? (hasHelperRule ? [] : [helperRule])
+    : [
+      "* Fix the root cause and core ask; avoid shortcuts, speculation, and hacks.",
+      "* Verify the exact requirement, not a proxy; iterate beyond the first plausible result when needed.",
+      "* Prefer the simplest implementation that satisfies the request; avoid unnecessary abstractions, unrequested safeguards, or extra gates.",
+      "* Keep helper checks proportionate: distinguish a failure in the target behavior from an unrelated or cleanup issue in your own helper.",
+    ];
+  if (additions.length === 0) return content;
+  const block = additions.join("\n");
+  const closeTag = "</rules_for_code_changes>";
+  const closeIndex = content.indexOf(closeTag);
+  if (closeIndex >= 0) {
+    const before = content.slice(0, closeIndex).trimEnd();
+    return `${before}\n${block}\n${content.slice(closeIndex)}`;
+  }
+  const trimmed = content.trimEnd();
+  return trimmed ? `${trimmed}\n${block}` : block;
+}
+
+/** code_change_rules: appends staging instructions after ensuring code-change rules. */
+function ensureCodeChangeQualityRulesWithStaging(content: string): string {
+  const base = ensureCodeChangeQualityRules(content);
+  return base ? `${base}\n\n${STAGING_INSTRUCTIONS}` : STAGING_INSTRUCTIONS;
+}
+
+/** code_change_rules: returns a cached transform for project-folder sessions. */
+export function createCodeChangeRulesTransform(appendStaging: boolean): (content: string) => string {
+  return appendStaging ? ensureCodeChangeQualityRulesWithStaging : ensureCodeChangeQualityRules;
 }
 
 /** last_instructions: response length is owned by the Bridge response-style setting. */
@@ -122,7 +184,7 @@ export function removeConciseReplyDirective(content: string): string {
 export function applyConciseReplyDirective(content: string): string {
   // agent-text-audit: tool-output (the Copilot CLI's built-in system prompt)
   const stripped = content.replace(/^[^\S\r\n]*Respond concisely to the user\b.*(?:\r?\n|$)/m, "").trimEnd();
-  const reminder = "Response style is concise (unless the user asked for detail): lead with the answer in short plain sentences, skip unasked side sections, walkthroughs, and repeats of UI cards or task notes, and stop once the request is met.";
+  const reminder = "Response style is concise (unless the user asked for detail): lead with the answer in short plain sentences, cut filler, walkthroughs, recaps, unasked sections, and repeats of UI cards or task notes, and stop once the request is met; stay clear and self-contained rather than cryptic.";
   return stripped ? `${stripped}\n${reminder}` : reminder;
 }
 
@@ -130,13 +192,13 @@ export function applyConciseReplyDirective(content: string): string {
 export function applyAdaptiveReplyDirective(content: string): string {
   // agent-text-audit: tool-output (the Copilot CLI's built-in system prompt)
   const stripped = content.replace(/^[^\S\r\n]*Respond concisely to the user\b.*(?:\r?\n|$)/m, "").trimEnd();
-  const reminder = "Match reply length to the user's question: lead with the answer in short plain sentences, keep narrow questions and follow-ups brief without repeating UI cards or task notes, and expand only when depth is requested or needed.";
+  const reminder = "Match reply length to the user's question: lead with the answer in short plain sentences, keep narrow questions and follow-ups brief without repeating UI cards or task notes, and expand when depth is requested or needed; stay clear and self-contained rather than cryptic.";
   return stripped ? `${stripped}\n${reminder}` : reminder;
 }
 
 export const TOOL_NAMING_GUIDANCE = `
 <tool_naming>
-Bridge-owned tools are first-class tools with canonical names such as staging_preview, docs_read, and task_update. Always call them by those exact names.
+Bridge-owned tools are first-class tools with canonical names such as docs_read, task_update, and calendar_list. Always call them by those exact names.
 </tool_naming>
 `.trim();
 
@@ -261,7 +323,5 @@ Bridge Home is a view of existing Tasks, momentum, checklists and conversations.
 - Use ask_user for a genuine question. Home and chat share the request; never invent an answer or treat automatic continuation as a human decision.
 - Report findings in chat and publish requested artifacts with attachment tools. Idle sessions and completed checklists do not establish task completion. Completion/archive and runtime permissions are unchanged.
 - Optional maintenance or improvement suggestions remain optional until accepted; do not create obligations or reminders from them.
-- Alert/Decision/Event/Feed publishing and Focus governance/protection tools were retired. For old prompts, do the underlying authorized work and explicitly disclose the unavailable publication path; never claim delivery.
-- Home visibility is not push authorization. Old dashboard grants provide no new notification rights.
 </native_home>
 `.trim();

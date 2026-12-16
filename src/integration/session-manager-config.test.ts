@@ -160,8 +160,7 @@ describe("SessionManager session config", () => {
     expect(HOME_GUIDANCE).toContain("task_update_momentum");
     expect(HOME_GUIDANCE).toContain("Use ask_user for a genuine question");
     expect(HOME_GUIDANCE).toContain("Optional maintenance or improvement suggestions remain optional");
-    expect(HOME_GUIDANCE).toContain("explicitly disclose");
-    expect(HOME_GUIDANCE).toContain("Home visibility is not push authorization");
+    expect(HOME_GUIDANCE).not.toContain("Alert/Decision/Event/Feed");
   });
 
   it("sends bridge_context only when it changed and resends after the conversation may have lost it", () => {

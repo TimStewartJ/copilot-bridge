@@ -161,6 +161,7 @@ const MODEL_TOOL_GUIDANCE: Record<string, string> = {
   "gpt-5-mini": "use grep, glob, view, edit yourself",
   "claude-sonnet-4.5": "use grep, glob, view, edit yourself",
   "gpt-6-astra": "use rg, glob, view, apply_patch yourself",
+  "example-unknown-model": "use grep, glob, view, edit yourself",
 };
 const WORK_STYLE_FAMILIES = new Set(["gpt-6-astra"]);
 const WORK_STYLE_TAGS = ["preamble_messages", "autonomy_and_persistence", "subagent_usage"];
@@ -182,6 +183,8 @@ function assertBaseMethod(prompt: string, projectFolder: boolean) {
   expect(method).toBeLessThan(prompt.indexOf("<environment_limitations>"));
   if (projectFolder) {
     expect(prompt).toContain("<rules_for_code_changes>");
+    const codeRules = prompt.match(tagBlock("rules_for_code_changes"))?.[0] ?? "";
+    expect(codeRules).toContain("unrequested safeguards");
   } else {
     expect(prompt).not.toContain("<rules_for_code_changes>");
     expect(prompt).not.toContain("<code_change_instructions>");
@@ -230,9 +233,15 @@ function assertBridgePrompt(prompt: string, model: string, projectFolder = true)
   expect(prompt).toContain("<response_quality>");
 
   expect(prompt).not.toContain("<subagent_usage>");
-  const bridgePreamble = rewriteRuntimeWorkGuidance("<preamble_messages></preamble_messages>");
+  const bridgePreamble = rewriteRuntimeWorkGuidance("<preamble_messages></preamble_messages>").match(tagBlock("preamble_messages"))![0];
+  const bridgeAutonomy = rewriteRuntimeWorkGuidance("<autonomy_and_persistence></autonomy_and_persistence>").match(tagBlock("autonomy_and_persistence"))![0];
   expect(prompt.split(bridgePreamble).length - 1).toBe(WORK_STYLE_FAMILIES.has(model) ? 1 : 0);
   expect(prompt.split("<preamble_messages>").length - 1).toBe(WORK_STYLE_FAMILIES.has(model) ? 1 : 0);
+  expect(prompt.split("<user_progress_updates>").length - 1).toBe(WORK_STYLE_FAMILIES.has(model) ? 0 : 1);
+  expect(prompt.split(bridgeAutonomy).length - 1).toBe(1);
+  if (projectFolder && model === "example-unknown-model") {
+    expect(prompt.match(tagBlock("rules_for_code_changes"))?.[0]).toContain("Fix the root cause and core ask");
+  }
 }
 
 describe("native Bridge system prompt", () => {
@@ -248,12 +257,17 @@ describe("native Bridge system prompt", () => {
       const engineer = await backend.createSession(configFor("gpt-5-mini"));
       await engineer.sendAndWait({ prompt: "Return the fixture response." }, null);
       const bridgePrompt = systemPromptOf(requests.at(-1));
-      for (const tag of ["rules_for_code_changes", "linting_building_testing", "using_ecosystem_tools", "environment_limitations", "task_completion"]) {
+      for (const tag of ["linting_building_testing", "using_ecosystem_tools", "environment_limitations", "task_completion"]) {
         const block = new RegExp(`<${tag}>[\\s\\S]*?<\\/${tag}>`);
         const expected = nativePrompt.match(block)?.[0];
         expect(expected, tag).toBeTruthy();
         expect(bridgePrompt.match(block)?.[0], tag).toBe(expected);
       }
+      const nativeRules = nativePrompt.match(tagBlock("rules_for_code_changes"))?.[0];
+      const bridgeRules = bridgePrompt.match(tagBlock("rules_for_code_changes"))?.[0];
+      expect(nativeRules).toBeTruthy();
+      expect(bridgeRules).toContain(nativeRules!.replace(/\s*<\/rules_for_code_changes>$/, ""));
+      expect(bridgeRules).toContain("unrequested safeguards");
       expect(bridgePrompt).toContain("do not expand or replace them without agreement.");
       expect(bridgePrompt).toContain("Idle sessions and completed checklists do not establish task completion.");
       await engineer.release();
@@ -318,9 +332,12 @@ describe("native Bridge system prompt", () => {
     } finally { await cleanup(); }
   });
 
-  it("rewrites the runtime work-style blocks only for families that get them, leaving the rest", async ({ signal }) => {
+  it("rewrites native work-style blocks and upserts missing ones for fallback families", async ({ signal }) => {
     const { backend, configFor, requests, cleanup } = await fixture(signal);
     try {
+      const bridgeAutonomy = rewriteRuntimeWorkGuidance("<autonomy_and_persistence></autonomy_and_persistence>")
+        .match(tagBlock("autonomy_and_persistence"))![0];
+      const bridgeProgress = rewriteRuntimeWorkGuidance("").match(tagBlock("user_progress_updates"))![0];
       for (const model of Object.keys(MODEL_TOOL_GUIDANCE)) {
         const { systemMessage: _systemMessage, ...nativeConfig } = configFor(model);
         const native = await backend.createSession(nativeConfig);
@@ -339,9 +356,11 @@ describe("native Bridge system prompt", () => {
           expect(bridgePrompt.match(tagBlock(tag))?.[0], `${model} ${tag}`).toBe(nativePrompt.match(tagBlock(tag))?.[0]);
         }
         expect(bridgePrompt, model).toMatch(tagBlock("session_context"));
+        expect(bridgePrompt, model).toContain(bridgeAutonomy);
         if (WORK_STYLE_FAMILIES.has(model)) {
-          expect(bridgePrompt).toContain(rewriteRuntimeWorkGuidance("<autonomy_and_persistence></autonomy_and_persistence>"));
           expect(bridgePrompt).not.toContain(nativePrompt.match(tagBlock("preamble_messages"))![0]);
+        } else if (!tagBlock("user_progress_updates").test(nativePrompt)) {
+          expect(bridgePrompt, model).toContain(bridgeProgress);
         }
       }
     } finally { await cleanup(); }
@@ -471,7 +490,7 @@ describe("native Bridge system prompt", () => {
       expect(prompt.startsWith(`${identity}\n\n${BASE_METHOD_ROLE}\n\n<response_style>`)).toBe(true);
       expect(prompt.split(statement).length - 1).toBe(1);
       expect(prompt).not.toContain("Respond concisely to the user");
-      const reminder = "Response style is concise (unless the user asked for detail): lead with the answer in short plain sentences, skip unasked side sections, walkthroughs, and repeats of UI cards or task notes, and stop once the request is met.";
+      const reminder = "Response style is concise (unless the user asked for detail): lead with the answer in short plain sentences, cut filler, walkthroughs, recaps, unasked sections, and repeats of UI cards or task notes, and stop once the request is met; stay clear and self-contained rather than cryptic.";
       expect(prompt.indexOf(reminder)).toBeGreaterThan(prompt.indexOf("</task_completion>"));
       await session.release();
     } finally { await cleanup(); }

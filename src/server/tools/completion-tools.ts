@@ -71,13 +71,13 @@ export function createCompletionToolDefinitions(ctx: AppContext): BridgeToolDefi
         "Each evidence item gives its kind, what was checked, a reference (URL, command, file, run id) and the result. " +
         "A call missing the playbook's required evidence kinds is rejected. " +
         "An item's result says whether the check supports the work you are reporting: for `reproduced`, pass means the defect was reproduced. A premise you checked and found false (for example a build that has not passed) is a pass item whose claim states what you found; use fail only when your own work failed a check. " +
-        "Mark an in-scope check you could not run honestly: result \"not_run\", or list it in unverified; either makes the report partial. Caveats outside what was asked (not pushed, no pull request, other platforms) go in notes, which never change the status. " +
+        "When an in-scope check genuinely cannot run, record an item for that kind with result \"not_run\" (and list it in unverified) to produce an honest partial report, rather than inventing synthetic checks or workaround gates. Caveats outside what was asked (not pushed, no pull request, other platforms) go in notes, which never change the status. " +
         "Every claim must point to something that happened in this chat or on the real system. " +
         "The chat shows the report as a card with your summary, checks and notes; state the outcome and any material caveat or next decision without re-listing the card's checks unless asked. For delegated work, return the evidence to the parent instead.",
       parameters: {
         type: "object",
         properties: {
-          summary: { type: "string", minLength: 1, maxLength: COMPLETION_LIMITS.summary, description: "What was done, in one or two sentences." },
+          summary: { type: "string", minLength: 1, maxLength: COMPLETION_LIMITS.summary, description: "What was done, concisely in plain words." },
           playbook: { type: "string", description: "Playbook the work followed. Defaults to the chat's active playbook." },
           evidence: {
             type: "array",
@@ -141,7 +141,7 @@ export function createCompletionToolDefinitions(ctx: AppContext): BridgeToolDefi
           return toolFailure(
             `${playbookLabel ?? playbookName} requires evidence that is missing: ${listed}. Nothing was recorded.`,
             {
-              detail: "Gather that evidence and call verify_complete again. If you truly cannot, do not call verify_complete; tell the user what you could not check and why.",
+              detail: "Gather that real evidence and call verify_complete again. If a required check genuinely cannot run, record that kind with result \"not_run\" and list it in unverified for an honest partial report (never invent synthetic checks), or tell the user what you could not check and why.",
             },
           );
         }

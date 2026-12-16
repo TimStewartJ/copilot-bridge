@@ -42,6 +42,7 @@ describe("verify_complete", () => {
     expect(result.resultType).toBe("failure");
     expect(result.textResultForLlm).toContain("reproduced (the problem was observed before the change)");
     expect(result.textResultForLlm).not.toContain("fixed (");
+    expect(result.textResultForLlm).toMatch(/result "not_run".*unverified/);
     expect(result.textResultForLlm).toMatch(/tell the user what you could not check/);
     expect(ctx.completionReportStore?.listForSession(sessionId)).toEqual([]);
   });
@@ -50,6 +51,7 @@ describe("verify_complete", () => {
     { evidence: [pass("sourced"), pass("reviewed")], unverified: [], status: "verified" },
     { evidence: [pass("sourced")], unverified: [], notes: ["not pushed; no pull request opened"], status: "verified" },
     { evidence: [pass("sourced"), { ...pass("reviewed"), result: "not_run" }], unverified: [], status: "partial" },
+    { evidence: [{ ...pass("sourced"), result: "not_run" }], unverified: ["upstream source unavailable"], status: "partial" },
     { evidence: [pass("sourced")], unverified: ["the older archive"], status: "partial" },
     { evidence: [{ ...pass("sourced"), result: "fail" }, { ...pass("live"), result: "not_run" }], unverified: ["x"], status: "failed" },
   ])("records a $status report for a taskless chat without touching task history", async ({ evidence, unverified, notes, status }: any) => {

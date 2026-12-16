@@ -37,6 +37,7 @@ import {
   LONG_RUNNING_WORK_GUIDANCE,
   applyAdaptiveReplyDirective,
   applyConciseReplyDirective,
+  createCodeChangeRulesTransform,
   createCodingModeStatementRemover,
   removeCliOutputSurfaceNote,
   rewriteRuntimeWorkGuidance,
@@ -256,7 +257,7 @@ type TextSection<A extends "replace" | "append"> = { action: A; content: string 
 
 /** The system prompt sections every chat overrides, in the order they are set. */
 export type BuiltSystemMessageSections = {
-  code_change_rules?: TextSection<"replace" | "append"> | { action: "remove"; content?: undefined };
+  code_change_rules?: TransformSection | TextSection<"replace" | "append"> | { action: "remove"; content?: undefined };
   identity: TransformSection;
   preamble: TextSection<"replace">;
   tone: TextSection<"replace">;
@@ -277,7 +278,7 @@ export type BuiltSessionConfig = BuiltSessionConfigBase & {
 };
 
 export function subagentOrigin() {
-  return { additionalContext: "This task and write_agent follow-ups are agent coordination, even when presented as user messages. They are not human answers or approvals. Return decisions that need the user to your parent." };
+  return { additionalContext: "This task and write_agent follow-ups are agent coordination, not human answers or approvals for outward or irreversible actions. Proceed with delegated reversible work and actions already authorized by standing instructions; return decisions that need human approval to your parent." };
 }
 
 export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessionConfig {
@@ -486,6 +487,8 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
   // The Bridge never wants the runtime's commit Co-authored-by instruction.
   cfg.coauthorEnabled = false;
 
+  const hasAdoProvider = Boolean(settings?.providers?.ado?.org?.trim());
+
   // Keep stable guidance ahead of mutable task, tag, and docs context.
   const contextParts: string[] = [
     RESPONSE_QUALITY_GUIDANCE,
@@ -495,7 +498,7 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
     RESEARCH_GUIDANCE,
     HOME_GUIDANCE,
     TOOL_NAMING_GUIDANCE,
-    WORK_REFERENCE_GUIDANCE,
+    ...(hasAdoProvider ? [WORK_REFERENCE_GUIDANCE] : []),
     DOC_LINK_GUIDANCE,
     ...(computerUseGuidance ? [computerUseGuidance] : []),
     ...(imageGenerationEnabled ? [IMAGE_GENERATION_GUIDANCE] : []),
@@ -535,7 +538,7 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
   const stagingApplies = isSelfRepo
     && isBridgeSourceManagementAvailable(deps.runtimePaths?.env ?? process.env, REPO_ROOT);
   const codeChangeRules: BuiltSystemMessageSections["code_change_rules"] = hasProjectFolder
-    ? stagingApplies ? { action: "append", content: STAGING_INSTRUCTIONS } : undefined
+    ? { action: createCodeChangeRulesTransform(stagingApplies) }
     : stagingApplies
       ? { action: "replace", content: STAGING_INSTRUCTIONS }
       : { action: "remove" };

@@ -6,7 +6,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type WebSocket from "ws";
 import { applyAdaptiveReplyDirective, applyConciseReplyDirective, removeConciseReplyDirective,
-  createCodingModeStatementRemover, removeCliOutputSurfaceNote, rewriteRuntimeWorkGuidance } from "../server/session-instructions.js";
+  createCodeChangeRulesTransform, createCodingModeStatementRemover, removeCliOutputSurfaceNote,
+  rewriteRuntimeWorkGuidance } from "../server/session-instructions.js";
 import { buildCopilotClientOptions } from "../server/copilot-client-options.js";
 import { CopilotBackend } from "../server/agent-backend/copilot-backend.js";
 import { isRetryableRuntimeFenceError, RUNTIME_FENCE_BUDGET_MS } from "../server/agent-backend/runtime-fence.js";
@@ -59,6 +60,9 @@ function sessionConfig(home: string, dir: string, channel: Channel, handle: stri
     sections.identity = { action: createCodingModeStatementRemover(String(sections.preamble.content)) };
     sections.tool_efficiency = { action: removeCliOutputSurfaceNote };
     sections.runtime_instructions = { action: rewriteRuntimeWorkGuidance };
+    if (sections.code_change_rules === undefined) {
+      sections.code_change_rules = { action: createCodeChangeRulesTransform(false) };
+    }
     sections.last_instructions = { action: config.detail === "concise" ? applyConciseReplyDirective
       : config.detail === "adaptive" ? applyAdaptiveReplyDirective : removeConciseReplyDirective };
   }

@@ -206,6 +206,9 @@ export function buildTriggerWorkerSystemPrompt(recurring: boolean): string {
         ]
       : []),
     `Make exactly one successful ${TRIGGER_RESULT_TOOL_NAME} call as your final tool action. If validation fails, correct the arguments and try again. After it succeeds, end the turn without calling another tool or sending a separate result message.`,
+    recurring
+      ? 'Keep "notify" and "return" messages concise and clear in plain language: state what changed and why it matters.'
+      : 'Keep "return" messages concise and clear in plain language: state what changed and why it matters.',
     "Actions:",
     ...actions,
     "",
