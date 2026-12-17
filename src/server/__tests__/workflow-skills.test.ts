@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createSkillPackManager } from "../skill-packs.js";
-import { formatModelRolesBlock } from "../skill-catalog.js";
+import { createSkillCatalog, formatModelRolesBlock } from "../skill-catalog.js";
 import { createUnattendedRunStore } from "../unattended-run-store.js";
 import { createSettingsStore } from "../settings-store.js";
 import { getBridgeToolDefinitions } from "../agent-tools-mcp/register.js";
@@ -13,9 +13,10 @@ import { createTestApp } from "./test-app.js";
 
 const SESSION = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 
-function writeSkill(dir: string, id: string): void {
+function writeSkill(dir: string, id: string, metadata: string[] = [], body = "Body"): void {
   mkdirSync(join(dir, id), { recursive: true });
-  writeFileSync(join(dir, id, "SKILL.md"), `---\nname: ${id}\ndescription: d\n---\nBody\n`);
+  const frontmatter = metadata.length ? ["metadata:", ...metadata.map((entry) => `  ${entry}`)] : [];
+  writeFileSync(join(dir, id, "SKILL.md"), ["---", `name: ${id}`, "description: d", ...frontmatter, "---", body].join("\n"));
 }
 
 describe("skill pack manager", () => {
@@ -120,22 +121,24 @@ describe("unattended runs", () => {
 });
 
 describe("playbook_select", () => {
-  it("records an installed playbook or the direct path and names what to load", async () => {
+  it("records an effective playbook or the direct path and names what to load", async () => {
     const { ctx } = createTestApp();
     const set = vi.spyOn(ctx.sessionManager, "setSessionPlaybook").mockImplementation(async (_id, playbook, source) => ({
       ...(playbook ? { playbook, source, label: playbook === "none" ? "Direct" : "Research" } : {}),
     }));
-    ctx.skillCatalog = {
-      ...ctx.skillCatalog!,
-      current: () => [{ id: "local-notes", extends: ["research"] }] as never,
-      playbooks: () => [{ id: "research" }] as never,
-      findPlaybook: (name: string | undefined) => (name === "research" ? { id: "research", evidence: ["sourced"] } as never : undefined),
-    };
+    const active = { id: "active", name: "Active", root: makeTestDir("active-pack") };
+    const inactive = { id: "inactive", name: "Inactive", root: makeTestDir("inactive-pack") };
+    vi.spyOn(ctx.sessionManager, "getSessionSkillPacks").mockReturnValue([active]);
+    ctx.skillCatalog = createSkillCatalog({
+      getCopilotHome: () => ctx.copilotHome!,
+      repoRoot: makeTestDir("empty-bundle"),
+      listPackRoots: () => [inactive, active],
+    });
     const homeSkills = join(ctx.copilotHome!, "skills");
-    mkdirSync(join(homeSkills, "research"), { recursive: true });
-    writeFileSync(join(homeSkills, "research", "SKILL.md"), "---\nname: research\ndescription: d\n---\n1. Open the canonical source.\n");
-    mkdirSync(join(homeSkills, "local-notes"), { recursive: true });
-    writeFileSync(join(homeSkills, "local-notes", "SKILL.md"), "---\nname: local-notes\ndescription: d\n---\nSave findings to the team notes.\n");
+    const playbookMetadata = ["bridge-kind: playbook", "bridge-evidence: sourced"];
+    writeSkill(active.root, "research", playbookMetadata, "1. Open the canonical source.");
+    writeSkill(inactive.root, "research", ["bridge-kind: helper"]);
+    writeSkill(homeSkills, "local-notes", ["bridge-extends: research"], "Save findings to the team notes.");
     const tool = getBridgeToolDefinitions(ctx).find((candidate) => candidate.name === "playbook_select")!;
     const invocation = { sessionId: SESSION, toolCallId: "call-1", toolName: "playbook_select", arguments: {} };
 
@@ -176,20 +179,22 @@ describe("playbook_select", () => {
     expect(set).toHaveBeenCalledWith(SESSION, "none", "agent");
     const unknown: any = await tool.handler({ playbook: "astrology" }, invocation);
     expect(JSON.stringify(unknown)).toContain("Installed: research");
+
+    const mainPath = join(active.root, "research", "SKILL.md");
+    const extensionPath = join(homeSkills, "local-notes", "SKILL.md");
+    writeSkill(active.root, "research", playbookMetadata, "Example step.\n".repeat(2_000));
+    const long = await tool.handler({ playbook: "research" }, helper);
+    expect(long).toMatchObject({
+      success: true,
+      steps: expect.stringContaining(`[truncated: read the rest with view]\n- ${mainPath}\n- ${extensionPath}`),
+    });
   });
 
   it("leaves out the completion card for a playbook that reports in its reply", async () => {
     const { ctx } = createTestApp();
     vi.spyOn(ctx.sessionManager, "setSessionPlaybook").mockResolvedValue({ playbook: "helm", source: "agent", label: "Helm" });
-    ctx.skillCatalog = {
-      ...ctx.skillCatalog!,
-      current: () => [] as never,
-      playbooks: () => [{ id: "helm" }] as never,
-      findPlaybook: (name: string | undefined) => (name === "helm" ? { id: "helm", evidence: [], completionReport: false } as never : undefined),
-    };
     const homeSkills = join(ctx.copilotHome!, "skills");
-    mkdirSync(join(homeSkills, "helm"), { recursive: true });
-    writeFileSync(join(homeSkills, "helm", "SKILL.md"), "---\nname: helm\ndescription: d\n---\n1. Read the latest state.\n");
+    writeSkill(homeSkills, "helm", ["bridge-kind: playbook", "bridge-report: none"], "1. Read the latest state.");
     const tool = getBridgeToolDefinitions(ctx).find((candidate) => candidate.name === "playbook_select")!;
     const picked: any = await tool.handler({ playbook: "helm" }, { sessionId: SESSION, toolCallId: "call-1", toolName: "playbook_select", arguments: {} });
     expect(picked.steps).toContain("1. Read the latest state.");

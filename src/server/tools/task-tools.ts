@@ -12,7 +12,7 @@ import { toolEditActor, type TaskEditActor } from "../task-edit-telemetry.js";
 import type { ProvidersConfig } from "../providers/types.js";
 import type { TagStore } from "../tag-store.js";
 import { describeMomentumStamp, type MomentumFieldStamp } from "../../shared/momentum-age.js";
-import { applyNotesEdit, CURRENT_NOTES_GUIDANCE, notesContinuationRefusal, notesLengthLabel, notesLengthRefusal, notesWriteRefusal, notesWriteTokenField, readTaskNotesPage, TASK_NOTES_MAX_LENGTH } from "../task-note-pages.js";
+import { applyNotesEdit, notesContinuationRefusal, notesLengthLabel, notesLengthRefusal, notesWriteRefusal, notesWriteTokenField, readTaskNotesPage, TASK_NOTES_MAX_LENGTH } from "../task-note-pages.js";
 import { ensureTagStore, ensureTask } from "./helpers.js";
 import {
   InvalidTaskHistoryEntryError,
@@ -143,8 +143,18 @@ export function createTaskToolDefinitions(ctx: AppContext): BridgeToolDefinition
     },
   }),
   defineBridgeTool("task_link_pr", {
-    description: "Link a pull request to a task",
-    parameters: { type: "object", properties: { taskId: { type: "string", description: "The task ID" }, repoName: { type: "string", description: "Repository display name. GitHub accepts \"owner/repo\", a repo URL, or \"repo\"." }, repoId: { type: "string", description: "Durable repository id. Required for Azure DevOps: the repository GUID (the pull request's repository.id). GitHub derives it from repoName when omitted." }, prId: { type: "integer", minimum: 1, description: "PR number" }, provider: { type: "string", enum: ["ado", "github", "linear"], description: "The provider (ado, github, or linear for Linear). Inferred from the repository reference or the configured provider when omitted." } }, required: ["taskId", "prId"] },
+    description: "Link a PR to a task.",
+    parameters: {
+      type: "object",
+      properties: {
+        taskId: { type: "string" },
+        repoName: { type: "string", description: "Display name; GitHub: owner/repo, repo URL or repo." },
+        repoId: { type: "string", description: "Azure DevOps requires the repository.id GUID; GitHub infers it from repoName." },
+        prId: { type: "integer", minimum: 1 },
+        provider: { type: "string", enum: ["ado", "github", "linear"], description: "Omit to infer from repo reference or settings." },
+      },
+      required: ["taskId", "prId"],
+    },
     handler: async (args: TaskPullRequestArgs) => {
       const task = ensureTask(ctx, args.taskId);
       if (!task.ok) return toolFailure(task.error);
@@ -155,8 +165,18 @@ export function createTaskToolDefinitions(ctx: AppContext): BridgeToolDefinition
     },
   }),
   defineBridgeTool("task_unlink_pr", {
-    description: "Remove a pull request from a task",
-    parameters: { type: "object", properties: { taskId: { type: "string", description: "The task ID" }, repoName: { type: "string", description: "Repository display name. GitHub accepts \"owner/repo\", a repo URL, or \"repo\"." }, repoId: { type: "string", description: "Durable repository id. Required for Azure DevOps: the repository GUID (the pull request's repository.id). GitHub derives it from repoName when omitted." }, prId: { type: "integer", minimum: 1, description: "PR number" }, provider: { type: "string", enum: ["ado", "github", "linear"], description: "The provider (ado, github, or linear for Linear). Omit to unlink the pull request from every provider." } }, required: ["taskId", "prId"] },
+    description: "Unlink a PR from a task.",
+    parameters: {
+      type: "object",
+      properties: {
+        taskId: { type: "string" },
+        repoName: { type: "string", description: "Display name; GitHub: owner/repo, repo URL or repo." },
+        repoId: { type: "string", description: "Azure DevOps requires the repository.id GUID; GitHub infers it from repoName." },
+        prId: { type: "integer", minimum: 1 },
+        provider: { type: "string", enum: ["ado", "github", "linear"], description: "Omit to unlink across providers." },
+      },
+      required: ["taskId", "prId"],
+    },
     handler: async (args: TaskPullRequestArgs) => {
       const task = ensureTask(ctx, args.taskId);
       if (!task.ok) return toolFailure(task.error);
@@ -167,32 +187,34 @@ export function createTaskToolDefinitions(ctx: AppContext): BridgeToolDefinition
     },
   }),
   defineBridgeTool("task_update", {
-    description: "Update a task's title, kind, muted state, priority, instructions, notes, working directory, group, definition of done, pinned playbook, and/or tags. Only provided fields are changed. Instructions hold standing rules for every session of the task; notes hold the current state of the work; record what happened with task_history_add instead. Task completion and archival are controlled by the UI.",
+    description:
+      "Change only supplied fields. Completion and archival are UI-only. Keep current constraints, decisions and open questions in notes, " +
+      "standing rules in instructions, and the next step in task_update_momentum. Record consequential events once in task_history_add; routine checks stay in chat.",
     parameters: {
       type: "object",
       properties: {
-        taskId: { type: "string", description: "The task ID" },
-        title: { type: "string", description: "New title. Rename on your own judgment when the title no longer describes the task as a whole: its goal was rescoped, or the title is wrong or misleading. The title names the overall task, not the current step, a delegated sub-task, or its status or outcome (those belong in notes and momentum), so do not rename to follow each turn or to reword a title that is still accurate. Keep it short. A delegated sub-agent never changes the title of the task it is helping with. Every rename is recorded in task history." },
-        kind: { type: "string", enum: ["task", "ongoing"], description: "Task kind" },
-        muted: { type: "boolean", description: "Mute this task's in-app attention and unread indicators" },
-        priority: { type: "integer", description: "Task priority" },
-        instructions: { type: "string", description: "Standing rules for every session of this task, such as approval requirements or how to verify work (markdown). Overwrites existing instructions. Keep it short." },
-        notes: { type: "string", description: `Replace the whole current-state summary (at most ${TASK_NOTES_MAX_LENGTH.toLocaleString("en-US")} characters, not a target). ${CURRENT_NOTES_GUIDANCE} Keep the next step in task_update_momentum and standing rules in instructions.` },
+        taskId: { type: "string" },
+        title: { type: "string", description: "Rename only if the title no longer fits the whole-task goal. Keep it short. Never rename per turn, for a step/status/outcome, just to reword, or as a delegated sub-agent. Renames go in history." },
+        kind: { type: "string", enum: ["task", "ongoing"] },
+        muted: { type: "boolean", description: "Mute in-app attention and unread indicators." },
+        priority: { type: "integer" },
+        instructions: { type: "string", description: "Replace standing rules for every task chat (short Markdown)." },
+        notes: { type: "string", description: `Replace current state only when handoff facts change. Cap ${TASK_NOTES_MAX_LENGTH.toLocaleString("en-US")} characters, not a target. Drop stale/duplicate facts; don't archive them in Docs.` },
         notesEdit: {
           type: "object",
-          description: `Replace one stale passage with the current fact, or remove it with an empty new_str. Do not use a matching line as an anchor to append or prepend a progress log. Instead of notes; cannot grow the notes past ${TASK_NOTES_MAX_LENGTH.toLocaleString("en-US")} characters.`,
+          description: "Instead of notes: replace one stale passage; empty new_str deletes it. Same cap. Never append or prepend progress logs.",
           properties: {
-            old_str: { type: "string", description: "The exact text to replace. It must appear exactly once." },
-            new_str: { type: "string", description: "The replacement text." },
+            old_str: { type: "string", description: "Exact text, occurring once." },
+            new_str: { type: "string" },
           },
           required: ["old_str", "new_str"],
         },
-        notesWriteToken: { type: "string", description: "Required to replace long notes: the notesWriteToken from reading them to the end with task_get_info, or from your last task_update." },
-        cwd: { type: "string", description: "Working directory path for the task" },
-        groupId: { anyOf: [{ type: "string" }, { type: "null" }], description: "Task group ID to assign to. Empty string or null ungroups the task." },
-        doneWhen: { anyOf: [{ type: "string" }, { type: "null" }], description: "Definition of done for this task. Null clears it." },
-        playbook: { anyOf: [{ type: "string" }, { type: "null" }], description: "Playbook (skill name) every chat of this task follows unless the user or a chat picks another. Pin one only when the user asks or the task is plainly one kind of work. Null clears it." },
-        tags: { type: "array", items: { type: "string" }, description: "Tag names to set on this task. Creates tags if they don't exist." },
+        notesWriteToken: { type: "string", description: "Required to replace long notes; take from task_get_info's last page or your last task_update." },
+        cwd: { type: "string", description: "Task working directory." },
+        groupId: { anyOf: [{ type: "string" }, { type: "null" }], description: "Task group ID; empty string/null ungroups." },
+        doneWhen: { anyOf: [{ type: "string" }, { type: "null" }], description: "Definition of done; null clears." },
+        playbook: { anyOf: [{ type: "string" }, { type: "null" }], description: "Default skill for task chats unless overridden. Pin on request or if the work clearly fits one playbook. Null clears." },
+        tags: { type: "array", items: { type: "string" }, description: "Replace tag names; creates missing tags." },
       },
       required: ["taskId"],
     },
@@ -268,20 +290,22 @@ export function createTaskToolDefinitions(ctx: AppContext): BridgeToolDefinition
     },
   }),
   defineBridgeTool("task_update_momentum", {
-    description: "Update where a task stands for the user: next step, waiting for, revisit date, and task deferral. Optional context, not required activity or a progress log. Call it when you stop work or the direction changes, not after each step. Leave run details in the reply. Every change is recorded with its session and schedule and shown to the user. Always decide followUp explicitly. Task deferral moves it to Set aside, out of the task list's working section and Home's working sections; a due revisit, question or stalled conversation still surfaces it under Needs you. It does not pause schedules, sessions or session defer jobs. Change deferred only when the user requests setting the task aside or resuming it; changing other fields never resumes it.",
+    description:
+      "Optional handoff state. Call when stopping or changing direction, not after each step. Leave run details in the reply. " +
+      "Changes record their session and schedule for the user. Always choose followUp. Only change deferred at the user's explicit request; other edits do not resume it.",
     parameters: {
       type: "object",
       properties: {
-        taskId: { type: "string", description: "The task ID" },
-        nextAction: { anyOf: [{ type: "string" }, { type: "null" }], description: "The one action that moves the task forward, in one sentence for the user. Never a queue, a multi-step plan, a list of future runs, results, evidence, progress, a run log or saved state for a later run. Leave empty when there is no useful step yet. Null clears it." },
-        waitingOn: { anyOf: [{ type: "string" }, { type: "null" }], description: "Only a person or outside system being waited on, such as \"Reply from the landlord\". Never results, what was already sent or contacted, or your own next check (for example post-deploy verification). Clear it when nothing outside is pending. Waiting does not mean the whole task is blocked. Null clears it." },
-        deferred: { type: "boolean", description: "True sets the task aside without archiving or muting it; false explicitly resumes it. Due revisits, live questions, replies and checklist deadlines remain visible under their usual rules." },
+        taskId: { type: "string" },
+        nextAction: { anyOf: [{ type: "string" }, { type: "null" }], description: "One sentence for the user naming the next action, not a queue, plan, results, log or saved state. Leave empty if none; null clears." },
+        waitingOn: { anyOf: [{ type: "string" }, { type: "null" }], description: "Only a pending outside person/system, never your own next check or past action/result. Null clears if none; other work can continue." },
+        deferred: { type: "boolean", description: "True moves it from Home/task working lists to Set aside without archiving or muting; false resumes. Schedules, sessions and defer jobs keep running. Due revisits, questions or stalls still show in Needs you; replies and checklist deadlines stay visible." },
         followUp: {
           type: "object",
-          description: "Explicit revisit-date decision: set nextTouchAt, keep it while changing nextAction/waitingOn/deferred, or clear it. A revisit is not a deadline, notification, scheduled run or automatic resumption. Deferred tasks may have no revisit date.",
+          description: "Set, keep or clear the revisit, not a deadline, alert, run or auto-resume. Deferred tasks may have no revisit.",
           properties: {
-            mode: { type: "string", enum: ["set", "keep", "clear"], description: "Follow-up decision for nextTouchAt" },
-            nextTouchAt: { type: "string", description: "ISO timestamp with timezone. Required for set; forbidden for keep or clear." },
+            mode: { type: "string", enum: ["set", "keep", "clear"], description: "keep requires nextAction, waitingOn or deferred." },
+            nextTouchAt: { type: "string", description: "ISO timestamp with timezone; required for set, forbidden otherwise." },
           },
           required: ["mode"],
         },
@@ -419,14 +443,14 @@ export function createTaskToolDefinitions(ctx: AppContext): BridgeToolDefinition
     },
   }),
   defineBridgeTool("task_get_info", {
-    description: "Get task details, instructions, notes, links, checklist, when the next step and waiting-for were last set and by whom, and history count (entries: task_history_list). Set notesSource to read only the task or group notes in pages.",
+    description: "Read task details, instructions, notes, links, checklist, nextAction/waitingOn stamps (who/when) and history count. Entries: task_history_list.",
     parameters: {
       type: "object",
       properties: {
-        taskId: { type: "string", description: "The exact task ID from task_list or the chat's task context. Never guess it." },
-        notesSource: { type: "string", enum: ["task", "group"], description: "Return only a page of the task's notes or its current group's notes." },
-        offset: { type: "integer", minimum: 0, description: "To continue reading with notesSource: the nextOffset from the excerpt or previous page." },
-        revision: { type: "string", description: "Required with offset: the revision shown with that nextOffset. A read of changed notes fails; read again without offset." },
+        taskId: { type: "string", description: "Exact ID from task_list or chat context; never guess." },
+        notesSource: { type: "string", enum: ["task", "group"], description: "Page only task or current group notes." },
+        offset: { type: "integer", minimum: 0, description: "nextOffset from excerpt or page." },
+        revision: { type: "string", description: "Required with offset: revision from that nextOffset. If notes changed, restart without offset." },
       },
       required: ["taskId"],
       if: { required: ["offset"] },
@@ -468,12 +492,12 @@ export function createTaskToolDefinitions(ctx: AppContext): BridgeToolDefinition
     },
   }),
   defineBridgeTool("task_history_add", {
-    description: "Record something that happened in a task: a finished piece of work, a decision, a check's outcome, or a lesson worth keeping. Entries are kept in order. Each session sees only the latest few, one line each; task_history_list reads the rest. Write one self-contained entry per event, including identifiers such as commits, links, or dates.",
+    description: "Log one self-contained entry per event (work, decision, check, lesson) with commit/link/date as applicable. Chats see a few latest one-liners; task_history_list reads the rest in order.",
     parameters: {
       type: "object",
       properties: {
-        taskId: { type: "string", description: "The task ID" },
-        text: { type: "string", description: `What happened, in plain words (at most ${MAX_TASK_HISTORY_TEXT_LENGTH} characters).` },
+        taskId: { type: "string" },
+        text: { type: "string", description: `Plain words, max ${MAX_TASK_HISTORY_TEXT_LENGTH} characters.` },
       },
       required: ["taskId", "text"],
     },
@@ -492,14 +516,14 @@ export function createTaskToolDefinitions(ctx: AppContext): BridgeToolDefinition
     },
   }),
   defineBridgeTool("task_history_list", {
-    description: "Read a task's history entries, newest first. Use it when earlier work, past decisions, or previous check results matter to the current request.",
+    description: "Read past work, decisions and checks, newest first.",
     parameters: {
       type: "object",
       properties: {
-        taskId: { type: "string", description: "The task ID" },
-        limit: { type: "integer", minimum: 1, maximum: MAX_TASK_HISTORY_LIST_LIMIT, description: "How many entries to return (default 20)" },
-        before: { type: "integer", minimum: 1, description: "Return entries older than this entry ID, for paging" },
-        query: { type: "string", description: "Only entries whose text contains this phrase (case-insensitive)" },
+        taskId: { type: "string" },
+        limit: { type: "integer", minimum: 1, maximum: MAX_TASK_HISTORY_LIST_LIMIT, description: "Default 20." },
+        before: { type: "integer", minimum: 1, description: "Page back from this entry ID." },
+        query: { type: "string", description: "Case-insensitive phrase match." },
       },
       required: ["taskId"],
     },

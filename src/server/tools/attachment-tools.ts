@@ -22,18 +22,15 @@ export function createAttachmentToolDefinitions(ctx: AppContext): BridgeToolDefi
   return [
   defineSessionBridgeTool("send_attachment", {
     description:
-      "Send the user a file. The chat shows images, Markdown, text and code, CSV, HTML, PDF, audio and video " +
-      "as a preview the user can open and read in place; any file can be downloaded, and other formats only that. " +
-      "Use this when the user asks you to send them a file, export, image, report, or other artifact. " +
-      "Provide exactly one of `path` or `content`. For HTML (.html or .htm), save the file and send its `path`, not its contents. To share an update, edit that file and send its path again; earlier copies stay unchanged. " +
-      "When using `path`, absolute paths work best and relative paths resolve from the bridge repository root. " +
-      "After calling this tool, put the returned `markdown` snippet verbatim in your next assistant response, in a paragraph of its own, so the file appears in chat; state the takeaway briefly without pasting or re-listing the file's contents in prose unless asked.",
+      "Send a requested file. Any file can be downloaded; chat previews images, Markdown, text/code, CSV, HTML, PDF, audio and video. " +
+      "Pass path or content, not both; HTML (.html/.htm) requires path. Resend its path after editing; older copies stay unchanged. " +
+      "In your next reply put the returned markdown verbatim in its own paragraph. State the takeaway without pasting or re-listing contents unless asked.",
     parameters: {
       type: "object",
       properties: {
-        path: { type: "string", description: "Absolute or repository-relative path of an existing file to publish." },
-        content: { type: "string", description: "UTF-8 text for a non-HTML attachment. For HTML files, use path." },
-        displayName: { type: "string", description: "Optional filename to show the user. Required when using content." },
+        path: { type: "string", description: "Existing file; absolute preferred, relative to Bridge repo root." },
+        content: { type: "string", description: "UTF-8 text." },
+        displayName: { type: "string", description: "Shown filename; required with content." },
       },
     },
     handler: async (args: SendAttachmentArgs, invocation) => {

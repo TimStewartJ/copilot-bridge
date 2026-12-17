@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { CALENDAR_MAX_BATCH } from "../../shared/calendar.js";
 import { defineBridgeTool, defineSessionBridgeTool } from "../agent-tools-mcp/adapter.js";
 import { registerAllBridgeTools } from "../agent-tools-mcp/register.js";
 import { BridgeToolsMcpServer } from "../agent-tools-mcp/server.js";
@@ -178,6 +179,23 @@ describe("registry guards against unvalidated tools", () => {
 });
 
 describe("native tool catalog", () => {
+  it("uses the same validation for batch event fields without repeating their descriptions", () => {
+    const { ctx } = createTestApp();
+    const server = new BridgeToolsMcpServer(ctx);
+    registerAllBridgeTools(server, ctx);
+    const calendarCreate = server.getToolDefinitions("all").find((tool) => tool.name === "calendar_event_create")!;
+    const { events, ...singleFields } = calendarCreate.inputSchema.properties!;
+    const compactFields = JSON.parse(JSON.stringify(singleFields, (key, value: unknown) =>
+      key === "description" ? undefined : value));
+
+    expect(events).toEqual({
+      type: "array",
+      maxItems: CALENDAR_MAX_BATCH,
+      description: expect.any(String),
+      items: { type: "object", properties: compactFields, required: ["title", "start"] },
+    });
+  });
+
   it("keeps chat actions session-only and omits dashboard publishing tools", () => {
     const { ctx } = createTestApp();
     const server = new BridgeToolsMcpServer(ctx);

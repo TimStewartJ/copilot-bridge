@@ -106,6 +106,9 @@ describe("Bridge prompt fingerprints", () => {
     const tracker = new AppliedPromptFingerprints();
     expect(tracker.record("s", config)).toMatchObject({ comparison: "baseline", cacheBreakCandidate: false });
     expect(tracker.record("s", config)).toMatchObject({ changedCategories: [], cacheBreakCandidate: false });
+    expect(tracker.record("s", { ...config, disabledSkills: ["bug-fix"] })).toMatchObject({
+      changedCategories: ["tools"], cacheBreakCandidate: true,
+    });
   });
 
   it("persists only prompt-relevant launch fields and reads legacy sessions without a sidecar", () => {

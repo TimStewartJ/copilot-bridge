@@ -163,11 +163,11 @@ describe("SessionManager with the Helm profile", () => {
         expect(config.systemMessage.content).toMatch(/<helm>Helm's guidance<\/helm>$/);
         expect(config.tools.map((tool: { name: string }) => tool.name)).toEqual(expect.arrayContaining(["staging_deploy", "task_list", "bridge_overview"]));
         expect(config.availableTools).toBeUndefined();
-        expect(config.excludedTools).toEqual(expect.arrayContaining(["ask_user"]));
+        expect(config.excludedTools).toEqual(expect.arrayContaining(["ask_user", "staging_deploy"]));
         expect(config.excludedTools).not.toContain("playbook_select");
         // Helm picks playbooks like any chat; its own playbook is where every conversation starts.
         expect(config.systemMessage.sections.guidelines.content).toContain("playbook_select");
-        expect(config.disabledSkills).toBeUndefined();
+        expect(config.disabledSkills).toContain("helm");
         expect(Object.keys(config.mcpServers)).toContain("custom");
         expect(config.skillDirectories.length).toBeGreaterThan(0);
       }
@@ -179,7 +179,7 @@ describe("SessionManager with the Helm profile", () => {
       expect(plainConfig.tools.map((tool: { name: string }) => tool.name)).not.toContain("bridge_overview");
       expect(plainConfig.excludedTools).not.toContain("ask_user");
       expect(plainConfig.systemMessage.sections.guidelines.content).toContain("playbook_select");
-      expect(plainConfig.disabledSkills).toBeUndefined();
+      expect(plainConfig.disabledSkills).toEqual(helmConfig.disabledSkills);
     } finally {
       await manager.gracefulShutdown();
       db.close();

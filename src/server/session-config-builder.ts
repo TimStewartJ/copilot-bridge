@@ -3,7 +3,7 @@ import { userNameLine } from "../shared/user-name.js";
 import type { SessionHooks } from "@microsoft/copilot-sdk";
 import type { AgentPermissionPolicy } from "./agent-backend/index.js";
 import type { ShellAuthHandler } from "./shell-auth-requests.js";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveBridgeControlRoot } from "./control-root.js";
 import type { Task } from "./task-store.js";
@@ -66,7 +66,7 @@ import {
 import { pathsEqual } from "./path-utils.js";
 import { formatPreviousRunReport, type PreviousRunReport } from "./scheduled-run-report.js";
 import { BASE_METHOD, BASE_METHOD_REPORTING, BASE_METHOD_ROLE } from "./base-method.js";
-import { formatModelRolesBlock, formatSkillRolesBlock, type SkillCatalog } from "./skill-catalog.js";
+import { BUNDLED_PLAYBOOK_IDS, formatModelRolesBlock, formatSkillRolesBlock, type SkillCatalog } from "./skill-catalog.js";
 import { getBundledSkillsDir, getHomeSkillsDir, type SkillPackRoot } from "./skills-registry.js";
 import { resolveComputerUsePlugin, type ComputerUsePluginStatus } from "./computer-use-plugin.js";
 import {
@@ -81,6 +81,19 @@ import { resolveComputerUseAwayMinutes, resolveComputerUseEngine } from "./setti
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolveBridgeControlRoot(join(__dirname, "..", ".."));
+const CHECKOUT_STAGING_TOOLS = ["staging_init", "staging_preview", "staging_deploy", "staging_cleanup", "management_job_wait"];
+
+function isNestedDirectory(parent: string, cwd: string): boolean {
+  const subpath = relative(parent, cwd);
+  return !!subpath && subpath !== ".." && !subpath.startsWith(`..${sep}`) && !isAbsolute(subpath);
+}
+
+/** Source checkout and descendants, or a worktree under the sibling STAGING_PARENT. */
+export function isBridgeCheckoutWorkspace(cwd: string, repoRoot: string): boolean {
+  return pathsEqual(cwd, repoRoot)
+    || isNestedDirectory(repoRoot, cwd)
+    || isNestedDirectory(join(repoRoot, "..", "bridge-staging"), cwd);
+}
 
 export interface ScheduleContext {
   name: string;
@@ -100,8 +113,10 @@ export interface ScheduleContext {
 export interface SessionConfigOptions {
   sessionId?: string;
   task?: Task | null;
-  /** Adds only this task's tag-linked MCP servers (for trigger workers), not its prompt or cwd. */
+  /** Inherited task tags for MCP servers and skill packs, without the task prompt or cwd. */
   mcpServerTask?: Pick<Task, "id" | "groupId"> | null;
+  /** The worker's final cwd, when it inherits a workspace rather than resolving its own. */
+  cwdOverride?: string;
   scheduleContext?: ScheduleContext;
   modelOverride?: string;
   reasoningEffortOverride?: string;
@@ -139,8 +154,8 @@ export interface SessionConfigBuilderDeps {
   /** Seconds since the user's last input on this PC; defaults to the Windows session's reading. */
   readIdleSeconds?: () => Promise<number | undefined>;
   computerUsePlatform?: NodeJS.Platform;
-  /** The last skill scan: playbooks, roles and extensions for <skill_roles>. */
-  skillCatalog?: Pick<SkillCatalog, "current">;
+  /** The last skill scan: playbooks, pack folders, roles and extensions. */
+  skillCatalog?: Pick<SkillCatalog, "current" | "packSkillsDir" | "scannedAt">;
   /** Skill packs a chat loads, given its task's tag names. */
   skillPacks?: { activeRoots(taskTagNames?: readonly string[]): SkillPackRoot[] };
 }
@@ -229,6 +244,7 @@ type BuiltSessionConfigBase = {
   mcpServers: Record<string, McpServerConfig>;
   tools?: readonly unknown[];
   skillDirectories: string[];
+  disabledSkills?: string[];
   memory?: { enabled: boolean };
   onPermissionRequest?: AgentPermissionPolicy;
   onShellAuthenticationRequest?: ShellAuthHandler;
@@ -301,17 +317,24 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
     modelTier,
     forResume,
   } = params.options ?? {};
-  const workingDirectory = callbacks.resolveEffectiveSessionCwd({ sessionId, task });
+  const workingDirectory = params.options?.cwdOverride ?? callbacks.resolveEffectiveSessionCwd({ sessionId, task });
   const hasProjectFolder = !!workingDirectory && !callbacks.isNeutralWorkspaceCwd?.(workingDirectory);
+  const isBridgeRepo = !!workingDirectory && isBridgeCheckoutWorkspace(workingDirectory, REPO_ROOT);
+  const stagingApplies = isBridgeRepo
+    && isBridgeSourceManagementAvailable(deps.runtimePaths?.env ?? process.env, REPO_ROOT);
 
   // Tags decide tag-linked MCP servers, tag instructions and which skill packs this chat loads.
   const tagTask = task ?? params.options?.mcpServerTask;
   const resolvedTags = tagTask && deps.tagStore
     ? deps.tagStore.resolveEffectiveTags(tagTask.id, tagTask.groupId)
     : undefined;
-  const catalogSkills = deps.skillCatalog?.current() ?? [];
   const activePacks = deps.skillPacks?.activeRoots(resolvedTags?.tags.map((tag) => tag.name)) ?? [];
-  const packSkillDirs = activePacks.map((pack) => catalogSkills.find((skill) => skill.packId === pack.id)?.skillsDir ?? pack.root);
+  const catalogSkills = deps.skillCatalog?.current(new Set(activePacks.map((pack) => pack.id))) ?? [];
+  const packSkillDirs = activePacks.map((pack) => deps.skillCatalog?.packSkillsDir(pack.id) ?? pack.root);
+  const playbookIds = catalogSkills.length || deps.skillCatalog?.scannedAt
+    ? catalogSkills.filter((skill) => skill.kind === "playbook").map((skill) => skill.id)
+    : BUNDLED_PLAYBOOK_IDS;
+  const disabledSkills = [...new Set(playbookIds)].sort();
 
   const resolvedMcpServers = resolveSessionMcpServers(deps);
   const cfg: BuiltSessionConfigBase = {
@@ -321,7 +344,7 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
     enableFileHooks: false,
     streaming: true,
     includeSubAgentStreamingEvents: false,
-    excludedTools: [...BRIDGE_EXCLUDED_TOOLS],
+    excludedTools: [...new Set([...BRIDGE_EXCLUDED_TOOLS, ...(stagingApplies ? [] : CHECKOUT_STAGING_TOOLS)])],
     mcpServers: toRuntimeMcpServerConfigs(
       addBuiltInMcpServers(deps, resolvedMcpServers, sessionId),
     ),
@@ -331,6 +354,7 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
       packs: packSkillDirs,
       home: getHomeSkillsDir(callbacks.getCopilotHome()),
     }),
+    ...(disabledSkills.length ? { disabledSkills } : {}),
     customAgents: BRIDGE_CUSTOM_AGENTS.map((agent) => ({
       name: agent.name,
       displayName: agent.displayName,
@@ -522,7 +546,7 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
     ...(computerUseGuidance ? [computerUseGuidance] : []),
     ...(imageGenerationEnabled ? [IMAGE_GENERATION_GUIDANCE] : []),
     // Changes only when skills, packs or Settings › Models change, which reach a chat on resume.
-    ...(deps.skillCatalog ? [formatSkillRolesBlock(catalogSkills, new Set(activePacks.map((pack) => pack.id)))] : []),
+    ...(deps.skillCatalog ? [formatSkillRolesBlock(catalogSkills)] : []),
     ...(settings ? [formatModelRolesBlock(settings, params.options?.modelMetadata)] : []),
   ].filter((part): part is string => !!part);
 
@@ -551,11 +575,6 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
     }
   }
 
-  // Staging rules apply only in the Bridge repo; a session without a cwd is not Bridge work.
-  const isSelfRepo = !!workingDirectory && pathsEqual(workingDirectory, REPO_ROOT);
-  // Staging applies to every chat in this repo; the CLI coding rules only with a project folder.
-  const stagingApplies = isSelfRepo
-    && isBridgeSourceManagementAvailable(deps.runtimePaths?.env ?? process.env, REPO_ROOT);
   const codeChangeRules: BuiltSystemMessageSections["code_change_rules"] = hasProjectFolder
     ? { action: createCodeChangeRulesTransform(stagingApplies) }
     : stagingApplies

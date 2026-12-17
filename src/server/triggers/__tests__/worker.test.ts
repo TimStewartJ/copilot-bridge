@@ -852,8 +852,10 @@ describe("trigger worker", () => {
 
   it("runs with configured model options and deletes the temporary session", async () => {
     const copilotHome = makeTestDir("defer-worker");
-    const buildSessionConfig = vi.fn((_options: Record<string, unknown>) => ({
+    const parentCwd = makeTestDir("parent-workspace");
+    const buildSessionConfig = vi.fn((options: Record<string, unknown>) => ({
       mcpServers: { ado: { type: "http" } },
+      workingDirectory: options.cwdOverride,
       pendingInteractionEvents: true,
       onShellAuthenticationRequest: vi.fn(),
       enableConfigDiscovery: true,
@@ -912,7 +914,7 @@ describe("trigger worker", () => {
         supportedReasoningEfforts: ["low", "high"],
       }] as any,
       buildSessionConfig,
-      getParentWorkingDirectory: () => "D:\\work",
+      getParentWorkingDirectory: () => parentCwd,
       getParentTask: (sessionId) => sessionId === "parent-session" ? { id: "task-1", groupId: "group-1" } : undefined,
       beginLifecycle: lifecycle.beginLifecycle,
       reserveCapacity: async () => () => undefined,
@@ -941,6 +943,7 @@ describe("trigger worker", () => {
       modelOverride: "small-model",
       reasoningEffortOverride: "low",
       contextTierOverride: "long_context",
+      cwdOverride: parentCwd,
       // The parent chat's task decides the tag-linked MCP servers.
       mcpServerTask: { id: "task-1", groupId: "group-1" },
     }));
@@ -950,6 +953,7 @@ describe("trigger worker", () => {
       enableConfigDiscovery: false,
       enableFileHooks: false,
       enableSessionStore: false,
+      workingDirectory: parentCwd,
       mcpServers: { ado: { type: "http" } },
       // Nobody can answer a worker, so it must not be able to ask.
       pendingInteractionEvents: false,

@@ -216,34 +216,25 @@ export function normalizeBrowserAutomationCapture(rawCapture: unknown): Result<B
 /** The `commands` parameter of the tools that run steps. */
 export const BROWSER_COMMANDS_PARAMETER = {
   type: "array",
-  description: "Browser steps to run in order. A step is one agent-browser command; the first that fails ends the list.",
+  description: "Ordered agent-browser steps; stop at first failure.",
   items: {
     type: "object",
     properties: {
       command: {
         type: "string",
-        description:
-          "The agent-browser command, for example open, snapshot, click, dblclick, hover, fill, type, select, check, press, " +
-          "keyboard, scroll, wait, get, is, drag, mouse, back, forward, reload, tab, eval, screenshot, upload, download, pdf, " +
-          "cookies, console. The Bridge chooses and closes the browser, so there is no session, connect or close step.",
+        description: "Step, e.g. open, snapshot, wait, eval. No session/connect/close: the Bridge manages the browser.",
       },
       args: {
         type: "array",
         items: { type: "string" },
         description:
-          "The command's arguments as strings. Name elements by the refs of a snapshot, with an @ (e.g. @e42 for an element " +
-          "shown as [ref=e42]): click, fill, type, select, check, upload and download take only refs, not CSS selectors. " +
-          "get reads ['url'], ['title'], ['text', ref], ['value', ref] or ['attr', ref, name]; drag takes two refs. " +
-          "screenshot returns the picture to you: [] for the visible page, [ref] for one element, '--full' for the whole page, " +
-          "and a file as last argument keeps the picture. " +
-          "upload gives files to a page: the ref of the file input or of the button that opens the file chooser, then the files; " +
-          "use upload, not click, on such an element, because a plain click opens a file window nobody can see. " +
-          "download clicks a ref and saves what it downloads: [ref, file]. " +
-          "Files are absolute paths; a name alone means a file of this chat, such as one the user attached. " +
-          "Options are limited to the few a command needs (snapshot -i, wait --text, drag --human and the like); " +
-          "an argument that looks like any other option is refused.",
+          "Use snapshot [ref=e42] as @e42, not CSS, for click/fill/type/select/check/upload/download. " +
+          "get: ['url'], ['title'], ['text', ref], ['value', ref], ['attr', ref, name]. drag: [fromRef, toRef]. " +
+          "screenshot returns an image: [] viewport, [ref] element, --full whole page; optional last file path saves it. " +
+          "upload (not click): [file input or chooser button ref, file, ...]. download: [ref, file] clicks and saves. " +
+          "Use absolute paths or bare chat filenames (e.g. attachments). Only approved flags (e.g. snapshot -i, wait --text, drag --human); other option-like args are refused.",
       },
-      timeoutMs: { type: "number", description: "Optional time limit for the step in milliseconds" },
+      timeoutMs: { type: "number", description: "Step time limit (ms)." },
     },
     required: ["command"],
   },
@@ -252,7 +243,7 @@ export const BROWSER_COMMANDS_PARAMETER = {
 /** The `capture` parameter of the tools that run steps. */
 export const BROWSER_CAPTURE_PARAMETER = {
   type: "object",
-  description: "Optional final page state to capture after the command list completes.",
+  description: "Final page state; selector needs snapshot: true.",
   properties: {
     url: { type: "boolean" },
     title: { type: "boolean" },

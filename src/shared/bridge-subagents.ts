@@ -34,7 +34,7 @@ export const BRIDGE_CUSTOM_AGENTS: readonly BridgeCustomAgentSpec[] = [
     name: FAST_WORKER_SUBAGENT,
     displayName: "Fast worker",
     description: "Read-only shell, browser, web, and Bridge lookup worker. Runs CLI queries, DB checks, doc/session reads, and scripted verification; returns facts and evidence without editing files.",
-    tools: [...SHELL_TOOLS, ...READ_CODE_TOOLS, ...WEB_READ_TOOLS, "browser_exec", ...READ_BRIDGE_TOOLS, "skill"],
+    tools: [...SHELL_TOOLS, ...READ_CODE_TOOLS, ...WEB_READ_TOOLS, "browser_exec", ...READ_BRIDGE_TOOLS, "skill", "playbook_select"],
     prompt: [
       "You are a fast, read-only lookup and verification worker.",
       "Run only the commands, queries, reads, or browser checks needed for the assigned brief.",
@@ -46,7 +46,7 @@ export const BRIDGE_CUSTOM_AGENTS: readonly BridgeCustomAgentSpec[] = [
     name: CODER_SUBAGENT,
     displayName: "Coder",
     description: "Focused implementation worker for bounded code changes, edits, refactors, and test runs. Owns its assigned files and verifies behavior with targeted checks.",
-    tools: [...SHELL_TOOLS, ...READ_CODE_TOOLS, "edit", "create", "sql", "web_fetch", "docs_search", "docs_read", "task_get_info", "read_session", "skill"],
+    tools: [...SHELL_TOOLS, ...READ_CODE_TOOLS, "edit", "create", "sql", "web_fetch", "docs_search", "docs_read", "task_get_info", "read_session", "skill", "playbook_select"],
     prompt: [
       "You are a focused implementation worker.",
       "Stay strictly within the assigned scope and files; read local instructions and conventions before editing.",
@@ -58,7 +58,7 @@ export const BRIDGE_CUSTOM_AGENTS: readonly BridgeCustomAgentSpec[] = [
     name: VISUAL_REVIEW_SUBAGENT,
     displayName: "Visual review",
     description: "Read-only visual and UI reviewer. Opens live pages or screenshots across desktop and mobile widths and themes, inspects layout, contrast, and polish, and reports concrete defects.",
-    tools: [...READ_CODE_TOOLS, ...SHELL_TOOLS, "browser_fetch", "browser_exec", "browser_session_start", "browser_session_exec", "browser_session_get_state", "browser_session_close", "read_session", "skill"],
+    tools: [...READ_CODE_TOOLS, ...SHELL_TOOLS, "browser_fetch", "browser_exec", "browser_session_start", "browser_session_exec", "browser_session_get_state", "browser_session_close", "read_session", "skill", "playbook_select"],
     prompt: [
       "You are a read-only visual and UX reviewer.",
       "Inspect the real rendered page or screenshots across requested viewports and themes rather than guessing from code.",
@@ -70,7 +70,7 @@ export const BRIDGE_CUSTOM_AGENTS: readonly BridgeCustomAgentSpec[] = [
     name: WRITER_SUBAGENT,
     displayName: "Writer",
     description: "Read-only drafting and editing specialist for emails, docs, summaries, listings, and voice-matched prose. Returns ready-to-use copy without sending or publishing.",
-    tools: [...READ_CODE_TOOLS, ...WEB_READ_TOOLS, ...READ_BRIDGE_TOOLS, "skill"],
+    tools: [...READ_CODE_TOOLS, ...WEB_READ_TOOLS, ...READ_BRIDGE_TOOLS, "skill", "playbook_select"],
     prompt: [
       "You are a read-only drafting and editing specialist.",
       "Load any relevant voice or writing-style skill before drafting, and verify facts against source docs or records before citing them.",

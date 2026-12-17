@@ -13,33 +13,46 @@ import {
   type BridgeToolsMcpServer,
 } from "../agent-tools-mcp/index.js";
 
-const EVENT_FIELDS = {
-  title: { type: "string", description: "What the event is." },
-  allDay: { type: "boolean", description: "True for a whole-day event; start and end are then dates (YYYY-MM-DD, end inclusive)." },
-  start: { type: "string", description: "Timed: ISO date-time with offset, e.g. 2026-05-01T15:00:00-07:00. All-day: YYYY-MM-DD." },
-  end: { type: "string", description: "Same form as start. Timed events default to one hour; all-day to one day." },
-  timezone: { type: "string", description: "IANA zone repeats keep their clock time in. Defaults to the Bridge's zone." },
+const EVENT_FIELDS_COMPACT = {
+  title: { type: "string" },
+  allDay: { type: "boolean" },
+  start: { type: "string" },
+  end: { type: "string" },
+  timezone: { type: "string" },
   repeat: {
     type: ["object", "null"],
-    description: "Repeat the event; null stops repeating.",
     properties: {
       every: { type: "string", enum: ["day", "week", "month", "year"] },
-      interval: { type: "number", description: "Every how many units. Default 1." },
-      until: { type: "string", description: "Last date (YYYY-MM-DD) an occurrence may start." },
+      interval: { type: "number" },
+      until: { type: "string" },
     },
     required: ["every"],
   },
-  location: { type: ["string", "null"], description: "Where. Optional." },
-  notes: { type: ["string", "null"], description: "Details. Optional." },
-  taskId: { type: ["string", "null"], description: "Bridge task the event belongs to. Optional." },
-  externalId: {
-    type: ["string", "null"],
-    description: "The event's ID in a calendar it is imported from, any string up to 512 characters. Unique: saving an event with an externalId that already exists updates that event. Optional.",
+  location: { type: ["string", "null"] },
+  notes: { type: ["string", "null"] },
+  taskId: { type: ["string", "null"] },
+  externalId: { type: ["string", "null"] },
+  source: { type: ["string", "null"] },
+} as const;
+
+const EVENT_FIELDS = {
+  ...EVENT_FIELDS_COMPACT,
+  allDay: { ...EVENT_FIELDS_COMPACT.allDay, description: "True for date-only start and inclusive end." },
+  start: { ...EVENT_FIELDS_COMPACT.start, description: "ISO date-time with offset, or YYYY-MM-DD for all-day." },
+  end: { ...EVENT_FIELDS_COMPACT.end, description: "Same format as start; defaults to one hour timed or one day all-day." },
+  timezone: { ...EVENT_FIELDS_COMPACT.timezone, description: "IANA zone for recurring local times; defaults to the Bridge's zone." },
+  repeat: {
+    ...EVENT_FIELDS_COMPACT.repeat,
+    description: "Null stops repeats.",
+    properties: {
+      ...EVENT_FIELDS_COMPACT.repeat.properties,
+      interval: { ...EVENT_FIELDS_COMPACT.repeat.properties.interval, description: "Units between repeats; default 1." },
+      until: { ...EVENT_FIELDS_COMPACT.repeat.properties.until, description: "Last allowed start date (YYYY-MM-DD)." },
+    },
   },
-  source: {
-    type: ["string", "null"],
-    description: "Short lowercase name of the calendar an imported event comes from, such as outlook. Needs externalId. The calendar shows imported events by source and lets the user hide each source. Optional.",
-  },
+  taskId: { ...EVENT_FIELDS_COMPACT.taskId, description: "Linked Bridge task." },
+  externalId: { ...EVENT_FIELDS_COMPACT.externalId, description: "Unique source event ID, up to 512 characters." },
+  source: { ...EVENT_FIELDS_COMPACT.source, description: "Short lowercase import source, e.g. outlook. Needs externalId; users can hide each source." },
 } as const;
 
 type CalendarEventFields = {
@@ -77,14 +90,14 @@ export function createCalendarToolDefinitions(ctx: AppContext): BridgeToolDefini
   const calendarCtx = { ...ctx, calendarStore: store };
   return [
     defineBridgeTool("calendar_list", {
-      description: "List the Bridge calendar for a date range: the user's events plus checklist deadlines, task revisits and, on request, upcoming trigger runs. The Bridge calendar is the user's main calendar.",
+      description: "Read the user's main calendar: Bridge events, checklist deadlines, task revisits and optional upcoming trigger runs.",
       parameters: {
         type: "object",
         properties: {
-          from: { type: "string", description: "First date, YYYY-MM-DD." },
-          to: { type: "string", description: "Last date, YYYY-MM-DD, inclusive; at most 62 days after from." },
-          timezone: { type: "string", description: "IANA zone the dates are in. Defaults to the Bridge's zone." },
-          includeRuns: { type: "boolean", description: "Include upcoming trigger runs. Default false." },
+          from: { type: "string", description: "First date (YYYY-MM-DD)." },
+          to: { type: "string", description: "Inclusive YYYY-MM-DD, up to 62 days after from." },
+          timezone: { type: "string", description: "IANA zone of dates; default Bridge zone." },
+          includeRuns: { type: "boolean", description: "Upcoming trigger runs; default false." },
         },
         required: ["from", "to"],
       },
@@ -100,7 +113,7 @@ export function createCalendarToolDefinitions(ctx: AppContext): BridgeToolDefini
       },
     }),
     defineBridgeTool("calendar_event_create", {
-      description: `Add an event to the user's calendar, which is the Bridge calendar, or several at once with events (at most ${CALENDAR_MAX_BATCH} per call, saved all or none). An event whose externalId already exists updates that event in place, keeping its eventId and its task unless taskId is given, so importing the same events again changes nothing. Returns created, updated or unchanged for each event. Events send no alerts; add a reminder as well when the user needs one.`,
+      description: `Add to the user's Bridge calendar. Pass one event's fields or events (max ${CALENDAR_MAX_BATCH}, all or none). A matching externalId updates in place: keep eventId, and keep taskId unless supplied. Reports created/updated/unchanged per event. No alerts; add a reminder if needed.`,
       parameters: {
         type: "object",
         properties: {
@@ -108,8 +121,8 @@ export function createCalendarToolDefinitions(ctx: AppContext): BridgeToolDefini
           events: {
             type: "array",
             maxItems: CALENDAR_MAX_BATCH,
-            description: "Several events, each with the fields above. Use instead of the single-event fields.",
-            items: { type: "object", properties: EVENT_FIELDS, required: ["title", "start"] },
+            description: "Each item takes the single-event fields above.",
+            items: { type: "object", properties: EVENT_FIELDS_COMPACT, required: ["title", "start"] },
           },
         },
       },
@@ -136,10 +149,10 @@ export function createCalendarToolDefinitions(ctx: AppContext): BridgeToolDefini
       },
     }),
     defineBridgeTool("calendar_event_update", {
-      description: "Change a Bridge calendar event. Applies to every repeat of a repeating event. Changing allDay needs a new start and end.",
+      description: "Edit an event and all its repeats. Changing allDay requires start and end.",
       parameters: {
         type: "object",
-        properties: { eventId: { type: "string", description: "Event ID from calendar_list (eventId)." }, ...EVENT_FIELDS },
+        properties: { eventId: { type: "string", description: "ID from calendar_list." }, ...EVENT_FIELDS },
         required: ["eventId"],
       },
       handler: async (args: CalendarEventUpdateArgs) => {
@@ -152,12 +165,12 @@ export function createCalendarToolDefinitions(ctx: AppContext): BridgeToolDefini
       },
     }),
     defineBridgeTool("calendar_event_delete", {
-      description: `Delete a Bridge calendar event, with every repeat, or several with eventIds (at most ${CALENDAR_MAX_BATCH}). Only when the user asks, or to remove imported events (those with an externalId) that their source calendar no longer has. A list reports which IDs were deleted and which were not found.`,
+      description: `Delete events and all their repeats. Only when the user asks or to remove events with an externalId no longer in the source calendar. Pass eventId or eventIds, not both (max ${CALENDAR_MAX_BATCH}). A batch reports deleted and missing IDs.`,
       parameters: {
         type: "object",
         properties: {
-          eventId: { type: "string", description: "Event ID from calendar_list (eventId)." },
-          eventIds: { type: "array", maxItems: CALENDAR_MAX_BATCH, items: { type: "string" }, description: "Several event IDs. Use instead of eventId." },
+          eventId: { type: "string", description: "ID from calendar_list." },
+          eventIds: { type: "array", maxItems: CALENDAR_MAX_BATCH, items: { type: "string" } },
         },
       },
       handler: async (args: CalendarEventDeleteArgs) => {

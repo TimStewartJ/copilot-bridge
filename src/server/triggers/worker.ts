@@ -470,6 +470,7 @@ export class DisposableTriggerWorker {
       const { onShellAuthenticationRequest: _noShellPrompts, ...baseConfig } = this.deps.buildSessionConfig({
         sessionId,
         ...(parentTask ? { mcpServerTask: parentTask } : {}),
+        ...(workingDirectory ? { cwdOverride: workingDirectory } : {}),
         ...(model ? { modelOverride: model } : {}),
         ...(reasoningEffort ? { reasoningEffortOverride: reasoningEffort } : {}),
         contextTierOverride: configuredContextTier,
@@ -492,7 +493,6 @@ export class DisposableTriggerWorker {
           ...(Array.isArray(baseConfig.tools) ? baseConfig.tools : []),
           createTriggerResultTool(input, submission),
         ],
-        ...(workingDirectory ? { workingDirectory } : {}),
         sessionId,
         clientName: "Copilot Bridge Trigger Worker",
         systemMessage: { mode: "replace", content: buildTriggerWorkerSystemPrompt(input.recurring) },

@@ -2128,11 +2128,9 @@ type StagingCleanupArgs = { stagingDir: string };
 export const STAGING_TOOLS: BridgeToolDefinition[] = [
   defineBridgeTool("staging_init", {
     description:
-      "Create a fresh staging worktree for making code changes to the bridge. " +
-      "Returns the staging directory path where you should make all edits; read its AGENTS.md before editing. The repository is public on GitHub. Dependencies are isolated per worktree; " +
-      `run ${STAGING_INSTALL_COMMAND} in the worktree before direct checks. Preview and deploy also install them locally when needed. ` +
-      "Use npm run check:fast plus the focused check lane that matches your edit while iterating. " +
-      "Final validation is enforced by staging_preview by default, or by staging_deploy when preview validation was skipped or invalidated.",
+      "Create a staging worktree for the public Bridge repo. Edit only in the returned directory; read its AGENTS.md first. " +
+      `Install isolated dependencies with ${STAGING_INSTALL_COMMAND} before direct checks; preview/deploy install as needed. ` +
+      "Run npm run check:fast and the matching lane. Preview validates by default; deploy validates if skipped or stale.",
     parameters: { type: "object", properties: {} },
     handler: async () => {
       const prefix = randomBytes(4).toString("hex");
@@ -2208,19 +2206,16 @@ export const STAGING_TOOLS: BridgeToolDefinition[] = [
 
   defineBridgeTool("staging_preview", {
     description:
-      "Build and serve a preview of the staged frontend changes. " +
-      "Queues a management job that runs vite build with a staging base path and makes it available at /staging/<prefix>/ on the main server. " +
-      "The live server discovers the built preview from disk and restores the staged backend lazily. " +
-      "Bridge sends the job's final result to the calling session as a new message when it finishes. " +
-      "For an Autopilot wait, do independent work first, then call management_job_wait with the jobId; it returns the result instead of a new message. " +
-      "Share the preview URL with the user and wait for confirmation before calling staging_deploy.",
+      "Queue a Vite build with staging base path /staging/<prefix>/. The main server discovers it from disk and restores the staged backend on demand. " +
+      "The job messages its result here. In Autopilot, do independent work first, then call management_job_wait with jobId for the result instead. " +
+      "Share the preview URL with the user and wait for confirmation before staging_deploy.",
     parameters: {
       type: "object",
       properties: {
-        stagingDir: { type: "string", description: "Path to the staging worktree (returned by staging_init)" },
+        stagingDir: { type: "string", description: "Worktree path from staging_init." },
         validate: {
           type: "boolean",
-          description: "Run preview validation before building. Defaults to true; preview smoke can pass false after validation has already happened.",
+          description: "Validate before building (default true). Preview smoke may skip only after validation.",
         },
       },
       required: ["stagingDir"],
@@ -2243,24 +2238,20 @@ export const STAGING_TOOLS: BridgeToolDefinition[] = [
 
   defineBridgeTool("staging_deploy", {
     description:
-      "Deploy validated changes from a staging worktree to production. " +
-      "Commits changes in staging (if uncommitted changes exist), rebases the staging branch onto the latest production HEAD, " +
-      "merges to main, asks the launcher for a restart, and auto-cleans the worktree from a queued management job. " +
-      "Supports retries: if a previous deploy failed due to rebase conflicts, resolve them in the staging worktree " +
-      "(git rebase <prodBranch>, fix conflicts, git add + git rebase --continue) then call staging_deploy again — " +
-      "it will skip the commit step and proceed to merge. " +
-      "The restart waits in the background until every session and management job is idle and blocks nothing meanwhile; " +
-      "deploys that finish before then share that one restart, and deploying again while it is pending is fine. " +
-      "Returns immediately with a management job id; Bridge sends the job's final result to the calling session as a new message once the release is active or the deploy fails. " +
-      "RESTRICTED: Only the primary session agent may call this tool. Sub-agents spawned via the task tool must NEVER call this.",
+      "RESTRICTED: Only the primary session agent may call this tool; sub-agents must never call it. " +
+      "Queue a validated production deploy: commit pending staging changes, rebase onto latest production HEAD, merge to main, " +
+      "request a launcher restart and clean up the worktree. If previewed, share its URL and wait for user confirmation before deploying. " +
+      "On rebase conflict, run git rebase <prodBranch> in staging, resolve conflicts, " +
+      "git add and git rebase --continue, then retry staging_deploy (skips commit and proceeds to merge). " +
+      "Restart waits in the background until all sessions and management jobs are idle. Deploys can continue while it waits and share that restart. " +
+      "Returns job ID immediately; Bridge messages this chat when the release is active or deploy fails.",
     parameters: {
       type: "object",
       properties: {
-        stagingDir: { type: "string", description: "Path to the staging worktree (returned by staging_init)" },
+        stagingDir: { type: "string", description: "Worktree path from staging_init." },
         message: {
           type: "string",
-          description:
-            "Commit message describing the changes. Written to the commit verbatim, including any trailers you supply.",
+          description: "Commit message, used verbatim including trailers.",
         },
       },
       required: ["stagingDir", "message"],
@@ -2283,11 +2274,14 @@ export const STAGING_TOOLS: BridgeToolDefinition[] = [
   }),
 
   defineBridgeTool("staging_cleanup", {
-    description: "Abandon a staging worktree and discard all changes. Before deleting the worktree, this removes its published preview and staged-backend artifacts. Use ONLY when you want to completely discard your work and start over — NOT for merge/rebase conflicts (resolve those in-place and retry staging_deploy instead). RESTRICTED: Only the primary session agent may call this tool. Sub-agents spawned via the task tool must NEVER call this.",
+    description:
+      "RESTRICTED: Only the primary session agent may call this tool; sub-agents must never call it. " +
+      "Discard all work: remove the published preview and staged backend artifacts, then delete the worktree. " +
+      "Only to abandon work, not for merge/rebase conflicts; resolve those in-place and retry staging_deploy.",
     parameters: {
       type: "object",
       properties: {
-        stagingDir: { type: "string", description: "Path to the staging worktree to remove (returned by staging_init)" },
+        stagingDir: { type: "string", description: "Worktree path from staging_init." },
       },
       required: ["stagingDir"],
     },

@@ -28,28 +28,21 @@ export function createVisualToolDefinitions(ctx: AppContext): BridgeToolDefiniti
   return [
   defineSessionBridgeTool("publish_visual", {
     description:
-      "Publish a visual artifact that appears as a rendered card in the chat. " +
-      "Use kind \"image\" for screenshots, charts, and photos (PNG/JPEG/GIF/WebP/BMP). " +
-      "Use kind \"mermaid\" for Mermaid diagram source — the client renders it in the browser. " +
-      "Use kind \"vega-lite\" for Vega-Lite JSON specs — provide the spec as a JSON string in `content`. " +
-      "Only inline data (data.values) is allowed for vega-lite; data.url is rejected. " +
-      "For HTML, save the page to a file and use send_attachment with its path. " +
-      "For images: provide exactly one of `path` (absolute path to an existing image file) or `content` (base64-encoded bytes). " +
-      "For mermaid: provide `content` as plain text Mermaid diagram source (no base64). " +
-      "For vega-lite: provide `content` as a JSON string (or object) containing the Vega-Lite spec. " +
-      "SVG is not supported for images. " +
-      "Artifacts render inline automatically — do not include markdown for them, and state the takeaway without re-listing the diagram's stages, chart values, or image text in prose or a duplicate table unless asked.",
+      "Publish an inline chat card. image: PNG/JPEG/GIF/WebP/BMP, no SVG. Pass an absolute path to the file or base64 content, not both; " +
+      "mimeType is required with content; with path it's inferred from the extension if omitted. mermaid: plain text diagram source in content, not base64. " +
+      "vega-lite: spec in content as a JSON string or object; inline data.values only, never data.url. " +
+      "For HTML save a file and pass its path to send_attachment. Don't add Markdown for the card. State the takeaway without repeating its contents unless asked.",
     parameters: {
       type: "object",
       properties: {
-        kind: { ...VISUAL_KIND_SCHEMA, description: "Visual artifact kind." },
-        title: { type: "string", description: "Short title for the artifact (displayed above the card)." },
-        path: { type: "string", description: "Absolute path to an existing image file to publish (image kind only)." },
-        content: { ...VISUAL_CONTENT_TYPE_SCHEMA, description: "Base64-encoded image bytes, plain text Mermaid source, or a Vega-Lite JSON spec as a string or object." },
-        mimeType: { type: "string", description: "MIME type of the image (e.g. image/png). Required for image with content; inferred from path extension when omitted. Not used for mermaid or vega-lite." },
-        displayName: { type: "string", description: "Optional filename shown in the download link." },
-        caption: { type: "string", description: "Optional caption displayed below the artifact." },
-        altText: { type: "string", description: "Optional alt text for accessibility (image kind only)." },
+        kind: { ...VISUAL_KIND_SCHEMA },
+        title: { type: "string", description: "Short title above the card." },
+        path: { type: "string" },
+        content: { ...VISUAL_CONTENT_TYPE_SCHEMA },
+        mimeType: { type: "string" },
+        displayName: { type: "string", description: "Download filename." },
+        caption: { type: "string", description: "Shown below the card." },
+        altText: { type: "string", description: "Image accessibility text." },
       },
       required: ["kind", "title"],
     },

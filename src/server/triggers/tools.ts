@@ -69,41 +69,47 @@ function toToolResult(result: TriggerResult, message: (trigger: Trigger) => stri
 
 const CHECK_SCHEMA = {
   type: "object",
-  description: `A command the Bridge runs on the trigger's schedule, with no model and no shell, to decide whether it fires. Prefer it whenever the condition is machine-checkable (build status, PR state, a file, an HTTP endpoint read through a CLI): it lets the trigger run often and only use a model when something happened. fireOn "change" (default) fires when the exit code or stdout differ from the last check; the first result is the baseline. fireOn "exit_code" lets the command decide: exit 0 means nothing to do, ${TRIGGER_CHECK_EXIT_FIRE} fires, ${TRIGGER_CHECK_EXIT_FIRE_AND_STOP} fires and then stops the trigger, any other code is a failed check. Whatever fires gets the command's output.`,
+  description:
+    `Prefer a command for machine-checkable conditions (no model or shell). [executable, ...args]; absolute cwd (chat/task default); timeoutSeconds 1–${TRIGGER_CHECK_MAX_TIMEOUT_SECONDS} (default 60). ` +
+    "fireOn change (default): fire when stdout/exit code differs from last check; first is baseline (also fires if fireOnFirstRun). " +
+    `exit_code: 0 no-op, ${TRIGGER_CHECK_EXIT_FIRE} fire, ${TRIGGER_CHECK_EXIT_FIRE_AND_STOP} fire+stop; others fail. Action gets output.`,
   properties: {
-    command: { type: "array", items: { type: "string" }, description: "Executable, then its arguments, e.g. [\"gh\", \"pr\", \"checks\", \"123\"]." },
-    cwd: { type: "string", description: "Absolute working directory. Defaults to the chat's (or task's) working directory." },
-    timeoutSeconds: { type: "number", description: `Seconds the command may run, 1 to ${TRIGGER_CHECK_MAX_TIMEOUT_SECONDS}. Default 60.` },
-    fireOn: { type: "string", enum: ["change", "exit_code"], description: "How the check decides to fire. Default change." },
-    fireOnFirstRun: { type: "boolean", description: "change checks only: fire on the first result too. Default false." },
+    command: { type: "array", items: { type: "string" } },
+    cwd: { type: "string" },
+    timeoutSeconds: { type: "number" },
+    fireOn: { type: "string", enum: ["change", "exit_code"] },
+    fireOnFirstRun: { type: "boolean" },
   },
   required: ["command"],
 } as const;
 
 const DECISION_SCHEMA = {
   type: "object",
-  description: "Optional on a recurring worker, new_chat, or new_task trigger with a check. On a fresh non-final fire, ask the account's decision model before opening a worker or starting a chat. Supply narrowly scoped stdout safe to send to the model. A clear no continues silently; a clear yes notifies with notifyMessage and quoted current stdout. Ambiguity, refusal or failure falls back to the ordinary action. Use code alone for exact conditions. Run now skips both check and decision.",
+  description:
+    "Recurring worker/new_chat/new_task with check, fresh non-final fires only. Send narrow, safe stdout to the account's decision model. " +
+    "Clear no: continue silently. Clear yes: notify with notifyMessage and quoted current stdout. Ambiguity/refusal/failure: normal action. " +
+    "Exact conditions use code. Run now skips check/decision.",
   properties: {
-    question: { type: "string", minLength: 1, maxLength: MAX_DECISION_QUESTION, description: "Yes/no question that current and previous check stdout can answer. Yes means notify." },
-    notifyMessage: { type: "string", minLength: 1, maxLength: MAX_DECISION_MESSAGE, description: "Fixed message for a yes. Include any changing source link in check stdout." },
+    question: { type: "string", minLength: 1, maxLength: MAX_DECISION_QUESTION, description: "Yes/no from current and previous stdout." },
+    notifyMessage: { type: "string", minLength: 1, maxLength: MAX_DECISION_MESSAGE, description: "Fixed yes message; changing source links go in stdout." },
   },
   required: ["question", "notifyMessage"],
   additionalProperties: false,
 } as const;
 
 const TIMING_PROPERTIES = {
-  delaySeconds: { type: "number", description: "Run once, this many seconds from now." },
-  runAt: { type: "string", description: "Run once at this ISO timestamp." },
-  intervalSeconds: { type: "number", description: `Run every N seconds: at least ${TRIGGER_MIN_CHECKED_INTERVAL_SECONDS} with a check, ${TRIGGER_MIN_UNCHECKED_INTERVAL_SECONDS} without.` },
-  cron: { type: "string", description: "Run on a cron schedule, e.g. \"0 8 * * 1-5\" for weekdays at 8:00." },
-  timezone: { type: "string", description: "IANA timezone for cron. Defaults to the Bridge's." },
+  delaySeconds: { type: "number" },
+  runAt: { type: "string" },
+  intervalSeconds: { type: "number", description: `Min ${TRIGGER_MIN_CHECKED_INTERVAL_SECONDS}s with check, ${TRIGGER_MIN_UNCHECKED_INTERVAL_SECONDS}s without.` },
+  cron: { type: "string" },
+  timezone: { type: "string", description: "IANA for cron; default Bridge zone." },
 } as const;
 
 const ACTION_PROPERTIES = {
-  title: { type: "string", description: "new_task only: title of each task it creates." },
-  modelTier: { type: "string", enum: ["fast", "standard", "deep"], description: "new_chat and new_task: model tier from Settings › Models the started chat uses. Omit to follow the New chats setting." },
-  playbook: { type: "string", description: "new_chat and new_task: playbook the started chat follows, e.g. \"watch\" or \"sweep\" (these also get the previous run's report)." },
-  keepChats: { type: "integer", minimum: 0, description: "new_chat only: archive older started chats beyond this many." },
+  title: { type: "string" },
+  modelTier: { type: "string", enum: ["fast", "standard", "deep"], description: "new_chat/new_task; defaults to Settings › Models › New chats." },
+  playbook: { type: "string", description: "new_chat/new_task; watch/sweep get the previous report." },
+  keepChats: { type: "integer", minimum: 0, description: "new_chat: archive older started chats beyond this count." },
 } as const;
 
 type TriggerCheckArgs = {
@@ -164,26 +170,25 @@ export function createTriggerToolDefinitions(ctx: AppContext): BridgeToolDefinit
   return [
     defineBridgeTool("trigger_create", {
       description: [
-        "Create a trigger: the Bridge's one kind of automation. A trigger has timing (once, every N seconds, or cron), an optional check command that decides with no model whether each run fires, and what it does when it fires (then):",
-        "- worker (default from a chat): a temporary worker model runs the prompt as one bounded check and may report back to this chat. For recurring work, say in the prompt when to continue quietly, notify this chat and continue, finish quietly, or return to this chat and stop. Every notification or result starts a turn here that re-reads the whole conversation, so ask to be told only about a change you must act on or one the user asked for. Do not tell the worker to call trigger_cancel, task_complete, sleep or poll.",
-        "- message: send the prompt (with the check's output) straight into this chat, no worker. Best with a check that already decides precisely. If the chat is waiting on a question, the message sets it aside unanswered and the agent asks again later.",
-        "- new_chat: start a fresh chat in a task (taskId, defaults to this chat's task) with the prompt. For durable task automation such as a daily review.",
-        `- new_task: create a task (title) in the same group as taskId and start its first chat. Needs maxRuns (at most ${TRIGGER_MAX_NEW_TASK_RUNS}) or expiresAt, and waits while the task it made last is still open.`,
-        "Use a check whenever the condition is machine-checkable; it runs cheaply and often. Recurring chat triggers stop after 7 days unless maxRuns or expiresAt is set. Do not chain one-time triggers for polling; use intervalSeconds or cron.",
-        "For a recurring worker whose check returns text needing interpretation, add decision to handle clear cases without a worker. Keep the prompt usable for fallback.",
+        "Trigger once (delaySeconds from now or runAt ISO) or recur (intervalSeconds/cron, never chained one-shots). Optional check gates then:",
+        "- worker (default): temporary model runs prompt as one bounded check. For recurring runs specify quiet/notify and continue/stop. Each result wakes and re-reads this chat; notify only for actionable or requested changes. No trigger_cancel, task_complete, sleep or polling.",
+        "- message: prompt and check output to this chat; no worker. Best with exact checks. Pending questions are set aside and asked again.",
+        "- new_chat: fresh task chat with prompt for durable work.",
+        `- new_task: create task (title) in taskId's group and start its first chat. Needs maxRuns (max ${TRIGGER_MAX_NEW_TASK_RUNS}) or expiresAt; waits while its last task is open.`,
+        "Recurring chat triggers default to 7 days without maxRuns or expiresAt. decision handles clear interpretations without a worker; keep prompt usable for fallback.",
       ].join("\n"),
       parameters: {
         type: "object",
         properties: {
-          prompt: { type: "string", description: "What runs when it fires: the worker's bounded check, the message for this chat, or the started chat's first message." },
-          name: { type: "string", description: "Short name shown in lists." },
-          then: { type: "string", enum: ["worker", "message", "new_chat", "new_task"], description: "What it does when it fires. Default worker." },
-          taskId: { type: "string", description: "new_chat and new_task: the task it belongs to. Defaults to this chat's task." },
+          prompt: { type: "string" },
+          name: { type: "string", description: "Short list label." },
+          then: { type: "string", enum: ["worker", "message", "new_chat", "new_task"] },
+          taskId: { type: "string", description: "new_chat/new_task; default this chat's task." },
           ...TIMING_PROPERTIES,
           check: CHECK_SCHEMA,
           decision: DECISION_SCHEMA,
-          maxRuns: { type: "integer", minimum: 1, description: "Stop after this many runs (checks included)." },
-          expiresAt: { type: "string", description: "Stop at this ISO timestamp." },
+          maxRuns: { type: "integer", minimum: 1, description: "Includes checks." },
+          expiresAt: { type: "string", description: "ISO stop time." },
           ...ACTION_PROPERTIES,
         },
         required: ["prompt"],
@@ -239,11 +244,16 @@ export function createTriggerToolDefinitions(ctx: AppContext): BridgeToolDefinit
     }),
 
     defineBridgeTool("trigger_update", {
-      description: "Change a trigger: its prompt, name, timing, check, decision, limits, or new_chat/new_task options. Set decision to null to remove it; remove the decision when removing its check. active: false pauses it; active: true resumes a paused one or restarts a cancelled, expired, failed or completed one. A running trigger cannot be changed until its run ends.",
+      description:
+        "Edit between runs; then is fixed. Once: delaySeconds or runAt (ISO); recur: intervalSeconds or cron, not chained one-shots. " +
+        "worker: bounded check; no trigger_cancel, task_complete, sleep or poll. message: send prompt/output to its chat, no worker. new_chat: start in its task. " +
+        `new_task: title in its task's group; waits while last task is open and needs maxRuns (max ${TRIGGER_MAX_NEW_TASK_RUNS}) or expiresAt. ` +
+        "Recurring chat triggers default to 7 days without limits. Null clears check/decision/maxRuns/expiresAt; remove any decision with its check. " +
+        "active: false pauses; true resumes or restarts a cancelled, expired, failed or completed trigger.",
       parameters: {
         type: "object",
         properties: {
-          triggerId: { type: "string", description: "The trigger's id (a once_ or interval_ defer id also works)." },
+          triggerId: { type: "string", description: "Trigger or once_/interval_ defer ID." },
           prompt: { type: "string" },
           name: { type: "string" },
           ...TIMING_PROPERTIES,
@@ -251,7 +261,7 @@ export function createTriggerToolDefinitions(ctx: AppContext): BridgeToolDefinit
           decision: { ...DECISION_SCHEMA, type: ["object", "null"] },
           maxRuns: { type: ["integer", "null"], minimum: 1 },
           expiresAt: { type: ["string", "null"] },
-          active: { type: "boolean", description: "false pauses; true resumes or restarts." },
+          active: { type: "boolean" },
           ...ACTION_PROPERTIES,
         },
         required: ["triggerId"],

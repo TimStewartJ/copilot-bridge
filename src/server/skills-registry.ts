@@ -238,26 +238,35 @@ export async function listSkillDirectories(options: SkillsRegistryOptions): Prom
   return (await skillLocations(options)).map((location) => location.dir);
 }
 
-/** Every skill a session can load; home overrides packs, and packs override bundled skills. */
-export async function scanSkills(options: SkillsRegistryOptions): Promise<SkillSummary[]> {
+/** Scan every source in precedence order without discarding shadowed entries. */
+export async function scanSkillSources(options: SkillsRegistryOptions): Promise<SkillSummary[]> {
   const locations = await skillLocations(options);
   const found = await Promise.all(locations.map(async (location) => {
     const ids = await listSkillIdsInDir(location.dir);
     const files = await Promise.all(ids.map(async (id) => ({ id, file: await readSkillFile(join(location.dir, id)) })));
     return files.flatMap(({ id, file }) => file ? [toSummary(id, location.source, location.dir, file, location.pack)] : []);
   }));
+  return found.flat();
+}
+
+/** Resolve home, pack and bundled precedence only after removing inactive sources. */
+export function resolveEffectiveSkills(skills: readonly SkillSummary[], activePackIds?: ReadonlySet<string>): SkillSummary[] {
   const byId = new Map<string, SkillSummary>();
-  for (const skills of found) {
-    for (const skill of skills) {
-      const winner = byId.get(skill.id);
-      if (winner) {
-        if (!winner.overrides.includes(skill.source)) winner.overrides.push(skill.source);
-        continue;
-      }
-      byId.set(skill.id, skill);
+  for (const skill of skills) {
+    if (activePackIds && skill.source === "pack" && (!skill.packId || !activePackIds.has(skill.packId))) continue;
+    const winner = byId.get(skill.id);
+    if (winner) {
+      if (!winner.overrides.includes(skill.source)) winner.overrides.push(skill.source);
+    } else {
+      byId.set(skill.id, { ...skill, overrides: [] });
     }
   }
   return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+}
+
+/** Global installed list for settings and routes that do not have a chat's active packs. */
+export async function scanSkills(options: SkillsRegistryOptions): Promise<SkillSummary[]> {
+  return resolveEffectiveSkills(await scanSkillSources(options));
 }
 
 /** Read one skill (home, then packs, then bundled) including its markdown body. */

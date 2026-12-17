@@ -10,9 +10,12 @@ import { join } from "node:path";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { readSessionLaunchContext } from "../session-launch-context.js";
 import { PLACEHOLDER_TITLE_GUIDANCE } from "../session-context-block.js";
-import type { AgentBackendDisconnect } from "../agent-backend/types.js";
+import type { AgentBackendDisconnect, AgentSessionConfig } from "../agent-backend/types.js";
 import { AppliedPromptFingerprints } from "../session-prompt-fingerprint.js";
 import { BACKEND_DISCONNECTED_MESSAGE, BACKEND_DISCONNECTED_NOT_RESUMED_MESSAGE } from "../backend-availability.js";
+import { createSkillCatalog } from "../skill-catalog.js";
+import { createTagStore } from "../tag-store.js";
+import * as distributionMode from "../distribution-mode.js";
 
 type FakeSession = {
   sessionId?: string;
@@ -600,6 +603,39 @@ describe("SessionManager bounded session lifecycle", () => {
     await manager.evictAllCachedSessions();
   });
 
+  it.each([
+    ["Bridge", join(import.meta.dirname, ".."), false],
+    ["other", join(import.meta.dirname, "..", "..", "..", "..", "example-workspace"), true],
+  ] as const)("uses the disposable worker's %s cwd for staging eligibility", async (_label, cwd, excluded) => {
+    const { manager } = createManager();
+    vi.spyOn(distributionMode, "isBridgeSourceManagementAvailable").mockReturnValue(true);
+    const createSession = vi.fn(async (config: AgentSessionConfig) => fakeSession(String(config.sessionId)));
+    manager.backend = { createSession, listModels: async () => [], deleteSession: async () => undefined };
+    const tagStore = createTagStore(setupTestDb());
+    const tag = tagStore.createTag("Example worker");
+    tagStore.setEntityTags("task", "task-1", [tag.id]);
+    manager.deps.tagStore = tagStore;
+    const pack = { id: "worker", name: "Worker", root: makeTestDir("worker-pack") };
+    manager.deps.skillPacks = { activeRoots: (tags?: string[]) => tags?.includes(tag.name) ? [pack] : [] };
+
+    const worker = await manager.createDisposableWorkerSession({
+      clientName: "Example Worker",
+      systemPrompt: "Check the workspace.",
+      tools: [],
+      task: { id: "task-1", cwd },
+    });
+    try {
+      const config = createSession.mock.calls[0]![0];
+      expect(config.workingDirectory).toBe(cwd);
+      expect(config.excludedTools).toContain("ask_user");
+      expect((config.excludedTools as string[]).includes("staging_init")).toBe(excluded);
+      expect(manager.getSessionSkillPacks(worker.session.sessionId)).toEqual([pack]);
+    } finally {
+      await worker.dispose();
+    }
+    expect(manager.getSessionSkillPacks(worker.session.sessionId)).toEqual([]);
+  });
+
   describe("playbooks", () => {
     const baseTask = { id: "task-1", title: "Playbook task", kind: "task", muted: false, status: "active", notes: "", workItems: [], pullRequests: [] };
     const PLAYBOOKS: Record<string, any> = {
@@ -725,6 +761,23 @@ describe("SessionManager bounded session lifecycle", () => {
       const next = manager.prepareTurnContext("helm-chat").block;
       expect(next).toContain('Active playbook: helm ("Helm")');
       expect(next).not.toContain("<helm_task_index/>");
+    });
+
+    it("offers a bundled playbook at startup and after an inactive pack shadows it globally", async () => {
+      const { manager } = createManager();
+      const home = makeTestDir("playbook-home");
+      const pack = { id: "inactive", name: "Inactive", root: makeTestDir("inactive-pack") };
+      mkdirSync(join(pack.root, "research"));
+      writeFileSync(join(pack.root, "research", "SKILL.md"), "---\nname: research\nmetadata:\n  bridge-kind: helper\n---\nHelper.");
+      const skillCatalog = createSkillCatalog({ getCopilotHome: () => home, listPackRoots: () => [pack] });
+      manager.deps.skillCatalog = skillCatalog;
+      mkdirSync(manager.getSessionStateDir("chat"), { recursive: true });
+
+      expect(manager.prepareTurnContext("chat").block).toContain("- research:");
+      await skillCatalog.refresh();
+      expect(skillCatalog.findPlaybook("research")).toBeUndefined();
+      expect(manager.prepareTurnContext("chat").block).toContain("- research (Research):");
+      await expect(manager.setSessionPlaybook("chat", "research", "agent")).resolves.toMatchObject({ playbook: "research" });
     });
 
     it("tells the agent about a playbook change in the next message without evicting the chat", async () => {

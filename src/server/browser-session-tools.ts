@@ -126,21 +126,18 @@ export function createBrowserSessionToolDefinitions(ctx: AppContext): BridgeTool
   return [
     defineSessionBridgeTool("browser_session_start", {
       description:
-        "Create an explicit browser session handle for multi-turn continuity. Its browser stays open " +
-        "between calls, so the user can be handed the same page with browser_session_handoff. Public " +
-        "sessions are not signed in to anything and keep their cookies between uses. Authenticated " +
-        "sessions reuse the dedicated signed-in Bridge profile and are serialized.",
+        "Keep a browser open across calls and browser_session_handoff. Public is signed out and keeps cookies. " +
+        "Authenticated uses the dedicated signed-in Bridge profile and is serialized; provide purpose.",
       parameters: {
         type: "object" as const,
         properties: {
           context: {
             type: "string",
             enum: ["public", "authenticated"],
-            description: "Browser security context",
           },
           purpose: {
             type: "string",
-            description: "Short note about what this browser session is for. Required for authenticated.",
+            description: "Brief reason; required for authenticated.",
           },
         },
         required: ["context"],
@@ -181,15 +178,14 @@ export function createBrowserSessionToolDefinitions(ctx: AppContext): BridgeTool
     }),
     defineSessionBridgeTool("browser_session_exec", {
       description:
-        "Execute structured browser automation steps against an explicit browser session handle. " +
-        "Use this when a browser workflow must persist across multiple turns. " +
-        "A step can be nearly any agent-browser command, including screenshot (you get the picture), drag, upload and download.",
+        "Run steps in a browser_session_start handle across turns. Use public for signed-out work, authenticated only if " +
+        "the task explicitly needs the dedicated signed-in profile (requires purpose at start). Reuse snapshot refs " +
+        "across browser_session_* calls on that handle. blocked reports human checks/refusals and next steps.",
       parameters: {
         type: "object" as const,
         properties: {
           browserSessionId: {
             type: "string",
-            description: "The browser session handle returned by browser_session_start",
           },
           commands: BROWSER_COMMANDS_PARAMETER,
           capture: BROWSER_CAPTURE_PARAMETER,
@@ -234,20 +230,18 @@ export function createBrowserSessionToolDefinitions(ctx: AppContext): BridgeTool
       },
     }),
     defineSessionBridgeTool("browser_session_get_state", {
-      description:
-        "Inspect the current state of an explicit browser session handle. By default returns URL and title; " +
-        "optionally capture a fresh accessibility snapshot too.",
+      description: "Inspect the session. Returns URL/title by default; optionally take a fresh accessibility snapshot.",
       parameters: {
         type: "object" as const,
         properties: {
           browserSessionId: {
             type: "string",
-            description: "The browser session handle returned by browser_session_start",
+            description: "ID from browser_session_start.",
           },
-          url: { type: "boolean", description: "Include current URL (default true)" },
-          title: { type: "boolean", description: "Include current title (default true)" },
-          snapshot: { type: "boolean", description: "Include a fresh accessibility snapshot" },
-          selector: { type: "string", description: "Optional selector to scope snapshot capture" },
+          url: { type: "boolean" },
+          title: { type: "boolean" },
+          snapshot: { type: "boolean" },
+          selector: { type: "string", description: "Scope the snapshot; requires snapshot: true." },
         },
         required: ["browserSessionId"],
       },
@@ -279,15 +273,14 @@ export function createBrowserSessionToolDefinitions(ctx: AppContext): BridgeTool
     }),
     defineSessionBridgeTool("browser_sign_in", {
       description:
-        "Sign in on the page a browser session shows, with the login the user saved for that site. Call it " +
-        "when the page shows a sign-in form, before asking the user: it fills the form in and submits it, " +
-        "and you never see the password. The result says what happened and what to do next.",
+        "When the session shows a sign-in form, use the user's saved site login before asking them. " +
+        "Fills and submits without showing you the password; returns outcome and next step.",
       parameters: {
         type: "object" as const,
         properties: {
           browserSessionId: {
             type: "string",
-            description: "The browser session handle returned by browser_session_start",
+            description: "ID from browser_session_start.",
           },
         },
         required: ["browserSessionId"],
@@ -358,24 +351,19 @@ export function createBrowserSessionToolDefinitions(ctx: AppContext): BridgeTool
     }),
     defineSessionBridgeTool("browser_session_handoff", {
       description:
-        "Ask the user to do something in a browser session that only a person can do: pass a human " +
-        "check or CAPTCHA, sign in, approve a prompt. The user gets a request with a live view of this " +
-        "browser, acts in it, and hands it back; what they type there is not shown to you. The call " +
-        "returns when they answer, with the page as they left it. Navigate to the page that needs them " +
-        "first. When the answer says nobody was there to do it, carry on without that step and say what " +
-        "is waiting for the user.",
+        "Navigate first, then ask the user to handle a human check/CAPTCHA, sign-in or approval in the live session. " +
+        "You cannot see what they type. The call waits for their answer and returns the page they left. " +
+        "If unattended, continue without that step and say what still needs the user.",
       parameters: {
         type: "object" as const,
         properties: {
           browserSessionId: {
             type: "string",
-            description: "The browser session handle returned by browser_session_start",
+            description: "ID from browser_session_start.",
           },
           reason: {
             type: "string",
-            description:
-              "What the user has to do and on which site, in one or two plain sentences they can act on " +
-              "without the rest of the conversation.",
+            description: "Site and action in one or two standalone sentences for the user.",
           },
         },
         required: ["browserSessionId", "reason"],
@@ -479,13 +467,13 @@ export function createBrowserSessionToolDefinitions(ctx: AppContext): BridgeTool
       },
     }),
     defineSessionBridgeTool("browser_session_close", {
-      description: "Close an explicit browser session handle and release any associated public browser resources.",
+      description: "Close the session and release its public browser resources.",
       parameters: {
         type: "object" as const,
         properties: {
           browserSessionId: {
             type: "string",
-            description: "The browser session handle returned by browser_session_start",
+            description: "ID from browser_session_start.",
           },
         },
         required: ["browserSessionId"],

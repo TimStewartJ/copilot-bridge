@@ -275,6 +275,7 @@ describe("CopilotBackend wrap fidelity", () => {
       toolSearch: { enabled: false, deferThreshold: 1 },
       availableTools: ["view", "demo-read"],
       excludedTools: ["edit"],
+      disabledSkills: ["bug-fix"],
       customAgents: [{ name: "reader", tools: ["view"], prompt: "Read only." }],
       mcpServers: {
         demo: { type: "http", url: "http://localhost/mcp", tools: ["read"] },

@@ -100,35 +100,24 @@ export function createBrowserExecTools(ctx: AppContext): BridgeToolDefinition[] 
   return [
     defineBridgeTool("browser_exec", {
       description:
-        "Execute structured browser automation through a Bridge-managed browser security context. " +
-        "The public context is not signed in to anything and keeps its cookies between uses; its browser " +
-        "is closed when the call returns. Use authenticated only when the task " +
-        "explicitly requires the dedicated signed-in Bridge profile. " +
-        "When the page is a site's human check or refusal, the result says so in `blocked` with what to do next. " +
-        "Use this for hardened freeform browsing when browser_fetch is too narrow but you still " +
-        "want Bridge-owned profile handling, serialization, readiness checks, and recovery. " +
-        "Element refs (for example, @e12) are valid only within the same browser_exec call as the snapshot that produced them, " +
-        "so include the snapshot and the steps that use its refs in one commands array. " +
-        "If a snapshot ref must be reused across calls, use the browser_session_* tools. " +
-        "A step can be nearly any agent-browser command, including screenshot (you get the picture), drag, upload and download.",
+        "Run browser steps when browser_fetch is too narrow; the Bridge handles profiles, readiness and recovery. " +
+        "Public (default) is signed out, retains cookies and closes after the call. Use authenticated only when the task explicitly needs " +
+        "the dedicated signed-in Bridge profile; reason is required and calls are serialized. " +
+        "blocked reports human checks/refusals and next steps. Snapshot refs work only in the same commands array; use browser_session_* across calls.",
       parameters: {
         type: "object" as const,
         properties: {
           context: {
             type: "string",
             enum: ["public", "authenticated"],
-            description:
-              "Browser security context. Defaults to public. Authenticated uses the dedicated signed-in Bridge profile and is serialized.",
           },
           reason: {
             type: "string",
-            description: "Required justification when context is authenticated.",
           },
           allowedOrigins: {
             type: "array",
             items: { type: "string" },
-            description:
-              "Optional HTTP(S) origin allowlist for authenticated navigation, such as https://exampleorg.visualstudio.com.",
+            description: "HTTP(S) origin allowlist for authenticated navigation.",
           },
           commands: BROWSER_COMMANDS_PARAMETER,
           capture: BROWSER_CAPTURE_PARAMETER,

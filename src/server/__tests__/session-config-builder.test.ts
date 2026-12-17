@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { buildSessionConfig, subagentOrigin, type SessionConfigBuilderCallbacks, type SessionConfigBuilderDeps } from "../session-config-builder.js";
 import type { Task } from "../task-store.js";
 import { createSettingsStore, type SettingsStore } from "../settings-store.js";
@@ -21,10 +22,11 @@ import {
 } from "../session-instructions.js";
 import { BASE_METHOD, BASE_METHOD_REPORTING, BASE_METHOD_ROLE } from "../base-method.js";
 import type { ChecklistStore } from "../checklist-store.js";
-import { makeTestRuntimePaths, setupTestDb } from "./helpers.js";
+import { makeTestDir, makeTestRuntimePaths, setupTestDb } from "./helpers.js";
 import { createMcpServerStore } from "../mcp-server-store.js";
 import { createTagStore } from "../tag-store.js";
 import { resolveBridgeControlRoot } from "../control-root.js";
+import { createSkillCatalog } from "../skill-catalog.js";
 import {
   GITHUB_COPILOT_MCP_SERVER_NAME,
   GITHUB_COPILOT_MCP_READONLY_URL,
@@ -82,6 +84,7 @@ function createMcpRegistryDeps() {
 }
 
 const TEST_REPO_ROOT = resolveBridgeControlRoot(join(import.meta.dirname, "..", "..", ".."));
+const STAGING_TOOLS = ["staging_init", "staging_preview", "staging_deploy", "staging_cleanup", "management_job_wait"];
 
 const GPT_55_TIERED_MODEL = {
   id: "gpt-5.5",
@@ -140,15 +143,24 @@ describe("session-config-builder base method", () => {
     expect(subagentOrigin().additionalContext).toContain("not human answers or approvals");
   });
 
-  it("keeps the Bridge staging workflow in the Bridge repo", () => {
+  it.each([
+    ["Bridge root", TEST_REPO_ROOT, true],
+    ["Bridge subfolder", join(TEST_REPO_ROOT, "src", "server"), true],
+    ["staging worktree", join(TEST_REPO_ROOT, "..", "bridge-staging", "preview-id"), true],
+    ["staging subfolder", join(TEST_REPO_ROOT, "..", "bridge-staging", "preview-id", "src"), true],
+    ["neighbor with a shared path prefix", join(TEST_REPO_ROOT, "..", `${basename(TEST_REPO_ROOT)}-other`), false],
+    ["no cwd", undefined, false],
+  ] as const)("limits staging tools and instructions to Bridge checkouts: %s", (_label, cwd, staging) => {
     const cfg = buildSessionConfig({
       deps: createDeps(),
-      callbacks: createCallbacks({ resolveEffectiveSessionCwd: () => TEST_REPO_ROOT }),
+      callbacks: createCallbacks({ resolveEffectiveSessionCwd: () => cwd }),
       options: {},
     });
-    expect(cfg.systemMessage.sections.code_change_rules).toEqual({ action: createCodeChangeRulesTransform(true) });
+    expect(cfg.excludedTools.filter((tool) => STAGING_TOOLS.includes(tool))).toEqual(staging ? [] : STAGING_TOOLS);
+    expect(cfg.excludedTools).not.toContain("management_job_status");
     const transform = cfg.systemMessage.sections.code_change_rules?.action;
-    expect(typeof transform === "function" && transform("<rules_for_code_changes>\n</rules_for_code_changes>")).toContain(STAGING_INSTRUCTIONS);
+    const instructions = typeof transform === "function" ? transform("<rules_for_code_changes>\n</rules_for_code_changes>") : "";
+    expect(instructions.includes(STAGING_INSTRUCTIONS)).toBe(staging);
   });
 
   it.each([false, true])("preserves user guidance alongside the base method (resume: %s)", (forResume) => {
@@ -184,27 +196,40 @@ describe("session-config-builder base method", () => {
     expect(config.systemMessage.sections.tool_instructions.content).toContain(BROWSER_GUIDANCE);
   });
 
-  it("names the skills that fill roles and extend playbooks, counting only packs this chat loads", () => {
-    const skill = (id: string, extra: Record<string, unknown>) => ({
-      id, name: id, description: "", allowedTools: [], source: "home", skillsDir: "/skills", lastModified: null,
-      editable: true, overrides: [], evidence: [], comparePrevious: false, roles: [], extends: [], ...extra,
-    });
-    const skills = [
-      skill("host-reviews", { roles: ["code-host"], extends: ["pr-to-merge-ready"] }),
-      skill("pack-sender", { source: "pack", packId: "team", skillsDir: "/packs/team/skills", roles: ["messaging"] }),
-      skill("other-pack", { source: "pack", packId: "elsewhere", roles: ["ci"] }),
-    ];
-    const deps = {
-      skillCatalog: { current: () => skills as never },
-      skillPacks: { activeRoots: () => [{ id: "team", name: "Team", root: "/packs/team" }] },
+  it("uses only effective skills for roles and disabled playbooks, even when inactive packs shadow them", async () => {
+    const root = makeTestDir("catalog");
+    const copilotHome = join(root, "home");
+    const bundled = join(root, "repo", "skills");
+    const inactive = { id: "elsewhere", name: "Elsewhere", root: join(root, "elsewhere") };
+    const active = { id: "team", name: "Team", root: join(root, "team") };
+    const packSkills = join(active.root, "skills");
+    const skill = (dir: string, id: string, metadata: string[]) => {
+      mkdirSync(join(dir, id), { recursive: true });
+      writeFileSync(join(dir, id, "SKILL.md"), [
+        "---", `name: ${id}`, "description: Example.", "metadata:", ...metadata.map((entry) => `  ${entry}`), "---", "Steps.",
+      ].join("\n"));
     };
-    const cfg = buildSessionConfig({ deps: createDeps(deps), callbacks: createCallbacks(), options: {} });
-    const content = cfg.systemMessage.content as string;
+    skill(join(copilotHome, "skills"), "host-reviews", ["bridge-roles: code-host", "bridge-extends: pr-to-merge-ready"]);
+    skill(packSkills, "pack-sender", ["bridge-roles: messaging"]);
+    skill(packSkills, "z-team-work", ["bridge-kind: playbook"]);
+    skill(inactive.root, "a-bundled-work", ["bridge-kind: helper"]);
+    skill(inactive.root, "bundled-helper", ["bridge-kind: playbook", "bridge-roles: ci"]);
+    skill(bundled, "a-bundled-work", ["bridge-kind: playbook"]);
+    skill(bundled, "bundled-helper", ["bridge-kind: helper"]);
+    const skillCatalog = createSkillCatalog({ getCopilotHome: () => copilotHome, repoRoot: join(root, "repo"), listPackRoots: () => [inactive, active] });
+    await skillCatalog.refresh();
+    const deps = {
+      skillCatalog,
+      skillPacks: { activeRoots: () => [active] },
+    };
+    const cfg = buildSessionConfig({ deps: createDeps(deps), callbacks: createCallbacks({ getCopilotHome: () => copilotHome }) });
+    const content = cfg.systemMessage.content;
     expect(content).toContain("- code-host (pull requests, reviews, merge state and branch policies): host-reviews");
     expect(content).toContain("- messaging (sending messages, posts, replies or email as the user): pack-sender");
     expect(content).toContain("- ci (builds, pipelines, test runs and artifacts): none installed");
     expect(content).toContain("- pr-to-merge-ready: host-reviews");
-    expect(cfg.skillDirectories).toEqual([join("/home", "bridge-user", ".copilot", "skills"), "/packs/team/skills", join(TEST_REPO_ROOT, "skills")]);
+    expect(cfg.skillDirectories).toEqual([join(copilotHome, "skills"), packSkills, join(TEST_REPO_ROOT, "skills")]);
+    expect(cfg.disabledSkills).toEqual(["a-bundled-work", "z-team-work"]);
   });
 
   it("adds the previous run's report only when the schedule context carries one", () => {
@@ -223,6 +248,24 @@ describe("session-config-builder base method", () => {
 });
 
 describe("session-config-builder", () => {
+  it("disables bundled playbooks before the first scan and without a catalog", async () => {
+    const copilotHome = makeTestDir("cold-skill-catalog");
+    const skillCatalog = createSkillCatalog({ getCopilotHome: () => copilotHome });
+    const config = (catalog?: typeof skillCatalog) => buildSessionConfig({
+      deps: createDeps({ skillCatalog: catalog }),
+      callbacks: createCallbacks({ getCopilotHome: () => copilotHome }),
+      options: { forResume: true },
+    });
+    const beforeScan = config(skillCatalog).disabledSkills;
+    const withoutCatalog = config().disabledSkills;
+    await skillCatalog.refresh();
+    const installedPlaybooks = skillCatalog.playbooks().map((skill) => skill.id).sort();
+    expect(installedPlaybooks).toContain("bug-fix");
+    expect(beforeScan).toEqual(installedPlaybooks);
+    expect(withoutCatalog).toEqual(installedPlaybooks);
+    expect(config(skillCatalog).disabledSkills).toEqual(installedPlaybooks);
+  });
+
   it("discovers workspace configuration without repository hooks (resume: true)", () => {
     const cwd = join("/workspace", "project");
     const copilotHome = join("/home", "bridge-user", ".copilot");
@@ -236,6 +279,8 @@ describe("session-config-builder", () => {
     expect(cfg.enableConfigDiscovery).toBe(true);
     expect(cfg.enableFileHooks).toBe(false);
     expect(cfg.skillDirectories).toEqual([join(copilotHome, "skills"), join(TEST_REPO_ROOT, "skills")]);
+    expect(cfg.excludedTools).toEqual(expect.arrayContaining(["run_dynamic_workflow", "dynamic_workflows_manage"]));
+    expect(cfg.excludedTools).not.toContain("read_resource");
     expect(cfg.memory).toEqual({ enabled: false });
   });
 
@@ -404,6 +449,7 @@ describe("session-config-builder", () => {
       for (const forResume of [false, true]) {
         const cfg = build(settings, { forResume, models });
         expect(cfg.customAgents?.map((agent) => agent.name)).toEqual(["fast-worker", "coder", "visual-review", "writer"]);
+        for (const agent of cfg.customAgents ?? []) expect(agent.tools).toContain("playbook_select");
         expect(cfg.customAgents?.find((agent) => agent.name === "fast-worker")?.tools).toContain("docs_read");
         expect(cfg.customAgents?.find((agent) => agent.name === "fast-worker")?.tools).not.toContain("edit");
         const plan = cfg.subagents!;
@@ -681,6 +727,7 @@ describe("session-config-builder", () => {
     });
 
     expect(cfg.systemMessage.sections.code_change_rules).toEqual({ action: createCodeChangeRulesTransform(false) });
+    expect(cfg.excludedTools).toEqual(expect.arrayContaining(STAGING_TOOLS));
     const transform = cfg.systemMessage.sections.code_change_rules?.action;
     expect(typeof transform === "function" && transform("")).not.toContain("staging_deploy");
   });

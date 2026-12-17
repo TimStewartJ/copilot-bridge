@@ -1,7 +1,8 @@
 // Cached skill catalog; synchronous session setup reads the last background scan.
 
 import {
-  scanSkills,
+  resolveEffectiveSkills,
+  scanSkillSources,
   type SkillPackRoot,
   type SkillSummary,
 } from "./skills-registry.js";
@@ -14,6 +15,13 @@ import { SKILL_ROLES, SKILL_ROLE_DESCRIPTIONS } from "../shared/workflow-vocabul
 
 export const SKILL_CATALOG_REFRESH_MS = 5 * 60_000;
 
+/** Cold-start fallback kept in sync with bundled metadata by session-config-builder.test.ts. */
+export const BUNDLED_PLAYBOOK_IDS = [
+  "bug-fix", "buy-or-book", "coordination", "decide", "feature", "helm", "improve", "investigate",
+  "measure", "pause", "pickup", "plan-project", "pr-to-merge-ready", "refactor", "research",
+  "schedule-it", "sweep", "unattended-run", "watch", "write",
+] as const;
+
 export interface SkillCatalogOptions {
   getCopilotHome(): string;
   repoRoot?: string;
@@ -23,6 +31,7 @@ export interface SkillCatalogOptions {
 }
 
 export function createSkillCatalog(options: SkillCatalogOptions) {
+  let sources: SkillSummary[] = [];
   let snapshot: SkillSummary[] = [];
   let scannedAt: string | undefined;
   let inflight: Promise<SkillSummary[]> | undefined;
@@ -30,15 +39,15 @@ export function createSkillCatalog(options: SkillCatalogOptions) {
   let timer: ReturnType<typeof setInterval> | undefined;
 
   async function scan(): Promise<SkillSummary[]> {
-    const skills = await scanSkills({
+    sources = await scanSkillSources({
       copilotHome: options.getCopilotHome(),
       ...(options.repoRoot ? { repoRoot: options.repoRoot } : {}),
       packs: options.listPackRoots?.() ?? [],
     });
-    snapshot = skills;
+    snapshot = resolveEffectiveSkills(sources);
     scannedAt = new Date().toISOString();
-    options.onRefreshed?.(skills);
-    return skills;
+    options.onRefreshed?.(snapshot);
+    return snapshot;
   }
 
   /** Rescans now; calls during a scan share it, and one more scan follows to catch late changes. */
@@ -71,8 +80,13 @@ export function createSkillCatalog(options: SkillCatalogOptions) {
     timer = undefined;
   }
 
-  function current(): readonly SkillSummary[] {
-    return snapshot;
+  /** With pack IDs, resolve the skills a chat actually loads rather than the global list. */
+  function current(activePackIds?: ReadonlySet<string>): readonly SkillSummary[] {
+    return activePackIds ? resolveEffectiveSkills(sources, activePackIds) : snapshot;
+  }
+
+  function packSkillsDir(packId: string): string | undefined {
+    return sources.find((skill) => skill.packId === packId)?.skillsDir;
   }
 
   function playbooks(): SkillSummary[] {
@@ -89,6 +103,7 @@ export function createSkillCatalog(options: SkillCatalogOptions) {
     start,
     stop,
     current,
+    packSkillsDir,
     playbooks,
     findPlaybook,
     get scannedAt() { return scannedAt; },
@@ -97,9 +112,8 @@ export function createSkillCatalog(options: SkillCatalogOptions) {
 
 export type SkillCatalog = ReturnType<typeof createSkillCatalog>;
 
-/** Which loaded skill fills each playbook role or adds steps; skips packs outside chat tags. */
-export function formatSkillRolesBlock(skills: readonly SkillSummary[], activePackIds: ReadonlySet<string>): string | undefined {
-  const loaded = skills.filter((skill) => skill.source !== "pack" || (skill.packId && activePackIds.has(skill.packId)));
+/** Which effective skills fill each playbook role or add steps. */
+export function formatSkillRolesBlock(loaded: readonly SkillSummary[]): string | undefined {
   const roleLines: string[] = [];
   for (const role of SKILL_ROLES) {
     const fillers = loaded.filter((skill) => skill.roles.includes(role)).map((skill) => skill.id);

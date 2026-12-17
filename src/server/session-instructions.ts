@@ -5,7 +5,13 @@ import { CUA_FOREGROUND_GRANT_MINUTES, CUA_FOREGROUND_REQUEST_TOOL } from "./cua
 import { CURRENT_NOTES_GUIDANCE } from "./task-note-pages.js";
 import { UNMANAGED_PEER_TOOLS } from "./agent-backend/types.js";
 
-export const BRIDGE_EXCLUDED_TOOLS = ["session_store_sql", "report_intent", ...UNMANAGED_PEER_TOOLS];
+export const BRIDGE_EXCLUDED_TOOLS = [
+  "session_store_sql",
+  "report_intent",
+  "run_dynamic_workflow",
+  "dynamic_workflows_manage",
+  ...UNMANAGED_PEER_TOOLS,
+];
 
 export { DEFAULT_IDENTITY } from "../shared/session-identity.js";
 

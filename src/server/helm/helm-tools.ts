@@ -452,11 +452,11 @@ export interface ReadSessionToolOptions {
   defaultToCaller?: boolean;
 }
 
-const READ_SESSION_DESCRIPTION = "Read a session's latest reply (and what it is doing if still running, plus any question it's asking the user). Give a task instead of a session to read that task's most recently active session in one step (\"anything from the car task?\"). Set markRead when you are telling the user this reply; looking things up leaves it unread. Set history to also get the last few exchanges. Summarize; don't repeat it verbatim unless asked. "
-  + "Set query, before or limit to get items: the user's messages, replies and sub-agent results, oldest first; query keeps items containing every word, and before pages back from a result's nextBefore.";
+const READ_SESSION_DESCRIPTION = "Read the latest reply, live progress and pending user questions. Give session, or task for its most recently active session. "
+  + "Summarize unless asked for verbatim. Use query, before or limit to page messages, replies and sub-agent results. "
+  + "Never open events.jsonl or other live session-state files directly; it can prevent saves.";
 
-const READ_SESSION_CALLER_NOTE = " With neither session nor task, reads this chat, so a sub-agent can read the conversation that started it. "
-  + "Use this instead of opening events.jsonl or other files in a session-state folder: the runtime writes them while the chat runs, and a direct read can stop it from saving the chat.";
+const READ_SESSION_CALLER_NOTE = " Omit both to read this chat, including the conversation that launched a sub-agent.";
 
 /** The one tool that reads a chat: Helm's, and every chat's own through `defaultToCaller`. */
 export function createReadSessionTool(ctx: AppContext, options: ReadSessionToolOptions): BridgeToolDefinition {
@@ -478,14 +478,14 @@ export function createReadSessionTool(ctx: AppContext, options: ReadSessionToolO
     parameters: {
       type: "object",
       properties: {
-        agentModels: { type: "boolean", description: "Use alone to check which models your recent sub-agents actually ran. Returns only their identities, status and model evidence." },
+        agentModels: { type: "boolean", description: "Use alone: recent sub-agent identities, status and actual model evidence." },
         session: { type: "string", description: "Session ref, id, link, or title words." },
         task: { type: "string", description: "Instead of session: a task id, link, or topic words." },
-        markRead: { type: "boolean", description: "Mark this reply read when relaying it. Requires an exact session ID, link or unique short ref; defaults to false." },
-        history: { type: "number", description: `Also return up to this many recent messages (max ${MAX_HISTORY_MESSAGES}).` },
-        query: { type: "string", description: "Items containing every word of this text, case-insensitive." },
-        before: { type: "integer", minimum: 0, description: "Items before this offset: nextBefore from an earlier result." },
-        limit: { type: "integer", minimum: 1, maximum: SESSION_HISTORY_MAX_LIMIT, description: `Items to return, newest last (default ${SESSION_HISTORY_DEFAULT_LIMIT}).` },
+        markRead: { type: "boolean", description: "Only when relaying the reply. Requires exact session ID, link or unique short ref; default false." },
+        history: { type: "number", description: `Also return recent exchanges, up to ${MAX_HISTORY_MESSAGES} messages.` },
+        query: { type: "string", description: "Case-insensitive match for every word." },
+        before: { type: "integer", minimum: 0, description: "Page back with nextBefore." },
+        limit: { type: "integer", minimum: 1, maximum: SESSION_HISTORY_MAX_LIMIT, description: `Items, newest last; default ${SESSION_HISTORY_DEFAULT_LIMIT}.` },
       },
     },
     handler: async (args: ReadSessionArgs, invocation) => {

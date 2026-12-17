@@ -67,34 +67,31 @@ export function createCompletionToolDefinitions(ctx: AppContext): BridgeToolDefi
   return [
     defineSessionBridgeTool(COMPLETION_TOOL_NAME, {
       description:
-        "Record that work is done, with evidence from the real system. Call it when a playbook's steps are finished, or when substantial direct-path work is. " +
-        "Each evidence item gives its kind, what was checked, a reference (URL, command, file, run id) and the result. " +
-        "A call missing the playbook's required evidence kinds is rejected. " +
-        "An item's result says whether the check supports the work you are reporting: for `reproduced`, pass means the defect was reproduced. A premise you checked and found false (for example a build that has not passed) is a pass item whose claim states what you found; use fail only when your own work failed a check. " +
-        "When an in-scope check genuinely cannot run, record an item for that kind with result \"not_run\" (and list it in unverified) to produce an honest partial report, rather than inventing synthetic checks or workaround gates. Caveats outside what was asked (not pushed, no pull request, other platforms) go in notes, which never change the status. " +
-        "Every claim must point to something that happened in this chat or on the real system. " +
-        "The chat shows the report as a card with your summary, checks and notes; state the outcome and any material caveat or next decision without re-listing the card's checks unless asked. For delegated work, return the evidence to the parent instead.",
+        "Record evidence after a playbook or substantial direct work. Required playbook evidence kinds are enforced. Ground each claim in this chat or the real system. " +
+        "pass means the check supports your claim (including reproduced defects or checked false premises); fail means your own work failed. " +
+        "If an in-scope check genuinely cannot run, give its evidence kind with result not_run and list it in unverified for a partial report. Never invent checks or workaround gates. " +
+        "Out-of-scope caveats go in notes and don't change status. For delegated work, return evidence to the parent instead. " +
+        "The chat card shows summary, checks and notes. State the outcome, material caveats and next decision without re-listing checks unless asked.",
       parameters: {
         type: "object",
         properties: {
-          summary: { type: "string", minLength: 1, maxLength: COMPLETION_LIMITS.summary, description: "What was done, concisely in plain words." },
-          playbook: { type: "string", description: "Playbook the work followed. Defaults to the chat's active playbook." },
+          summary: { type: "string", minLength: 1, maxLength: COMPLETION_LIMITS.summary, description: "What was done, in plain words." },
+          playbook: { type: "string", description: "Playbook followed; defaults to the chat's active playbook." },
           evidence: {
             type: "array",
             minItems: 1,
             maxItems: COMPLETION_LIMITS.evidenceItems,
-            description: "The checks that show the work is done.",
             items: {
               type: "object",
               properties: {
-                kind: { type: "string", enum: [...EVIDENCE_KINDS], description: "Kind of evidence. A measured number gives n and the spread, or says it was a single run." },
+                kind: { type: "string", enum: [...EVIDENCE_KINDS], description: "For measurements give n and spread, or say it was one run." },
                 claim: { type: "string", minLength: 1, maxLength: COMPLETION_LIMITS.claim, description: "What was checked and what it showed." },
-                ref: { type: "string", maxLength: COMPLETION_LIMITS.ref, description: "Where to see it: URL, command, file path, run or commit id." },
+                ref: { type: "string", maxLength: COMPLETION_LIMITS.ref, description: "URL, command, file path, run or commit ID." },
                 reviewDecision: {
                   type: "string", minLength: 1, maxLength: COMPLETION_LIMITS.reviewDecision,
-                  description: "Only for a confirmed review-unattended finding needing the user's decision. State that decision for Home. Requires kind reviewed, ref and a completed check. Omit for routine results or a decision already requested.",
+                  description: "For confirmed review-unattended findings only: state what the user must decide for Home. Requires kind reviewed, ref and a completed check; omit if already asked.",
                 },
-                result: { type: "string", enum: [...EVIDENCE_RESULTS], description: "pass when the check supports the work you report (a reproduced bug is pass), fail when your work failed it, not_run when it could not run." },
+                result: { type: "string", enum: [...EVIDENCE_RESULTS] },
               },
               required: ["kind", "claim", "result"],
             },
@@ -102,13 +99,11 @@ export function createCompletionToolDefinitions(ctx: AppContext): BridgeToolDefi
           unverified: {
             type: ["array", "string"],
             maxItems: COMPLETION_LIMITS.unverifiedItems,
-            description: "Checks within what was asked that you could not run. Each one makes the report partial.",
             items: { type: "string", maxLength: COMPLETION_LIMITS.unverifiedItem },
           },
           notes: {
             type: ["array", "string"],
             maxItems: COMPLETION_LIMITS.notesItems,
-            description: "Caveats outside what was asked, such as not pushed or no pull request opened. Shown on the card; they do not change its status.",
             items: { type: "string", maxLength: COMPLETION_LIMITS.noteItem },
           },
         },

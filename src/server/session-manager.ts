@@ -52,12 +52,12 @@ import type { TaskStore } from "./task-store.js";
 import type { ChecklistStore } from "./checklist-store.js";
 import type { SessionWorkspaceStore } from "./session-workspace-store.js";
 import { resolveSessionPlaybook, toSessionPlaybookView, type SessionPlaybookStore } from "./session-playbook-store.js";
-import type { SkillCatalog } from "./skill-catalog.js";
+import { BUNDLED_PLAYBOOK_IDS, type SkillCatalog } from "./skill-catalog.js";
 import type { CuaDriverStatus } from "./cua-driver.js";
 import type { UnattendedRunStore } from "./unattended-run-store.js";
-import type { SkillPackRoot } from "./skills-registry.js";
+import type { SkillPackRoot, SkillSummary } from "./skills-registry.js";
 import type { TaskHistoryStore } from "./task-history-store.js";
-import { buildBridgeContextSections, emptyBridgeContextHashes, renderBridgeContextBlock, type BridgeContextSectionName, type PlaybookContext } from "./session-context-block.js";
+import { buildBridgeContextSections, emptyBridgeContextHashes, renderBridgeContextBlock, type BridgeContextSectionName, type PlaybookChoice, type PlaybookContext } from "./session-context-block.js";
 import { HELM_PLAYBOOK, NO_PLAYBOOK, type PlaybookSource, type SessionPlaybookView } from "../shared/workflow-vocabulary.js";
 import { isRecord } from "../shared/is-record.js";
 import type { CustomAutopilot, SendMode } from "../shared/send-mode.js";
@@ -579,7 +579,7 @@ export interface SessionManagerDeps {
   sessionTitles: SessionTitlesStore;
   sessionWorkspaceStore?: SessionWorkspaceStore;
   sessionPlaybookStore?: SessionPlaybookStore;
-  skillCatalog?: Pick<SkillCatalog, "current" | "findPlaybook">;
+  skillCatalog?: Pick<SkillCatalog, "current" | "packSkillsDir" | "refresh" | "scannedAt">;
   skillPacks?: { activeRoots(taskTagNames?: readonly string[]): SkillPackRoot[] };
   skillUsageStore?: { record(skillName: string, sessionId?: string): void };
   resolveCuaDriver?: () => CuaDriverStatus;
@@ -1039,6 +1039,7 @@ export class SessionManager {
   private readonly inFlightSessionCreations = new Set<Promise<void>>();
   /** Sessions from createDisposableWorkerSession; shutdown aborts them. */
   private readonly disposableWorkerSessions = new Set<AgentSession>();
+  private readonly disposableWorkerTasks = new Map<string, NonNullable<SessionConfigOptions["mcpServerTask"]>>();
   private readonly deletingSessions = new Set<string>();
   private shuttingDown = false;
   private readonly sessionHolds = new SessionHolds();
@@ -3241,6 +3242,7 @@ export class SessionManager {
           : {}),
         ...opts,
         ...profile?.configOptions?.(),
+        ...(this.deps.remote ? { cwdOverride: undefined } : {}),
         modelMetadata,
       },
       callbacks: {
@@ -3256,6 +3258,9 @@ export class SessionManager {
         (_, i) => [`worker-${i}`, { type: "local", command: "worker", args: [], tools: ["*"] }]));
       delete cfg.workingDirectory;
       cfg.systemMessage.content += "\nYou are on a Bridge Annex device. Shell commands and file paths refer to this device. Task folders and the parent's browser and desktop are not shared. Use installed worker tools only.";
+    }
+    if (opts.sessionId && opts.mcpServerTask && isDisposableDeferWorkerSessionId(opts.sessionId)) {
+      this.disposableWorkerTasks.set(opts.sessionId, opts.mcpServerTask);
     }
     return profile ? profile.apply(cfg) : cfg;
   }
@@ -3651,6 +3656,7 @@ export class SessionManager {
       const { onShellAuthenticationRequest: _noShellPrompts, ...baseConfig } = this.buildSessionConfig({
         sessionId,
         ...(options.task ? { mcpServerTask: options.task } : {}),
+        ...(options.task?.cwd ? { cwdOverride: options.task.cwd } : {}),
         ...(model ? { modelOverride: model } : {}),
         ...(reasoningEffort ? { reasoningEffortOverride: reasoningEffort } : {}),
         contextTierOverride: contextTier,
@@ -3668,7 +3674,6 @@ export class SessionManager {
         imageGeneration: { enabled: false },
         excludedTools: [...(Array.isArray(baseConfig.excludedTools) ? baseConfig.excludedTools : []), "ask_user"],
         tools: [...(Array.isArray(baseConfig.tools) ? baseConfig.tools : []), ...options.tools],
-        ...(options.task?.cwd ? { workingDirectory: options.task.cwd } : {}),
         sessionId,
         clientName: options.clientName,
         systemMessage: { mode: "replace" as const, content: options.systemPrompt },
@@ -3707,6 +3712,7 @@ export class SessionManager {
       const backend = this.backendWork.get(sessionId) ?? await this.getBackendAfterRotation();
       await backend.deleteSession(sessionId);
     } finally {
+      this.disposableWorkerTasks.delete(sessionId);
       this.endBackendWork(sessionId);
     }
   }
@@ -6091,7 +6097,8 @@ export class SessionManager {
         : scheduleContext?.playbook ? { playbook: scheduleContext.playbook, source: "schedule" as const } : undefined;
       const effectivePlaybook = resolveSessionPlaybook(initialPlaybook, fullTask?.playbook);
       // Only playbooks that compare runs (Watch, Sweep) read the previous run's report.
-      const comparesRuns = !!effectivePlaybook && this.deps.skillCatalog?.findPlaybook(effectivePlaybook.playbook)?.comparePrevious === true;
+      const comparesRuns = !!effectivePlaybook && this.skillsForTask(task).some((skill) =>
+        skill.id === effectivePlaybook.playbook && skill.kind === "playbook" && skill.comparePrevious);
       const runScheduleContext = scheduleContext && comparesRuns
         && scheduleContext.previousSessionId && !scheduleContext.previousRunReport
         ? {
@@ -6882,14 +6889,18 @@ export class SessionManager {
     const profile = this.deps.resolveSessionProfile?.(sessionId);
     if (profile && !profile.usesPlaybooks) return this.prepareProfileContext(sessionId, profile);
     const task = profile ? null : this.findLinkedTask(sessionId) ?? null;
+    const skills = this.skillsForTask(task);
+    const catalog = this.deps.skillCatalog;
+    const bundledFallback = catalog && !catalog.scannedAt && catalog.current().length === 0 ? BUNDLED_PLAYBOOK_IDS : [];
+    const choices: PlaybookChoice[] = bundledFallback.length
+      ? bundledFallback.map((id) => ({ id, description: "" }))
+      : skills.filter((skill) => skill.kind === "playbook");
     const all = buildBridgeContextSections(
       this.deps,
       task,
       this.lookupGroupNotes(task?.groupId),
-      this.playbookContext(sessionId, task),
-      (this.deps.skillCatalog?.current() ?? [])
-        .filter((skill) => skill.kind === "playbook" && (!!profile || skill.id !== HELM_PLAYBOOK))
-        .map((skill) => ({ id: skill.id, ...(skill.label ? { label: skill.label } : {}), description: skill.description })),
+      this.playbookContext(sessionId, task, skills, bundledFallback),
+      choices.filter((skill) => !!profile || skill.id !== HELM_PLAYBOOK),
     );
     // Helm's chat only needs to know its playbook; the rest it reads through its tools.
     const sections = profile ? all.filter((section) => section.name === "playbook") : all;
@@ -6992,17 +7003,37 @@ export class SessionManager {
     });
   }
 
-  private playbookContext(sessionId: string, task: Task | null): PlaybookContext | undefined {
+  private skillPacksForTask(task?: Pick<Task, "id" | "groupId"> | null): SkillPackRoot[] {
+    const tags = task && this.deps.tagStore?.getEffectiveTaskTags(task.id, task.groupId);
+    return this.deps.skillPacks?.activeRoots(tags?.map((tag) => tag.name)) ?? [];
+  }
+
+  /** The roots playbook_select can read in the same order as the session's skill loading. */
+  getSessionSkillPacks(sessionId: string): SkillPackRoot[] {
+    return this.skillPacksForTask(this.disposableWorkerTasks.get(sessionId) ?? this.findLinkedTask(sessionId));
+  }
+
+  private skillsForTask(task?: Pick<Task, "id" | "groupId"> | null): readonly SkillSummary[] {
+    const catalog = this.deps.skillCatalog;
+    return catalog?.current(new Set(this.skillPacksForTask(task).map((pack) => pack.id))) ?? [];
+  }
+
+  private playbookContext(
+    sessionId: string,
+    task: Task | null,
+    skills: readonly SkillSummary[],
+    bundledFallback: readonly string[],
+  ): PlaybookContext | undefined {
     const resolved = resolveSessionPlaybook(this.deps.sessionPlaybookStore?.get(sessionId), task?.playbook);
     if (!resolved) return undefined;
-    const installed = resolved.playbook === NO_PLAYBOOK ? undefined : this.deps.skillCatalog?.findPlaybook(resolved.playbook);
+    const installed = skills.find((skill) => skill.kind === "playbook" && skill.id === resolved.playbook);
     const extensions = installed
-      ? (this.deps.skillCatalog?.current() ?? []).filter((skill) => skill.extends.includes(resolved.playbook)).map((skill) => skill.id)
+      ? skills.filter((skill) => skill.extends.includes(resolved.playbook)).map((skill) => skill.id)
       : [];
     return {
       ...resolved,
       ...(installed?.label ? { label: installed.label } : {}),
-      installed: resolved.playbook === NO_PLAYBOOK || !!installed,
+      installed: resolved.playbook === NO_PLAYBOOK || !!installed || bundledFallback.includes(resolved.playbook),
       extensions,
     };
   }
@@ -7017,11 +7048,10 @@ export class SessionManager {
   getSessionPlaybook(sessionId: string): SessionPlaybookView | undefined {
     const profile = this.deps.resolveSessionProfile?.(sessionId);
     if (profile && !profile.usesPlaybooks) return undefined;
-    const resolved = resolveSessionPlaybook(
-      this.deps.sessionPlaybookStore?.get(sessionId),
-      this.findLinkedTask(sessionId)?.playbook,
-    );
-    return toSessionPlaybookView(resolved, (name) => this.deps.skillCatalog?.findPlaybook(name)?.label);
+    const task = this.findLinkedTask(sessionId);
+    const resolved = resolveSessionPlaybook(this.deps.sessionPlaybookStore?.get(sessionId), task?.playbook);
+    return toSessionPlaybookView(resolved, (name) =>
+      this.skillsForTask(task).find((skill) => skill.kind === "playbook" && skill.id === name)?.label);
   }
 
   /** Sets or clears a chat's playbook; it reaches the agent next message, so the cache is kept. */
@@ -7036,8 +7066,12 @@ export class SessionManager {
     if (profile && !profile.usesPlaybooks) {
       throw new Error("This chat does not use playbooks");
     }
-    if (playbook !== null && playbook !== NO_PLAYBOOK && !this.deps.skillCatalog?.findPlaybook(playbook)) {
-      throw new Error(`Playbook "${playbook}" is not installed`);
+    if (playbook !== null && playbook !== NO_PLAYBOOK) {
+      const catalog = this.deps.skillCatalog;
+      if (catalog && !catalog.scannedAt && catalog.current().length === 0) await catalog.refresh();
+      if (!this.skillsForTask(this.findLinkedTask(sessionId)).some((skill) => skill.kind === "playbook" && skill.id === playbook)) {
+        throw new Error(`Playbook "${playbook}" is not installed`);
+      }
     }
     // Creation stores the launch playbook; wait so this choice is not overwritten.
     const pendingCreation = this.pendingSessionCreations.get(sessionId);

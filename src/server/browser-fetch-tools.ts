@@ -44,36 +44,27 @@ export function createBrowserFetchTools(ctx: AppContext): BridgeToolDefinition[]
   return [
     defineBridgeTool("browser_fetch", {
       description:
-        "Fetch a web page using a real browser and return its content as an accessibility snapshot. " +
-        "Uses the public browser by default, which is not signed in to anything and keeps its cookies " +
-        "between uses. Set context=authenticated only " +
-        "when the page explicitly requires the dedicated signed-in Bridge profile. " +
-        "When a site answers with a human check or a refusal instead of the page, the result says so in " +
-        "`blocked` with what to do next. " +
-        "Use this to confirm rendered or canonical pages after web_search or browser_web_search, or instead of web_fetch " +
-        "when a site requires JavaScript rendering, blocks bots, returns empty/broken content via " +
-        "web_fetch, or is a single-page app (SPA). For multi-step interactive flows, use browser_exec " +
-        "or browser_session_* with an explicit context. Use the browser skill only for unsupported low-level public workflows.",
+        "Read a rendered accessibility snapshot. Confirm canonical results from web_search/browser_web_search or use instead " +
+        "of web_fetch for JavaScript/SPAs, bot blocks or blank/broken content. Public (default) is signed out and keeps cookies. " +
+        "Use authenticated only if the page explicitly needs the dedicated signed-in Bridge profile; reason is required. " +
+        "blocked reports human checks/refusals and next steps. Refs aren't reusable; use browser_exec within one call or browser_session_* " +
+        "across calls, with explicit context. Use the browser skill only for unsupported low-level public workflows.",
       parameters: {
         type: "object" as const,
         properties: {
           url: {
             type: "string",
-            description: "The URL to fetch",
           },
           selector: {
             type: "string",
-            description:
-              "Optional CSS selector to scope the snapshot to a specific part of the page (e.g., 'main', '#content', 'article')",
+            description: "CSS selector to scope the snapshot.",
           },
           context: {
             type: "string",
             enum: ["public", "authenticated"],
-            description: "Browser security context. Defaults to public.",
           },
           reason: {
             type: "string",
-            description: "Required justification when context is authenticated.",
           },
         },
         required: ["url"],

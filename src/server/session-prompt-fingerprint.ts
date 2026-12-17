@@ -54,6 +54,7 @@ export interface PromptFingerprintConfig {
   mcpServers?: Record<string, McpServerConfig>;
   excludedTools?: readonly string[];
   availableTools?: readonly string[];
+  disabledSkills?: readonly string[];
   customAgents?: readonly unknown[];
   githubMcpToolConfig?: unknown;
   coauthorEnabled?: boolean;
@@ -84,6 +85,7 @@ export function fingerprintPromptConfig(config: PromptFingerprintConfig) {
       mcpToolSelection: Object.entries(config.mcpServers ?? {}).map(([name, server]) => ({ name, tools: server.tools })),
       excludedTools: config.excludedTools,
       availableTools: config.availableTools,
+      disabledSkills: config.disabledSkills,
       customAgents: config.customAgents,
       githubMcpToolConfig: config.githubMcpToolConfig,
     }),
