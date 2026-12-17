@@ -643,7 +643,7 @@ describe("SessionManager context switching, configVersion barrier, post-turn for
 
     const resetResult = await h.manager.resetSession(sourceId, { mode: "fresh", carryForward: true });
     replaceSpy.mockRestore();
-    expect(holdDuringSteps).toEqual(["context-reset", "context-reset"]);
+    expect(holdDuringSteps).toEqual(["context-handoff", "context-handoff"]);
     expect(h.manager.getSessionHold(sourceId)).toBeUndefined();
     if (resetResult.mode !== "fresh") throw new Error("Expected fresh result");
     expect(h.sessionMetaStore.getPendingHandoffSummary(resetResult.sessionId)).toBe(injected);

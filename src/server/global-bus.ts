@@ -6,10 +6,19 @@ import type { BackgroundAgentsSummary } from "../shared/session-agents.js";
 import type { AgentBackendStatus } from "../shared/agent-backend-status.js";
 import type { SendMode } from "../shared/send-mode.js";
 import type { SessionPlaybookView } from "../shared/workflow-vocabulary.js";
+import type { SessionResetJobSummary } from "../shared/session-reset.js";
+import type { SessionHoldReason } from "./session-holds.js";
+import type { SessionRunState } from "./session-run-state-controller.js";
 
 export interface StatusEvent {
-  type: "session:busy" | "session:stalled" | "session:idle" | "session:mode" | "session:title" | "session:intent" | "session:archived" | "session:agents" | "session:continuation" | "sessions:changed" | "session:user-input" | "session:trigger-summary" | "session:history-truncated" | "server:restart-changed" | "trigger:fired" | "trigger:changed" | "task:changed" | "readstate:changed" | "management-job:changed" | "backend:status" | "docs:changed" | "helm:changed" | "calendar:changed" | "session:playbook" | "skills:changed" | "session:completion";
+  type: "session:busy" | "session:stalled" | "session:idle" | "session:hold" | "session:reset" | "session:mode" | "session:title" | "session:intent" | "session:archived" | "session:agents" | "session:continuation" | "sessions:changed" | "session:user-input" | "session:trigger-summary" | "session:history-truncated" | "server:restart-changed" | "trigger:fired" | "trigger:changed" | "task:changed" | "readstate:changed" | "management-job:changed" | "backend:status" | "docs:changed" | "helm:changed" | "calendar:changed" | "session:playbook" | "skills:changed" | "session:completion";
   sessionId?: string;
+  /** `session:hold`: active hold reason, or null when the hold ends. */
+  hold?: SessionHoldReason | null;
+  /** `session:hold`: session run state after a hold ends (a continuation run may be active). */
+  runState?: SessionRunState;
+  /** `session:reset`: lean metadata for a queued, running, succeeded, or failed reset job. */
+  resetJob?: SessionResetJobSummary;
   /** `session:archived` for several sessions at once; `sessionId` is then absent. */
   sessionIds?: string[];
   /** Page or collection path a `docs:changed` event is about; absent when many pages changed. */

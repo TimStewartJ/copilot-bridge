@@ -809,7 +809,7 @@ describe("Session routes (mocked)", () => {
     expect(sessionManager.setSessionContext).not.toHaveBeenCalled();
   });
 
-  it("POST /api/sessions/:id/reset supports compact and fresh modes and maps SessionResetError", async () => {
+  it("POST /api/sessions/:id/reset queues compact and fresh jobs, exposes /session-resets, and maps SessionResetError", async () => {
     const sessionManager = createMockSessionManager();
     sessionManager.resetSession = vi.fn(async (sessionId, opts) => (
       opts.mode === "compact"
@@ -828,8 +828,22 @@ describe("Session routes (mocked)", () => {
     const compacted = await request(app)
       .post("/api/sessions/session-1/reset")
       .send({ mode: "compact", customInstructions: "Keep API decisions." });
-    expect(compacted.status).toBe(200);
-    expect(compacted.body).toMatchObject({ mode: "compact", tokensRemoved: 1200, messagesRemoved: 8 });
+    expect(compacted.status).toBe(202);
+    expect(compacted.body).toMatchObject({
+      reused: false,
+      job: { sourceSessionId: "session-1", mode: "compact" },
+    });
+    const compactJobId = compacted.body.job.id as string;
+    await vi.waitFor(async () => {
+      const detail = await request(app).get(`/api/session-resets/${compactJobId}`).expect(200);
+      expect(detail.body).toMatchObject({
+        status: "succeeded",
+        mode: "compact",
+        tokensRemoved: 1200,
+        messagesRemoved: 8,
+        summary: "Compact summary",
+      });
+    });
     expect(sessionManager.resetSession).toHaveBeenCalledWith("session-1", {
       mode: "compact",
       customInstructions: "Keep API decisions.",
@@ -838,24 +852,35 @@ describe("Session routes (mocked)", () => {
     const fresh = await request(app)
       .post("/api/sessions/session-1/reset")
       .send({ mode: "fresh", carryForward: true });
-    expect(fresh.status).toBe(200);
-    expect(fresh.body).toMatchObject({
-      mode: "fresh",
-      previousSessionId: "session-1",
-      sessionId: "fresh-session-2",
-      handoffSummary: "Carried state",
+    expect(fresh.status).toBe(202);
+    const freshJobId = fresh.body.job.id as string;
+    await vi.waitFor(async () => {
+      const detail = await request(app).get(`/api/session-resets/${freshJobId}`).expect(200);
+      expect(detail.body).toMatchObject({
+        status: "succeeded",
+        mode: "fresh",
+        sourceSessionId: "session-1",
+        sessionId: "fresh-session-2",
+        handoffSummary: "Carried state",
+        hasHandoffSummary: true,
+      });
     });
 
-    sessionManager.resetSession = vi.fn().mockRejectedValue(
-      new SessionResetError("busy", "Cannot reset context on a busy session"),
-    );
+    const listed = await request(app).get("/api/session-resets?sessionId=session-1").expect(200);
+    expect(listed.body.jobs).toHaveLength(2);
+    expect(listed.body.jobs.every((job: Record<string, unknown>) => !("summary" in job) && !("handoffSummary" in job))).toBe(true);
+    await request(app).get("/api/session-resets/missing-job").expect(404);
+
+    sessionManager.beginSessionReset = vi.fn(() => {
+      throw new SessionResetError("busy", "Cannot reset context on a busy session");
+    });
     const busy = await request(app).post("/api/sessions/session-1/reset").send({ mode: "compact" });
     expect(busy.status).toBe(409);
     expect(busy.body).toMatchObject({ code: "busy" });
 
-    sessionManager.resetSession = vi.fn().mockRejectedValue(
-      new SessionResetError("unsupported", "History compaction is unavailable for this session.", 501),
-    );
+    sessionManager.beginSessionReset = vi.fn(() => {
+      throw new SessionResetError("unsupported", "History compaction is unavailable for this session.", 501);
+    });
     const unsupported = await request(app).post("/api/sessions/session-1/reset").send({ mode: "compact" });
     expect(unsupported.status).toBe(501);
     expect(unsupported.body).toMatchObject({ code: "unsupported" });
@@ -876,6 +901,20 @@ describe("Session routes (mocked)", () => {
     expect(missingSession.status).toBe(404);
     expect(missingSession.body).toEqual({ error: "Session not found" });
     expect(sessionManager.resetSession).not.toHaveBeenCalled();
+
+    // Tail messages-fast exposes pendingHandoffSummary; older pages omit it.
+    sessionManager.getPendingHandoffSummary = vi.fn(() => "Carry-forward summary text");
+    const tail = await request(app).get("/api/sessions/fresh-session-2/messages-fast").expect(200);
+    expect(tail.body.pendingHandoffSummary).toBe("Carry-forward summary text");
+    const paged = await request(app).get("/api/sessions/fresh-session-2/messages-fast?before=10").expect(200);
+    expect(paged.body.pendingHandoffSummary).toBeUndefined();
+
+    // User sends during context-handoff reject with 409 instead of queueing on source.
+    sessionManager.getSessionHold = vi.fn(() => "context-handoff" as const);
+    const blockedSend = await request(app)
+      .post("/api/chat")
+      .send({ sessionId: "session-1", prompt: "Do not land on source" });
+    expect(blockedSend.status).toBe(409);
   });
 
   it("POST /api/sessions/:id/fork with targetTaskId forwards options and does not inherit source tasks", async () => {

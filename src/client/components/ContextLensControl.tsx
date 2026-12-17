@@ -15,15 +15,15 @@ import {
 } from "lucide-react";
 import {
   forkSession,
-  resetSession,
   setSessionContext,
-  type ResetSessionResponse,
   type SetSessionContextResponse,
+  type StartSessionResetResponse,
   type Task,
 } from "../api";
 import { queryKeys } from "../queryClient";
 import { helmStateQueryKey } from "../helm/helm-api";
 import { helmPinsQueryKey } from "../helm/helm-pins";
+import { useSessionResetJobs } from "../hooks/useSessionResetJobs";
 import { DS, cx } from "../design/tokens";
 import { Button, Notice, Section } from "../design/primitives";
 import Sheet from "../design/Sheet";
@@ -44,7 +44,7 @@ export interface ContextLensControlProps {
   onBeforeOpen?: () => void;
   onContextChanged?: (result: SetSessionContextResponse) => void;
   onForked?: (sessionId: string, targetTaskId: string | null) => void;
-  onReset?: (result: ResetSessionResponse) => void;
+  onResetStarted?: (accepted: StartSessionResetResponse) => void;
 }
 
 type PendingAction = null | "context" | "fork" | "compact" | "fresh";
@@ -82,13 +82,15 @@ export default function ContextLensControl({
   onBeforeOpen,
   onContextChanged,
   onForked,
-  onReset,
+  onResetStarted,
 }: ContextLensControlProps) {
   const queryClient = useQueryClient();
+  const { getActiveSessionJob, startReset } = useSessionResetJobs();
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<"main" | "fork">("main");
   const [pending, setPending] = useState<PendingAction>(null);
   const [error, setError] = useState<string | null>(null);
+  const activeReset = getActiveSessionJob(sessionId);
 
   const currentTask = useMemo(
     () => (currentTaskId ? tasks.find((task) => task.id === currentTaskId) : undefined),
@@ -149,18 +151,17 @@ export default function ContextLensControl({
   };
 
   const handleReset = async (mode: "compact" | "fresh") => {
-    if (pending !== null || busy) return;
+    if (pending !== null || busy || activeReset !== null) return;
     setError(null);
     setPending(mode);
     try {
-      const result = await resetSession(
+      const accepted = await startReset(
         sessionId,
         mode === "fresh" ? { mode, carryForward: true } : { mode },
       );
-      await refreshContextQueries(queryClient, sessionId, result.mode === "fresh" ? result.sessionId : undefined);
       setOpen(false);
       setView("main");
-      onReset?.(result);
+      onResetStarted?.(accepted);
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
@@ -169,9 +170,16 @@ export default function ContextLensControl({
   };
 
   const isDisabled = pending !== null;
-  const resetDisabled = busy || isDisabled;
+  const resetDisabled = busy || isDisabled || activeReset !== null;
+  const compactRunning = pending === "compact" || activeReset?.mode === "compact";
+  const freshRunning = pending === "fresh" || activeReset?.mode === "fresh";
+  const resetStatusHint = activeReset
+    ? (activeReset.mode === "compact" ? "Compacting in background" : "Summarizing in background")
+    : busy
+      ? "Wait for reply to finish"
+      : undefined;
   const forking = view === "fork";
-  const pickerDisabled = forking ? resetDisabled : isDisabled;
+  const pickerDisabled = isDisabled || activeReset !== null || (forking && busy);
   const selectTarget = forking ? handleFork : handleSetContext;
   const OverviewIcon = forking ? Compass : Unlink;
 
@@ -251,7 +259,7 @@ export default function ContextLensControl({
 
           <Section
             label="Reset context"
-            action={busy ? <span className={DS.text.meta}>Wait for reply to finish</span> : undefined}
+            action={resetStatusHint ? <span className={DS.text.meta}>{resetStatusHint}</span> : undefined}
           >
             <button
               type="button"
@@ -259,11 +267,11 @@ export default function ContextLensControl({
               disabled={resetDisabled}
               onClick={() => void handleReset("compact")}
             >
-              {pending === "compact"
+              {compactRunning
                 ? <Loader2 size={14} className="shrink-0 animate-spin text-text-faint" aria-hidden="true" />
                 : <Minimize2 size={14} aria-hidden="true" className="shrink-0 text-text-faint" />}
               <span className="min-w-0 flex-1 truncate">
-                {pending === "compact" ? "Compacting…" : "Compact in place"}
+                {compactRunning ? "Compacting…" : "Compact in place"}
               </span>
             </button>
             <button
@@ -272,11 +280,11 @@ export default function ContextLensControl({
               disabled={resetDisabled}
               onClick={() => void handleReset("fresh")}
             >
-              {pending === "fresh"
+              {freshRunning
                 ? <Loader2 size={14} className="shrink-0 animate-spin text-text-faint" aria-hidden="true" />
                 : <MessageSquarePlus size={14} aria-hidden="true" className="shrink-0 text-text-faint" />}
               <span className="min-w-0 flex-1 truncate">
-                {pending === "fresh" ? "Summarizing…" : "New chat with summary"}
+                {freshRunning ? "Summarizing…" : "New chat with summary"}
               </span>
             </button>
           </Section>

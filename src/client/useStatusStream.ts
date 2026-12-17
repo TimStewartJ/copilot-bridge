@@ -1,13 +1,17 @@
 import { useEffect, useRef } from "react";
 import { API_BASE } from "./api";
-import type { BackgroundAgentsSummary, TriggerSummary } from "./api";
+import type { BackgroundAgentsSummary, SessionRunState, TriggerSummary } from "./api";
 import type { AgentBackendStatus } from "../shared/agent-backend-status.js";
 import type { SendMode } from "../shared/send-mode.js";
 import type { ManagementJobStatus, ManagementJobType } from "./management-job-api";
 import type { SessionPlaybookView } from "../shared/workflow-vocabulary.js";
+import type { SessionResetJobSummary } from "../shared/session-reset.js";
+import type { SessionHoldReason } from "../server/session-holds.js";
 
 export type StatusEvent =
   | { type: "session:busy" | "session:stalled" | "session:idle"; sessionId?: string }
+  | { type: "session:hold"; sessionId?: string; hold?: SessionHoldReason | null; intent?: string; runState?: SessionRunState }
+  | { type: "session:reset"; sessionId?: string; resetJob?: SessionResetJobSummary }
   | { type: "session:mode"; sessionId?: string; agentMode?: SendMode }
   | { type: "session:title"; sessionId?: string; title?: string }
   | { type: "session:playbook"; sessionId?: string; playbook?: SessionPlaybookView }

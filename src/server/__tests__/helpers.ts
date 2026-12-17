@@ -343,6 +343,15 @@ export function createMockSessionManager() {
     }),
     schedulePostTurnFork: () => ({ scheduled: true as const }),
     clearActiveSessionContext: async () => ({ messagesCleared: 0 }),
+    getPendingHandoffSummary: () => undefined,
+    beginSessionReset(sessionId: string, opts: { mode: "compact" | "fresh"; customInstructions?: string; carryForward?: boolean }) {
+      const self = this as { resetSession: (id: string, o: typeof opts) => Promise<unknown> };
+      return {
+        holdReason: opts.mode === "compact" ? "context-compact" as const : "context-handoff" as const,
+        run: () => self.resetSession(sessionId, opts),
+        cancel: () => {},
+      };
+    },
     resetSession: async (sessionId: string, opts: { mode: "compact" | "fresh" }) => (
       opts.mode === "compact"
         ? { mode: "compact" as const, sessionId, tokensRemoved: 0, messagesRemoved: 0 }

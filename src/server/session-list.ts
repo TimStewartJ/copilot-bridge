@@ -15,6 +15,7 @@ import type { SessionTaskLink } from "./task-store.js";
 import { isUnlistedSessionId } from "./unlisted-sessions.js";
 import { isCanonicalSessionId } from "./outbound-attachments.js";
 import type { SessionRunState } from "./session-run-state-controller.js";
+import { SESSION_HOLD_INTENT, type SessionHoldReason } from "./session-holds.js";
 import { maxIsoTime } from "../shared/session-activity.js";
 
 /** A session as the list shows it: the fields read here and by callers, plus what sources add. */
@@ -37,6 +38,7 @@ export type SessionListRow = {
 
 export interface SessionListStatus {
   runState: SessionRunState;
+  hold?: SessionHoldReason;
   needsUserInput: boolean;
 }
 
@@ -200,7 +202,8 @@ export function createSessionList(ctx: AppContext, deps: SessionListDeps): Sessi
         triggerName: meta?.scheduleName,
         // Only rows built with details say whether the trigger that started them still runs.
         ...("workspace" in row ? { triggerActive: meta?.scheduleId ? isTriggerActive(meta.scheduleId) : undefined } : {}),
-        intentText: ctx.eventBusRegistry.getBus(row.sessionId)?.getIntentText() ?? null,
+        intentText: ctx.eventBusRegistry.getBus(row.sessionId)?.getIntentText()
+          || (status.hold ? SESSION_HOLD_INTENT[status.hold] : null),
       }];
     });
     shown.sort((a, b) => (b.modifiedTime ?? "").localeCompare(a.modifiedTime ?? ""));

@@ -206,7 +206,7 @@ import {
   type SteerSessionOptions,
 } from "./session-runner.js";
 import { ImageBudgetController } from "./image-budget.js";
-import { SessionHolds, type SessionHoldReason } from "./session-holds.js";
+import { SESSION_HOLD_INTENT, SessionHolds, type SessionHoldReason } from "./session-holds.js";
 import { SessionAgentRegistry } from "./session-agent-registry.js";
 import { settleTranscriptAgents } from "./transcript-agent-settle.js";
 import { reviewVendor } from "../shared/subagent-settings.js";
@@ -5389,7 +5389,7 @@ export class SessionManager {
       ? this.workspaceController.resolveAvailableTaskOrNeutralCwd(targetTask?.cwd)
       : this.resolveEffectiveSessionCwd({ sessionId: sourceSessionId, task: sourceTask });
 
-    this.sessionHolds.start(sourceSessionId, "fork-source");
+    this.startSessionHold(sourceSessionId, "fork-source");
     let result: { sessionId: string };
     const t0 = Date.now();
     try {
@@ -5625,27 +5625,40 @@ export class SessionManager {
     }
   }
 
-  /** Resets an idle session via native history compaction or a fresh-window successor chat. */
-  async resetSession(
+  /** Validates and acquires the hold synchronously; run() or cancel() always releases it once. */
+  beginSessionReset(
     sessionId: string,
     opts: ResetSessionOptions,
-  ): Promise<ResetSessionResult> {
-    return this.withContextMutationLock(sessionId, async () => {
-      if (isAnnexSession(sessionId)) {
-        throw new SessionResetError("unsupported", "Context reset is unavailable for worker sessions.");
-      }
-      if (this.deps.isThinkerRunSession?.(sessionId)) {
-        throw new SessionResetError("unsupported", "Context reset is unavailable for Helm thinker run sessions.");
-      }
-      if (this.deletingSessions.has(sessionId)) {
-        throw new SessionResetError("busy", "Session is being deleted");
-      }
-      if (this.isSessionBusy(sessionId)) {
-        throw new SessionResetError("busy", "Cannot reset context on a busy session");
-      }
+  ): { holdReason: SessionHoldReason; run: () => Promise<ResetSessionResult>; cancel: () => void } {
+    if (isAnnexSession(sessionId)) {
+      throw new SessionResetError("unsupported", "Context reset is unavailable for worker sessions.");
+    }
+    if (this.deps.isThinkerRunSession?.(sessionId)) {
+      throw new SessionResetError("unsupported", "Context reset is unavailable for Helm thinker run sessions.");
+    }
+    if (this.deletingSessions.has(sessionId)) {
+      throw new SessionResetError("busy", "Session is being deleted");
+    }
+    if (this.isSessionBusy(sessionId)) {
+      throw new SessionResetError("busy", "Cannot reset context on a busy session");
+    }
 
-      // Hold the source session across the entire reset so no turn or eviction races it.
-      this.sessionHolds.start(sessionId, "context-reset");
+    const holdReason: SessionHoldReason = opts.mode === "compact" ? "context-compact" : "context-handoff";
+    // Acquire the hold before any await so concurrent turns or resets cannot slip in.
+    this.startSessionHold(sessionId, holdReason);
+    let started = false;
+    let settled = false;
+    const releaseHold = () => {
+      if (settled) return;
+      settled = true;
+      this.endSessionHold(sessionId);
+      this.sessionRunner.followRuntimeTurn(sessionId);
+      this.flushPendingSessionEviction(sessionId);
+    };
+
+    const run = (): Promise<ResetSessionResult> => {
+      started = true;
+      return this.withContextMutationLock(sessionId, async () => {
       try {
         if (opts.mode === "compact") {
           const backend = this.getBackend();
@@ -5790,11 +5803,27 @@ export class SessionManager {
           triggersRemainOnPrevious,
         };
       } finally {
-        this.endSessionHold(sessionId);
-        this.sessionRunner.followRuntimeTurn(sessionId);
-        this.flushPendingSessionEviction(sessionId);
+        releaseHold();
       }
-    });
+      });
+    };
+
+    return {
+      holdReason,
+      run,
+      cancel: () => {
+        if (!started) releaseHold();
+      },
+    };
+  }
+
+  /** Resets an idle session via native history compaction or a fresh-window successor chat. */
+  async resetSession(
+    sessionId: string,
+    opts: ResetSessionOptions,
+  ): Promise<ResetSessionResult> {
+    const { run } = this.beginSessionReset(sessionId, opts);
+    return run();
   }
 
   async undoSessionTurn(
@@ -5814,7 +5843,7 @@ export class SessionManager {
 
     const backend = this.getBackend();
     const startedAt = Date.now();
-    this.sessionHolds.start(sessionId, "history-undo");
+    this.startSessionHold(sessionId, "history-undo");
 
     try {
       let session = this.sessionObjects.get(sessionId);
@@ -6767,7 +6796,7 @@ export class SessionManager {
     }, () => this.getMcpStatus(sessionId));
   }
 
-  private getPendingHandoffSummary(sessionId: string): string | undefined {
+  getPendingHandoffSummary(sessionId: string): string | undefined {
     const inMemory = this.pendingHandoffSummaries.get(sessionId);
     if (inMemory) return inMemory;
     const persisted = this.deps.sessionMetaStore?.getPendingHandoffSummary?.(sessionId);
@@ -6916,7 +6945,7 @@ export class SessionManager {
       hold: (sessionId) => {
         if (this.shuttingDown || this.deletingSessions.has(sessionId) || this.isSessionResuming(sessionId)) return false;
         if (this.sessionHolds.has(sessionId)) return false;
-        this.sessionHolds.start(sessionId, "image-compaction");
+        this.startSessionHold(sessionId, "image-compaction");
         return true;
       },
       runningTurn: (sessionId) => {
@@ -7176,6 +7205,16 @@ export class SessionManager {
     return this.sessionHolds.subscribe(sessionId, listener);
   }
 
+  private startSessionHold(sessionId: string, reason: SessionHoldReason): void {
+    this.sessionHolds.start(sessionId, reason);
+    this.deps.globalBus.emit({
+      type: "session:hold",
+      sessionId,
+      hold: reason,
+      intent: SESSION_HOLD_INTENT[reason],
+    });
+  }
+
   /** `resume` runs first, so a stream waiting on the hold finds the holder's turn, not an end. */
   private endSessionHold(sessionId: string, resume?: () => void): void {
     const ended = this.sessionHolds.end(sessionId);
@@ -7183,6 +7222,12 @@ export class SessionManager {
     if (ended) {
       this.sessionHolds.notify(sessionId);
       this.notifySessionReleased(sessionId);
+      this.deps.globalBus.emit({
+        type: "session:hold",
+        sessionId,
+        hold: null,
+        runState: this.getSessionRunState(sessionId),
+      });
     }
   }
 
@@ -7457,7 +7502,7 @@ export class SessionManager {
     if (this.isSessionBusy(sessionId)) throw new Error("Cannot switch model on a busy session");
 
     const sid = sessionId.slice(0, 8);
-    this.sessionHolds.start(sessionId, "model-switching");
+    this.startSessionHold(sessionId, "model-switching");
 
     try {
       const modelMetadata = await this.loadModelMetadataForRuntime(client);

@@ -201,7 +201,7 @@ import {
 } from "./management-job-enqueue.js";
 import { isBridgeSourceManagementAvailable } from "./distribution-mode.js";
 import { isBridgeRestartingError } from "./backend-availability.js";
-import { ChatMessageIdConflictError, sendChatMessage } from "./chat-message-delivery.js";
+import { ChatMessageIdConflictError, ChatSessionHandoffBusyError, sendChatMessage } from "./chat-message-delivery.js";
 import { createApiPeerSender, PeerSendError } from "./session-peer-send.js";
 import { PeerRejectedError } from "./agent-backend/types.js";
 import type { UnsentMessageView } from "../shared/unsent-message.js";
@@ -212,6 +212,7 @@ import { openSseConnection } from "./sse-response.js";
 import type { SessionStorageReader } from "./session-storage-reader.js";
 import { isLocalStagingModule } from "./path-utils.js";
 import { createSessionForkJobManager } from "./session-fork-job-manager.js";
+import { createSessionResetJobManager } from "./session-reset-job-manager.js";
 import {
   createSessionModelMover,
   parseSessionModelMoveRequest,
@@ -424,7 +425,7 @@ function truncateAgentTaskText(task: SessionAgentTask, maxLength = AGENT_TEXT_MA
 
 function getChatDeliveryErrorStatus(error: unknown): number {
   if (isBridgeRestartingError(error)) return 503;
-  if (error instanceof ChatMessageIdConflictError) return 409;
+  if (error instanceof ChatMessageIdConflictError || error instanceof ChatSessionHandoffBusyError) return 409;
   const message = error instanceof Error ? error.message : String(error);
   // agent-text-audit: error (the Bridge's own error messages)
   if (/stalled|not accepting steering|\breconnecting\b|not busy|ended before steering/i.test(message)) return 409;
@@ -1949,9 +1950,13 @@ export function createApiRouter(
       const status = getSessionStatus(ctx, req.params.id);
       const warm = ctx.sessionManager.isSessionWarm(req.params.id);
       const unsentMessages = readUnsentMessages(req.params.id);
+      const pendingHandoffSummary = before === undefined
+        ? ctx.sessionManager.getPendingHandoffSummary?.(req.params.id)
+        : undefined;
       res.json({
         messages: annotateClientMessageIds(ctx.chatMessageIdStore, req.params.id, messages),
         ...(unsentMessages.length > 0 ? { unsentMessages } : {}),
+        ...(pendingHandoffSummary ? { pendingHandoffSummary } : {}),
         ...status,
         total,
         hasMore,
@@ -2106,6 +2111,25 @@ export function createApiRouter(
     }
   });
 
+  const sessionResetJobs = createSessionResetJobManager({
+    beginReset: ({ sourceSessionId, mode, customInstructions, carryForward }) =>
+      ctx.sessionManager.beginSessionReset(sourceSessionId, {
+        mode,
+        ...(customInstructions !== undefined ? { customInstructions } : {}),
+        ...(carryForward !== undefined ? { carryForward } : {}),
+      }),
+    onJobChanged: (resetJob) => {
+      if (resetJob.status === "succeeded") {
+        sessionList.invalidate("route:session:reset");
+      }
+      ctx.globalBus.emit({
+        type: "session:reset",
+        sessionId: resetJob.sourceSessionId,
+        resetJob,
+      });
+    },
+  });
+
   router.post("/sessions/:id/reset", async (req, res) => {
     if (rejectCrossSiteUiMutation(req, res, "Session context reset")) return;
     if (!isRecord(req.body)) {
@@ -2127,13 +2151,13 @@ export function createApiRouter(
       return res.status(404).json({ error: "Session not found" });
     }
     try {
-      const result = await ctx.sessionManager.resetSession(req.params.id, {
+      const accepted = sessionResetJobs.start({
+        sourceSessionId: req.params.id,
         mode,
         ...(rawInstructions !== undefined ? { customInstructions: rawInstructions } : {}),
         ...(rawCarryForward !== undefined ? { carryForward: rawCarryForward } : {}),
       });
-      sessionList.invalidate("route:session:reset");
-      return res.json(result);
+      return res.status(202).json(accepted);
     } catch (err) {
       if (sendSessionCapacityError(res, err)) return;
       if (err instanceof SessionResetError) {
@@ -2141,6 +2165,19 @@ export function createApiRouter(
       }
       return res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }
+  });
+
+  router.get("/session-resets", (req, res) => {
+    const rawSessionId = typeof req.query.sessionId === "string" ? req.query.sessionId.trim() : "";
+    res.json({ jobs: sessionResetJobs.list(rawSessionId ? { sessionId: rawSessionId } : undefined) });
+  });
+
+  router.get("/session-resets/:id", (req, res) => {
+    const job = sessionResetJobs.get(req.params.id);
+    if (!job) {
+      return res.status(404).json({ error: "Session reset job not found" });
+    }
+    res.json(job);
   });
 
   registerTriggerRoutes(router, ctx, rejectCrossSiteUiMutation);

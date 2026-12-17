@@ -22,6 +22,14 @@ export class ChatMessageIdConflictError extends Error {
   }
 }
 
+/** Rejects new user prompts on a chat currently being summarized for a fresh successor chat. */
+export class ChatSessionHandoffBusyError extends Error {
+  constructor() {
+    super("Summarizing for a new chat. Wait a moment or continue in the new chat.");
+    this.name = "ChatSessionHandoffBusyError";
+  }
+}
+
 /** Browser messages being admitted, by session and id, so a repeat gets the first's outcome. */
 type Admission = { prompt: string; mode?: SendMode; outcome: Promise<ChatMessageDelivery> };
 const admittingMessages = new Map<string, Map<string, Admission>>();
@@ -179,6 +187,9 @@ export async function sendChatMessage(
     }
     if (isAnnexSession(sessionId) && !ctx.annex?.live(sessionId)) {
       throw new Error("Worker offline. Reconnect before sending.");
+    }
+    if (!peer && manager.getSessionHold?.(sessionId) === "context-handoff") {
+      throw new ChatSessionHandoffBusyError();
     }
     if (queuePolicy === "before_send" && !isAnnexSession(sessionId)) {
       if (peer && manager.isRunAwaitingPrompt?.(sessionId)) return queue("The recipient is starting its turn");

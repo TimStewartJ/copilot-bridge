@@ -9,6 +9,7 @@ import type {
   PendingElicitationRequestView,
   PendingShellAuthRequestView,
   PendingUserInputRequestView,
+  SessionHoldReason,
   ToolArgs,
 } from "./api";
 import { API_BASE, reportTiming, resendUnsentMessage, retrySessionRun, sendChatMessage } from "./api";
@@ -162,6 +163,8 @@ export interface StreamState {
   runNotice: RunNotice | null;
   providerRetry?: ProviderRetryState;
   intentText: string;
+  /** Active non-run session hold reason when the stream is attached to a held session. */
+  hold: SessionHoldReason | null;
   streamStatus: StreamStatus;
   isStreaming: boolean;
   hadVisibleOutput: boolean;
@@ -205,6 +208,7 @@ function createState(status: StreamStatus, partial: Partial<StreamState> = {}): 
     elicitationCancellation: null,
     runNotice: null,
     intentText: "",
+    hold: null,
     hadVisibleOutput: false,
     contextSummary: null,
     pendingOrigin: null,
@@ -221,6 +225,21 @@ function optionalString(value: unknown): string | undefined {
 
 function optionalBoolean(value: unknown): boolean | undefined {
   return typeof value === "boolean" ? value : undefined;
+}
+
+const SESSION_HOLD_REASONS = new Set<SessionHoldReason>([
+  "model-switching",
+  "history-undo",
+  "image-compaction",
+  "fork-source",
+  "context-compact",
+  "context-handoff",
+]);
+
+function normalizeSessionHold(value: unknown): SessionHoldReason | null {
+  return typeof value === "string" && SESSION_HOLD_REASONS.has(value as SessionHoldReason)
+    ? (value as SessionHoldReason)
+    : null;
 }
 
 const MCP_SERVER_STATUSES = new Set<McpServerStatus["status"]>([
@@ -841,6 +860,7 @@ export function useSessionStream(
               : normalizePendingElicitationRequests(event.pendingElicitations),
             pendingShellAuths: complete ? [] : normalizePendingShellAuthRequests(event.pendingShellAuths),
             intentText: complete ? "" : optionalString(event.intentText) ?? "",
+            hold: complete ? null : normalizeSessionHold(event.hold),
             contextSummary: contextSummary ?? current.contextSummary,
             elicitationCancellation: current.elicitationCancellation,
             runNotice: normalizeRunNotice(event.runNotice) ?? (complete ? null : current.runNotice),

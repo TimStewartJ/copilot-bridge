@@ -4,7 +4,8 @@ export type SessionHoldReason =
   | "history-undo"
   | "image-compaction"
   | "fork-source"
-  | "context-reset";
+  | "context-compact"
+  | "context-handoff";
 
 /** What a session's live view shows while it is held. */
 export const SESSION_HOLD_INTENT: Record<SessionHoldReason, string> = {
@@ -12,7 +13,8 @@ export const SESSION_HOLD_INTENT: Record<SessionHoldReason, string> = {
   "model-switching": "Switching model",
   "history-undo": "Undoing chat history",
   "fork-source": "Forking chat history",
-  "context-reset": "Resetting context window",
+  "context-compact": "Compacting context",
+  "context-handoff": "Summarizing for new chat",
 };
 
 /** Tracks which sessions are held and who is watching for a hold to start or end. */

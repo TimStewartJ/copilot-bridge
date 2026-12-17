@@ -111,6 +111,11 @@ import TaskList from "./components/TaskList";
 import ConfirmTaskDeleteDialog, { useTaskDeletionProgress } from "./components/ConfirmTaskDeleteDialog";
 import ChatView from "./components/ChatView";
 import ContextLensControl from "./components/ContextLensControl";
+import {
+  SessionResetJobsProvider,
+  useSessionResetJobs,
+  type SessionResetJobsExternalBridge,
+} from "./hooks/useSessionResetJobs";
 import NewSessionLaunchPanel from "./components/NewSessionLaunchPanel";
 import SessionModelSummary from "./components/SessionModelSummary";
 import { AnnexLocation } from "./components/settings/Annex";
@@ -306,6 +311,7 @@ function AppShell() {
   // Incremented per-session when an external source (e.g. a trigger) starts work
   const [sessionBusySignals, setSessionBusySignals] = useState<Record<string, number>>({});
   const [sessionHistorySignals, setSessionHistorySignals] = useState<Record<string, number>>({});
+  const resetJobsBridgeRef = useRef<SessionResetJobsExternalBridge | null>(null);
 
   const { data: restartStatus, isError: restartStatusUnreachable, refetch: refetchRestartStatus } = useRestartStatusQuery();
   const restartNow = useRestartBridgeMutation();
@@ -636,9 +642,13 @@ function AppShell() {
         else if (event.reason === "layout") refetch(queryKeys.settings);
         else void refreshHelmState(queryClient);
         break;
+      case "session:reset":
+        if (event.resetJob) resetJobsBridgeRef.current?.onStatusResetEvent(event.resetJob);
+        break;
       case "status:connected":
         void refetchRestartStatus();
         void refreshHelmPins();
+        resetJobsBridgeRef.current?.onStatusConnected();
         // Events missed while disconnected: sessions, Home, Helm and what has been read.
         refetch(activeSessionsKey, queryKeys.dashboard, queryKeys.settings, helmStateQueryKey, helmBriefStatusKey, queryKeys.triggersRoot, calendarRootKey);
         fetchReadState().then((state) => applyServerStateRef.current(state)).catch(() => undefined);
@@ -1931,8 +1941,36 @@ function AppShell() {
       />
     </Suspense>
   );
+  const openResetTargetSession = useCallback((targetSessionId: string, targetTaskId?: string | null) => {
+    if (isHelmRoute && helmIds.has(targetSessionId)) {
+      navigate(`/helm?c=${encodeURIComponent(targetSessionId)}`);
+      return;
+    }
+    navigate(
+      targetTaskId
+        ? `/tasks/${targetTaskId}/sessions/${targetSessionId}`
+        : `/sessions/${targetSessionId}`,
+    );
+  }, [helmIds, isHelmRoute, navigate]);
+  const visibleResetSessionId = isHelmRoute ? (homeSearch.get("c") ?? null) : activeSessionId;
+
   return (
-    <>
+    <SessionResetJobsProvider
+      activeSessionId={visibleResetSessionId}
+      onOpenSession={openResetTargetSession}
+      onCompactCompleted={bumpSessionHistorySignal}
+      bridgeRef={resetJobsBridgeRef}
+    >
+    <StandaloneResetCompletionEffect
+      activeSessionId={isHelmRoute ? null : activeSessionId}
+      onNavigate={(nextSessionId, nextTaskId) => {
+        navigate(
+          nextTaskId
+            ? `/tasks/${nextTaskId}/sessions/${nextSessionId}`
+            : `/sessions/${nextSessionId}`,
+        );
+      }}
+    />
     <BridgeReferenceContext.Provider value={bridgeReferenceContext}>
     <div
       inert={searchOpen || undefined}
@@ -2493,8 +2531,31 @@ function AppShell() {
       />
     )}
     </BridgeReferenceContext.Provider>
-    </>
+    </SessionResetJobsProvider>
   );
+}
+
+function StandaloneResetCompletionEffect({
+  activeSessionId,
+  onNavigate,
+}: {
+  activeSessionId: string | null;
+  onNavigate: (sessionId: string, taskId?: string | null) => void;
+}) {
+  const { subscribeCompletion } = useSessionResetJobs();
+  const activeRef = useRef(activeSessionId);
+  const navigateRef = useRef(onNavigate);
+  activeRef.current = activeSessionId;
+  navigateRef.current = onNavigate;
+
+  useEffect(() => subscribeCompletion((job) => {
+    if (job.status !== "succeeded" || job.mode !== "fresh" || !job.sessionId) return;
+    if (activeRef.current !== job.sourceSessionId) return;
+    navigateRef.current(job.sessionId, job.taskId);
+    return { navigated: true };
+  }), [subscribeCompletion]);
+
+  return null;
 }
 
 // ── Mobile Work tab: the task list or the quick chats, switched from its header ──
@@ -3274,17 +3335,6 @@ function SessionRoute({
                   ? `/tasks/${targetTaskId}/sessions/${newSessionId}`
                   : `/sessions/${newSessionId}`,
               );
-            }}
-            onReset={(result) => {
-              if (result.mode === "fresh") {
-                navigate(
-                  result.taskId
-                    ? `/tasks/${result.taskId}/sessions/${result.sessionId}`
-                    : `/sessions/${result.sessionId}`,
-                );
-              } else {
-                onSessionHistoryChanged(result.sessionId);
-              }
             }}
           />
         ) : undefined}

@@ -5,13 +5,15 @@ import {
   createTaskSession,
   fetchExternalSessionUse,
   fetchSessionFork,
+  fetchSessionReset,
   getSessionReadThroughActivityTime,
   getSessionRunState,
   isSessionActive,
-  resetSession,
+  listSessionResets,
   serializeSettingsPatch,
   setSessionContext,
   startSessionFork,
+  startSessionReset,
   updateDbEntryPage,
   type Session,
 } from "./api";
@@ -230,11 +232,16 @@ describe("session fork client API", () => {
       deferredReload: false,
     };
     const resetResp = {
-      mode: "fresh" as const,
-      previousSessionId: "session/one",
-      sessionId: "session-fresh",
-      taskId: "task-2",
-      triggersRemainOnPrevious: true,
+      reused: false,
+      job: {
+        id: "reset-1",
+        sourceSessionId: "session/one",
+        mode: "fresh" as const,
+        carryForward: true,
+        status: "queued" as const,
+        createdAt: "2026-08-18T16:00:00.000Z",
+        updatedAt: "2026-08-18T16:00:00.000Z",
+      },
     };
     const forkAccepted = {
       reused: false,
@@ -249,12 +256,16 @@ describe("session fork client API", () => {
     };
     vi.stubGlobal("fetch", vi.fn()
       .mockResolvedValueOnce({ ok: true, status: 200, statusText: "OK", json: async () => contextResp })
-      .mockResolvedValueOnce({ ok: true, status: 200, statusText: "OK", json: async () => resetResp })
-      .mockResolvedValueOnce({ ok: true, status: 202, statusText: "Accepted", json: async () => forkAccepted }));
+      .mockResolvedValueOnce({ ok: true, status: 202, statusText: "Accepted", json: async () => resetResp })
+      .mockResolvedValueOnce({ ok: true, status: 202, statusText: "Accepted", json: async () => forkAccepted })
+      .mockResolvedValueOnce({ ok: true, status: 200, statusText: "OK", json: async () => ({ jobs: [resetResp.job] }) })
+      .mockResolvedValueOnce({ ok: true, status: 200, statusText: "OK", json: async () => resetResp.job }));
 
     await expect(setSessionContext("session/one", { taskId: "task-2" })).resolves.toEqual(contextResp);
-    await expect(resetSession("session/one", { mode: "fresh", carryForward: true })).resolves.toEqual(resetResp);
+    await expect(startSessionReset("session/one", { mode: "fresh", carryForward: true })).resolves.toEqual(resetResp);
     await expect(startSessionFork("session/one", { targetTaskId: "task-2", pinInMultiview: true })).resolves.toEqual(forkAccepted);
+    await expect(listSessionResets("session/one")).resolves.toEqual({ jobs: [resetResp.job] });
+    await expect(fetchSessionReset("reset/1")).resolves.toEqual(resetResp.job);
 
     expect(vi.mocked(fetch).mock.calls).toEqual([
       [
@@ -277,6 +288,14 @@ describe("session fork client API", () => {
           method: "POST",
           body: JSON.stringify({ targetTaskId: "task-2", pinInMultiview: true }),
         }),
+      ],
+      [
+        "/api/session-resets?sessionId=session%2Fone",
+        expect.any(Object),
+      ],
+      [
+        "/api/session-resets/reset%2F1",
+        expect.any(Object),
       ],
     ]);
   });

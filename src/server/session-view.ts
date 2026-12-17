@@ -40,10 +40,12 @@ export function getPersistedRunNotice(ctx: AppContext, sessionId: string) {
 
 export function getSessionStatus(ctx: AppContext, sessionId: string) {
   const runState = ctx.sessionManager.getSessionRunState(sessionId);
+  const hold = ctx.sessionManager.getSessionHold(sessionId);
   const pendingUserInputCount = ctx.sessionManager.getPendingUserInputCount(sessionId);
   const runNotice = runState === "idle" ? getPersistedRunNotice(ctx, sessionId) : undefined;
   return {
     runState,
+    ...(hold ? { hold } : {}),
     pendingUserInputCount,
     needsUserInput: pendingUserInputCount > 0,
     backgroundAgents: ctx.sessionManager.getBackgroundAgentsSummary(sessionId),

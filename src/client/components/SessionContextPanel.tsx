@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type {
   SessionContextCapabilities,
   SessionContextInsights,
@@ -55,6 +55,7 @@ export default function SessionContextPanel({
   usageUpdatedAt,
   routedModel = false,
   cost,
+  actions,
 }: {
   capabilities?: SessionContextCapabilities;
   provider?: string;
@@ -67,6 +68,8 @@ export default function SessionContextPanel({
   /** On a routed model (Copilot Fusion), so the window is the one its last step used. */
   routedModel?: boolean;
   cost?: SessionCostReading;
+  /** Optional context-management actions such as compacting or moving to a fresh chat. */
+  actions?: ReactNode;
 }) {
   const now = useNow(15_000);
   const live = usage?.contextInfo;
@@ -169,6 +172,7 @@ export default function SessionContextPanel({
               )}
             </div>
           )}
+          {actions && <div className="mt-3 flex flex-wrap items-center gap-2">{actions}</div>}
         </Section>
 
         <Section label="This session">

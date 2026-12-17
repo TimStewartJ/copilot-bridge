@@ -1,13 +1,13 @@
 import { createElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ResetSessionResponse, SetSessionContextResponse, Task, TaskGroup } from "../api";
+import type { SetSessionContextResponse, StartSessionResetResponse, Task, TaskGroup } from "../api";
 import { queryKeys } from "../queryClient";
 import { createDialogTestHarness, clickDialogButton, dialogButton } from "../test-dialog-harness";
 import { findAllByTag, getReactProps, waitTick } from "../test-react-harness";
 
 const apiMocks = vi.hoisted(() => ({
   setSessionContext: vi.fn(),
-  resetSession: vi.fn(),
+  startSessionReset: vi.fn(),
   forkSession: vi.fn(),
 }));
 
@@ -17,7 +17,7 @@ vi.mock("../api", async (importOriginal) => {
     ...actual,
     fetchTaskGroups: async () => [],
     setSessionContext: (...args: unknown[]) => apiMocks.setSessionContext(...args),
-    resetSession: (...args: unknown[]) => apiMocks.resetSession(...args),
+    startSessionReset: (...args: unknown[]) => apiMocks.startSessionReset(...args),
     forkSession: (...args: unknown[]) => apiMocks.forkSession(...args),
   };
 });
@@ -206,23 +206,35 @@ describe("ContextLensControl", () => {
     }
   });
 
-  it("compacts the current chat or starts a new chat with a summary", async () => {
-    const compactResp: ResetSessionResponse = {
-      mode: "compact",
-      sessionId: "sess-1",
-      messagesRemoved: 5,
+  it("queues compact or fresh summary resets asynchronously and closes the sheet", async () => {
+    const compactResp: StartSessionResetResponse = {
+      reused: false,
+      job: {
+        id: "reset-1",
+        sourceSessionId: "sess-1",
+        mode: "compact",
+        carryForward: false,
+        status: "queued",
+        createdAt: "2026-10-15T12:00:00.000Z",
+        updatedAt: "2026-10-15T12:00:00.000Z",
+      },
     };
-    const freshCarryResp: ResetSessionResponse = {
-      mode: "fresh",
-      previousSessionId: "sess-1",
-      sessionId: "sess-fresh-1",
-      taskId: "task-1",
-      triggersRemainOnPrevious: true,
+    const freshCarryResp: StartSessionResetResponse = {
+      reused: false,
+      job: {
+        id: "reset-2",
+        sourceSessionId: "sess-1",
+        mode: "fresh",
+        carryForward: true,
+        status: "queued",
+        createdAt: "2026-10-15T12:00:05.000Z",
+        updatedAt: "2026-10-15T12:00:05.000Z",
+      },
     };
-    apiMocks.resetSession
+    apiMocks.startSessionReset
       .mockResolvedValueOnce(compactResp)
       .mockResolvedValueOnce(freshCarryResp);
-    const onReset = vi.fn();
+    const onResetStarted = vi.fn();
     const harness = await createDialogTestHarness();
 
     try {
@@ -231,18 +243,20 @@ describe("ContextLensControl", () => {
         currentTaskId: "task-1",
         currentTaskTitle: "Budget review",
         tasks: SAMPLE_TASKS,
-        onReset,
+        onResetStarted,
       }));
 
       await clickDialogButton(harness, "Context: Budget review");
       await clickDialogButton(harness, "Compact in place");
-      expect(apiMocks.resetSession).toHaveBeenNthCalledWith(1, "sess-1", { mode: "compact" });
-      expect(onReset).toHaveBeenNthCalledWith(1, compactResp);
+      expect(apiMocks.startSessionReset).toHaveBeenNthCalledWith(1, "sess-1", { mode: "compact" });
+      expect(onResetStarted).toHaveBeenNthCalledWith(1, compactResp);
+      expect(() => findSheet(harness.dom.container)).toThrow();
 
       await clickDialogButton(harness, "Context: Budget review");
       await clickDialogButton(harness, "New chat with summary");
-      expect(apiMocks.resetSession).toHaveBeenNthCalledWith(2, "sess-1", { mode: "fresh", carryForward: true });
-      expect(onReset).toHaveBeenNthCalledWith(2, freshCarryResp);
+      expect(apiMocks.startSessionReset).toHaveBeenNthCalledWith(2, "sess-1", { mode: "fresh", carryForward: true });
+      expect(onResetStarted).toHaveBeenNthCalledWith(2, freshCarryResp);
+      expect(() => findSheet(harness.dom.container)).toThrow();
     } finally {
       await harness.cleanup();
     }

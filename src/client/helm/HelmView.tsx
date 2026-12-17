@@ -32,6 +32,7 @@ import { createTaskSession, isSessionActive, sendChatMessage, setSessionContext 
 import { getSessionPath } from "../lib/session-path";
 import ChatView from "../components/ChatView";
 import ContextLensControl, { refreshContextQueries } from "../components/ContextLensControl";
+import { useSessionResetJobs } from "../hooks/useSessionResetJobs";
 import ContextTaskPicker from "../components/ContextTaskPicker";
 import SessionModelDialog from "../components/SessionModelDialog";
 import SessionModelSummary from "../components/SessionModelSummary";
@@ -739,6 +740,43 @@ export default function HelmView(props: HelmViewProps) {
 
   // A newly opened chat may land in overflow. Reveal it against the updated inventory.
   const [openedId, setOpenedId] = useState<string>();
+  const { subscribeCompletion } = useSessionResetJobs();
+  useEffect(() => subscribeCompletion((job) => {
+    if (job.status !== "succeeded" || job.mode !== "fresh" || !job.sessionId) return;
+    const prevId = job.sourceSessionId;
+    const nextId = job.sessionId;
+    const inOrder = order.includes(prevId);
+    if (inOrder) {
+      arrange(order.map((id) => (id === prevId ? nextId : id)));
+    }
+    if (draftOwnerId === prevId) setDraftOwnerId(null);
+    if (zoomedId === prevId) setZoomedId(nextId);
+    props.onTasksChanged();
+    void refreshHelm();
+    void refreshHelmPins();
+    if (phoneChatId === prevId) {
+      navigate(`/helm?c=${encodeURIComponent(nextId)}`, { replace: true });
+      return { navigated: true };
+    }
+    if (!phone && focusedRef.current === prevId) {
+      selectPane(nextId);
+      setOpenedId(nextId);
+      return { navigated: true };
+    }
+  }), [
+    arrange,
+    draftOwnerId,
+    navigate,
+    order,
+    phone,
+    phoneChatId,
+    props,
+    refreshHelm,
+    refreshHelmPins,
+    selectPane,
+    subscribeCompletion,
+    zoomedId,
+  ]);
   useEffect(() => {
     if (!openedId || !byId.has(openedId) || byId.get(openedId)?.kind === "missing") return;
     setOpenedId(undefined);
@@ -1000,26 +1038,6 @@ export default function HelmView(props: HelmViewProps) {
           void refreshHelmPins();
           if (phone) navigate(`/helm?c=${encodeURIComponent(newSessionId)}`);
           else setOpenedId(newSessionId);
-        }}
-        onReset={(result) => {
-          if (result.mode === "fresh") {
-            if (order.includes(result.previousSessionId)) {
-              arrange(order.map((id) => (id === result.previousSessionId ? result.sessionId : id)));
-            }
-            if (draftOwnerId === result.previousSessionId) setDraftOwnerId(null);
-            if (zoomedId === result.previousSessionId) setZoomedId(result.sessionId);
-            if (focusedId === result.previousSessionId) selectPane(result.sessionId);
-            props.onTasksChanged();
-            void refreshHelm();
-            void refreshHelmPins();
-            if (phoneChatId === result.previousSessionId) {
-              navigate(`/helm?c=${encodeURIComponent(result.sessionId)}`, { replace: true });
-            } else if (!phone) {
-              setOpenedId(result.sessionId);
-            }
-          } else {
-            props.onSessionHistoryChanged?.(result.sessionId);
-          }
         }}
       />
       {card && turnCount > 0 && (

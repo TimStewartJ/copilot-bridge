@@ -35,6 +35,8 @@ interface McpStatusBarProps {
   actions?: ReactNode;
   /** An action inside Session details, available even without live metrics. */
   detailAction?: ReactNode;
+  /** Context-management actions shown inside the Context window section. */
+  contextActions?: ReactNode;
   /** Extra records shown in the details panel, such as a finished model comparison. */
   records?: ReactNode;
 }
@@ -71,6 +73,7 @@ export default function McpStatusBar({
   actions,
   records,
   detailAction,
+  contextActions,
 }: McpStatusBarProps) {
   const [authenticatingServer, setAuthenticatingServer] = useState<string | null>(null);
   const [authLinks, setAuthLinks] = useState<Record<string, string>>({});
@@ -240,6 +243,7 @@ export default function McpStatusBar({
               cost={hasSessionCostSignal
                 ? { label: sessionCostLabel, error: sessionCostError, hasPrevious: sessionCostUsd != null }
                 : undefined}
+              actions={contextActions}
             />
           )}
           {records}

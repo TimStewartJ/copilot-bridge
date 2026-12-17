@@ -23,6 +23,7 @@ import {
   ApiError,
   loginMcpServer,
   fetchSessionContext,
+  isSessionResetJobTerminal,
   reportTiming,
   submitElicitationResponse,
   submitShellAuthResponse,
@@ -139,7 +140,10 @@ import { ModelHiddenContext } from "./chat/model-hidden-context";
 import { isModelHidden, useModelComparisonQuery } from "../hooks/queries/useModelComparison";
 import { recentToolFailures, statusLineHasProblem } from "./mcp-status-display";
 import SessionAgentsBar from "./SessionAgentsBar";
-import { ArrowDown, ArrowLeft, Check, CircleAlert, CircleSlash, ClipboardList, Copy, Paperclip, Terminal } from "lucide-react";
+import { ArrowDown, ArrowLeft, Check, CircleAlert, CircleSlash, ClipboardList, Copy, MessageSquarePlus, Minimize2, Paperclip, Terminal } from "lucide-react";
+import { isAnnexSession } from "../../shared/annex.js";
+import { useSessionResetJob, useSessionResetJobs } from "../hooks/useSessionResetJobs";
+import { HandoffSummaryCard, SessionResetBanner } from "./SessionResetBanner";
 import { LoadingSkeletonRegion, Skeleton, SkeletonText } from "./shared/Skeleton";
 import { prefersReducedMotion } from "../lib/motion";
 import { isRecord } from "../../shared/is-record.js";
@@ -829,6 +833,7 @@ export default function ChatView({
     liveReasoning = [],
     pendingUserMessages = [],
     intentText,
+    hold: streamHold = null,
     liveTools = [],
     liveVisuals = [],
     liveCompletion,
@@ -861,10 +866,17 @@ export default function ChatView({
   } = useSessionStream(historicalMode ? null : sessionId, onMessageSent, onMessageSent, refreshMcpObservation);
   const historyEpochRef = useRef(historyEpoch);
   historyEpochRef.current = historyEpoch;
+  const [pendingHandoffSummary, setPendingHandoffSummary] = useState<string | null>(null);
+  const { startReset, dismissJob, openSession } = useSessionResetJobs();
+  const sessionResetJob = useSessionResetJob(historicalMode ? null : sessionId);
+  const activeResetJob = sessionResetJob && !isSessionResetJobTerminal(sessionResetJob.status) ? sessionResetJob : null;
+  const activeResetMode = activeResetJob?.mode
+    ?? (streamHold === "context-compact" ? "compact" : streamHold === "context-handoff" ? "fresh" : null);
   useEffect(() => {
     retryingRunRef.current = false;
     setRetryingRun(false);
     setRetryRunError(null);
+    setPendingHandoffSummary(null);
   }, [sessionId]);
   useEffect(() => {
     if (isStreaming) setRetryRunError(null);
@@ -1271,12 +1283,13 @@ export default function ChatView({
         : mode === "tail" ? Math.min(HISTORY_REFRESH_MAX_LIMIT, loaded) : INITIAL_PAGE_SIZE;
       const noticeEpoch = historyEpochRef.current;
       try {
-        const { messages: fetched, runState, runNotice: savedRunNotice, total, warm, lastVisibleActivityAt, startOffset, hasNewer, agents, unsentMessages: fetchedUnsent } = await fetchMessagesFast(
+        const { messages: fetched, runState, runNotice: savedRunNotice, total, warm, lastVisibleActivityAt, startOffset, hasNewer, agents, unsentMessages: fetchedUnsent, pendingHandoffSummary: fetchedHandoffSummary } = await fetchMessagesFast(
           sessionId,
           targetSourceEventId ? { before: 50, after: 50, aroundEventId: targetSourceEventId } : { limit },
         );
         if (superseded()) return;
         if (!historicalMode) {
+          setPendingHandoffSummary(fetchedHandoffSummary ?? null);
           const nextUnsent = fetchedUnsent ?? NO_UNSENT_MESSAGES;
           setUnsentMessages((current) => (sameUnsentMessages(current, nextUnsent) ? current : nextUnsent));
           if (nextUnsent.length > 0) {
@@ -2469,7 +2482,7 @@ export default function ChatView({
           />
         </div>,
       );
-    } else if (showStatusLine && runHeaderState) {
+    } else if (showStatusLine && runHeaderState && !activeResetMode) {
       const attaching = runHeaderState.phase === "reconnecting" && !reconnectIsSlow;
       parts.push(
         <div key="run-header" className={CHAT_RAIL_CLASS}>
@@ -2576,6 +2589,7 @@ export default function ChatView({
     providerRetryLabel,
     showStatusLine,
     waitingOnAgents,
+    activeResetMode,
   ]);
 
   const isDraft = !sessionId && !!onCreateAndSend;
@@ -2583,18 +2597,22 @@ export default function ChatView({
   const historySyncDetail = showHistorySync && cachedHistoryAt && Date.now() - cachedHistoryAt >= 60_000
     ? `Showing messages from ${timeAgo(new Date(cachedHistoryAt).toISOString())} while checking for new ones`
     : "Showing cached messages while checking for new ones";
-  const composerDisabled = newWorkDisabled || warming || loading || creating || Boolean(undoingEventId);
+  const composerDisabled = newWorkDisabled || warming || loading || creating || Boolean(undoingEventId) || Boolean(activeResetMode);
   const composerDisabledHint = newWorkDisabled
     ? newWorkDisabledHint
-    : loading
-      ? "Loading history…"
-      : creating
-        ? "Starting chat…"
-        : warming
-          ? "Reconnecting…"
-          : undoingEventId
-            ? "Undoing chat history…"
-            : undefined;
+    : activeResetMode === "compact"
+      ? "Compacting context…"
+      : activeResetMode === "fresh"
+        ? "Summarizing for new chat…"
+        : loading
+          ? "Loading history…"
+          : creating
+            ? "Starting chat…"
+            : warming
+              ? "Reconnecting…"
+              : undoingEventId
+                ? "Undoing chat history…"
+                : undefined;
   const forkFromHereDisabled = loading
     || isStreaming
     || creating
@@ -3137,6 +3155,41 @@ export default function ChatView({
     </Button>
   );
 
+  const canResetContext = Boolean(!historicalMode && sessionId && !isAnnexSession(sessionId));
+  const resetActionsDisabled = isStreaming || historyRunBusy || Boolean(activeResetMode) || loading || warming || creating;
+  const triggerReset = useCallback((mode: "compact" | "fresh") => {
+    if (!sessionId || resetActionsDisabled) return;
+    void startReset(sessionId, mode === "fresh" ? { mode, carryForward: true } : { mode }).catch((err) => {
+      showToast({ tone: "error", title: getErrorMessage(err) });
+    });
+  }, [resetActionsDisabled, sessionId, showToast, startReset]);
+  const contextPanelActions = canResetContext ? (
+    <>
+      <Button
+        size="sm"
+        icon={<Minimize2 size={13} aria-hidden="true" />}
+        disabled={resetActionsDisabled}
+        onClick={() => triggerReset("compact")}
+      >
+        {activeResetMode === "compact" ? "Compacting…" : "Compact in place"}
+      </Button>
+      <Button
+        size="sm"
+        icon={<MessageSquarePlus size={13} aria-hidden="true" />}
+        disabled={resetActionsDisabled}
+        onClick={() => triggerReset("fresh")}
+      >
+        {activeResetMode === "fresh" ? "Summarizing…" : "New chat with summary"}
+      </Button>
+    </>
+  ) : undefined;
+  const showHandoffCard = Boolean(
+    pendingHandoffSummary
+    && !historicalMode
+    && displayEntries.length === 0
+    && pendingSends.length === 0,
+  );
+
   const headerActions = (contextLens || attachmentsButton || hasPlan) ? (
     <div className="flex shrink-0 items-center gap-0.5">
       {contextLens}
@@ -3190,6 +3243,7 @@ export default function ChatView({
         leading={sessionModelSummary}
         actions={headerActions}
         detailAction={sessionId && <TriggerHistoryButton key={sessionId} sessionId={sessionId} />}
+        contextActions={contextPanelActions}
         records={sessionId ? <ModelComparisonRecord sessionId={sessionId} /> : undefined}
         chatEntries={displayEntries}
         context={sessionContext}
@@ -3281,10 +3335,23 @@ export default function ChatView({
           </div>
         </div>
       ) : displayEntries.length === 0 && !runNotice && !isStreaming && !creating && !hasPendingInteractions ? (
-        emptyState ?? (
-          <div className="flex flex-1 items-center justify-center px-6 text-center text-sm text-text-faint">
-            Send a message to get started
+        showHandoffCard && pendingHandoffSummary ? (
+          <div className="flex flex-1 flex-col overflow-y-auto px-3 py-4">
+            <div className={`${CHAT_RAIL_CLASS} w-full space-y-4`}>
+              <HandoffSummaryCard summary={pendingHandoffSummary} />
+            </div>
+            {emptyState ?? (
+              <div className="flex flex-1 items-center justify-center px-6 py-8 text-center text-sm text-text-faint">
+                Send a message to get started
+              </div>
+            )}
           </div>
+        ) : (
+          emptyState ?? (
+            <div className="flex flex-1 items-center justify-center px-6 text-center text-sm text-text-faint">
+              Send a message to get started
+            </div>
+          )
         )
       ) : (
         <div
@@ -3391,6 +3458,16 @@ export default function ChatView({
           <Notice tone="danger" icon={<CircleAlert size={14} />}>{undoError}</Notice>
         </div>
       )}
+      {!historicalMode && sessionResetJob && (
+        <div className={`${CHAT_RAIL_CLASS} pb-2`}>
+          <SessionResetBanner
+            job={sessionResetJob}
+            onOpenNewChat={(targetId, targetTaskId) => openSession(targetId, targetTaskId)}
+            onRetry={(job) => triggerReset(job.mode)}
+            onDismiss={dismissJob}
+          />
+        </div>
+      )}
       {!historicalMode && composerAccessory}
       {!historicalMode && isStreaming && isAutopilot(runMode) && (
         <AutopilotRunLine
@@ -3404,7 +3481,7 @@ export default function ChatView({
       )}
       {!historicalMode && <ChatInput
         onSend={handleSend}
-        onAbort={isStreaming ? handleStop : undefined}
+        onAbort={isStreaming && !activeResetMode ? handleStop : undefined}
         composerKey={composerKey}
         sessionId={sessionId}
         isDraft={isDraft}

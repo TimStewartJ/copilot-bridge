@@ -113,12 +113,32 @@ import {
   type SessionForkJob,
   type StartSessionForkResponse,
 } from "../shared/session-fork.js";
+import {
+  isSessionResetJobTerminal,
+  type ListSessionResetsResponse,
+  type SessionResetJob,
+  type SessionResetJobStatus,
+  type SessionResetJobSummary,
+  type SessionResetMode,
+  type StartSessionResetResponse,
+} from "../shared/session-reset.js";
+import type { SessionHoldReason } from "../server/session-holds.js";
 import type { ExternalSessionUseSnapshot } from "../shared/external-session-use.js";
 import type { PlaybookFamily, PlaybookInfo, SessionPlaybookView, SkillKind } from "../shared/workflow-vocabulary.js";
 import type { SkillPackConfig, SkillPackStatus } from "../shared/skill-packs.js";
 import type { WorkMapData, WorkMapProgress } from "../shared/work-map.js";
 export type { ExternalSessionUseSnapshot } from "../shared/external-session-use.js";
 export type { SessionForkJob, SessionForkJobStatus, StartSessionForkResponse } from "../shared/session-fork.js";
+export { isSessionResetJobTerminal };
+export type {
+  ListSessionResetsResponse,
+  SessionResetJob,
+  SessionResetJobStatus,
+  SessionResetJobSummary,
+  SessionResetMode,
+  StartSessionResetResponse,
+};
+export type { SessionHoldReason };
 export type { McpServerConfig };
 export type { AgentInstruction } from "../shared/subagent.js";
 export type {
@@ -1495,15 +1515,28 @@ export async function setSessionContext(
   );
 }
 
-/** Compact context in place or start a fresh context window with optional summary handoff. */
-export async function resetSession(
+/** Queue context compaction or a fresh summary-handoff chat asynchronously (202 Accepted). */
+export async function startSessionReset(
   sessionId: string,
-  body: { mode: "compact" | "fresh"; customInstructions?: string; carryForward?: boolean },
-): Promise<ResetSessionResponse> {
-  return apiFetch<ResetSessionResponse>(
+  body: { mode: SessionResetMode; customInstructions?: string; carryForward?: boolean },
+): Promise<StartSessionResetResponse> {
+  return apiFetch<StartSessionResetResponse>(
     `/api/sessions/${encodeURIComponent(sessionId)}/reset`,
     body,
   );
+}
+
+/** List active and recently finished reset jobs (metadata only) for hydration on load/reconnect. */
+export async function listSessionResets(sessionId?: string): Promise<ListSessionResetsResponse> {
+  const qs = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : "";
+  return apiFetch<ListSessionResetsResponse>(`/api/session-resets${qs}`, undefined, { reportTelemetry: false });
+}
+
+/** Fetch full details for one reset job, including any generated summary text. */
+export async function fetchSessionReset(jobId: string): Promise<SessionResetJob> {
+  return apiFetch<SessionResetJob>(`/api/session-resets/${encodeURIComponent(jobId)}`, undefined, {
+    reportTelemetry: false,
+  });
 }
 
 export async function startSessionFork(
@@ -1639,7 +1672,10 @@ export interface MessagesFastResponse {
   messages: ChatEntry[];
   /** Messages the agent never got, oldest first, wherever they sit in the chat. */
   unsentMessages?: UnsentMessageView[];
+  /** Carry-forward summary waiting to attach to the first message of a fresh successor chat. */
+  pendingHandoffSummary?: string;
   runState: SessionRunState;
+  hold?: SessionHoldReason;
   runNotice?: RunNotice;
   total: number;
   hasMore: boolean;
