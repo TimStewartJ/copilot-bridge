@@ -390,6 +390,63 @@ function deleteTerminalManagementJobRows(db: DatabaseSync, ids: readonly string[
   });
 }
 
+const TRANSIENT_LOG_DIR_FS_ERROR_CODES = new Set(["EACCES", "EBUSY", "EPERM"]);
+const LOG_DIR_MKDIR_RETRY_DELAYS_MS = [25, 50, 100, 250, 500] as const;
+const logDirSyncWaitBuffer = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+
+function defaultSyncWait(ms: number): void {
+  Atomics.wait(logDirSyncWaitBuffer, 0, 0, ms);
+}
+
+function getFsErrorCode(error: unknown): string | undefined {
+  return typeof error === "object" && error !== null && "code" in error
+    ? String((error as { code?: unknown }).code)
+    : undefined;
+}
+
+function defaultIsDirectory(dirPath: string): boolean {
+  try {
+    return statSync(dirPath, { throwIfNoEntry: false })?.isDirectory() ?? false;
+  } catch {
+    return false;
+  }
+}
+
+export interface EnsureLogDirOps {
+  mkdir?: (path: string, options: { recursive: true }) => unknown;
+  isDirectory?: (path: string) => boolean;
+  sleepSync?: (ms: number) => void;
+  retryDelaysMs?: readonly number[];
+}
+
+/** Ensures the job log dir exists, tolerating Windows EPERM/EACCES/EBUSY races on mkdir. */
+export function ensureManagementJobLogDir(logDir: string, ops: EnsureLogDirOps = {}): void {
+  const isDirectory = ops.isDirectory ?? defaultIsDirectory;
+  if (isDirectory(logDir)) return;
+  const mkdir = ops.mkdir ?? mkdirSync;
+  const sleepSync = ops.sleepSync ?? defaultSyncWait;
+  const retryDelaysMs = ops.retryDelaysMs ?? LOG_DIR_MKDIR_RETRY_DELAYS_MS;
+
+  for (let attempt = 0; ; attempt++) {
+    try {
+      mkdir(logDir, { recursive: true });
+      return;
+    } catch (error) {
+      if (isDirectory(logDir)) return;
+      const code = getFsErrorCode(error);
+      if (
+        attempt >= retryDelaysMs.length
+        || !code
+        || !TRANSIENT_LOG_DIR_FS_ERROR_CODES.has(code)
+      ) {
+        throw error;
+      }
+      sleepSync(retryDelaysMs[attempt]);
+      if (isDirectory(logDir)) return;
+    }
+  }
+}
+
 export function createManagementJobStore(
   db: DatabaseSync,
   options: CreateManagementJobStoreOptions,
@@ -421,7 +478,7 @@ export function createManagementJobStore(
         const id = randomUUID();
         const timestamp = nowIso(now);
         const logPath = createLogPath(options.dataDir, id);
-        mkdirSync(logDir, { recursive: true });
+        ensureManagementJobLogDir(logDir);
         if (originSessionId) {
           try {
             withdrawPendingManagementJobDeliveries(

@@ -5,6 +5,7 @@ import { openMemoryDatabase } from "../db.js";
 import {
   ActiveManagementJobError,
   createManagementJobStore,
+  ensureManagementJobLogDir,
   ManagementJobNotCancellableError,
   type ManagementJob,
 } from "../management-job-store.js";
@@ -347,6 +348,62 @@ describe("management job store", () => {
       db.close();
       rmSync(dataDir, { recursive: true, force: true });
     }
+  });
+
+  it("skips mkdir for an existing log dir and retries transient Windows mkdir errors", () => {
+    const mkdir = vi.fn();
+    ensureManagementJobLogDir("/fake/logs", { isDirectory: () => true, mkdir });
+    expect(mkdir).not.toHaveBeenCalled();
+
+    let existsAfterRace = false;
+    const raceMkdir = vi.fn(() => {
+      existsAfterRace = true;
+      throw Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+    });
+    const raceSleep = vi.fn();
+    ensureManagementJobLogDir("/fake/logs", {
+      isDirectory: () => existsAfterRace,
+      mkdir: raceMkdir,
+      sleepSync: raceSleep,
+    });
+    expect(raceMkdir).toHaveBeenCalledTimes(1);
+    expect(raceSleep).not.toHaveBeenCalled();
+
+    let attempts = 0;
+    const slept: number[] = [];
+    const flakyMkdir = vi.fn(() => {
+      attempts++;
+      if (attempts === 1) throw Object.assign(new Error("busy"), { code: "EPERM" });
+      if (attempts === 2) throw Object.assign(new Error("locked"), { code: "EBUSY" });
+    });
+    ensureManagementJobLogDir("/fake/logs", {
+      isDirectory: () => false,
+      mkdir: flakyMkdir,
+      sleepSync: (ms) => slept.push(ms),
+      retryDelaysMs: [10, 20, 30],
+    });
+    expect(flakyMkdir).toHaveBeenCalledTimes(3);
+    expect(slept).toEqual([10, 20]);
+
+    const persistentError = Object.assign(new Error("denied"), { code: "EACCES" });
+    const exhaustedSleep: number[] = [];
+    expect(() => ensureManagementJobLogDir("/fake/logs", {
+      isDirectory: () => false,
+      mkdir: () => { throw persistentError; },
+      sleepSync: (ms) => exhaustedSleep.push(ms),
+      retryDelaysMs: [5, 10],
+    })).toThrow(persistentError);
+    expect(exhaustedSleep).toEqual([5, 10]);
+
+    const nonTransient = Object.assign(new Error("not a directory"), { code: "ENOTDIR" });
+    const nonTransientSleep = vi.fn();
+    expect(() => ensureManagementJobLogDir("/fake/logs", {
+      isDirectory: () => false,
+      mkdir: () => { throw nonTransient; },
+      sleepSync: nonTransientSleep,
+      retryDelaysMs: [5, 10],
+    })).toThrow(nonTransient);
+    expect(nonTransientSleep).not.toHaveBeenCalled();
   });
 });
 
