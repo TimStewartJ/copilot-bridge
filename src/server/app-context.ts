@@ -37,6 +37,7 @@ import type { CopilotUsageStore } from "./copilot-usage-store.js";
 import type { CopilotUsageReader } from "./copilot-usage.js";
 import type { TelemetryStore } from "./telemetry-store.js";
 import type { SessionContextStore } from "./session-context-store.js";
+import type { ContextHygieneController } from "./context-hygiene.js";
 import type { GlobalBus } from "./global-bus.js";
 import type { EventBusRegistry } from "./event-bus.js";
 import type { SessionManager } from "./session-manager.js";
@@ -110,6 +111,8 @@ export interface AppContext {
   copilotUsageReader?: CopilotUsageReader;
   telemetryStore?: TelemetryStore;
   sessionContextStore?: SessionContextStore;
+  /** Automatic compaction at verified phase boundaries and cold automated wakes. */
+  contextHygiene?: ContextHygieneController;
   globalBus: GlobalBus;
   eventBusRegistry: EventBusRegistry;
   annex?: import("./annex-service.js").AnnexService;

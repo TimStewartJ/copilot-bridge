@@ -299,7 +299,7 @@ export function createTriggerChatRunner(
           const stopAfter = trigger.checkPending?.stop === true;
 
           if (!lease) {
-            // Message action: queue the prompt for the chat; the outbox delivers it.
+            // The outbox checks cold-wake compaction at delivery, not while queuing a trigger.
             const now = new Date();
             const next = scheduledNextRunAt(trigger, now);
             const status = stopAfter ? "completed" : occurrenceStatus(trigger, trigger.runCount + 1, next);

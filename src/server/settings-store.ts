@@ -37,6 +37,11 @@ import {
   IMAGE_BUDGET_MODEL_PATTERN,
   type ImageBudgetSettings,
 } from "../shared/image-budget.js";
+import {
+  SMART_COMPACT_MAX_ALLOWED_TOKENS,
+  SMART_COMPACT_MIN_ALLOWED_TOKENS,
+  type ContextHygieneSettings,
+} from "../shared/context-hygiene.js";
 import { parseDeployGuardSettings, type DeployGuardSettings } from "./deploy-guards.js";
 
 import {
@@ -154,6 +159,8 @@ export interface AppSettings {
   deferWorker?: DeferWorkerSettings;
   computerUse?: ComputerUseSettings;
   imageGeneration?: ImageGenerationSettings;
+  /** Automatic idle compaction preferences; they do not change the model's window. */
+  contextHygiene?: ContextHygieneSettings;
   helm?: HelmSettings;
   /** Chat mic speech model and dictation review; read and written via /api/voice/chat-mic. */
   chatMic?: ChatMicSettings;
@@ -820,6 +827,27 @@ function normalizeResponseStyle(value: unknown): ResponseStyleSettings | undefin
   return resolveResponseStyle({ detail, guidance: trimmed });
 }
 
+function normalizeContextHygieneSettings(value: unknown): ContextHygieneSettings | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!isRecord(value)) validationError("contextHygiene must be an object");
+  const normalized: ContextHygieneSettings = {};
+  for (const [key, setting] of Object.entries(value)) {
+    if (key === "autoCompactAtPhaseBoundaries" || key === "autoCompactOnColdWake") {
+      if (typeof setting !== "boolean") validationError(`contextHygiene.${key} must be a boolean`);
+      normalized[key] = setting;
+    } else if (key === "minTokens") {
+      if (typeof setting !== "number" || !Number.isInteger(setting)
+        || setting < SMART_COMPACT_MIN_ALLOWED_TOKENS || setting > SMART_COMPACT_MAX_ALLOWED_TOKENS) {
+        validationError(`contextHygiene.minTokens must be an integer from ${SMART_COMPACT_MIN_ALLOWED_TOKENS} to ${SMART_COMPACT_MAX_ALLOWED_TOKENS}`);
+      }
+      normalized.minTokens = setting;
+    } else {
+      validationError(`contextHygiene key "${key}" is not supported`);
+    }
+  }
+  return Object.keys(normalized).length > 0 ? normalized : undefined;
+}
+
 function normalizeSkillPacks(value: unknown): SkillPackConfig[] | undefined {
   if (value === undefined || value === null) return undefined;
   if (!Array.isArray(value)) validationError("skillPacks must be a list");
@@ -920,6 +948,7 @@ function normalizeAppSettings(base: AppSettings, value: unknown): AppSettings {
   if ("imageGeneration" in value) {
     normalized.imageGeneration = normalizeImageGenerationSettings(value.imageGeneration);
   }
+  if ("contextHygiene" in value) normalized.contextHygiene = normalizeContextHygieneSettings(value.contextHygiene);
   if ("helm" in value) normalized.helm = normalizeHelmSettings(value.helm);
   if ("chatMic" in value) normalized.chatMic = normalizeChatMicSettings(value.chatMic);
   if ("imageBudget" in value) normalized.imageBudget = normalizeImageBudgetSettings(value.imageBudget);

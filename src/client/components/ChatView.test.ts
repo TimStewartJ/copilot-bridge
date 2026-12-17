@@ -2,12 +2,14 @@ import { createElement, Fragment, memo, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import type { Attachment, ChatEntry, ChatMessage, PendingUserInputRequestView, SessionRunState, TranscriptAgent } from "../api";
+import type { Attachment, ChatEntry, ChatMessage, PendingUserInputRequestView, SessionResetJobSummary, SessionRunState, StartSessionResetResponse, TranscriptAgent } from "../api";
 import { ApiError } from "../api";
 import type { SessionContextResponse } from "../../shared/session-context.js";
 import type { SendMode } from "../../shared/send-mode.js";
 import type { RunNotice, SessionHistoryCoverage } from "../../shared/session-stream.js";
 import type { BridgeSearchResponse } from "../../shared/search.js";
+import type { Draft } from "../useDrafts";
+import type { SessionResetJobsExternalBridge } from "../hooks/useSessionResetJobs";
 import {
   COMPONENT_IMPORT_WARMUP_TIMEOUT_MS,
   createReactDomHarness,
@@ -37,6 +39,7 @@ const fetchSessionAttachmentsMock = vi.hoisted(() => vi.fn(async (sessionId: str
   counts: { total: 0, assistant: 0, user: 0 },
 })));
 const fetchSessionContextMock = vi.hoisted(() => vi.fn());
+const startSessionResetMock = vi.hoisted(() => vi.fn());
 const warmSessionMock = vi.hoisted(() => vi.fn());
 const reportTimingMock = vi.hoisted(() => vi.fn());
 const undoSessionTurnMock = vi.hoisted(() => vi.fn());
@@ -60,6 +63,9 @@ vi.mock("../api", async (importOriginal) => {
     fetchMcpStatusSnapshot: async (...args: unknown[]) => ({ servers: await fetchMcpStatusMock(...args), toolReadiness: null }),
     fetchSessionAttachments: (...args: unknown[]) => fetchSessionAttachmentsMock(...(args as [string])),
     fetchSessionContext: (...args: unknown[]) => fetchSessionContextMock(...args),
+    fetchSettings: async () => ({ mcpServers: {} }),
+    listSessionResets: async () => ({ jobs: [] }),
+    startSessionReset: (...args: unknown[]) => startSessionResetMock(...args),
     warmSession: (...args: unknown[]) => warmSessionMock(...args),
     reportTiming: (...args: unknown[]) => reportTimingMock(...args),
     submitUserInputResponse: (...args: unknown[]) => submitUserInputResponseMock(...args),
@@ -189,6 +195,9 @@ type RenderChatViewOptions = {
   fetchMessagesFastResult?: Promise<FetchMessagesFastResult> | FetchMessagesFastResult;
   fetchSessionContextError?: Error;
   fetchSessionContextResult?: Promise<SessionContextResponse> | SessionContextResponse;
+  draft?: Draft;
+  onDraftClear?: () => void;
+  withResetJobs?: boolean;
   pendingUserInputs?: PendingUserInputRequestView[];
   seedQueryClient?: (queryClient: QueryClient) => void;
   streamOverrides?: Record<string, unknown>;
@@ -292,12 +301,16 @@ function createDeferred<T>() {
 }
 
 let ChatView: typeof import("./ChatView").default;
+let SessionResetJobsProvider: typeof import("../hooks/useSessionResetJobs").SessionResetJobsProvider;
+let ToastProvider: typeof import("../useToast").ToastProvider;
 
 beforeAll(async () => {
   // Warm the import outside the first test's timeout, keeping the harness's DOM-first import order.
   const harness = await createReactDomHarness();
   try {
     ({ default: ChatView } = await import("./ChatView"));
+    ({ SessionResetJobsProvider } = await import("../hooks/useSessionResetJobs"));
+    ({ ToastProvider } = await import("../useToast"));
   } finally {
     await harness.cleanup();
   }
@@ -425,6 +438,7 @@ async function renderChatView(
   const dropFinishedRunOutputMock = vi.fn();
   const restoreRunNoticeMock = vi.fn();
   const retryFailedRunMock = vi.fn();
+  const resetJobsBridge = { current: null as SessionResetJobsExternalBridge | null };
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false },
@@ -532,6 +546,27 @@ async function renderChatView(
       },
     };
     useSessionStreamMock.mockReturnValue(buildStreamState(nextOptions));
+    const pane = createElement(Fragment, null,
+      createElement(ChatView, {
+        composerKey: nextOptions.composerKey ?? "composer-1",
+        sessionId: nextOptions.sessionId === undefined ? "session-1" : nextOptions.sessionId,
+        onMessageSent: vi.fn(),
+        onCreateAndSend: nextOptions.onCreateAndSend,
+        onSubmitVoiceCapture: vi.fn(),
+        followTail: nextOptions.followTail,
+        warmOnOpen: nextOptions.warmOnOpen,
+        busySignal: nextOptions.busySignal,
+        historySignal: nextOptions.historySignal,
+        externallyInUse: nextOptions.externallyInUse,
+        onForkSession: nextOptions.onForkSession,
+        onRenderedReadThrough: nextOptions.onRenderedReadThrough,
+        newWorkDisabled: nextOptions.newWorkDisabled,
+        newWorkDisabledHint: nextOptions.newWorkDisabledHint,
+        draft: nextOptions.draft,
+        onDraftClear: nextOptions.onDraftClear,
+      }),
+      createElement(RouteLocationProbe),
+    );
     await harness.render(
       createElement(
         QueryClientProvider,
@@ -539,25 +574,14 @@ async function renderChatView(
         createElement(
           MemoryRouter,
           { basename: nextOptions.basename, initialEntries: [nextOptions.routeEntry ?? "/sessions/session-1"] },
-          createElement(Fragment, null,
-            createElement(ChatView, {
-              composerKey: nextOptions.composerKey ?? "composer-1",
-              sessionId: nextOptions.sessionId === undefined ? "session-1" : nextOptions.sessionId,
-              onMessageSent: vi.fn(),
-              onCreateAndSend: nextOptions.onCreateAndSend,
-              onSubmitVoiceCapture: vi.fn(),
-              followTail: nextOptions.followTail,
-              warmOnOpen: nextOptions.warmOnOpen,
-              busySignal: nextOptions.busySignal,
-              historySignal: nextOptions.historySignal,
-              externallyInUse: nextOptions.externallyInUse,
-              onForkSession: nextOptions.onForkSession,
-              onRenderedReadThrough: nextOptions.onRenderedReadThrough,
-              newWorkDisabled: nextOptions.newWorkDisabled,
-              newWorkDisabledHint: nextOptions.newWorkDisabledHint,
+          nextOptions.withResetJobs ? createElement(ToastProvider, {
+            children: createElement(SessionResetJobsProvider, {
+              activeSessionId: nextOptions.sessionId ?? "session-1",
+              bridgeRef: resetJobsBridge,
+              onOpenSession: vi.fn(),
+              children: pane,
             }),
-            createElement(RouteLocationProbe),
-          ),
+          }) : pane,
         ),
       ),
     );
@@ -590,6 +614,7 @@ async function renderChatView(
     sendMessageMock,
     restoreRunNoticeMock,
     retryFailedRunMock,
+    resetJobsBridge,
   };
 }
 
@@ -988,6 +1013,76 @@ describe("ChatView cached resume loading state", () => {
       await render();
       expect(mcpStatusBarMock.mock.calls.at(-1)?.[0]).toMatchObject({ sessionCostUsd: null, sessionCostError: undefined });
     } finally { await cleanup(); }
+  });
+
+  describe("ChatView cold-cache compaction", () => {
+    const cacheExpiresAt = "2024-01-01T00:00:00.000Z";
+    const context: SessionContextResponse = {
+      ...createEmptyContext(),
+      insights: { breakdown: null, lastCompaction: null, cacheExpiresAt },
+      summary: {
+        sessionId: "session-1", provider: "test", providerSessionId: null, updatedAt: cacheExpiresAt,
+        currentModel: null, latestBridgeTurnId: null, latestSnapshotAt: cacheExpiresAt,
+        contextWindow: 1_000_000, tokensUsed: 200_000, tokensRemaining: 800_000,
+        usageRatio: 0.2, modelUsage: null, snapshotCount: 1, compactionCount: 0,
+        truncationCount: 0, shutdownCount: 0,
+      },
+    };
+
+    it("dismisses the empty composer's hint for that cache expiry", async () => {
+      const { dom, act, cleanup } = await renderChatView({
+        fetchSessionContextResult: context, streamOverrides: { isStreaming: false },
+      });
+      try {
+        expect(findButtonByText(dom.container, "Compact first")).toBeTruthy();
+        await act(async () => clickButton(findButtonByAriaLabel(dom.container, "Dismiss cache hint")));
+        expect(dom.container.textContent).not.toContain("Compact first");
+      } finally {
+        await cleanup();
+      }
+    });
+
+    it.each(["succeeded", "failed", "edited"] as const)("sends only an unchanged draft after a successful reset: %s", async (outcome) => {
+      const draft: Draft = { text: " Draft for next turn ", attachments: [{ type: "file", path: "example.txt" }] };
+      const onDraftClear = vi.fn();
+      const accepted = createDeferred<StartSessionResetResponse>();
+      startSessionResetMock.mockReset().mockReturnValueOnce(accepted.promise);
+      const { dom, act, cleanup, render, resetJobsBridge, sendMessageMock } = await renderChatView({
+        draft, onDraftClear, withResetJobs: true, fetchSessionContextResult: context,
+        streamOverrides: { isStreaming: false },
+      });
+      const job: SessionResetJobSummary = {
+        id: "reset-1", sourceSessionId: "session-1", mode: "compact", status: "queued",
+        carryForward: false, createdAt: cacheExpiresAt, updatedAt: cacheExpiresAt,
+      };
+      try {
+        await act(async () => clickButton(findButtonByText(dom.container, "Compact & send")));
+        expect(startSessionResetMock).toHaveBeenCalledExactlyOnceWith("session-1", { mode: "compact" });
+        if (outcome !== "failed") await act(async () => resetJobsBridge.current?.onStatusResetEvent(job));
+        if (outcome === "edited") await render({ draft: { text: "Edited while compacting" } });
+        await act(async () => resetJobsBridge.current?.onStatusResetEvent({
+          ...job, status: outcome === "failed" ? "failed" : "succeeded",
+        }));
+        expect(onDraftClear).not.toHaveBeenCalled();
+        expect(sendMessageMock).not.toHaveBeenCalled();
+        await act(async () => accepted.resolve({ job, reused: false }));
+        if (outcome === "succeeded") {
+          expect(sendMessageMock).toHaveBeenCalledExactlyOnceWith(
+            "Draft for next turn", draft.attachments, "interactive", expect.any(String),
+          );
+          expect(onDraftClear).toHaveBeenCalledTimes(1);
+        } else {
+          expect(sendMessageMock).not.toHaveBeenCalled();
+          expect(onDraftClear).not.toHaveBeenCalled();
+          expect(chatInputMock.mock.calls.at(-1)?.[0]).toMatchObject({
+            draft: outcome === "edited" ? { text: "Edited while compacting" } : draft,
+          });
+          if (outcome === "failed") expect(dom.container.textContent).toContain("Your draft was kept.");
+        }
+      } finally {
+        await cleanup();
+      }
+    });
   });
 
   it("uses MCP stream events to refresh the endpoint instead of overwriting it with pending placeholders", async () => {

@@ -87,8 +87,10 @@ import { readPersistedRunEnding, type PersistedRunEnding } from "./session-run-e
 import type { SessionAutoNameOptions } from "./session-name-autogen.js";
 import type { ImageBudgetController } from "./image-budget.js";
 import {
+  detectUnexpectedWarmCacheDrop,
   normalizePromptCacheBreak,
   promptProcessMetadata,
+  type PromptCacheBaseline,
   type PromptFingerprintConfig,
 } from "./session-prompt-fingerprint.js";
 import { getParentToolCallId, isStampedAgentTurnEvent, showsAgentTurnsAreStamped } from "./agent-event-ownership.js";
@@ -1642,6 +1644,7 @@ export class SessionRunner {
     let lastLiveEventType: string | undefined;
     let lastLiveEventAt: number | undefined;
     let lastLiveEventOrigin: SessionEventOrigin | undefined;
+    let previousPromptCacheCall: PromptCacheBaseline | undefined;
     // Main-agent turns only: sub-agents share the stream, but their turns say nothing of the run.
     let liveTurnStartCount = 0;
     let liveTurnEndCount = 0;
@@ -1670,6 +1673,7 @@ export class SessionRunner {
       lastLiveEventType = undefined;
       lastLiveEventAt = undefined;
       lastLiveEventOrigin = undefined;
+      previousPromptCacheCall = undefined;
       liveTurnStartCount = 0;
       liveTurnEndCount = 0;
       lastLiveTurnEndAt = undefined;
@@ -1761,7 +1765,7 @@ export class SessionRunner {
           ...(bridgeTurnId ? { bridgeTurnId } : {}),
         });
       }
-      if (!store) return;
+      if (!store && !this.deps.telemetryStore) return;
       const normalized = normalizeLiveSessionContextEvent(event, {
         sessionId,
         provider: contextTelemetryProvider,
@@ -1771,7 +1775,26 @@ export class SessionRunner {
         attribution,
       });
       if (!normalized) return;
-      publishContextSummary(store.recordContextEvent(normalized));
+      const usage = normalized.modelUsage;
+      if (normalized.type === "context_snapshot" && attribution !== "subagent_turn"
+        && usage?.inputTokens !== undefined && usage.cacheReadTokens !== undefined) {
+        const { inputTokens, cacheReadTokens, cacheWriteTokens } = usage;
+        const drop = live ? detectUnexpectedWarmCacheDrop(previousPromptCacheCall, {
+          attribution, occurredAt: normalized.occurredAt, inputTokens, cacheReadTokens, cacheWriteTokens,
+        }) : undefined;
+        const cacheExpiresAt = normalized.metadata?.cacheExpiresAt;
+        previousPromptCacheCall = { inputTokens, cacheExpiresAt: typeof cacheExpiresAt === "string" ? cacheExpiresAt : undefined };
+        if (drop) {
+          this.recordSpan("session.prompt_cache_warm_drop", 0, sessionId, {
+            ...drop,
+            ...promptProcessMetadata,
+            attribution,
+            ...(bridgeTurnId ? { bridgeTurnId } : {}),
+            ...(normalized.model ? { model: normalized.model } : {}),
+          });
+        }
+      }
+      if (store) publishContextSummary(store.recordContextEvent(normalized));
     };
     const endCurrentContextTurn = (event: SessionEvent | undefined): void => {
       if (!currentBridgeTurnId) return;

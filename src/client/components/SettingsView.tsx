@@ -30,6 +30,7 @@ import {
   SettingsCategoryNav,
 } from "./settings";
 import { McpServersSection } from "./settings/McpServersSection";
+import { ContextHygieneSection } from "./settings/ContextHygieneSection";
 import { SkillsSection } from "./settings/SkillsSection";
 import { SkillPacksSection } from "./settings/SkillPacksSection";
 import { BrowserSignInSection } from "./settings/BrowserSignInSection";
@@ -338,6 +339,7 @@ export default function SettingsView() {
               <SystemPromptSection draft={draft} setDraft={setDraft} />
               <ImageGenerationSection draft={draft} setDraft={setDraft} />
               <ComputerUseSection draft={draft} setDraft={setDraft} />
+              <ContextHygieneSection draft={draft} setDraft={setDraft} />
             </CategoryPanel>
 
             <CategoryPanel category="models" activeCategory={activeCategory}>

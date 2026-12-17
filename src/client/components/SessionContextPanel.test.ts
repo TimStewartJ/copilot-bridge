@@ -1,6 +1,6 @@
 import { createElement } from "react";
 import { describe, expect, it } from "vitest";
-import type { SessionContextSummary } from "../../shared/session-context";
+import type { SessionContextCacheBreakSummary, SessionContextSummary } from "../../shared/session-context";
 import type { SessionUsageMetrics } from "../api";
 import { createReactDomHarness, findAllByTag, getReactProps } from "../test-react-harness";
 import {
@@ -169,6 +169,45 @@ describe("SessionContextPanel", () => {
       expect(text).toContain("2m 05s");
       expect(text).toContain("+1,204 −311");
       expect(text).toContain("whole session, all models and agents");
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("shows cache losses below prompt reuse, with top reasons and the latest detail", async () => {
+    const harness = await createReactDomHarness();
+    const reading = summary({ modelUsage: { inputTokens: 50_000, cacheReadTokens: 20_000 } });
+    const insights = { breakdown: null, lastCompaction: null, cacheExpiresAt: null };
+    const empty: SessionContextCacheBreakSummary = {
+      count: 0, shortfallTokens: 0, byReason: {},
+      lastBreakAt: null, lastReason: null, lastShortfallTokens: null, lastDetail: null,
+    };
+    try {
+      await harness.render(createElement(SessionContextPanel, {
+        summary: reading,
+        insights: { ...insights, cacheBreaks: empty },
+      }));
+      expect(harness.dom.container.textContent).not.toContain("Cache breaks");
+
+      await harness.render(createElement(SessionContextPanel, {
+        summary: reading,
+        insights: {
+          ...insights,
+          cacheBreaks: {
+            count: 6, shortfallTokens: 420_000, byReason: { ttl_expired: 2, unknown: 1, tools_changed: 3 },
+            lastBreakAt: "2026-09-22T12:00:00Z", lastReason: "tools_changed",
+            lastShortfallTokens: 120_000, lastDetail: "Added: notes.find",
+          },
+        },
+      }));
+      const labels = findAllByTag(harness.dom.container, "DT").map((node) => node.textContent);
+      const cacheIndex = labels.indexOf("Cache breaks");
+      expect(cacheIndex).toBeGreaterThan(0);
+      expect(labels[cacheIndex - 1]).toBe("Prompt cache");
+      const cacheRow = findAllByTag(harness.dom.container, "DD")[cacheIndex];
+      expect(cacheRow.textContent).toBe("6 · 420k lost tools changed · TTL expired");
+      const reason = findAllByTag(cacheRow, "SPAN").find((node) => node.textContent === "tools changed · TTL expired");
+      expect(getReactProps(reason!)?.title).toBe("Added: notes.find");
     } finally {
       await harness.cleanup();
     }

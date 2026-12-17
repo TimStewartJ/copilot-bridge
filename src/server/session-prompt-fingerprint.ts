@@ -1,13 +1,51 @@
 import { createHash } from "node:crypto";
 import { isRecord } from "../shared/is-record.js";
+import type {
+  PromptCacheBreakReasonCategory,
+  SessionContextAttribution,
+  SessionContextCacheBreakSummary,
+} from "../shared/session-context.js";
 import type { McpServerConfig } from "./mcp-config.js";
 import type { TelemetryStore } from "./telemetry-store.js";
 
 const processStartedAt = new Date(Date.now() - process.uptime() * 1000).toISOString();
 export const promptProcessMetadata = { processStartedAt, processId: process.pid };
 
+const CACHE_BREAK_REASONS: ReadonlyMap<string, PromptCacheBreakReasonCategory> = new Map(
+  ([
+    "ttl_expired", "tools_changed", "history_rewritten", "system_prompt_changed",
+    "model_changed", "cache_config_changed",
+  ] satisfies PromptCacheBreakReasonCategory[]).map((reason) => [reason, reason]),
+);
+const CACHE_BREAK_IDENTIFIER_FIELDS = [
+  ["toolsAdded", "Added"],
+  ["toolsRemoved", "Removed"],
+  ["toolsRedefined", "Redefined"],
+  ["systemSegmentsChanged", "System"],
+  ["cacheConfigChangedFields", "Cache"],
+] as const;
+const WARM_CACHE_MIN_INPUT_TOKENS = 50_000;
+
 export function safePromptCorrelationId(value: unknown): string | undefined {
   return typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value) ? value : undefined;
+}
+
+function cacheBreakReason(value: unknown): PromptCacheBreakReasonCategory {
+  return (typeof value === "string" ? CACHE_BREAK_REASONS.get(value) : undefined) ?? "unknown";
+}
+
+function nonNegativeInteger(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+function safeCacheBreakIdentifiers(values: readonly unknown[]): string[] {
+  const identifiers: string[] = [];
+  for (const value of values) {
+    if (typeof value !== "string" || !/^[a-zA-Z0-9_.:/-]{1,80}$/.test(value)) continue;
+    identifiers.push(value);
+    if (identifiers.length === 20) break;
+  }
+  return identifiers;
 }
 
 export interface PromptFingerprintConfig {
@@ -54,7 +92,7 @@ export function fingerprintPromptConfig(config: PromptFingerprintConfig) {
 
 type Fingerprint = ReturnType<typeof fingerprintPromptConfig>;
 
-/** Runtime-internal event: only schema-confirmed scalar diagnostics, never request snapshots. */
+/** Keep only schema-confirmed diagnostics; never store the request snapshots. */
 export function normalizePromptCacheBreak(event: unknown): Record<string, unknown> | undefined {
   if (!isRecord(event) || event.type !== "prompt_cache_break" || !isRecord(event.data)) return undefined;
   const data = event.data;
@@ -69,21 +107,107 @@ export function normalizePromptCacheBreak(event: unknown): Record<string, unknow
     if (typeof data[key] === "string" && data[key].length <= 256) result[`${key}Hash`] = hash(data[key]);
   }
   for (const key of ["survivedTokens", "frontierTokens", "shortfallTokens", "rewriteMessageIndex"] as const) {
-    const value = data[key];
-    if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) result[key] = value;
+    const value = nonNegativeInteger(data[key]);
+    if (value !== undefined) result[key] = value;
   }
   if (typeof data.retentionRatio === "number" && Number.isFinite(data.retentionRatio)
     && data.retentionRatio >= 0 && data.retentionRatio <= 1) result.retentionRatio = data.retentionRatio;
   if (typeof data.toolsReordered === "boolean") result.toolsReordered = data.toolsReordered;
-  if (typeof data.primaryReason === "string" && data.primaryReason.length <= 256) {
-    result.primaryReasonHash = hash(data.primaryReason);
-    // The installed runtime schema declares an open string, not an enum.
-    result.primaryReasonCategory = "unknown";
+  if (typeof data.primaryReason === "string") {
+    if (data.primaryReason.length <= 256) result.primaryReasonHash = hash(data.primaryReason);
+    result.primaryReasonCategory = cacheBreakReason(data.primaryReason);
   }
-  for (const key of ["contributingReasons", "toolsAdded", "toolsRemoved", "toolsRedefined", "systemSegmentsChanged", "cacheConfigChangedFields"] as const) {
-    if (Array.isArray(data[key])) result[`${key}Count`] = data[key].length;
+  if (Array.isArray(data.contributingReasons)) result.contributingReasonsCount = data.contributingReasons.length;
+  for (const [key] of CACHE_BREAK_IDENTIFIER_FIELDS) {
+    const values = data[key];
+    if (!Array.isArray(values)) continue;
+    result[`${key}Count`] = values.length;
+    const identifiers = safeCacheBreakIdentifiers(values);
+    if (identifiers.length > 0) result[key] = identifiers;
   }
   return result;
+}
+
+/** A main-agent call used as the next warm-cache comparison baseline. */
+export interface PromptCacheBaseline {
+  inputTokens: number;
+  cacheExpiresAt?: string;
+}
+
+/** Detect a large loss in cache reads before the previous main-agent call's cache expires. */
+export function detectUnexpectedWarmCacheDrop(
+  previous: PromptCacheBaseline | undefined,
+  current: {
+    attribution: SessionContextAttribution;
+    occurredAt: string;
+    inputTokens: number;
+    cacheReadTokens: number;
+    cacheWriteTokens?: number;
+  },
+) {
+  if (!previous?.cacheExpiresAt || current.attribution === "subagent_turn") return undefined;
+  const { inputTokens: prevInputTokens, cacheExpiresAt: prevCacheExpiresAt } = previous;
+  const { inputTokens: currentInputTokens, cacheReadTokens, cacheWriteTokens } = current;
+  if (!(prevInputTokens >= WARM_CACHE_MIN_INPUT_TOKENS && currentInputTokens >= WARM_CACHE_MIN_INPUT_TOKENS
+    && Date.parse(current.occurredAt) < Date.parse(prevCacheExpiresAt)
+    && cacheReadTokens < prevInputTokens * 0.5)) return undefined;
+  return {
+    droppedTokens: Math.max(0, prevInputTokens - cacheReadTokens),
+    retentionRatio: cacheReadTokens / prevInputTokens,
+    prevInputTokens,
+    currentInputTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    prevCacheExpiresAt,
+  };
+}
+
+function cacheBreakDetail(metadata: Record<string, unknown>): string | null {
+  const details: string[] = [];
+  for (const [key, label] of CACHE_BREAK_IDENTIFIER_FIELDS) {
+    const values = metadata[key];
+    if (!Array.isArray(values)) continue;
+    const identifiers = safeCacheBreakIdentifiers(values);
+    if (identifiers.length > 0) details.push(`${label}: ${identifiers.join(", ")}`);
+  }
+  const rewriteIndex = nonNegativeInteger(metadata.rewriteMessageIndex);
+  if (rewriteIndex !== undefined) details.push(`Rewrite at message ${rewriteIndex}`);
+  const detail = details.join(" · ");
+  return detail.length > 80 ? `${detail.slice(0, 79)}…` : detail || null;
+}
+
+/** Summarize retained break spans without exposing arbitrary metadata to the context panel. */
+export function summarizePromptCacheBreaks(
+  spans: readonly { createdAt: string; metadata?: unknown }[],
+): SessionContextCacheBreakSummary | null {
+  const summary: SessionContextCacheBreakSummary = {
+    count: 0,
+    shortfallTokens: 0,
+    byReason: {},
+    lastBreakAt: null,
+    lastReason: null,
+    lastShortfallTokens: null,
+    lastDetail: null,
+  };
+  let latestTime = -Infinity;
+  for (const span of spans) {
+    const metadata = isRecord(span.metadata) ? span.metadata : undefined;
+    if (metadata?.attribution === "subagent_turn") continue;
+    const reason = cacheBreakReason(metadata?.primaryReasonCategory);
+    const shortfall = nonNegativeInteger(metadata?.shortfallTokens);
+    summary.count++;
+    summary.shortfallTokens += shortfall ?? 0;
+    summary.byReason[reason] = (summary.byReason[reason] ?? 0) + 1;
+    const time = Date.parse(span.createdAt);
+    if (time > latestTime) {
+      latestTime = time;
+      summary.lastBreakAt = span.createdAt;
+      summary.lastReason = reason;
+      summary.lastShortfallTokens = shortfall ?? null;
+      summary.lastDetail = metadata ? cacheBreakDetail(metadata) : null;
+    }
+  }
+  return summary.count > 0 ? summary : null;
 }
 
 /** Last applied prompt hashes per session; a cold start reads the latest persisted span. */

@@ -1,5 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import type {
+  PromptCacheBreakReasonCategory,
+  SessionContextCacheBreakSummary,
   SessionContextCapabilities,
   SessionContextInsights,
   SessionContextSummary,
@@ -26,6 +28,16 @@ import {
   optionalNumber,
 } from "./SessionContextHelpers";
 
+const CACHE_BREAK_REASON_LABELS: Record<PromptCacheBreakReasonCategory, string> = {
+  ttl_expired: "TTL expired",
+  tools_changed: "tools changed",
+  history_rewritten: "history rewritten",
+  system_prompt_changed: "system prompt",
+  model_changed: "model changed",
+  cache_config_changed: "cache config",
+  unknown: "other",
+};
+
 export interface SessionCostReading {
   label: string;
   error?: string;
@@ -44,6 +56,16 @@ function useNow(intervalMs: number): number {
 
 function plural(count: number, word: string): string {
   return `${formatNumber(count)} ${word}${count === 1 ? "" : "s"}`;
+}
+
+function topCacheBreakReasons({ byReason }: SessionContextCacheBreakSummary): string {
+  const count = (reason: PromptCacheBreakReasonCategory) => byReason[reason] ?? 0;
+  const reasons = (Object.keys(CACHE_BREAK_REASON_LABELS) as PromptCacheBreakReasonCategory[])
+    .filter((reason) => count(reason) > 0)
+    .sort((a, b) => count(b) - count(a))
+    .slice(0, 2)
+    .map((reason) => CACHE_BREAK_REASON_LABELS[reason]);
+  return reasons.join(" · ") || CACHE_BREAK_REASON_LABELS.unknown;
 }
 
 export default function SessionContextPanel({
@@ -100,6 +122,7 @@ export default function SessionContextPanel({
     ? Math.min(100, (cacheSource.cacheReadTokens / cacheSource.inputTokens) * 100)
     : undefined;
   const cacheExpiry = describeCacheExpiry(insights?.cacheExpiresAt, now);
+  const cacheBreaks = insights?.cacheBreaks;
   const codeChanges = usage?.codeChanges;
 
   return (
@@ -209,6 +232,16 @@ export default function SessionContextPanel({
                 {!sessionTokens && cacheShare !== undefined && (
                   <span className={cx("ml-2", DS.usage.meta)}>last model call</span>
                 )}
+              </Field>
+            )}
+            {cacheBreaks && cacheBreaks.count > 0 && (
+              <Field label="Cache breaks">
+                <span className={DS.usage.value}>
+                  {formatNumber(cacheBreaks.count)} · {formatCompactTokens(cacheBreaks.shortfallTokens)} lost
+                </span>{" "}
+                <span className={DS.usage.meta} title={cacheBreaks.lastDetail ?? undefined}>
+                  {topCacheBreakReasons(cacheBreaks)}
+                </span>
               </Field>
             )}
             {usage?.apiDurationMs !== undefined && usage.apiDurationMs > 0 && (

@@ -164,6 +164,7 @@ export function createCompletionToolDefinitions(ctx: AppContext): BridgeToolDefi
         const historyEntryId = taskId ? ctx.taskHistoryStore?.addEntry(taskId,
           formatCompletionHistoryEntry(report), agentActor(ctx, sessionId)).id : undefined;
         if (taskId && historyEntryId !== undefined) ctx.globalBus.emit({ type: "task:changed", taskId });
+        if (status === "verified") ctx.contextHygiene?.markPhaseBoundary(sessionId, "verify_complete");
 
         const word = status === "verified" ? "verified" : status === "partial" ? "partly verified" : "not verified (a check failed)";
         return {

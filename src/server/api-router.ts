@@ -2024,8 +2024,30 @@ export function createApiRouter(
         res,
         "sessions.context.read",
         async () => {
-          if (!ctx.sessionContextStore) {
-            return {
+          const store = ctx.sessionContextStore;
+          if (store) {
+            try {
+              await store.backfillSessionContextFromEventsFile({
+                sessionId,
+                provider: "copilot",
+                providerSessionId: sessionId,
+                eventsPath: join(getCopilotHome(ctx), "session-state", sessionId, "events.jsonl"),
+              });
+            } catch (error) {
+              console.warn(
+                `[sessions] Context telemetry backfill failed for ${sessionId}:`,
+                error instanceof Error ? error.message : error,
+              );
+            }
+          }
+          const context = store?.getSessionContext(sessionId, { limit });
+          const { summarizePromptCacheBreaks } = await import("./session-prompt-fingerprint.js");
+          const spans = ctx.telemetryStore?.querySpans({
+            sessionId, name: "session.prompt_cache_break", source: "server", limit: 200,
+          }) ?? [];
+          const cacheBreaks = summarizePromptCacheBreaks(spans);
+          return {
+            ...(context ?? {
               provider: "copilot",
               summary: null,
               turns: [],
@@ -2036,31 +2058,11 @@ export function createApiRouter(
                 compaction: "unavailable",
                 truncation: "unavailable",
               },
-            };
-          }
-          try {
-            await ctx.sessionContextStore.backfillSessionContextFromEventsFile({
-              sessionId,
-              provider: "copilot",
-              providerSessionId: sessionId,
-              eventsPath: join(getCopilotHome(ctx), "session-state", sessionId, "events.jsonl"),
-            });
-          } catch (error) {
-            console.warn(
-              `[sessions] Context telemetry backfill failed for ${sessionId}:`,
-              error instanceof Error ? error.message : error,
-            );
-          }
-          return ctx.sessionContextStore.getSessionContext(sessionId, { limit }) ?? {
-            provider: "copilot",
-            summary: null,
-            turns: [],
-            events: [],
-            capabilities: {
-              contextWindow: "unavailable",
-              modelUsage: "unavailable",
-              compaction: "unavailable",
-              truncation: "unavailable",
+            }),
+            insights: {
+              breakdown: null, lastCompaction: null, cacheExpiresAt: null,
+              ...context?.insights,
+              cacheBreaks,
             },
           };
         },

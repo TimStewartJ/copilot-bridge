@@ -3,6 +3,7 @@
 import type { DeferredPrompt, DeferredPromptStore } from "./deferred-prompt-store.js";
 import type { SessionManager } from "./session-manager.js";
 import type { GlobalBus } from "./global-bus.js";
+import type { ContextHygieneController } from "./context-hygiene.js";
 import { createDeferDeliveryGuard, type DeferDeliveryGuard } from "./defer-delivery-guard.js";
 import {
   computeRetryBackoffMs,
@@ -20,7 +21,10 @@ function queuedPeer(item: DeferredPrompt) {
   try { return parsePeerDelivery(JSON.parse(item.peerJson)); } catch { return undefined; }
 }
 
-export type DeferredPromptRunnerOptions = ChatWorkOptions;
+/** Optional services for automated wake delivery. */
+export interface DeferredPromptRunnerOptions extends ChatWorkOptions {
+  contextHygiene?: Pick<ContextHygieneController, "maybeCompactBeforeColdWake">;
+}
 
 export function createDeferredPromptRunner(
   store: DeferredPromptStore,
@@ -138,7 +142,8 @@ export function createDeferredPromptRunner(
             store.release(item.id, claimToken, { retryAt: new Date().toISOString() });
             return;
           }
-          const automation = item.purpose === "defer" || !!triggerIdFromDeliverySource(item.sourceId)
+          const triggerId = triggerIdFromDeliverySource(item.sourceId);
+          const automation = item.purpose === "defer" || !!triggerId
             || (!item.sourceId && item.prompt.startsWith(LEGACY_DEFER_RESULT_PROMPT_PREFIX));
           const generation = automation ? store.chatGeneration(item.sessionId) : undefined;
           if (automation && (generation === null || store.get(item.id)?.claimToken !== claimToken)) return;
@@ -154,6 +159,10 @@ export function createDeferredPromptRunner(
             });
             store.complete(item.id, { claimToken });
             return;
+          }
+          if (options.contextHygiene && !clientMessageId && !sessionManager.isSessionBusy(item.sessionId)) {
+            await options.contextHygiene.maybeCompactBeforeColdWake(item.sessionId, triggerId || trigger ? "trigger" : "deferred_prompt");
+            if (store.get(item.id)?.claimToken !== claimToken) return;
           }
           await sessionManager.startWorkAndWaitForDelivery(item.sessionId, item.prompt, undefined, {
             completionAttention: true,

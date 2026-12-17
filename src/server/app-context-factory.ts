@@ -40,6 +40,7 @@ import { createCopilotModelPriceStore } from "./copilot-model-price-store.js";
 import { createCopilotUsageStore } from "./copilot-usage-store.js";
 import { createTelemetryStore } from "./telemetry-store.js";
 import { createSessionContextStore } from "./session-context-store.js";
+import { ContextHygieneController } from "./context-hygiene.js";
 import { createVoiceJobStore } from "./voice-job-store.js";
 import { createEventBusRegistry } from "./event-bus.js";
 import { createGlobalBus } from "./global-bus.js";
@@ -270,6 +271,21 @@ export function createAppContext(options: CreateAppContextOptions): CreatedAppCo
     runtimePaths,
   });
   ctx.sessionManager = sessionManager;
+  ctx.contextHygiene = new ContextHygieneController({
+    getSettings: settingsStore.getSettings,
+    getSummary: sessionContextStore.getSummary,
+    getInsights: (sessionId) => sessionContextStore.getSessionContext(sessionId, { limit: 1 }).insights
+      ?? { breakdown: null, lastCompaction: null, cacheExpiresAt: null },
+    isSessionBusy: (sessionId) => sessionManager.isSessionBusy(sessionId),
+    getSessionHold: (sessionId) => sessionManager.getSessionHold(sessionId) ?? null,
+    hasActiveSubagents: (sessionId) => sessionManager.getBackgroundAgentsSummary(sessionId).running > 0,
+    startIdleCompact: async (sessionId, customInstructions) => {
+      const result = await sessionManager.resetSession(sessionId, { mode: "compact", customInstructions });
+      return { compacted: result.mode === "compact" };
+    },
+    recordSpan: (name, duration, sessionId, metadata) =>
+      telemetryStore.recordSpan({ name, duration, sessionId, metadata, source: "server" }),
+  });
   ctx.modelComparisons = createModelComparisonService({
     store: modelComparisonStore,
     getSettings: () => settingsStore.getSettings(),
@@ -450,6 +466,7 @@ export function createAppContext(options: CreateAppContextOptions): CreatedAppCo
     globalBus,
     deferDeliveryGuard,
     {
+      contextHygiene: ctx.contextHygiene,
       telemetryStore,
       emitSummary: (sessionId) => { if (helmStore.isHelmSession(sessionId)) emitTriggerSummary(sessionId); },
       // A trigger may be waiting for the chat a message just let go of.

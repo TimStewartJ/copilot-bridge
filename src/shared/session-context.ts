@@ -107,12 +107,35 @@ export interface SessionContextCompactionRecord {
   trigger: string | null;
 }
 
+/** Known SDK cache-break codes, with a fallback for unrecognized reasons. */
+export type PromptCacheBreakReasonCategory =
+  | "ttl_expired"
+  | "tools_changed"
+  | "history_rewritten"
+  | "system_prompt_changed"
+  | "model_changed"
+  | "cache_config_changed"
+  | "unknown";
+
+/** Cache breaks from retained main-agent telemetry. */
+export interface SessionContextCacheBreakSummary {
+  count: number;
+  shortfallTokens: number;
+  byReason: Partial<Record<PromptCacheBreakReasonCategory, number>>;
+  lastBreakAt: string | null;
+  lastReason: PromptCacheBreakReasonCategory | null;
+  lastShortfallTokens: number | null;
+  lastDetail: string | null;
+}
+
 /** Derived readings for the context panel, computed from the stored event history. */
 export interface SessionContextInsights {
   breakdown: SessionContextBreakdown | null;
   lastCompaction: SessionContextCompactionRecord | null;
   /** Latest prompt-cache expiry the main agent reported. */
   cacheExpiresAt: string | null;
+  /** SDK-reported breaks, not inferred warm drops. */
+  cacheBreaks?: SessionContextCacheBreakSummary | null;
 }
 
 export interface SessionContextResponse {

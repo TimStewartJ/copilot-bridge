@@ -58,6 +58,10 @@ export function createWorkflowToolDefinitions(ctx: AppContext): BridgeToolDefini
             return toolFailure(error instanceof Error ? error.message : String(error));
           }
         }
+        const replacedPlaybook = previous?.playbook && previous.playbook !== NO_PLAYBOOK && previous.playbook !== name;
+        if (!delegated && (replacedPlaybook || (name === NO_PLAYBOOK && args.newOutcome === true))) {
+          ctx.contextHygiene?.markPhaseBoundary(invocation.sessionId, "playbook_switch");
+        }
         const replacedUserChoice = previous?.source === "user" && previous.playbook && previous.playbook !== name
           ? ` The user had chosen ${previous.label ?? previous.playbook}; tell them you switched and why.`
           : "";

@@ -84,6 +84,7 @@ export type {
   SessionAttachmentsResponse,
 } from "../shared/session-attachments.js";
 import type { SessionContextResponse } from "../shared/session-context.js";
+import type { ContextHygieneSettings } from "../shared/context-hygiene.js";
 import type { SessionHistoryCoverage } from "../shared/session-stream.js";
 import type {
   AgentCountsSource,
@@ -2852,6 +2853,8 @@ export interface AppSettings {
   deferWorker?: DeferWorkerSettings;
   computerUse?: ComputerUseSettings;
   imageGeneration?: ImageGenerationSettings;
+  /** Automatic idle compaction preferences; they do not change the model's window. */
+  contextHygiene?: ContextHygieneSettings;
   helm?: HelmSettings;
   imageBudget?: ImageBudgetSettings;
   /** Checks staging_deploy runs before it merges; unset runs none. */

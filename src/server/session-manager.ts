@@ -649,6 +649,8 @@ export interface SessionManagerDeps {
   onHelmPresentationChanged?(sessionId: string): void;
   /** A user-authored prompt was accepted by any route (chat, steering, voice), not app prompts. */
   onUserPrompt?(sessionId: string): void;
+  /** A turn ended; check optional maintenance after its run state has cleared. */
+  onSessionIdle?(sessionId: string): void;
 }
 
 /** Changes what a session is and can do while keeping the manager's lifecycle fields. */
@@ -924,6 +926,7 @@ export function createSessionManager(ctx: AppContext, opts: CreateSessionManager
     onUserPrompt: (sessionId) => {
       ctx.helm?.recordTurn(sessionId);
     },
+    onSessionIdle: (sessionId) => { void ctx.contextHygiene?.sessionIdle(sessionId); },
   });
   return ctx.annex ? routeAnnexSessions(manager, ctx.annex) : manager;
 }
@@ -1213,8 +1216,11 @@ export class SessionManager {
       cancelPendingInteractions: (sessionId) => this.cancelPendingInteractions(sessionId),
       onRunIdle: (sessionId, at) => {
         this.touchSessionTree(sessionId, at);
-        // The run state clears after the runtime's idle event, so check the budget after that.
-        setImmediate(() => this.imageBudget.sessionIdle(sessionId));
+        // The run state clears after the runtime's idle event.
+        setImmediate(() => {
+          this.imageBudget.sessionIdle(sessionId);
+          this.deps.onSessionIdle?.(sessionId);
+        });
       },
       promptDeliveryAbortedMessage: PROMPT_DELIVERY_ABORTED_MESSAGE,
       promptDeliveryShutdownMessage: PROMPT_DELIVERY_SHUTDOWN_MESSAGE,

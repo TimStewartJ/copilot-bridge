@@ -100,11 +100,13 @@ import { holdPageReload } from "../lib/voice-capture-guard";
 import { useMcpStatusSnapshotQuery } from "../hooks/queries/useMcpStatus";
 import { useSessionAttachmentsQuery } from "../hooks/queries/useSessionAttachments";
 import { useSessionUsageMetricsQuery } from "../hooks/queries/useSessionUsageMetrics";
+import { useSettingsQuery } from "../hooks/queries/useSettings";
 import useLongPressMenu from "../hooks/useLongPressMenu";
 import { queryKeys } from "../queryClient";
 import type { Draft } from "../useDrafts";
 import { DEFAULT_SEND_MODE, isAutopilot, type SendMode } from "../../shared/send-mode.js";
 import type { SessionContextResponse } from "../../shared/session-context.js";
+import { isColdCacheCompactCandidate, resolveContextHygieneSettings } from "../../shared/context-hygiene.js";
 import type { RunNotice } from "../../shared/session-stream.js";
 import type { BridgeSearchResponse } from "../../shared/search.js";
 import MessageBubble from "./MessageBubble";
@@ -128,7 +130,7 @@ import LiveStatusLine from "./chat/LiveStatusLine";
 import { useNow } from "../hooks/useNow";
 import AutopilotRunLine from "./chat/AutopilotRunLine";
 import { DS, cx } from "../design/tokens";
-import { AutopilotIcon, Button, Notice } from "../design/primitives";
+import { AutopilotIcon, Button, IconButton, Notice } from "../design/primitives";
 import ChatInput, { type ComposerTool } from "./ChatInput";
 import ChatAttachmentsView from "./ChatAttachmentsView";
 import PlanSheet from "./PlanSheet";
@@ -140,10 +142,11 @@ import { ModelHiddenContext } from "./chat/model-hidden-context";
 import { isModelHidden, useModelComparisonQuery } from "../hooks/queries/useModelComparison";
 import { recentToolFailures, statusLineHasProblem } from "./mcp-status-display";
 import SessionAgentsBar from "./SessionAgentsBar";
-import { ArrowDown, ArrowLeft, Check, CircleAlert, CircleSlash, ClipboardList, Copy, MessageSquarePlus, Minimize2, Paperclip, Terminal } from "lucide-react";
+import { ArrowDown, ArrowLeft, Check, CircleAlert, CircleSlash, ClipboardList, Copy, MessageSquarePlus, Minimize2, Paperclip, Terminal, X } from "lucide-react";
 import { isAnnexSession } from "../../shared/annex.js";
 import { useSessionResetJob, useSessionResetJobs } from "../hooks/useSessionResetJobs";
 import { HandoffSummaryCard, SessionResetBanner } from "./SessionResetBanner";
+import { formatCompactTokens } from "./SessionContextHelpers";
 import { LoadingSkeletonRegion, Skeleton, SkeletonText } from "./shared/Skeleton";
 import { prefersReducedMotion } from "../lib/motion";
 import { isRecord } from "../../shared/is-record.js";
@@ -167,6 +170,13 @@ const MID_RUN_STATUS_DELAY_MS = 350;
 const ACTION_GUTTER_MIN_COLUMN_PX = 1024;
 const CHAT_RAIL_CLASS = DS.layout.readingColumn;
 const SEARCH_MATCH_PAGE_SIZE = 20;
+
+interface PendingCompactSend {
+  sessionId: string;
+  composerKey: string;
+  draft: Draft;
+  jobId: string | null;
+}
 
 interface ChatViewProps {
   composerKey: string;
@@ -605,6 +615,7 @@ export default function ChatView({
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const location = useLocation();
+  const { data: settings } = useSettingsQuery();
   const [pageSearchParams] = useSearchParams();
   const routeSearchParams = urlOwner ? pageSearchParams : NO_SEARCH_PARAMS;
   const targetSourceEventId = routeSearchParams.get("message");
@@ -867,7 +878,11 @@ export default function ChatView({
   const historyEpochRef = useRef(historyEpoch);
   historyEpochRef.current = historyEpoch;
   const [pendingHandoffSummary, setPendingHandoffSummary] = useState<string | null>(null);
-  const { startReset, dismissJob, openSession } = useSessionResetJobs();
+  const { startReset, dismissJob, openSession, jobsById: resetJobs } = useSessionResetJobs();
+  const [pendingCompactSend, setPendingCompactSend] = useState<PendingCompactSend | null>(null);
+  const compactSendHere = !historicalMode && pendingCompactSend?.sessionId === sessionId
+    && pendingCompactSend.composerKey === composerKey;
+  const [dismissedCacheExpiry, setDismissedCacheExpiry] = useState<ReadonlyMap<string, string>>(() => new Map());
   const sessionResetJob = useSessionResetJob(historicalMode ? null : sessionId);
   const activeResetJob = sessionResetJob && !isSessionResetJobTerminal(sessionResetJob.status) ? sessionResetJob : null;
   const activeResetMode = activeResetJob?.mode
@@ -2597,10 +2612,11 @@ export default function ChatView({
   const historySyncDetail = showHistorySync && cachedHistoryAt && Date.now() - cachedHistoryAt >= 60_000
     ? `Showing messages from ${timeAgo(new Date(cachedHistoryAt).toISOString())} while checking for new ones`
     : "Showing cached messages while checking for new ones";
-  const composerDisabled = newWorkDisabled || warming || loading || creating || Boolean(undoingEventId) || Boolean(activeResetMode);
+  const composerDisabled = newWorkDisabled || warming || loading || creating || Boolean(undoingEventId)
+    || Boolean(activeResetMode) || compactSendHere;
   const composerDisabledHint = newWorkDisabled
     ? newWorkDisabledHint
-    : activeResetMode === "compact"
+    : activeResetMode === "compact" || compactSendHere
       ? "Compacting context…"
       : activeResetMode === "fresh"
         ? "Summarizing for new chat…"
@@ -3156,13 +3172,70 @@ export default function ChatView({
   );
 
   const canResetContext = Boolean(!historicalMode && sessionId && !isAnnexSession(sessionId));
-  const resetActionsDisabled = isStreaming || historyRunBusy || Boolean(activeResetMode) || loading || warming || creating;
+  const resetActionsDisabled = isStreaming || historyRunBusy || Boolean(activeResetMode) || loading || warming || creating || compactSendHere;
   const triggerReset = useCallback((mode: "compact" | "fresh") => {
     if (!sessionId || resetActionsDisabled) return;
     void startReset(sessionId, mode === "fresh" ? { mode, carryForward: true } : { mode }).catch((err) => {
       showToast({ tone: "error", title: getErrorMessage(err) });
     });
   }, [resetActionsDisabled, sessionId, showToast, startReset]);
+  const cacheExpiresAt = sessionContext?.insights?.cacheExpiresAt;
+  const tokensUsed = sessionContext?.summary?.tokensUsed;
+  const { minTokens } = resolveContextHygieneSettings(settings?.contextHygiene);
+  const coldCacheTokens = sessionId && canResetContext && !resetActionsDisabled && !composerDisabled
+    && !externallyInUse && !streamHold && !sessionContextLoading && !sessionContextError
+    && sessionContext?.summary?.sessionId === sessionId && cacheExpiresAt
+    && dismissedCacheExpiry.get(sessionId) !== cacheExpiresAt && typeof tokensUsed === "number"
+    && isColdCacheCompactCandidate({ tokensUsed, cacheExpiresAt, nowMs: Date.now(), minTokens })
+    ? tokensUsed
+    : null;
+  const hasDraftText = Boolean(draft?.text.trim());
+  const compactFromComposer = () => {
+    if (!sessionId || !cacheExpiresAt || coldCacheTokens === null) return;
+    if (!draft?.text.trim()) {
+      triggerReset("compact");
+      return;
+    }
+
+    const request = { sessionId, composerKey, draft, jobId: null };
+    setPendingCompactSend(request);
+    void startReset(sessionId, { mode: "compact" }).then(({ job }) => {
+      setPendingCompactSend((current) => current === request ? { ...request, jobId: job.id } : current);
+    }).catch((error) => {
+      setPendingCompactSend((current) => current === request ? null : current);
+      showToast({ tone: "error", title: "Compaction failed", description: getErrorMessage(error) });
+    });
+  };
+  useEffect(() => {
+    if (!pendingCompactSend) return;
+    if (!compactSendHere) {
+      setPendingCompactSend(null);
+      return;
+    }
+    if (!pendingCompactSend.jobId) return;
+    const job = resetJobs[pendingCompactSend.jobId];
+    if (job && !isSessionResetJobTerminal(job.status)) return;
+
+    // Leaving or editing the composer cancels the send, not the reset or the draft.
+    const canSend = job?.status === "succeeded" && draft === pendingCompactSend.draft && !newWorkDisabled;
+    if (canSend && loading) return;
+    setPendingCompactSend(null);
+    if (job?.status !== "succeeded") {
+      showToast({
+        id: `session-reset-${pendingCompactSend.jobId}`,
+        tone: "error",
+        title: job ? "Compaction failed" : "Compaction not confirmed",
+        description: "Your draft was kept.",
+        haptic: false,
+      });
+    }
+    if (!canSend || !draft) return;
+    for (const attachment of draft.attachments ?? []) {
+      if (attachment.type === "uploaded" && attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
+    }
+    haptic("light");
+    void handleSend(draft.text.trim(), draft.attachments, defaultSendMode);
+  }, [compactSendHere, defaultSendMode, draft, handleSend, loading, newWorkDisabled, pendingCompactSend, resetJobs, showToast]);
   const contextPanelActions = canResetContext ? (
     <>
       <Button
@@ -3478,6 +3551,24 @@ export default function ChatView({
           sessionId={sessionId}
           runId={runId}
         />
+      )}
+      {coldCacheTokens !== null && sessionId && cacheExpiresAt && (
+        <div className={CHAT_RAIL_CLASS}>
+          <div className={cx("flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t py-1", DS.surface.hairline)}>
+            <span className={DS.text.meta}>Cache expired · {formatCompactTokens(coldCacheTokens)} tokens</span>
+            <div className="flex items-center gap-1">
+              <Button size="sm" icon={<Minimize2 size={13} aria-hidden="true" />} onClick={compactFromComposer}>
+                {hasDraftText ? "Compact & send" : "Compact first"}
+              </Button>
+              <IconButton
+                label="Dismiss cache hint"
+                onClick={() => setDismissedCacheExpiry((current) => new Map(current).set(sessionId, cacheExpiresAt))}
+              >
+                <X size={13} aria-hidden="true" />
+              </IconButton>
+            </div>
+          </div>
+        </div>
       )}
       {!historicalMode && <ChatInput
         onSend={handleSend}
