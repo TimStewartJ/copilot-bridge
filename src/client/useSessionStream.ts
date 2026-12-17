@@ -11,6 +11,7 @@ import type {
   PendingUserInputRequestView,
   SessionHoldReason,
   ToolArgs,
+  VisualArtifact,
 } from "./api";
 import { API_BASE, reportTiming, resendUnsentMessage, retrySessionRun, sendChatMessage } from "./api";
 import type { SessionContextSummary } from "../shared/session-context.js";
@@ -19,6 +20,7 @@ import { normalizeProviderRetryState, type ProviderRetryState, type RunNotice } 
 import type { TerminalCompletion } from "../shared/terminal-completion.js";
 import { isHiddenTool } from "../shared/tool-visibility.js";
 import { isRecord } from "../shared/is-record.js";
+import { isValidImageDimensions } from "../shared/image-dimensions.js";
 import { isUnsentMessageState, type UnsentMessageState } from "../shared/unsent-message.js";
 import { normalizeAgentInstructions } from "../shared/subagent.js";
 import {
@@ -35,6 +37,7 @@ import {
   keepToolsAtMainTurnBoundary,
 } from "../shared/live-turn-retention.js";
 import { haptic } from "./lib/haptics";
+import { recordImageSize } from "./lib/image-dimensions";
 import { queryKeys } from "./queryClient";
 
 export type { LiveReasoningBlock };
@@ -58,18 +61,7 @@ export interface PendingTool {
 }
 
 /** A visual published this run, retired once its `artifactId` appears in loaded disk history. */
-export interface LiveVisual {
-  artifactId: string;
-  kind?: string;
-  title?: string;
-  displayName?: string;
-  mimeType?: string;
-  size?: number;
-  url?: string;
-  downloadUrl?: string;
-  source?: string;
-  caption?: string;
-  altText?: string;
+export interface LiveVisual extends VisualArtifact {
   timestamp?: string;
   turnId?: string;
   turnInstanceId?: string;
@@ -551,8 +543,35 @@ export function normalizeActiveTool(
 }
 
 export function normalizeLiveVisual(value: unknown): LiveVisual | undefined {
-  if (!isRecord(value) || typeof value.artifactId !== "string") return undefined;
-  return value as unknown as LiveVisual;
+  if (!isRecord(value)) return undefined;
+  const { artifactId, kind, title, displayName, mimeType, size, url, downloadUrl, width, height } = value;
+  if (
+    (kind !== "image" && kind !== "mermaid" && kind !== "vega-lite" && kind !== "html")
+    || typeof artifactId !== "string" || typeof title !== "string" || typeof displayName !== "string"
+    || typeof mimeType !== "string" || typeof size !== "number"
+    || typeof url !== "string" || typeof downloadUrl !== "string"
+  ) return undefined;
+  const dimensions = typeof width === "number" && typeof height === "number" && isValidImageDimensions(width, height)
+    ? { width, height }
+    : undefined;
+  if (kind === "image" && dimensions) recordImageSize(url, dimensions.width, dimensions.height);
+  return {
+    artifactId,
+    kind,
+    title,
+    displayName,
+    mimeType,
+    size,
+    url,
+    downloadUrl,
+    ...dimensions,
+    source: optionalString(value.source),
+    caption: optionalString(value.caption),
+    altText: optionalString(value.altText),
+    timestamp: optionalString(value.timestamp),
+    turnId: optionalString(value.turnId),
+    turnInstanceId: optionalString(value.turnInstanceId),
+  };
 }
 
 export function normalizeLiveVisuals(value: unknown): LiveVisual[] {

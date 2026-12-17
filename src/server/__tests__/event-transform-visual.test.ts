@@ -12,6 +12,8 @@ const SAMPLE_VISUAL_RESULT = {
   displayName: "chart.png",
   mimeType: "image/png",
   size: 1024,
+  width: 640,
+  height: 480,
   url: "/api/sessions/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/visuals/550e8400-e29b-41d4-a716-446655440000",
   downloadUrl: "/api/sessions/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/visuals/550e8400-e29b-41d4-a716-446655440000/download",
   caption: "Chart caption",
@@ -112,7 +114,9 @@ describe("event-transform: visual entries", () => {
   });
 
   it("replays direct, serialized and wrapped publications after their own calls", () => {
-    const second = visualResult("660e8400-e29b-41d4-a716-446655440000", "image", "Second", { mimeType: "image/jpeg" });
+    const second = visualResult("660e8400-e29b-41d4-a716-446655440000", "image", "Second", {
+      mimeType: "image/jpeg", width: "640", height: 480,
+    });
     const third = visualResult("880e8400-e29b-41d4-a716-446655440000", "image", "Third");
     const entries = transformEventsToMessages([
       ...makePublishVisualEvents(),
@@ -126,6 +130,7 @@ describe("event-transform: visual entries", () => {
       { type: "tool", toolCall: { toolCallId: "tc-publish-1", name: "publish_visual", success: true } },
       { type: "visual", visual: {
         artifactId: "550e8400-e29b-41d4-a716-446655440000", kind: "image", title: "My Chart", mimeType: "image/png",
+        width: 640, height: 480,
         url: SAMPLE_VISUAL_RESULT.url, downloadUrl: SAMPLE_VISUAL_RESULT.downloadUrl, caption: "Chart caption", altText: "chart alt",
       } },
       { type: "tool", toolCall: { toolCallId: "tc-second" } },
@@ -135,6 +140,8 @@ describe("event-transform: visual entries", () => {
       { type: "message", role: "assistant", content: "Here are your charts." },
     ]);
     expect(entries[2].visual?.source).toBeUndefined();
+    expect(entries[4].visual).not.toHaveProperty("width");
+    expect(entries[4].visual).not.toHaveProperty("height");
   });
 });
 
@@ -198,7 +205,7 @@ describe("event-transform: generated images", () => {
                 images: [{
                   contentIndex: 0,
                   mimeType: "image/png",
-                  width: 1024,
+                  width: 1536,
                   height: 1024,
                   imageId: "sha256:abc",
                   savedPath: options.savedPath ?? savedIn(SESSION_ID),
@@ -222,7 +229,10 @@ describe("event-transform: generated images", () => {
     expect(entries.map((entry) => [entry.type, entry.toolCall?.toolCallId])).toEqual([
       ["tool", "draw"], ["visual", undefined], ["tool", "edit"], ["visual", undefined],
     ]);
-    const common = { kind: "image", mimeType: "image/png", size: Buffer.from(PNG_BASE64, "base64").length };
+    const common = {
+      kind: "image", mimeType: "image/png", size: Buffer.from(PNG_BASE64, "base64").length,
+      width: 1536, height: 1024,
+    };
     expect(entries[1].visual).toEqual({
       ...common, artifactId: `generated-${original}`, displayName: original, title: "Generated image", altText: "A bridge at dusk",
       url: `/api/sessions/${SESSION_ID}/images/${original}`, downloadUrl: `/api/sessions/${SESSION_ID}/images/${original}?download`,

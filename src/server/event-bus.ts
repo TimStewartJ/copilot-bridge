@@ -42,6 +42,7 @@ import type { TerminalCompletion } from "../shared/terminal-completion.js";
 import type { StartWorkAttachment } from "./session-attachment-routing.js";
 import type { CustomAutopilotProgress, SendMode } from "../shared/send-mode.js";
 import type { UnsentMessageState } from "../shared/unsent-message.js";
+import { isValidImageDimensions } from "../shared/image-dimensions.js";
 import { normalizeProviderRetryState, type ProviderRetryState, type RunNotice } from "../shared/session-stream.js";
 export type { RunNotice, RunNoticeKind } from "../shared/session-stream.js";
 
@@ -84,6 +85,8 @@ export interface StreamEvent {
   intent?: string;
   turnId?: string;
   turnInstanceId?: string;
+  width?: number;
+  height?: number;
   summary?: SessionContextSummary;
   [key: string]: unknown;
 }
@@ -114,6 +117,8 @@ export interface LiveVisual {
   displayName?: string;
   mimeType?: string;
   size?: number;
+  width?: number;
+  height?: number;
   url?: string;
   downloadUrl?: string;
   source?: string;
@@ -1072,6 +1077,7 @@ export class SessionEventBus {
           ...(typeof event.displayName === "string" ? { displayName: event.displayName } : {}),
           ...(typeof event.mimeType === "string" ? { mimeType: event.mimeType } : {}),
           ...(typeof event.size === "number" ? { size: event.size } : {}),
+          ...(isValidImageDimensions(event.width, event.height) ? { width: event.width, height: event.height } : {}),
           ...(typeof event.url === "string" ? { url: event.url } : {}),
           ...(typeof event.downloadUrl === "string" ? { downloadUrl: event.downloadUrl } : {}),
           ...(typeof event.source === "string" ? { source: event.source } : {}),

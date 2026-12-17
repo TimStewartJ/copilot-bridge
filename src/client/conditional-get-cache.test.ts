@@ -104,6 +104,19 @@ describe("apiFetch conditional GET", () => {
     expect(validator).toBe(change === "replacement" ? '"next"' : null);
   });
 
+  it("primes image sizes before handing history to the caller", async () => {
+    const { fetchMessagesFast } = await import("./api.js");
+    const { getCachedImageSize } = await import("./lib/image-dimensions");
+    const source = "/api/sessions/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/attachments/chart.png";
+    vi.stubGlobal("fetch", async (url: string) => Response.json(url === "/api/telemetry/batch" ? {} : {
+      messages: [{ role: "assistant", content: `![Chart](${source})` }],
+      imageDimensions: { [source]: { width: 600, height: 300 } },
+    }));
+
+    await fetchMessagesFast("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+    expect(getCachedImageSize(`/staging/demo${source}`)).toEqual({ width: 600, height: 300 });
+  });
+
   it("still surfaces real errors when no cached body exists", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);

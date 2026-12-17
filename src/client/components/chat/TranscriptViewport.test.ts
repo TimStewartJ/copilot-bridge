@@ -38,7 +38,7 @@ afterEach(() => {
 });
 
 describe("ViewportKeeper with content above the reader that changes height long after it rendered", () => {
-  async function renderSixRows({ growingRow = 2, anchoring = false } = {}) {
+  async function renderSixRows({ growingRow = 2, anchoring = false, scrollTop = 600, rowHeight = 150, viewportHeight = 0 } = {}) {
     if (anchoring) vi.stubGlobal("CSS", { supports: () => true });
     const resizes = stubResizeObserver();
     const harness = await createReactDomHarness();
@@ -60,12 +60,17 @@ describe("ViewportKeeper with content above the reader that changes height long 
     await render();
 
     const scroller = scrollerRef.current as any;
-    Object.defineProperty(scroller, "scrollTop", { configurable: true, writable: true, value: 600 });
+    Object.defineProperty(scroller, "scrollTop", { configurable: true, writable: true, value: scrollTop });
+    if (viewportHeight > 0) {
+      scroller.getBoundingClientRect = () => ({
+        x: 0, y: 0, width: 0, height: viewportHeight, top: 0, left: 0, right: 0, bottom: viewportHeight, toJSON: () => ({}),
+      });
+    }
     const rows = scroller.childNodes[0];
     let grown = 0;
     rows.children.forEach((row: unknown, offset: number) => {
       const index = offset + 1;
-      placeInScroller(row, scroller, () => (index - 1) * 150 + (index > growingRow ? grown : 0), 150);
+      placeInScroller(row, scroller, () => (index - 1) * rowHeight + (index > growingRow ? grown : 0), rowHeight);
     });
 
     return {
@@ -156,6 +161,33 @@ describe("ViewportKeeper with content above the reader that changes height long 
       view.grow(300);
       await view.reportResize();
       expect(view.scroller.scrollTop).toBe(600);
+    } finally {
+      await view.cleanup();
+    }
+  });
+
+  it("holds the first row starting inside the viewport when the clipped row above it grows", async () => {
+    const view = await renderSixRows({ growingRow: 5, scrollTop: 635, viewportHeight: 400 });
+
+    try {
+      await view.render();
+      view.grow(100);
+      await view.reportResize();
+      expect(view.scroller.scrollTop).toBe(735);
+    } finally {
+      await view.cleanup();
+    }
+  });
+
+  it("keeps anchoring on a tall row spanning the whole viewport instead of an off-screen row below it", async () => {
+    const view = await renderSixRows({ growingRow: 4, scrollTop: 3100, rowHeight: 1000, viewportHeight: 600 });
+
+    try {
+      await view.render();
+      view.grow(300);
+      await view.reportResize();
+      expect(view.scroller.scrollTop).toBe(3100);
+      expect(view.shift).not.toHaveBeenCalled();
     } finally {
       await view.cleanup();
     }

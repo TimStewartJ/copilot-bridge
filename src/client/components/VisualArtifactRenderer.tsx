@@ -1,4 +1,5 @@
 import type { VisualArtifact } from "../api";
+import ChatImage from "./ChatImage";
 import HtmlSandboxVisual from "./HtmlSandboxVisual";
 import MermaidVisual from "./MermaidVisual";
 import VegaLiteVisual from "./VegaLiteVisual";
@@ -8,9 +9,11 @@ interface VisualArtifactRendererProps {
   visual: VisualArtifact;
   mode: VisualDisplayMode;
   viewport?: VisualViewport;
+  onOpenImage?: (element: HTMLImageElement | null) => void;
+  imgRef?: (element: HTMLImageElement | null) => void;
 }
 
-function ImageVisual({ visual, mode }: VisualArtifactRendererProps) {
+function ImageVisual({ visual, mode, onOpenImage, imgRef }: VisualArtifactRendererProps) {
   const altText = visual.altText ?? visual.title;
 
   if (mode === "focus") {
@@ -22,6 +25,7 @@ function ImageVisual({ visual, mode }: VisualArtifactRendererProps) {
         <img
           src={visual.url}
           alt={altText}
+          decoding="async"
           className="max-h-full max-w-full rounded-lg object-contain"
         />
       </div>
@@ -29,16 +33,24 @@ function ImageVisual({ visual, mode }: VisualArtifactRendererProps) {
   }
 
   return (
-    <img
+    <ChatImage
       src={visual.url}
       alt={altText}
-      loading="lazy"
-      className="mx-auto block max-h-[28rem] w-auto max-w-full object-contain transition-opacity group-hover/visual:opacity-95"
+      name={visual.title}
+      ariaLabel={`View full size: ${visual.title}`}
+      width={visual.width}
+      height={visual.height}
+      maxHeightPx={448}
+      fallbackWidthPx={480}
+      className="mx-auto"
+      onOpen={onOpenImage}
+      imgRef={imgRef}
     />
   );
 }
 
-export default function VisualArtifactRenderer({ visual, mode, viewport }: VisualArtifactRendererProps) {
+export default function VisualArtifactRenderer(props: VisualArtifactRendererProps) {
+  const { visual, mode, viewport } = props;
   if (visual.kind === "mermaid") {
     return <MermaidVisual visual={visual} mode={mode} viewport={viewport} />;
   }
@@ -48,5 +60,5 @@ export default function VisualArtifactRenderer({ visual, mode, viewport }: Visua
   if (visual.kind === "html") {
     return <HtmlSandboxVisual visual={visual} mode={mode} viewport={viewport} />;
   }
-  return <ImageVisual visual={visual} mode={mode} viewport={viewport} />;
+  return <ImageVisual {...props} />;
 }

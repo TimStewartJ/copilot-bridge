@@ -13,6 +13,8 @@ import type { BestModels } from "../shared/best-models.js";
 import type { ChatGradesFilters, ChatGradesRunStatus, ChatGradesView } from "../shared/chat-grades.js";
 import { createTelemetryBatcher } from "./telemetry-batcher";
 import type { ImageBudgetSettings } from "../shared/image-budget.js";
+import { isValidImageDimensions, type ImageDimensions } from "../shared/image-dimensions.js";
+import { seedImageDimensions } from "./lib/image-dimensions";
 import { WEB_CLIENT_HEADER, WEB_CLIENT_HEADER_VALUE } from "../shared/web-client.js";
 import type { DeployGuardSettings } from "../shared/deploy-guards.js";
 import type {
@@ -505,6 +507,8 @@ export interface BlobAttachment {
   data: string;
   mimeType: string;
   displayName?: string;
+  width?: number;
+  height?: number;
 }
 
 export interface UploadedAttachment {
@@ -512,6 +516,8 @@ export interface UploadedAttachment {
   displayName: string;
   mimeType: string;
   size: number;
+  width?: number;
+  height?: number;
   /** Client-only: object URL for preview (not persisted) */
   previewUrl?: string;
 }
@@ -521,6 +527,8 @@ export interface FileRefAttachment {
   type: "file";
   path: string;
   displayName?: string;
+  width?: number;
+  height?: number;
 }
 
 export type Attachment = BlobAttachment | UploadedAttachment | FileRefAttachment;
@@ -587,6 +595,8 @@ export interface VisualArtifact {
   downloadUrl: string;
   caption?: string;
   altText?: string;
+  width?: number;
+  height?: number;
   /** Optional live-stream source text; history replay fetches source from url. */
   source?: string;
 }
@@ -962,12 +972,13 @@ export async function uploadFile(
     const details = err && typeof err === "object" && "details" in err ? err.details : undefined;
     throw new ApiError(message, res.status, details);
   }
-  const data = await res.json();
+  const data = await res.json() as Omit<UploadedAttachment, "type" | "previewUrl">;
   return {
     type: "uploaded",
     displayName: data.displayName,
     mimeType: data.mimeType,
     size: data.size,
+    ...(isValidImageDimensions(data.width, data.height) ? { width: data.width, height: data.height } : {}),
   };
 }
 
@@ -1671,6 +1682,7 @@ export async function fetchSlashCommands(sessionId: string): Promise<SlashComman
 /** Fast message loading — reads from disk, no SDK resume needed */
 export interface MessagesFastResponse {
   messages: ChatEntry[];
+  imageDimensions?: Record<string, ImageDimensions>;
   /** Messages the agent never got, oldest first, wherever they sit in the chat. */
   unsentMessages?: UnsentMessageView[];
   /** Carry-forward summary waiting to attach to the first message of a fresh successor chat. */
@@ -1701,9 +1713,11 @@ export async function fetchMessagesFast(
   if (opts?.after != null) params.set("after", String(opts.after));
   if (opts?.aroundEventId) params.set("aroundEventId", opts.aroundEventId);
   const qs = params.toString();
-  return apiFetch<MessagesFastResponse>(
+  const res = await apiFetch<MessagesFastResponse>(
     `/api/sessions/${encodeURIComponent(sessionId)}/messages-fast${qs ? `?${qs}` : ""}`,
   );
+  seedImageDimensions(res.imageDimensions, res.messages);
+  return res;
 }
 
 export async function searchBridge(

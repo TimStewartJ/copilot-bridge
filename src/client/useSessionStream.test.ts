@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Session } from "./api";
 import { queryKeys } from "./queryClient";
 import { patchSessionQueryData, useSessionsQuery } from "./hooks/queries/useSessions";
+import { clearImageDimensionCacheForTests, getCachedImageSize } from "./lib/image-dimensions";
 
 const telemetryBatcherMock = vi.hoisted(() => ({
   enqueue: vi.fn(),
@@ -161,6 +162,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  clearImageDimensionCacheForTests();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -804,6 +806,33 @@ describe("useSessionStream ephemeral state", () => {
       expect(getState().liveAssistantSegments).toEqual([]);
       expect(getState().pendingUserMessages).toEqual([]);
       expect(getState().streamingContent).toBe("");
+    });
+  });
+
+  it.each(["publication", "snapshot"])("keeps live visual dimensions from a %s", async (source) => {
+    await withHarness(async ({ getState, getSource, act }) => {
+      const url = "/api/sessions/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/visuals/chart";
+      const visual = {
+        artifactId: "chart",
+        kind: "image",
+        title: "Chart",
+        displayName: "chart.png",
+        mimeType: "image/png",
+        size: 1024,
+        url,
+        downloadUrl: `${url}?download=1`,
+        width: 480,
+        height: 240,
+      };
+      await act(async () => getState().reconnect("session-1"));
+      await emitAndWait(
+        act,
+        getSource(),
+        source === "publication" ? { type: "visual_published", ...visual } : snapshot({ liveVisuals: [visual] }),
+        () => getState().liveVisuals.length === 1,
+      );
+      expect(getState().liveVisuals[0]).toMatchObject({ width: 480, height: 240 });
+      expect(getCachedImageSize(`/staging/demo${url}`)).toEqual({ width: 480, height: 240 });
     });
   });
 

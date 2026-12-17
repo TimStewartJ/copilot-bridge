@@ -1,4 +1,4 @@
-/** Client-side raster image downscaling and compression before chat attachment upload. */
+import { readImageDimensionsFromBytes } from "../../shared/image-dimensions";
 
 export const IMAGE_MAX_EDGE_PX = 2048;
 export const IMAGE_COMPRESS_THRESHOLD_BYTES = 1_500_000;
@@ -37,10 +37,10 @@ const HEADER_PEEK_BYTES = 4096;
 export function detectImageFormat(header: Uint8Array, declaredMime: string): DetectedImageFormat | null {
   const mime = declaredMime.toLowerCase().trim();
   if (mime === "image/svg+xml" || mime === "image/gif") return null;
+  const dimensions = readImageDimensionsFromBytes(header);
 
   if (header.length >= 3 && header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff) {
-    const dims = readJpegDimensions(header);
-    return { mime: "image/jpeg", animated: false, mayHaveAlpha: false, ...dims };
+    return { mime: "image/jpeg", animated: false, mayHaveAlpha: false, ...dimensions };
   }
 
   if (
@@ -49,8 +49,9 @@ export function detectImageFormat(header: Uint8Array, declaredMime: string): Det
     && header[4] === 0x0d && header[5] === 0x0a && header[6] === 0x1a && header[7] === 0x0a
   ) {
     const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
-    const width = view.getUint32(16, false);
-    const height = view.getUint32(20, false);
+    // Keep out-of-range PNG sizes available to the pre-decode pixel limit.
+    const width = dimensions?.width ?? view.getUint32(16, false);
+    const height = dimensions?.height ?? view.getUint32(20, false);
     const animated = hasPngAnimationChunk(header);
     return { mime: "image/png", animated, mayHaveAlpha: true, width, height };
   }
@@ -60,11 +61,11 @@ export function detectImageFormat(header: Uint8Array, declaredMime: string): Det
     && header[0] === 0x52 && header[1] === 0x49 && header[2] === 0x46 && header[3] === 0x46
     && header[8] === 0x57 && header[9] === 0x45 && header[10] === 0x42 && header[11] === 0x50
   ) {
-    return { mime: "image/webp", animated: isAnimatedWebp(header), mayHaveAlpha: true };
+    return { mime: "image/webp", animated: isAnimatedWebp(header), mayHaveAlpha: true, ...dimensions };
   }
 
   if (header.length >= 2 && header[0] === 0x42 && header[1] === 0x4d) {
-    return { mime: "image/bmp", animated: false, mayHaveAlpha: false };
+    return { mime: "image/bmp", animated: false, mayHaveAlpha: false, ...dimensions };
   }
 
   if (
@@ -79,29 +80,6 @@ export function detectImageFormat(header: Uint8Array, declaredMime: string): Det
     return { mime, animated: false, mayHaveAlpha: true };
   }
   return null;
-}
-
-function readJpegDimensions(bytes: Uint8Array): { width?: number; height?: number } {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  let offset = 2;
-  while (offset + 4 <= bytes.length) {
-    if (bytes[offset] !== 0xff) break;
-    while (offset < bytes.length && bytes[offset] === 0xff) offset += 1;
-    if (offset >= bytes.length) break;
-    const marker = bytes[offset]!;
-    offset += 1;
-    if (marker === 0xd9 || marker === 0xda) break;
-    if (offset + 2 > bytes.length) break;
-    const length = view.getUint16(offset, false);
-    if (length < 2 || offset + length > bytes.length) break;
-    // SOF0-SOF3, SOF5-SOF7, SOF9-SOF11, SOF13-SOF15 hold frame height/width.
-    const isSof = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
-    if (isSof && offset + 7 <= bytes.length) {
-      return { height: view.getUint16(offset + 3, false), width: view.getUint16(offset + 5, false) };
-    }
-    offset += length;
-  }
-  return {};
 }
 
 function hasPngAnimationChunk(bytes: Uint8Array): boolean {

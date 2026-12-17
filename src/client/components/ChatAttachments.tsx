@@ -18,6 +18,7 @@ import {
 import { API_BASE, type Attachment } from "../api";
 import { DS, cx } from "../design/tokens";
 import { Switch } from "../design/primitives";
+import ChatImage from "./ChatImage";
 import { fileExtension, filePreviewKind, fileTabUrl, imageTabUrl, isVectorImage, showFile, type PreviewFile } from "./file-preview";
 import type { ViewerImage } from "./image-viewer";
 
@@ -288,6 +289,8 @@ export interface GalleryImage {
   /** Where Download points; the image's own source when omitted. */
   downloadUrl?: string;
   alt?: string;
+  width?: number;
+  height?: number;
 }
 
 /** Opens a file full screen: images in the image viewer, anything else in the file viewer. */
@@ -329,38 +332,30 @@ export function ImageGallery({ images, align = "start" }: ImageGalleryProps) {
     {shown.length > 0 && (
     <div
       className={cx(
+        "max-w-full",
         single ? "flex" : "grid gap-1.5",
         !single && (shown.length === 2 || shown.length === 4 ? "grid-cols-2" : "grid-cols-3"),
         align === "end" ? "justify-end self-end" : "justify-start self-start",
       )}
     >
       {shown.map((image, index) => (
-        <div key={`${image.src.slice(0, 64)}-${index}`} className={cx("group relative min-w-0", single && "max-w-[22rem]")}>
-          <button
-            type="button"
-            onClick={() => open(index)}
-            className={cx(
-              "block max-w-full cursor-zoom-in overflow-hidden rounded-2xl border border-surface-edge bg-surface-inset transition-opacity hover:opacity-90",
-              DS.focus,
-            )}
-            aria-label={`Open image ${image.name}`}
-            title={image.name}
-          >
-            <img
-              ref={(element) => { thumbRefs.current[index] = element; }}
-              src={image.src}
-              alt={image.alt ?? image.name}
-              loading="lazy"
-              onError={() => markFailed(image.src)}
-              className={cx(
-                "block",
-                !single && "h-28 w-28 object-cover sm:h-32 sm:w-32",
-                single && "max-h-80 object-contain",
-                single && (isVectorImage(image.src) ? "w-72 max-w-full" : "w-auto max-w-full"),
-                isVectorImage(image.src) && "bg-white",
-              )}
-            />
-          </button>
+        <div key={`${image.name}-${index}`} className={cx("group relative min-w-0", single && "max-w-[22rem]")}>
+          <ChatImage
+            src={image.src}
+            alt={image.alt ?? image.name}
+            name={image.name}
+            width={image.width}
+            height={image.height}
+            mode={single ? "contain" : "cover"}
+            maxHeightPx={320}
+            maxWidthPx={352}
+            fallbackWidthPx={320}
+            isVector={isVectorImage(image.src)}
+            className={single ? undefined : "h-28 w-28 sm:h-32 sm:w-32"}
+            onOpen={() => open(index)}
+            onError={() => markFailed(image.src)}
+            imgRef={(element) => { thumbRefs.current[index] = element; }}
+          />
           <ImageTabCorner src={image.src} name={image.name} />
         </div>
       ))}
@@ -388,11 +383,11 @@ export function MessageAttachments({
   const files: Attachment[] = [];
   for (const att of attachments) {
     const src = attachmentImageSrc(att, sessionId);
-    if (src) images.push({ src, name: attachmentName(att) });
+    if (src) images.push({ src, name: attachmentName(att), width: att.width, height: att.height });
     else files.push(att);
   }
   return (
-    <div className={cx("flex min-w-0 flex-col gap-1.5", align === "end" ? "items-end" : "items-start")}>
+    <div className={cx("flex min-w-0 max-w-full flex-col gap-1.5", align === "end" ? "items-end" : "items-start")}>
       <ImageGallery images={images} align={align} />
       {files.length > 0 && (
         <div className={cx("flex max-w-full flex-wrap gap-1.5", align === "end" ? "justify-end" : "justify-start")}>

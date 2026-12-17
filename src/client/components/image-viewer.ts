@@ -1,6 +1,8 @@
 import PhotoSwipe, { type SlideData } from "photoswipe";
 import "photoswipe/style.css";
 import "./image-viewer.css";
+import type { ImageDimensions } from "../../shared/image-dimensions";
+import { getCachedImageSize, recordImageSize } from "../lib/image-dimensions";
 import { prefersReducedMotion } from "../lib/motion";
 import { imageTabUrl, isVectorImage } from "./file-preview";
 
@@ -18,27 +20,21 @@ export interface ViewerImage {
   cropped?: boolean;
 }
 
-interface Size {
-  width: number;
-  height: number;
-}
+const FALLBACK_SIZE: ImageDimensions = { width: 1600, height: 1200 };
 
-const FALLBACK_SIZE: Size = { width: 1600, height: 1200 };
-const sizeCache = new Map<string, Size>();
-
-function measureFromElement(element: HTMLElement | null | undefined): Size | null {
+function measureFromElement(element: HTMLElement | null | undefined): ImageDimensions | undefined {
   const img = element?.tagName === "IMG" ? element as HTMLImageElement : element?.querySelector("img");
   if (img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
     return { width: img.naturalWidth, height: img.naturalHeight };
   }
-  return null;
+  return undefined;
 }
 
-function measureBySource(src: string): Promise<Size> {
+function measureBySource(src: string): Promise<ImageDimensions | undefined> {
   return new Promise((resolve) => {
     const img = new Image();
-    img.onload = () => resolve(img.naturalWidth > 0 ? { width: img.naturalWidth, height: img.naturalHeight } : FALLBACK_SIZE);
-    img.onerror = () => resolve(FALLBACK_SIZE);
+    img.onload = () => resolve(measureFromElement(img));
+    img.onerror = () => resolve(undefined);
     img.src = src;
   });
 }
@@ -46,16 +42,16 @@ function measureBySource(src: string): Promise<Size> {
 /** The size a vector image opens at: its own may be tiny or absent, and it is sharp at any size. */
 const VECTOR_LONG_SIDE = 2000;
 
-async function measure(image: ViewerImage): Promise<Size> {
-  const cached = sizeCache.get(image.src);
-  if (cached) return cached;
-  let size = measureFromElement(image.element) ?? await measureBySource(image.src);
-  if (isVectorImage(image.src)) {
-    const scale = VECTOR_LONG_SIDE / Math.max(size.width, size.height);
-    size = { width: Math.round(size.width * scale), height: Math.round(size.height * scale) };
-  }
-  sizeCache.set(image.src, size);
-  return size;
+async function measure(image: ViewerImage): Promise<ImageDimensions> {
+  const natural = measureFromElement(image.element) ?? getCachedImageSize(image.src) ?? await measureBySource(image.src);
+  if (natural) recordImageSize(image.src, natural.width, natural.height);
+  const size = natural ?? FALLBACK_SIZE;
+  if (!isVectorImage(image.src)) return size;
+  const scale = VECTOR_LONG_SIDE / Math.max(size.width, size.height);
+  return {
+    width: Math.max(1, Math.round(size.width * scale)),
+    height: Math.max(1, Math.round(size.height * scale)),
+  };
 }
 
 function svg(paths: string, size = 20): string {

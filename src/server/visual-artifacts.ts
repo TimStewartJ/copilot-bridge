@@ -1,7 +1,9 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { HTML_SANDBOX } from "../shared/html-sandbox.js";
+import { readImageDimensionsFromBytes, type ImageDimensions } from "../shared/image-dimensions.js";
 import { basename, join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { readImageDimensionsFromFileSync } from "./image-dimensions.js";
 import { err, ok, type Result } from "./tool-results.js";
 import { isCanonicalSessionId } from "./outbound-attachments.js";
 import { isPathAtOrUnder } from "./path-utils.js";
@@ -90,6 +92,8 @@ export interface VisualArtifactMeta {
   displayName: string;
   mimeType: string;
   size: number;
+  width?: number;
+  height?: number;
   ext: string;
   caption?: string;
   altText?: string;
@@ -134,6 +138,8 @@ export interface PublishedVisualArtifact {
   displayName: string;
   mimeType: string;
   size: number;
+  width?: number;
+  height?: number;
   /** URL for inline rendering (image) or source retrieval (mermaid/vega-lite) */
   url: string;
   downloadUrl: string;
@@ -201,6 +207,7 @@ export function publishVisualArtifact(input: PublishVisualInput): Result<Publish
       return err("Artifact path is unsafe");
     }
 
+    let dims: ImageDimensions | undefined;
     if (hasSourcePath) {
       const src = input.sourcePath!.trim();
       if (!existsSync(src)) return err(`Image path not found: ${src}`);
@@ -210,12 +217,14 @@ export function publishVisualArtifact(input: PublishVisualInput): Result<Publish
         return err(`Image file exceeds the ${MAX_VISUAL_SIZE_BYTES / (1024 * 1024)} MB size limit`);
       }
       copyFileSync(src, filePath);
+      dims = readImageDimensionsFromFileSync(filePath);
     } else {
       const buf = Buffer.from(input.content!, "base64");
       if (buf.length > MAX_VISUAL_SIZE_BYTES) {
         return err(`Image content exceeds the ${MAX_VISUAL_SIZE_BYTES / (1024 * 1024)} MB size limit`);
       }
       writeFileSync(filePath, buf);
+      dims = readImageDimensionsFromBytes(buf);
     }
 
     const { size } = statSync(filePath);
@@ -227,6 +236,7 @@ export function publishVisualArtifact(input: PublishVisualInput): Result<Publish
       displayName,
       mimeType,
       size,
+      ...dims,
       ext,
       ...(input.caption?.trim() ? { caption: input.caption.trim() } : {}),
       ...(input.altText?.trim() ? { altText: input.altText.trim() } : {}),
@@ -242,6 +252,7 @@ export function publishVisualArtifact(input: PublishVisualInput): Result<Publish
       displayName,
       mimeType,
       size,
+      ...dims,
       url: buildVisualUrl(apiBase, owner, artifactId, ""),
       downloadUrl: buildVisualUrl(apiBase, owner, artifactId, "/download"),
       metaUrl: buildVisualUrl(apiBase, owner, artifactId, "/meta"),

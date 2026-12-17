@@ -70,6 +70,7 @@ import {
 import { readCachedGitWorktreeStatus, readGitWorktreeStatus } from "./git-worktree-status.js";
 import { readLauncherLogTail } from "./launcher-log.js";
 import { listSessionAttachments } from "./session-attachments.js";
+import { enrichSessionImageDimensions } from "./session-image-dimensions.js";
 import {
   isCanonicalSessionId,
   isActiveDocumentAttachment,
@@ -88,6 +89,7 @@ import {
 import {
   HTML_MIME_TYPE,
   setHtmlSandboxHeaders,
+  isAllowedImageMime,
   isCanonicalArtifactId,
   loadVisualArtifactMetaForOwner,
   resolveVisualArtifactForOwner,
@@ -1745,6 +1747,7 @@ export function createApiRouter(
     const onSendError = (err: NodeJS.ErrnoException | null) => {
       if (!err || res.headersSent) return;
       const statusCode = (err as NodeJS.ErrnoException & { statusCode?: number }).statusCode;
+      res.setHeader("Cache-Control", "no-store");
       res.status(typeof statusCode === "number" ? statusCode : 500).json({ error: err.message });
     };
     res.type(mimeType);
@@ -1756,12 +1759,11 @@ export function createApiRouter(
       res.download(filePath, displayName, { dotfiles: "allow" }, onSendError);
       return;
     }
-    if (sandboxed) {
-      setHtmlSandboxHeaders(res);
-    } else {
-      res.setHeader("Cache-Control", "private, max-age=3600");
-    }
-    res.sendFile(filePath, { dotfiles: "allow" }, onSendError);
+    if (sandboxed) setHtmlSandboxHeaders(res);
+    res.sendFile(filePath, {
+      dotfiles: "allow",
+      ...(sandboxed ? {} : { headers: { "Cache-Control": "private, max-age=3600" } }),
+    }, onSendError);
   }
 
   /** A file name from the URL that names one file in a folder and nothing above it. */
@@ -1826,15 +1828,25 @@ export function createApiRouter(
     }
     const onErr = (err: NodeJS.ErrnoException | null) => {
       if (!err || res.headersSent) return;
+      res.setHeader("Cache-Control", "no-store");
       res.status("statusCode" in err && typeof err.statusCode === "number" ? err.statusCode : 500).json({ error: err.message });
     };
+    const { filePath, displayName, mimeType } = resolved.value;
     if (mode === "download") {
-      res.download(resolved.value.filePath, resolved.value.displayName, { dotfiles: "allow" }, onErr);
+      res.download(filePath, displayName, { dotfiles: "allow" }, onErr);
       return;
     }
-    res.type(resolved.value.mimeType);
-    if (resolved.value.mimeType === HTML_MIME_TYPE) setHtmlSandboxHeaders(res);
-    res.sendFile(resolved.value.filePath, { dotfiles: "allow" }, onErr);
+    res.type(mimeType);
+    if (mimeType === HTML_MIME_TYPE) setHtmlSandboxHeaders(res);
+    res.sendFile(filePath, {
+      dotfiles: "allow",
+      ...(mimeType !== HTML_MIME_TYPE ? {
+        headers: {
+          ...(isAllowedImageMime(mimeType) ? { "Cache-Control": "private, max-age=31536000, immutable" } : {}),
+          "X-Content-Type-Options": "nosniff",
+        },
+      } : {}),
+    }, onErr);
   }
 
   function sendVisualMeta(owner: VisualArtifactOwner, artifactId: string, res: express.Response): void {
@@ -1928,10 +1940,11 @@ export function createApiRouter(
           ),
           { sessionId: req.params.id, aroundEventId, before, after },
         );
+        const messages = annotateClientMessageIds(ctx.chatMessageIdStore, req.params.id, result.messages);
+        const imageDimensions = await enrichSessionImageDimensions(getCopilotHome(ctx), req.params.id, messages);
         const status = getSessionStatus(ctx, req.params.id);
         const warm = ctx.sessionManager.isSessionWarm(req.params.id);
-        const messages = annotateClientMessageIds(ctx.chatMessageIdStore, req.params.id, result.messages);
-        return res.json({ ...result, messages, ...status, warm, aroundEventId });
+        return res.json({ ...result, messages, ...status, warm, aroundEventId, ...(imageDimensions ? { imageDimensions } : {}) });
       }
       if (req.query.after !== undefined) {
         return res.status(400).json({ error: "after is only valid with aroundEventId" });
@@ -1947,6 +1960,7 @@ export function createApiRouter(
         ),
         { sessionId: req.params.id, limit, before },
       );
+      const imageDimensions = await enrichSessionImageDimensions(getCopilotHome(ctx), req.params.id, messages);
       const status = getSessionStatus(ctx, req.params.id);
       const warm = ctx.sessionManager.isSessionWarm(req.params.id);
       const unsentMessages = readUnsentMessages(req.params.id);
@@ -1955,6 +1969,7 @@ export function createApiRouter(
         : undefined;
       res.json({
         messages: annotateClientMessageIds(ctx.chatMessageIdStore, req.params.id, messages),
+        ...(imageDimensions ? { imageDimensions } : {}),
         ...(unsentMessages.length > 0 ? { unsentMessages } : {}),
         ...(pendingHandoffSummary ? { pendingHandoffSummary } : {}),
         ...status,

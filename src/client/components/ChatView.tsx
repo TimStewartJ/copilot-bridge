@@ -36,7 +36,6 @@ import {
   type ChatMessage,
   type ChatMessageAcceptedResponse,
   type ChatMessageDelivery,
-  type ChatVisualEntry,
   type ElicitationResponseEndpointPayload,
   type ShellAuthResponseEndpointPayload,
   type SlashCommandInfo,
@@ -2083,7 +2082,7 @@ export default function ChatView({
         type: "visual",
         ...(visual.turnId ? { turnId: visual.turnId } : {}),
         ...(visual.turnInstanceId ? { turnInstanceId: visual.turnInstanceId } : {}),
-        visual: visual as unknown as ChatVisualEntry["visual"],
+        visual,
         ...(visual.timestamp ? { timestamp: visual.timestamp } : {}),
       });
     }

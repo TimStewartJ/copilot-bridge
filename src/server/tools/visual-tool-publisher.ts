@@ -42,16 +42,7 @@ export function visualPublishedToolResult(artifact: PublishedVisualArtifact) {
   return {
     __kind: "visual.published",
     success: true,
-    artifactId: artifact.artifactId,
-    kind: artifact.kind,
-    title: artifact.title,
-    displayName: artifact.displayName,
-    mimeType: artifact.mimeType,
-    size: artifact.size,
-    url: artifact.url,
-    downloadUrl: artifact.downloadUrl,
-    ...(artifact.caption ? { caption: artifact.caption } : {}),
-    ...(artifact.altText ? { altText: artifact.altText } : {}),
+    ...stripVisualSource(artifact),
     content: `${noun} "${artifact.title}" published as a visual card in the chat; state the takeaway without re-listing what the card already shows unless asked.`,
   };
 }
@@ -60,17 +51,8 @@ export function emitVisualPublished(ctx: AppContext, sessionId: string | undefin
   if (!sessionId) return;
   ctx.eventBusRegistry.getBus(sessionId)?.emit({
     type: "visual_published",
-    artifactId: artifact.artifactId,
-    kind: artifact.kind,
-    title: artifact.title,
-    displayName: artifact.displayName,
-    mimeType: artifact.mimeType,
-    size: artifact.size,
-    url: artifact.url,
-    downloadUrl: artifact.downloadUrl,
+    ...stripVisualSource(artifact),
     ...(artifact.source ? { source: artifact.source } : {}),
-    ...(artifact.caption ? { caption: artifact.caption } : {}),
-    ...(artifact.altText ? { altText: artifact.altText } : {}),
   });
 }
 
@@ -138,6 +120,9 @@ export function stripVisualSource(artifact: PublishedVisualArtifact): Omit<Publi
     displayName: artifact.displayName,
     mimeType: artifact.mimeType,
     size: artifact.size,
+    ...(artifact.width !== undefined && artifact.height !== undefined
+      ? { width: artifact.width, height: artifact.height }
+      : {}),
     url: artifact.url,
     downloadUrl: artifact.downloadUrl,
     ...(artifact.caption ? { caption: artifact.caption } : {}),

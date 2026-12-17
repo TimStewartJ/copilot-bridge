@@ -15,7 +15,7 @@ function browserAnchorsScrolling(): boolean {
   return typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("overflow-anchor", "auto");
 }
 
-function captureViewportAnchors(scroller: HTMLElement, rows: Element, limit = VIEWPORT_ANCHOR_ROWS): ViewportAnchor[] {
+function captureViewportAnchors(scroller: HTMLElement, rows: Element): ViewportAnchor[] {
   const top = scroller.getBoundingClientRect().top;
   const candidates = rows.children;
   let first = 0;
@@ -26,7 +26,7 @@ function captureViewportAnchors(scroller: HTMLElement, rows: Element, limit = VI
     else first = middle + 1;
   }
   const anchors: ViewportAnchor[] = [];
-  for (let index = first; index < candidates.length && anchors.length < limit; index += 1) {
+  for (let index = first; index < candidates.length && anchors.length < VIEWPORT_ANCHOR_ROWS; index += 1) {
     anchors.push({ row: candidates[index], offset: candidates[index].getBoundingClientRect().top - top });
   }
   return anchors;
@@ -108,9 +108,18 @@ export class ViewportKeeper extends Component<{
   private settle() {
     const scroller = this.props.scrollerRef.current;
     const rows = this.rows.current;
-    this.settled = scroller && rows
-      ? { anchor: captureViewportAnchors(scroller, rows, 1)[0], scrollTop: getSafeScrollTop(scroller) }
-      : null;
+    if (!scroller || !rows) {
+      this.settled = null;
+      return;
+    }
+    const anchors = captureViewportAnchors(scroller, rows);
+    const viewportHeight = scroller.getBoundingClientRect().height || scroller.clientHeight;
+    const startsInView = (anchor: ViewportAnchor) =>
+      !startsAboveView(anchor) && (viewportHeight <= 0 || anchor.offset < viewportHeight - VIEWPORT_EDGE_PX);
+    this.settled = {
+      anchor: anchors.find(startsInView) ?? anchors[0],
+      scrollTop: getSafeScrollTop(scroller),
+    };
   }
 
   private settleSoon() {

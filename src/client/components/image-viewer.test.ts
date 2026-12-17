@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clearImageDimensionCacheForTests, getCachedImageSize } from "../lib/image-dimensions";
 
 const pswp = vi.hoisted(() => {
   const instances: Array<{ options: any; handlers: Record<string, Array<() => void>>; init: ReturnType<typeof vi.fn> }> = [];
@@ -34,6 +35,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  clearImageDimensionCacheForTests();
   vi.unstubAllGlobals();
 });
 
@@ -61,5 +63,16 @@ describe("openImageViewer", () => {
     const { openImageViewer } = await import("./image-viewer");
     await openImageViewer([{ src: "data:image/png;base64,BBB", name: "c.png", element: fakeThumb(10, 10) }], 0);
     expect(pswp.instances[0].options.showHideAnimationType).toBe("none");
+  });
+
+  it("scales a vector slide without caching the scaled dimensions", async () => {
+    const { openImageViewer } = await import("./image-viewer");
+    const image = { src: "/images/diagram.svg", name: "diagram.svg" };
+    await openImageViewer([{ ...image, element: fakeThumb(160, 80) }]);
+    expect(pswp.instances[0].options.dataSource[0]).toMatchObject({ width: 2000, height: 1000 });
+    expect(getCachedImageSize(image.src)).toEqual({ width: 160, height: 80 });
+
+    await openImageViewer([image]);
+    expect(pswp.instances[1].options.dataSource[0]).toMatchObject({ width: 2000, height: 1000 });
   });
 });

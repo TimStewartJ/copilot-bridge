@@ -7,6 +7,7 @@ import ChatDocLink from "./ChatDocLink";
 import ChatWorkReferencePreview from "./ChatWorkReferencePreview";
 import { BridgeReferenceCard, BridgeReferenceChip, parseChatBridgeLink } from "./BridgeReference";
 import { ImageTabCorner, openFile, parseOutboundAttachmentLink, showImages } from "./ChatAttachments";
+import ChatImage from "./ChatImage";
 import { OutboundAttachment } from "./FilePreview";
 import { filePreviewKind, type PreviewFile } from "./file-preview";
 
@@ -81,19 +82,20 @@ const ChatMarkdownImage: NonNullable<Components["img"]> = ({ node: _node, src, a
   const outbound = parseOutboundAttachmentLink(src);
   return (
     <span className="not-prose group relative my-1 block w-fit max-w-full">
-      <button
-        type="button"
-        onClick={(event) => showImages([{
+      <ChatImage
+        asSpan
+        src={src}
+        alt={alt ?? name}
+        name={name}
+        title={title ?? name}
+        maxHeightPx={384}
+        fallbackWidthPx={448}
+        onOpen={(element) => showImages([{
           src, name, alt: alt ?? name,
           ...(outbound ? { fileName: outbound.name } : {}),
-          element: event.currentTarget.querySelector("img"),
+          element,
         }], 0)}
-        className={cx("block max-w-full cursor-zoom-in overflow-hidden rounded-2xl border border-surface-edge bg-surface-inset align-top transition-opacity hover:opacity-90", DS.focus)}
-        aria-label={`Open image ${name}`}
-        title={title ?? name}
-      >
-        <img src={src} alt={alt ?? name} loading="lazy" className="m-0 block max-h-96 w-auto max-w-full object-contain" />
-      </button>
+      />
       <ImageTabCorner src={src} name={name} />
     </span>
   );

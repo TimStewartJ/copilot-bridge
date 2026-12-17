@@ -335,6 +335,31 @@ html[data-theme="light"] {
   }
 }
 
+.chat-image-shimmer {
+  background-color: var(--color-surface-inset);
+}
+
+:root[data-motion="full"] .chat-image-shimmer {
+  background-image: linear-gradient(
+    100deg,
+    var(--color-surface-inset) 38%,
+    var(--color-bg-elevated) 50%,
+    var(--color-surface-inset) 62%
+  );
+  background-size: 220% 100%;
+  animation: chat-image-sweep 2.2s ease-in-out infinite;
+}
+
+@keyframes chat-image-sweep {
+  from { background-position: 120% 0; }
+  to { background-position: -20% 0; }
+}
+
+:root[data-motion="reduce"] .chat-image-shimmer {
+  animation: none;
+  background-image: none;
+}
+
 /* The newest lines of streaming thinking, anchored to the bottom of a fixed-height window. */
 .chat-thought-window {
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 1.35rem);

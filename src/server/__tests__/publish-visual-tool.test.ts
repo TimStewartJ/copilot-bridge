@@ -45,9 +45,10 @@ describe("publish_visual tool", () => {
     const copilotHome = makeTmpDir();
     const srcDir = makeTmpDir();
     const srcPath = join(srcDir, "chart.jpg");
-    writeFileSync(srcPath, Buffer.from([0xff, 0xd8, 0xff]));
+    writeFileSync(srcPath, Buffer.from("ffd8ffc0000b080168028001011100ffd9", "hex"));
 
     const { ctx } = createTestApp({ copilotHome });
+    const bus = ctx.eventBusRegistry.getOrCreateBus(createInvocation().sessionId);
     const tool = getBridgeToolDefinitions(ctx).find((t) => t.name === "publish_visual");
     if (!tool) throw new Error("publish_visual tool not found");
 
@@ -61,6 +62,8 @@ describe("publish_visual tool", () => {
     expect(result.kind).toBe("image");
     expect(result.title).toBe("My Chart");
     expect(result.mimeType).toBe("image/jpeg");
+    expect(result).toMatchObject({ width: 640, height: 360 });
+    expect(bus.getSnapshot().liveVisuals).toMatchObject([{ artifactId: result.artifactId, width: 640, height: 360 }]);
     expect(result.url).toMatch(/\/visuals\//);
     expect(result.downloadUrl).toMatch(/\/download/);
     expect(typeof result.artifactId).toBe("string");

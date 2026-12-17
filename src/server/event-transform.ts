@@ -28,6 +28,7 @@ import { transcriptTurnDetails } from "./transcript-turn-details.js";
 import type { ChatTurnDetails } from "../shared/chat-turn-details.js";
 import { isToolAccompanyingProgress } from "../shared/progress-update.js";
 import { isRecord } from "../shared/is-record.js";
+import { isValidImageDimensions, type ImageDimensions } from "../shared/image-dimensions.js";
 import type { Coordination } from "../shared/coordination.js";
 import { readCoordination } from "./peer-message.js";
 
@@ -40,6 +41,8 @@ export interface TransformedVisual {
   displayName: string;
   mimeType: string;
   size: number;
+  width?: number;
+  height?: number;
   url: string;
   downloadUrl: string;
   caption?: string;
@@ -76,8 +79,8 @@ export interface TransformedEntry {
   /** User messages: the browser's id for the message it sent, when Bridge recorded one. */
   clientMessageId?: string;
   attachments?: Array<
-    | { type: "blob"; data?: string; mimeType: string; displayName?: string }
-    | { type: "file"; path: string; displayName: string }
+    | { type: "blob"; data?: string; mimeType: string; displayName?: string; width?: number; height?: number }
+    | { type: "file"; path: string; displayName: string; width?: number; height?: number }
   >;
   /** Set on a user message sent in autopilot; absent for interactive sends. */
   agentMode?: "autopilot";
@@ -493,6 +496,12 @@ function isExpectedVisualArtifactUrl(value: unknown, sessionId: string | undefin
   return parsed.pathname.endsWith(expectedPath);
 }
 
+function validImageDimensions(width: unknown, height: unknown): ImageDimensions | undefined {
+  return typeof width === "number" && typeof height === "number" && isValidImageDimensions(width, height)
+    ? { width, height }
+    : undefined;
+}
+
 export function getVisualArtifactFromToolCompletion(
   event: unknown,
   toolName: string | undefined,
@@ -542,6 +551,7 @@ export function getVisualArtifactFromToolCompletion(
             ? "text/html"
             : "image/png",
     size: typeof rawResult.size === "number" ? rawResult.size : 0,
+    ...validImageDimensions(rawResult.width, rawResult.height),
     url: rawResult.url,
     downloadUrl: typeof rawResult.downloadUrl === "string" ? rawResult.downloadUrl : rawResult.url,
     ...(typeof rawResult.caption === "string" ? { caption: rawResult.caption } : {}),
@@ -610,6 +620,7 @@ export function getGeneratedImageVisuals(
       displayName: fileName,
       mimeType: stringField(image, "mimeType") ?? "image/png",
       size,
+      ...validImageDimensions(image?.width, image?.height),
       url,
       downloadUrl: `${url}?download`,
       ...(prompt ? { altText: prompt.slice(0, MAX_GENERATED_IMAGE_ALT_CHARS) } : {}),
