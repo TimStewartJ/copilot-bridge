@@ -20,6 +20,7 @@ import { LaunchModelSelect, LaunchOptionRow } from "../shared/LaunchOptionContro
 import { MODEL_PRESET_SLOTS, type ModelPresetSlot } from "../../../shared/model-presets.js";
 import {
   defaultRoleTier,
+  isFamilyChoice,
   isTierChoice,
   MODEL_ROLE_INFO,
   MODEL_TIER_INFO,
@@ -39,7 +40,14 @@ import {
   type ModelAbTestSettings,
 } from "../../../shared/model-ab-test.js";
 import { COPILOT_AI_CREDIT_USD } from "../../../shared/copilot-pricing.js";
-import { canBeBestModel, modelMaker, modelMakerLabel, resolveBestModels, type BestModels } from "../../../shared/best-models.js";
+import {
+  canBeBestModel,
+  modelMaker,
+  modelMakerLabel,
+  resolveBestModels,
+  type BestModels,
+  type ResolvedBestModel,
+} from "../../../shared/best-models.js";
 import { formatDuration } from "../../lib/tool-presentation";
 import { formatUsageCount, formatUsageUsd } from "../../lib/usage-presentation";
 import { Button, ChoiceButton, Details, Field, FieldList, FormRow, MetaLine, Notice, SegmentedControl, SettingList, SettingRow, Switch } from "../../design/primitives";
@@ -52,7 +60,8 @@ const ROLES_KEY = ["models", "roles"] as const;
 /** The roles, in the order and groups the page shows them. */
 const ROLE_GROUPS: ReadonlyArray<{ label: string; roles: readonly ModelRole[] }> = [
   { label: "Chats", roles: ["chat", "handsFree"] },
-  { label: "Agent work", roles: ["helm", "background", "subagents", "reviewers", "helper"] },
+  { label: "Bridge automation", roles: ["helm", "background", "helper"] },
+  { label: "Sub-agents", roles: ["subagents", "workers", "coder", "visualReview", "writer", "reviewers"] },
 ];
 
 /** New chats and Trigger workers keep their own model in older settings; empty means this. */
@@ -67,15 +76,21 @@ interface ModelChoice {
   contextTier?: CopilotContextTier;
 }
 
-type RoleValue = ModelPresetSlot | "automatic" | "custom";
+type RoleValue = ModelPresetSlot | "family" | "automatic" | "custom";
 
 function roleValue(draft: AppSettings, role: ModelRole): RoleValue {
   const choice = draft.modelRoles?.[role];
   if (isTierChoice(choice)) return choice.tier;
+  if (isFamilyChoice(choice)) return "family";
   if (choice) return "custom";
   if (role === "chat" || role === "background") return "custom";
-  // Unset runs on the default tier; only Reviewers has its own choice ("Same as chat").
+  // Unset runs on the default tier, or the chat's own model for sub-agents without one.
   return defaultRoleTier(role) ?? "automatic";
+}
+
+function familyChoice(draft: AppSettings, role: ModelRole): string | undefined {
+  const choice = draft.modelRoles?.[role];
+  return isFamilyChoice(choice) ? choice.family : undefined;
 }
 
 /** The model, effort and context a custom role is set to, wherever that role keeps them. */
@@ -83,7 +98,7 @@ function customChoice(draft: AppSettings, role: ModelRole): ModelChoice {
   if (role === "chat") return { model: draft.model ?? "", reasoningEffort: draft.reasoningEffort, contextTier: draft.contextTier };
   if (role === "background") return { model: draft.deferWorker?.model ?? "", reasoningEffort: draft.deferWorker?.reasoningEffort, contextTier: draft.deferWorker?.contextTier };
   const choice = draft.modelRoles?.[role];
-  return choice && !isTierChoice(choice) ? { ...choice } : { model: "" };
+  return choice && !isTierChoice(choice) && !isFamilyChoice(choice) ? { ...choice } : { model: "" };
 }
 
 function modelName(models: readonly ModelInfo[] | undefined, id: string): string {
@@ -171,10 +186,11 @@ export function ModelsSection({ draft, setDraft, moveAction, advancedOpen = fals
   const [compareOnAtOpen] = useState(() => draft.modelAbTest?.enabled === true);
   const { data: models } = useModelsQuery();
   const available = useMemo(() => (models ?? []).filter((model) => model.policy?.state !== "disabled"), [models]);
+  const bestFamilies = useMemo(() => resolveBestModels(available, draft.bestModels), [available, draft.bestModels]);
   const queryClient = useQueryClient();
   const roles = useQuery({ queryKey: ROLES_KEY, queryFn: ({ signal }) => fetchModelRoles(signal) });
   const resolved = new Map((roles.data?.roles ?? []).map((role) => [role.role, role]));
-  const savedKey = JSON.stringify([draft.modelPresets, draft.modelRoles, draft.model, draft.reasoningEffort, draft.contextTier, draft.deferWorker]);
+  const savedKey = JSON.stringify([draft.modelPresets, draft.modelRoles, draft.bestModels, draft.model, draft.reasoningEffort, draft.contextTier, draft.deferWorker]);
   useEffect(() => {
     // The draft updates before the save; Helm shares this read of the saved roles.
     void settingsWriter.whenIdle().then(() => queryClient.invalidateQueries({ queryKey: ROLES_KEY }));
@@ -192,20 +208,35 @@ export function ModelsSection({ draft, setDraft, moveAction, advancedOpen = fals
     const nextRoles: ModelRoles = { ...draft.modelRoles };
     if (value === "preset1" || value === "preset2" || value === "preset3") {
       nextRoles[role] = { tier: value };
+    } else if (value === "family") {
+      const from = resolved.get(role);
+      const fromModel = from?.model ? modelMaker(from.model) : undefined;
+      const family = from?.family
+        ?? (fromModel && bestFamilies.some((entry) => entry.maker === fromModel) ? fromModel : undefined)
+        ?? bestFamilies[0]?.maker;
+      if (family) nextRoles[role] = { family };
     } else {
       delete nextRoles[role];
       // Custom starts from the current model; new chats and Trigger workers already store theirs.
       if (value === "custom" && role !== "chat" && role !== "background") {
         const from = resolved.get(role);
+        const currentFamily = familyChoice(draft, role);
+        const familyBest = currentFamily ? bestFamilies.find((entry) => entry.maker === currentFamily) : undefined;
         const tier = from?.tier ? presets[from.tier] : undefined;
+        const reasoningEffort = from?.reasoningEffort ?? familyBest?.reasoningEffort;
+        const contextTier = tier?.contextTier ?? from?.contextTier ?? (familyBest?.contextTier === "long_context" ? "long_context" : undefined);
         nextRoles[role] = {
-          model: from?.model ?? available[0]?.id ?? "",
-          ...(from?.reasoningEffort ? { reasoningEffort: from.reasoningEffort } : {}),
-          ...(tier?.contextTier ?? from?.contextTier ? { contextTier: tier?.contextTier ?? from?.contextTier } : {}),
+          model: from?.model ?? familyBest?.model ?? available[0]?.id ?? "",
+          ...(reasoningEffort ? { reasoningEffort } : {}),
+          ...(contextTier ? { contextTier } : {}),
         };
       }
     }
     setDraft({ ...draft, modelRoles: nextRoles });
+  };
+
+  const setFamily = (role: ModelRole, family: string) => {
+    setDraft({ ...draft, modelRoles: { ...draft.modelRoles, [role]: { family } } });
   };
 
   const setCustom = (role: ModelRole, choice: ModelChoice) => {
@@ -272,7 +303,8 @@ export function ModelsSection({ draft, setDraft, moveAction, advancedOpen = fals
             <h4 id={`role-group-${group.label}`} className="mb-1 text-xs font-medium text-text-secondary">{group.label}</h4>
             <SettingList>
               {group.roles.map((role) => <RoleRow key={role} role={role} draft={draft} view={resolved.get(role)} models={models} available={available}
-                onRole={(value) => setRole(role, value)} onCustom={(choice) => setCustom(role, choice)} />)}
+                bestFamilies={bestFamilies} onRole={(value) => setRole(role, value)} onFamily={(family) => setFamily(role, family)}
+                onCustom={(choice) => setCustom(role, choice)} />)}
             </SettingList>
           </section>)}
         </div>
@@ -534,40 +566,65 @@ function ModelAbTestResults({ report, running, models, onRejudge, rejudgePending
   );
 }
 
-function RoleRow({ role, draft, view, models, available, onRole, onCustom }: {
+function RoleRow({ role, draft, view, models, available, bestFamilies, onRole, onFamily, onCustom }: {
   role: ModelRole;
   draft: AppSettings;
   view: ResolvedModelRole | undefined;
   models: readonly ModelInfo[] | undefined;
   available: readonly ModelInfo[];
+  bestFamilies: readonly ResolvedBestModel[];
   onRole: (value: RoleValue) => void;
+  onFamily: (family: string) => void;
   onCustom: (choice: ModelChoice) => void;
 }) {
   const info = MODEL_ROLE_INFO[role];
   const value = roleValue(draft, role);
   const presets = draft.modelPresets ?? {};
+  const supportsFamily = role !== "chat" && role !== "background";
+  const selectedFamily = value === "family" ? familyChoice(draft, role) : undefined;
   const custom = value === "custom" ? customChoice(draft, role) : undefined;
   const emptyLabel = EMPTY_CUSTOM_LABEL[role];
   const options = [
     ...MODEL_PRESET_SLOTS.map((slot) => ({ value: slot as RoleValue, label: MODEL_TIER_INFO[slot].label, disabled: !presets[slot]?.model, title: presets[slot]?.model ? undefined : "Set this tier first" })),
+    ...(supportsFamily ? [{ value: "family" as RoleValue, label: "Family", disabled: bestFamilies.length === 0, title: bestFamilies.length > 0 ? "Best model from a chosen family" : "No model families available" }] : []),
     ...(info.automaticLabel ? [{ value: "automatic" as RoleValue, label: info.automaticLabel, title: info.automatic }] : []),
-    ...(role === "reviewers" ? [] : [{ value: "custom" as RoleValue, label: "Custom", title: "A model of its own" }]),
+    { value: "custom" as RoleValue, label: "Custom", title: "A model of its own" },
   ];
+  const familyOptions = [
+    ...bestFamilies.map((entry) => ({ value: entry.maker, label: modelMakerLabel(entry.maker) })),
+    ...(selectedFamily && !bestFamilies.some((entry) => entry.maker === selectedFamily)
+      ? [{ value: selectedFamily, label: modelMakerLabel(selectedFamily) }]
+      : []),
+  ];
+  const familyBest = selectedFamily ? bestFamilies.find((entry) => entry.maker === selectedFamily) : undefined;
+  const familyView = selectedFamily && view?.source === "family" && view.family === selectedFamily && (!familyBest || view.model === familyBest.model)
+    ? view
+    : undefined;
+  const familyFallback = familyBest
+    ? {
+      model: familyBest.model,
+      reasoningEffort: role === "helper" ? undefined : role === "handsFree" ? "low" : familyBest.reasoningEffort,
+      contextTier: familyBest.contextTier,
+    }
+    : undefined;
+  const familyModel = selectedFamily ? describeChoice(familyView ?? familyFallback, models) : undefined;
   const runsOn = value === "automatic"
     ? info.automatic
-    : custom
-      ? describeChoice(custom, models) ?? (emptyLabel ? `${emptyLabel}` : undefined)
-      : describeChoice(view, models);
+    : value === "family" && selectedFamily
+      ? familyModel ? `${familyModel} · ${modelMakerLabel(selectedFamily)} family` : `${modelMakerLabel(selectedFamily)} family`
+      : custom
+        ? describeChoice(custom, models) ?? (emptyLabel ? `${emptyLabel}` : undefined)
+        : describeChoice(view, models);
   // On a tier and no warning: whether anybody chose it is the only thing worth adding.
   const note = value !== "custom" && view?.source !== "automatic" && info.effortNote;
   return (
     <div className="@container/role min-w-0 py-3 first:pt-1 last:pb-0">
-      <div className="flex min-w-0 flex-col gap-2 @[42rem]/role:flex-row @[42rem]/role:items-start @[42rem]/role:justify-between @[42rem]/role:gap-6">
+      <div className="flex min-w-0 flex-col gap-2 @[44rem]/role:flex-row @[44rem]/role:items-start @[44rem]/role:justify-between @[44rem]/role:gap-6">
         <div className="min-w-0">
           <div className={DS.setting.label}>{info.label}</div>
           <div className={DS.setting.hint}>{info.description}</div>
         </div>
-        <div className="w-full shrink-0 @[42rem]/role:w-[22rem]">
+        <div className="w-full shrink-0 @[44rem]/role:w-[26rem]">
           <SegmentedControl<RoleValue> ariaLabel={`${info.label} runs on`} options={options} value={value} fullWidth
             onChange={(next) => { if (next !== value) onRole(next); }} />
         </div>
@@ -575,8 +632,16 @@ function RoleRow({ role, draft, view, models, available, onRole, onCustom }: {
       {view?.warning
         ? <p className="mt-2 flex items-start gap-1.5 text-xs text-warning"><AlertTriangle size={13} aria-hidden="true" className="mt-px shrink-0" />{view.warning}</p>
         : runsOn && <p className={cx(DS.text.meta, "mt-2")}>
-          {value === "automatic" ? runsOn : `Runs on ${runsOn}`}{view?.isDefault && value !== "custom" ? " · default" : ""}{note ? `. ${note}` : ""}
+          {value === "automatic" ? runsOn : `Runs on ${runsOn}`}{view?.isDefault && value !== "custom" && value !== "family" ? " · default" : ""}{note ? `. ${note}` : ""}
         </p>}
+      {selectedFamily !== undefined && (
+        <div className={cx(DS.surface.inset, "mt-3 space-y-2 p-3")}>
+          <FormRow label="Family">
+            <LaunchOptionRow<string> ariaLabel={`${info.label} family`} options={familyOptions} selectedValue={selectedFamily}
+              onChange={(maker) => { if (maker) onFamily(maker); }} />
+          </FormRow>
+        </div>
+      )}
       {custom && (
         <div className={cx(DS.surface.inset, "mt-3 space-y-2 p-3")}>
           <ModelChoiceFields idPrefix={`role-${role}`} name={info.label} models={available} value={custom} onChange={onCustom}

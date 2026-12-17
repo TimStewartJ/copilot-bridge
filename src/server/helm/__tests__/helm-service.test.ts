@@ -579,5 +579,12 @@ describe("Helm session profiles", () => {
     expect(applied.customAgents).toEqual([{ name: "researcher", description: "d", prompt: "p", tools: null }]);
     expect(applied.systemMessage).toEqual({ mode: "replace", content: "You are Helm's look." });
     expect(applied.workingDirectory).toBe("/data/helm/thinker");
+    // Without look-specific customAgents, ordinary chat custom agents are stripped from looks.
+    const stripped = applyHelmSessionProfile({
+      customAgents: [{ name: "coder", description: "d", prompt: "p", tools: ["edit"] }],
+      tools: [],
+      excludedTools: [],
+    }, { tools, workingDirectory: "/data/helm/thinker", systemPrompt: "You are Helm's look." }) as Record<string, any>;
+    expect(stripped.customAgents).toBeUndefined();
   });
 });

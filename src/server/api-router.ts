@@ -142,7 +142,7 @@ import { SESSION_HOLD_INTENT } from "./session-holds.js";
 import { createHelmRouter } from "./helm/helm-router.js";
 import { describeModelRoles } from "./model-roles.js";
 import { CHAT_GRADES_MAX_EXCERPT_CHATS, parseChatGradesFilters } from "./chat-grading.js";
-import { MODEL_ROLES, isTierChoice } from "../shared/model-roles.js";
+import { MODEL_ROLES, isFamilyChoice, isTierChoice } from "../shared/model-roles.js";
 import { createHelmThinkerRouter } from "./helm/thinker/router.js";
 import { createVoiceRouter } from "./voice/voice-router.js";
 import {
@@ -2243,7 +2243,7 @@ export function createApiRouter(
     // A role given a model of its own is checked like any other model choice.
     for (const role of MODEL_ROLES) {
       const choice = next.modelRoles?.[role];
-      if (!choice || isTierChoice(choice)) continue;
+      if (!choice || isTierChoice(choice) || isFamilyChoice(choice)) continue;
       const before = current.modelRoles?.[role];
       if (JSON.stringify(before) !== JSON.stringify(choice)) add({ model: choice.model });
     }

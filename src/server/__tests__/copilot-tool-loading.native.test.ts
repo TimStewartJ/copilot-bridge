@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { isRecord } from "../../shared/is-record.js";
+import { BRIDGE_CUSTOM_AGENTS, FAST_WORKER_SUBAGENT } from "../../shared/bridge-subagents.js";
 import { buildSubagentPlan } from "../../shared/subagent-settings.js";
 import { subagentOrigin } from "../session-config-builder.js";
 import { CopilotBackend } from "../agent-backend/copilot-backend.js";
@@ -238,6 +239,48 @@ it("dispatches the drawn reviewer rather than the SDK's default", async ({ signa
     expect(events.find((event) => event.type === "subagent.configured")?.data).toMatchObject({ reasoningEffort: "high", contextTier: "default" });
     expect(events.find((event) => event.type === "subagent.completed")?.data).toMatchObject({ firstDispatchedModel: id, explicitModelOverride: id });
     expect(requests.some((request) => request.model === id)).toBe(true);
+    await session.release();
+  } finally { await cleanup(); }
+});
+
+it("dispatches fast-worker with preferred model, effort, contextTier and slim tool allowlist", async ({ signal }) => {
+  const { backend, config, scripted, requests, fixtureErrors, cleanup } = await fixture(signal);
+  try {
+    const helperModel = "gpt-6-luna";
+    const session = await backend.createSession({
+      ...config,
+      availableTools: [...config.availableTools, "view"],
+      customAgents: BRIDGE_CUSTOM_AGENTS.map((agent) => ({
+        name: agent.name, displayName: agent.displayName, description: agent.description, prompt: agent.prompt, tools: [...agent.tools],
+      })),
+      inference: { ...config.inference, models: [config.model, helperModel].map((id) => ({ id, provider: "fixture" })) },
+      subagents: buildSubagentPlan({
+        helpers: { model: helperModel, reasoningEffort: "high", contextTier: "long_context" },
+      }, [
+        { id: config.model },
+        { id: helperModel, supportedReasoningEfforts: ["high"], billing: { tokenPrices: { longContext: { maxPromptTokens: 500_000 } } } },
+      ]),
+    });
+    const beforeChild = requests.length;
+    scripted.push(toolCall("call_fast_worker", "task", {
+      agent_type: FAST_WORKER_SUBAGENT, description: "Read-only lookup", name: "lookup-child", mode: "sync", prompt: "Inspect fixture state.",
+    }));
+    await session.sendAndWait({ prompt: "Delegate a read-only lookup to fast-worker." }, null);
+    const events = await sdkSession(session).getEvents();
+    expect(events.find((event) => event.type === "subagent.configured")?.data).toMatchObject({
+      reasoningEffort: "high",
+      contextTier: "long_context",
+    });
+    expect(events.find((event) => event.type === "subagent.completed")?.data).toMatchObject({
+      firstDispatchedModel: helperModel,
+    });
+    const childRequests = requests.slice(beforeChild).filter((request) => request.model === helperModel);
+    expect(childRequests).toHaveLength(1);
+    const childTools = requestToolNames(childRequests[0]);
+    expect(childTools).toContain("view");
+    expect(childTools).not.toContain("external_eager");
+    expect(childTools).not.toContain("fixture-read_0");
+    expect(fixtureErrors).toEqual([]);
     await session.release();
   } finally { await cleanup(); }
 });

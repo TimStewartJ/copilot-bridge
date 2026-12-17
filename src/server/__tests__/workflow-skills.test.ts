@@ -92,10 +92,13 @@ describe("model roles block", () => {
   it("separates routine defaults from fresh reviewer draws even before the catalog loads", () => {
     const block = formatModelRolesBlock({
       modelPresets: { preset1: { model: "gpt-fast" }, preset3: { model: "claude-deep" } },
-      modelRoles: { reviewers: { tier: "preset3" } },
+      modelRoles: { reviewers: { tier: "preset3" }, writer: { family: "claude" } },
     });
-    expect(block).toContain("- helpers (searches, commands, routine sub-tasks): gpt-fast");
-    expect(block).toContain("- reviewers (review and judgment): claude-deep");
+    expect(block).toContain("Route delegated work by picking the matching agent_type");
+    expect(block).toContain("- helpers (explore, research, task, fast-worker): gpt-fast");
+    expect(block).toContain("- general workers (general-purpose): the chat's own model");
+    expect(block).toContain("- writer: Claude family");
+    expect(block).toContain("- reviewers (code-review, security-review): claude-deep");
     expect(block).toContain("rubber-duck");
     expect(block).toContain("draw_reviewers");
     expect(block).toContain("read_session(agentModels: true)");

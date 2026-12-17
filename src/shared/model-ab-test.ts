@@ -1,8 +1,9 @@
 import type { CopilotContextTier } from "./copilot-context.js";
-import type { ModelRoleChoice } from "./model-roles.js";
+import type { ModelPresetSlot } from "./model-presets.js";
+import type { ModelRoleCustom } from "./model-roles.js";
 
 /** A tier, or a model of its own so a model can be tried before it becomes a tier. */
-export type ModelAbTestArmChoice = ModelRoleChoice;
+export type ModelAbTestArmChoice = { tier: ModelPresetSlot } | ModelRoleCustom;
 
 /** When on, each chat the user starts also runs on the other arm, and the two are compared. */
 export interface ModelAbTestSettings {

@@ -206,7 +206,10 @@ describe("CopilotBackend wrap fidelity", () => {
   });
 
   const subagentPlan = {
-    agents: { task: { model: "gpt-6-luna" }, "code-review": { model: "inherit" } },
+    agents: {
+      task: { model: "gpt-6-luna", modelPolicy: "preferred" as const, effortLevel: "max", contextTier: "default" as const },
+      "code-review": { model: "inherit", modelPolicy: "preferred" as const },
+    },
     reviews: resolveReviewPool([
       { id: "claude-opus-5.5", supportedReasoningEfforts: ["high"] },
       { id: "gpt-6.1-sol", supportedReasoningEfforts: ["max"] },
@@ -218,8 +221,9 @@ describe("CopilotBackend wrap fidelity", () => {
     let emit: (event: any) => void = () => undefined;
     session.on.mockImplementation((handler: (event: any) => void) => { emit = handler; return () => undefined; });
     const guard = vi.fn();
+    const logger = { warn: vi.fn(), error: vi.fn(), info: vi.fn() };
     const createSession = vi.fn(async (_config: { hooks: { onPreToolUse: typeof guard } }) => session);
-    const backend = new CopilotBackend({ ...createFakeClient(session), createSession } as any);
+    const backend = new CopilotBackend({ ...createFakeClient(session), createSession } as any, { logger });
     await backend.createSession({ model: "claude-opus-5.5", subagents: subagentPlan, hooks: { onPreToolUse: guard } });
     const hook = createSession.mock.calls[0][0].hooks.onPreToolUse;
     const launch = { toolName: "task", toolArgs: { agent_type: "rubber-duck", name: "check" } };
@@ -236,6 +240,9 @@ describe("CopilotBackend wrap fidelity", () => {
     }
     expect(await hook({ ...launch, toolName: "write_agent" })).toBeUndefined();
     expect(await hook({ ...launch, toolArgs: { agent_type: "general-purpose" } })).toBeUndefined();
+    expect(logger.info).not.toHaveBeenCalled();
+    expect(await hook({ toolName: "task", toolArgs: { agent_type: "coder", model: "claude-opus-5.5" } })).toBeUndefined();
+    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining("agent_type=coder model=claude-opus-5.5"));
     guard.mockResolvedValueOnce({ permissionDecision: "deny" });
     expect(await hook(launch)).toEqual({ permissionDecision: "deny" });
     expect(updateSubagentSettings).toHaveBeenCalledExactlyOnceWith({ subagents: { agents: subagentPlan.agents } });

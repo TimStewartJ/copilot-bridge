@@ -67,7 +67,10 @@ describe("Helm routes", () => {
     const patched = await request(app).patch("/api/settings").send({ modelRoles: { helm: { model: "claude-opus-5", reasoningEffort: "high" } } });
     expect(patched.status).toBe(200);
     expect(patched.body.modelRoles.helm).toEqual({ model: "claude-opus-5", reasoningEffort: "high" });
-    await request(app).patch("/api/settings").send({ modelRoles: { reviewers: { model: "claude-opus-5" } } }).expect(400);
+    const reviewer = await request(app).patch("/api/settings").send({ modelRoles: { reviewers: { family: "claude" } } });
+    expect(reviewer.status).toBe(200);
+    expect(reviewer.body.modelRoles.reviewers).toEqual({ family: "claude" });
+    await request(app).patch("/api/settings").send({ modelRoles: { chat: { model: "claude-opus-5" } } }).expect(400);
   });
 
   it("creates, resets, resumes and deletes conversations", async () => {

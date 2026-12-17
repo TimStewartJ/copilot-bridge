@@ -861,17 +861,32 @@ function keepMcpToolsLoaded(servers: unknown): unknown {
   ]));
 }
 
+type CopilotBackendLogger = Pick<Console, "warn" | "error"> & { info?: Console["info"] };
+
 // The root chat has no agentId. Nested reviewers must not borrow its model.
 type ReviewAuthors = Map<string | undefined, InferenceModel>;
 
-function withReviewDraw(hooks: SessionHooks | undefined, plan: SubagentPlan, authors: ReviewAuthors): SessionHooks {
+function withReviewDraw(
+  hooks: SessionHooks | undefined,
+  plan: SubagentPlan,
+  authors: ReviewAuthors,
+  logger?: CopilotBackendLogger,
+): SessionHooks {
   return {
     ...hooks,
     onPreToolUse: async (input, invocation) => {
       const prior = await hooks?.onPreToolUse?.(input, invocation);
       if (input.toolName !== "task" || prior?.permissionDecision === "deny" || prior?.permissionDecision === "ask") return prior;
       const args = prior?.modifiedArgs ?? input.toolArgs;
-      if (!isRecord(args) || args.agent_type !== SECOND_OPINION_SUBAGENT) return prior;
+      if (!isRecord(args)) return prior;
+      if (args.agent_type !== SECOND_OPINION_SUBAGENT) {
+        if (typeof args.model === "string" && args.model.trim()) {
+          const agentType = typeof args.agent_type === "string" ? args.agent_type : "unknown";
+          const sid = invocation?.sessionId ? `[${invocation.sessionId.slice(0, 8)}] ` : "";
+          logger?.info?.(`[copilot-backend] ${sid}Explicit task model override: agent_type=${agentType} model=${args.model.trim()}`);
+        }
+        return prior;
+      }
       if (args.model !== undefined || args.reasoning_effort !== undefined || args.context_tier !== undefined) return prior;
       const author = authors.get(input.agentId)?.model;
       if (!author) return prior;
@@ -882,7 +897,11 @@ function withReviewDraw(hooks: SessionHooks | undefined, plan: SubagentPlan, aut
   };
 }
 
-function prepareCopilotSessionConfig(config: AgentSessionConfig, fusionTiers?: FusionTierNames): {
+function prepareCopilotSessionConfig(
+  config: AgentSessionConfig,
+  fusionTiers?: FusionTierNames,
+  logger?: CopilotBackendLogger,
+): {
   sdkConfig: Record<string, unknown>;
   authors: ReviewAuthors;
   pendingInteractionEvents: boolean;
@@ -912,7 +931,7 @@ function prepareCopilotSessionConfig(config: AgentSessionConfig, fusionTiers?: F
     sdkConfig.askUserVariant = PENDING_INTERACTION_ASK_USER_VARIANT;
   }
   const authors: ReviewAuthors = new Map();
-  if (subagents?.reviews.candidates.length) sdkConfig.hooks = withReviewDraw(config.hooks, subagents, authors);
+  if (subagents?.reviews.candidates.length) sdkConfig.hooks = withReviewDraw(config.hooks, subagents, authors, logger);
   return {
     sdkConfig,
     authors,
@@ -983,7 +1002,7 @@ export class CopilotBackend implements AgentBackend {
   /** Chunks read from the runtime's stdout; a count, since only "anything since?" is asked. */
   private inboundChunks = 0;
   private inboundObserved = false;
-  private readonly logger: Pick<Console, "warn" | "error">;
+  private readonly logger: CopilotBackendLogger;
   private startPromise: Promise<unknown> | undefined;
   /** Set once by the first fence request and never cleared: a fenced backend never starts again. */
   private fenceRequested = false;
@@ -1004,7 +1023,7 @@ export class CopilotBackend implements AgentBackend {
   private agentShellInitScripts: Promise<AgentShellInitScript[]> | undefined;
 
   constructor(private readonly client: CopilotClient, options: {
-    logger?: Pick<Console, "warn" | "error">;
+    logger?: CopilotBackendLogger;
     /** Set only by the factory for the pinned, locally owning stdio runtime. */
     localStdioOwnership?: boolean;
     onWorker?: boolean;
@@ -1516,7 +1535,7 @@ export class CopilotBackend implements AgentBackend {
   async createSession(config: AgentSessionConfig): Promise<AgentSession> {
     if (!this.onWorker && typeof config.sessionId === "string" && isAnnexSession(config.sessionId)) throw new Error("Worker chats cannot open locally.");
     if (this.fenceRequested) throw new Error("Cannot create a session on a fenced backend");
-    const prepared = prepareCopilotSessionConfig(config, this.fusionTierNames);
+    const prepared = prepareCopilotSessionConfig(config, this.fusionTierNames, this.logger);
     const session = await this.client.createSession(prepared.sdkConfig);
     return this.wrapSession(session, prepared, typeof prepared.sdkConfig.model === "string" ? prepared.sdkConfig.model : undefined);
   }
@@ -1524,7 +1543,7 @@ export class CopilotBackend implements AgentBackend {
   async resumeSession(sessionId: string, { preserveModelOnResume, ...config }: AgentSessionConfig): Promise<AgentSession> {
     if (!this.onWorker && isAnnexSession(sessionId)) throw new Error("Worker chats cannot open locally.");
     if (this.fenceRequested) throw new Error("Cannot resume a session on a fenced backend");
-    const prepared = prepareCopilotSessionConfig(config, this.fusionTierNames);
+    const prepared = prepareCopilotSessionConfig(config, this.fusionTierNames, this.logger);
     const session = await this.client.resumeSession(sessionId, prepared.sdkConfig);
     if (prepared.sdkConfig.enableConfigDiscovery === true) {
       // CLI 1.0.97 drops discovered agents on resume when explicit agents are supplied.

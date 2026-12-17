@@ -18,8 +18,8 @@ function storeWith(settings: Record<string, unknown>) {
 
 const MODELS = [
   { id: "gpt-6-luna", supportedReasoningEfforts: ["none", "low", "high", "max"] },
-  { id: "gpt-6.1-sol", supportedReasoningEfforts: ["low", "high", "xhigh", "max"] },
-  { id: "claude-opus-5.5", supportedReasoningEfforts: ["low", "high", "max"] },
+  { id: "gpt-6.1-sol", supportedReasoningEfforts: ["low", "high", "xhigh", "max"], billing: { tokenPrices: { outputPrice: 400, longContext: { maxPromptTokens: 500_000 } } } },
+  { id: "claude-opus-5.5", supportedReasoningEfforts: ["low", "high", "max"], billing: { tokenPrices: { outputPrice: 500, longContext: { maxPromptTokens: 500_000 } } } },
   { id: "old-model", policy: { state: "disabled" } },
 ];
 
@@ -66,17 +66,38 @@ describe("model roles in settings", () => {
     expect(store.getSettings()).toMatchObject({ model: "claude-opus-5.5", modelRoles: { chat: { tier: "preset3" } } });
   });
 
-  it("refuses a model of its own for roles that keep it in their older field, and unknown roles", () => {
+  it("refuses a model or family for field-backed roles, invalid families, and unknown roles; allows tier, family, and custom on sub-agent roles", () => {
     const store = storeWith({ modelPresets: PRESETS });
     expect(() => store.updateSettings({ modelRoles: { chat: { model: "x" } } } as never)).toThrow(/takes a tier/);
+    expect(() => store.updateSettings({ modelRoles: { chat: { family: "claude" } } } as never)).toThrow(/takes a tier/);
+    expect(() => store.updateSettings({ modelRoles: { background: { family: "gpt" } } } as never)).toThrow(/takes a tier/);
     expect(() => store.updateSettings({ modelRoles: { nope: { tier: "preset1" } } } as never)).toThrow(/not a known role/);
-    expect(() => store.updateSettings({ modelRoles: { reviewers: { model: "x" } } } as never)).toThrow(/takes a tier/);
     // Helm's own look at all Bridges was once a role of its own; it is Helm now.
     expect(() => store.updateSettings({ modelRoles: { thinker: { tier: "preset3" } } } as never)).toThrow(/not a known role/);
     expect(() => store.updateSettings({ modelRoles: { subagents: { tier: "preset9" } } } as never)).toThrow(/preset1/);
-    store.updateSettings({ modelRoles: { subagents: { model: "gpt-6.1-sol", reasoningEffort: "xhigh" }, helm: { model: "claude-opus-5.5", reasoningEffort: "high" } } });
+    expect(() => store.updateSettings({ modelRoles: { coder: { family: "claude", tier: "preset1" } } } as never)).toThrow(/cannot combine family/);
+    expect(() => store.updateSettings({ modelRoles: { coder: { family: "claude", model: "x" } } } as never)).toThrow(/cannot combine family/);
+    expect(() => store.updateSettings({ modelRoles: { coder: { family: "bad family!" } } } as never)).toThrow(/valid model family/);
+    expect(() => store.updateSettings({ bestModels: { claude: { family: "claude" } } } as never)).toThrow(/not a family/);
+    expect(() => store.updateSettings({ modelAbTest: { enabled: false, a: { family: "claude" }, b: { tier: "preset2" } } } as never)).toThrow(/not a family/);
+    store.updateSettings({
+      modelRoles: {
+        subagents: { model: "gpt-6.1-sol", reasoningEffort: "xhigh" },
+        workers: { family: " GPT " },
+        coder: { tier: "preset2" },
+        visualReview: { family: "gemini" },
+        writer: { family: "Claude" },
+        reviewers: { model: "claude-opus-5.5", reasoningEffort: "high" },
+        helm: { model: "claude-opus-5.5", reasoningEffort: "high" },
+      },
+    });
     expect(store.getSettings().modelRoles).toEqual({
       subagents: { model: "gpt-6.1-sol", reasoningEffort: "xhigh" },
+      workers: { family: "gpt" },
+      coder: { tier: "preset2" },
+      visualReview: { family: "gemini" },
+      writer: { family: "claude" },
+      reviewers: { model: "claude-opus-5.5", reasoningEffort: "high" },
       helm: { model: "claude-opus-5.5", reasoningEffort: "high" },
     });
   });
@@ -145,30 +166,93 @@ describe("resolveModelRole", () => {
     expect(resolveModelRole({ modelPresets: PRESETS }, "helm", MODELS)).toMatchObject({ source: "tier", tier: "preset3", isDefault: true, model: "claude-opus-5.5" });
     expect(resolveModelRole({ modelPresets: PRESETS }, "subagents", MODELS)).toMatchObject({ tier: "preset1", isDefault: true, model: "gpt-6-luna" });
     expect(resolveModelRole({}, "handsFree", MODELS)).toMatchObject({ source: "automatic", isDefault: true, warning: expect.stringMatching(/Fast tier.*(?:no model|empty|unassigned).*Small jobs/i) });
-    // Reviewers stay on the chat's own model, and the field-backed roles on their older setting.
+    // Reviewers and dedicated sub-agent roles stay on the chat's own model by default.
     expect(resolveModelRole({ modelPresets: PRESETS }, "reviewers", MODELS)).toEqual({ role: "reviewers", source: "automatic" });
+    expect(resolveModelRole({ modelPresets: PRESETS }, "workers", MODELS)).toEqual({ role: "workers", source: "automatic" });
+    expect(resolveModelRole({ modelPresets: PRESETS }, "coder", MODELS)).toEqual({ role: "coder", source: "automatic" });
     expect(resolveModelRole({ modelPresets: PRESETS }, "chat", MODELS)).toEqual({ role: "chat", source: "automatic" });
+  });
+
+  it("resolves family choices via bestModels, falls back when unavailable, and handles an unloaded catalog", () => {
+    const familySettings = {
+      modelPresets: PRESETS,
+      bestModels: { claude: { model: "claude-opus-5.5", reasoningEffort: "max", contextTier: "long_context" as const } },
+      modelRoles: {
+        writer: { family: "Claude" },
+        coder: { family: "gpt" },
+        visualReview: { family: "gemini" },
+        handsFree: { family: "gpt" },
+        helper: { family: "gpt" },
+      },
+    };
+    expect(resolveModelRole(familySettings, "writer", MODELS)).toEqual({
+      role: "writer", source: "family", family: "claude", model: "claude-opus-5.5", reasoningEffort: "max", contextTier: "long_context",
+    });
+    expect(resolveModelRole(familySettings, "coder", MODELS)).toEqual({
+      role: "coder", source: "family", family: "gpt", model: "gpt-6.1-sol", reasoningEffort: "high", contextTier: "default",
+    });
+    expect(resolveModelRole(familySettings, "handsFree", MODELS)).toMatchObject({
+      source: "family", family: "gpt", model: "gpt-6.1-sol", reasoningEffort: "low",
+    });
+    expect(resolveModelRole(familySettings, "helper", MODELS)).toMatchObject({
+      source: "family", family: "gpt", model: "gpt-6.1-sol", reasoningEffort: "low",
+    });
+    expect(resolveModelRole(familySettings, "visualReview", MODELS)).toEqual({
+      role: "visualReview",
+      source: "automatic",
+      family: "gemini",
+      warning: "No Gemini models are available right now, so this uses the chat's own model.",
+    });
+    // Without the catalog, a saved best model is returned unchecked; unsaved stays family-only.
+    expect(resolveModelRole(familySettings, "writer")).toEqual({
+      role: "writer", source: "family", family: "claude", model: "claude-opus-5.5", reasoningEffort: "max", contextTier: "long_context",
+    });
+    expect(resolveModelRole(familySettings, "coder")).toEqual({
+      role: "coder", source: "family", family: "gpt",
+    });
   });
 });
 
 describe("sub-agent plan", () => {
-  const plan = (modelRoles: Record<string, unknown>) => {
-    const settings = { modelPresets: PRESETS, modelRoles } as never;
+  const plan = (modelRoles: Record<string, unknown>, bestModels?: Record<string, unknown>) => {
+    const settings = { modelPresets: PRESETS, modelRoles, ...(bestModels ? { bestModels } : {}) } as never;
     return buildSubagentPlan({
       helpers: resolveModelRole(settings, "subagents", MODELS),
+      workers: resolveModelRole(settings, "workers", MODELS),
+      coder: resolveModelRole(settings, "coder", MODELS),
+      visualReview: resolveModelRole(settings, "visualReview", MODELS),
+      writer: resolveModelRole(settings, "writer", MODELS),
       reviewers: resolveModelRole(settings, "reviewers", MODELS),
     }, MODELS);
   };
 
-  it("runs helpers and reviewers on their roles, or on the built-in helper default and the chat's model", () => {
+  it("maps all 6 sub-agent roles with preferred policy and contextTier, splitting workers from reviewers", () => {
     const automatic = plan({}).agents;
-    expect(automatic.task).toEqual({ model: "gpt-6-luna", effortLevel: "max" });
+    expect(automatic.task).toEqual({ model: "gpt-6-luna", modelPolicy: "preferred", effortLevel: "max", contextTier: "default" });
     expect(automatic.research).toEqual(automatic.task);
-    expect(automatic["code-review"]).toEqual({ model: "inherit" });
-    expect(automatic["general-purpose"]).toEqual({ model: "inherit" });
-    const tiered = plan({ subagents: { tier: "preset2" }, reviewers: { tier: "preset3" } }).agents;
-    expect(tiered.explore).toEqual({ model: "gpt-6.1-sol", effortLevel: "max" });
-    expect(tiered["security-review"]).toEqual({ model: "claude-opus-5.5", effortLevel: "high" });
+    expect(automatic["fast-worker"]).toEqual(automatic.task);
+    expect(automatic["general-purpose"]).toEqual({ model: "inherit", modelPolicy: "preferred" });
+    expect(automatic.coder).toEqual({ model: "inherit", modelPolicy: "preferred" });
+    expect(automatic["visual-review"]).toEqual({ model: "inherit", modelPolicy: "preferred" });
+    expect(automatic.writer).toEqual({ model: "inherit", modelPolicy: "preferred" });
+    expect(automatic["code-review"]).toEqual({ model: "inherit", modelPolicy: "preferred" });
+    expect(automatic["security-review"]).toEqual({ model: "inherit", modelPolicy: "preferred" });
+    const configured = plan({
+      subagents: { tier: "preset2" },
+      workers: { model: "gpt-6.1-sol", reasoningEffort: "xhigh", contextTier: "long_context" },
+      coder: { family: "gpt" },
+      visualReview: { model: "gpt-6-luna", reasoningEffort: "high", contextTier: "long_context" },
+      writer: { family: "claude" },
+      reviewers: { tier: "preset3" },
+    }, { claude: { model: "claude-opus-5.5", reasoningEffort: "high", contextTier: "long_context" } }).agents;
+    expect(configured.explore).toEqual({ model: "gpt-6.1-sol", modelPolicy: "preferred", effortLevel: "max", contextTier: "long_context" });
+    expect(configured["fast-worker"]).toEqual(configured.explore);
+    expect(configured["general-purpose"]).toEqual({ model: "gpt-6.1-sol", modelPolicy: "preferred", effortLevel: "xhigh", contextTier: "long_context" });
+    expect(configured.coder).toEqual({ model: "gpt-6.1-sol", modelPolicy: "preferred", effortLevel: "high", contextTier: "default" });
+    expect(configured["visual-review"]).toEqual({ model: "gpt-6-luna", modelPolicy: "preferred", effortLevel: "high", contextTier: "default" });
+    expect(configured.writer).toEqual({ model: "claude-opus-5.5", modelPolicy: "preferred", effortLevel: "high", contextTier: "long_context" });
+    expect(configured["security-review"]).toEqual({ model: "claude-opus-5.5", modelPolicy: "preferred", effortLevel: "high", contextTier: "long_context" });
+    expect(configured["code-review"]).toEqual(configured["security-review"]);
   });
 
   it("uses saved family picks and checks the author's vendor even outside the shortlist", () => {
@@ -209,7 +293,7 @@ describe("sub-agent plan", () => {
   it("runs Copilot Fusion sub-agents at its default level, because sub-agent settings carry no Auto tier", () => {
     const fusion = { id: "auto", selectionMode: "dynamic" as const, supportedReasoningEfforts: ["balance", "hydrafusion"] };
     const agents = buildSubagentPlan({ helpers: { model: "auto", reasoningEffort: "hydrafusion" } }, [...MODELS, fusion]).agents;
-    expect(agents.task).toEqual({ model: "auto" });
+    expect(agents.task).toEqual({ model: "auto", modelPolicy: "preferred" });
   });
 });
 

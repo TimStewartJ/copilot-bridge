@@ -9,6 +9,7 @@ import { resolveBridgeControlRoot } from "./control-root.js";
 import type { Task } from "./task-store.js";
 import type { ChecklistStore } from "./checklist-store.js";
 import { isImageGenerationEnabled, type SettingsStore } from "./settings-store.js";
+import { BRIDGE_CUSTOM_AGENTS } from "../shared/bridge-subagents.js";
 import { buildSubagentPlan, type SubagentPlan } from "../shared/subagent-settings.js";
 import { isModelUsable, resolveModelRole, resolveModelTier } from "./model-roles.js";
 import type { ModelPresetSlot } from "../shared/model-presets.js";
@@ -232,6 +233,13 @@ type BuiltSessionConfigBase = {
   onPermissionRequest?: AgentPermissionPolicy;
   onShellAuthenticationRequest?: ShellAuthHandler;
   githubMcpToolConfig?: ReturnType<typeof buildGitHubCopilotMcpToolConfig>;
+  customAgents?: Array<{
+    name: string;
+    displayName?: string;
+    description: string;
+    prompt: string;
+    tools: string[] | null;
+  }>;
   subagents?: SubagentPlan;
   hooks?: {
     onSubagentStart?: typeof subagentOrigin;
@@ -323,6 +331,13 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
       packs: packSkillDirs,
       home: getHomeSkillsDir(callbacks.getCopilotHome()),
     }),
+    customAgents: BRIDGE_CUSTOM_AGENTS.map((agent) => ({
+      name: agent.name,
+      displayName: agent.displayName,
+      description: agent.description,
+      prompt: agent.prompt,
+      tools: [...agent.tools],
+    })),
   };
   // Cloud memory off: auto-approvals would save memories server-side; set on resume too.
   cfg.memory = { enabled: false };
@@ -344,6 +359,10 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
     const models = params.options?.modelMetadata;
     cfg.subagents = buildSubagentPlan({
       helpers: resolveModelRole(settings, "subagents", models),
+      workers: resolveModelRole(settings, "workers", models),
+      coder: resolveModelRole(settings, "coder", models),
+      visualReview: resolveModelRole(settings, "visualReview", models),
+      writer: resolveModelRole(settings, "writer", models),
       reviewers: resolveModelRole(settings, "reviewers", models),
       bestModels: settings.bestModels,
     }, models);

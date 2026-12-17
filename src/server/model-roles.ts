@@ -1,14 +1,12 @@
-/** What the role resolver needs of a model; the model list and sub-agent metadata both fit. */
-export interface RoleModelInfo {
-  id: string;
-  policy?: { state?: string };
-  supportedReasoningEfforts?: readonly string[];
-}
 import type { AppSettings } from "./settings-store.js";
-import { defaultRoleTier, isTierChoice, MODEL_ROLE_INFO, MODEL_TIER_INFO, type ModelRole, type ModelRolesView, type ResolvedModelRole } from "../shared/model-roles.js";
+import { modelMakerLabel, resolveBestModels, type BestModelCatalogEntry } from "../shared/best-models.js";
+import { defaultRoleTier, isFamilyChoice, isTierChoice, MODEL_ROLE_INFO, MODEL_TIER_INFO, type ModelRole, type ModelRolesView, type ResolvedModelRole } from "../shared/model-roles.js";
 import { MODEL_PRESET_SLOTS, type ModelPresetSlot } from "../shared/model-presets.js";
 import type { CopilotContextTier } from "../shared/copilot-context.js";
 import { REASONING_EFFORT_LEVELS, resolveSupportedReasoningEffort } from "../shared/reasoning-effort.js";
+
+/** What the role resolver needs of a model; the model list and sub-agent metadata both fit. */
+export type RoleModelInfo = BestModelCatalogEntry;
 
 // These run on an older setting that holds the tier's model, so they can't fall back.
 const FIELD_BACKED_ROLES: ReadonlySet<ModelRole> = new Set(["chat", "background"]);
@@ -29,15 +27,59 @@ export function lowestSupportedEffort(model: RoleModelInfo | undefined): string 
 }
 
 /** Without `models` (still loading), a configured model is returned unchecked. */
-export function resolveModelRole(settings: Pick<AppSettings, "modelRoles" | "modelPresets">, role: ModelRole, models?: readonly RoleModelInfo[]): ResolvedModelRole {
+export function resolveModelRole(settings: Pick<AppSettings, "modelRoles" | "modelPresets" | "bestModels">, role: ModelRole, models?: readonly RoleModelInfo[]): ResolvedModelRole {
   const saved = settings.modelRoles?.[role];
   const fallbackTier = saved ? undefined : defaultRoleTier(role);
   const choice = saved ?? (fallbackTier ? { tier: fallbackTier } : undefined);
   if (!choice) return { role, source: "automatic" };
   const isDefault = !saved ? { isDefault: true as const } : {};
-  const fallback = lowerFirst(MODEL_ROLE_INFO[role].automatic);
+  const fallback = MODEL_ROLE_INFO[role].automaticLabel === "Chat"
+    ? "the chat's own model"
+    : lowerFirst(MODEL_ROLE_INFO[role].automatic);
+  if (isFamilyChoice(choice)) {
+    const family = choice.family.trim().toLowerCase();
+    if (models && models.length > 0) {
+      const best = resolveBestModels(models, settings.bestModels).find((entry) => entry.maker === family);
+      if (!best) {
+        if (FIELD_BACKED_ROLES.has(role)) {
+          return { role, source: "family", family, warning: `No ${modelMakerLabel(family)} models are available right now, so this work may fail until the role gets another model.` };
+        }
+        return { role, source: "automatic", family, ...isDefault, warning: `No ${modelMakerLabel(family)} models are available right now, so this uses ${fallback}.` };
+      }
+      const known = models.find((model) => model.id === best.model);
+      const wanted = role === "handsFree" ? HANDS_FREE_TIER_EFFORT : best.reasoningEffort;
+      const reasoningEffort = role === "helper"
+        ? (known ? lowestSupportedEffort(known) : undefined)
+        : known ? resolveSupportedReasoningEffort(wanted, known.supportedReasoningEfforts) : wanted;
+      return {
+        role,
+        source: "family",
+        family,
+        ...isDefault,
+        model: best.model,
+        ...(reasoningEffort ? { reasoningEffort } : {}),
+        contextTier: best.contextTier,
+      };
+    }
+    const savedBest = settings.bestModels?.[family];
+    if (savedBest?.model) {
+      const reasoningEffort = role === "helper"
+        ? undefined
+        : role === "handsFree" ? HANDS_FREE_TIER_EFFORT : savedBest.reasoningEffort;
+      return {
+        role,
+        source: "family",
+        family,
+        ...isDefault,
+        model: savedBest.model,
+        ...(reasoningEffort ? { reasoningEffort } : {}),
+        ...(savedBest.contextTier ? { contextTier: savedBest.contextTier } : {}),
+      };
+    }
+    return { role, source: "family", family, ...isDefault };
+  }
   const tier = isTierChoice(choice) ? choice.tier : undefined;
-  const target = tier ? settings.modelPresets?.[tier] : choice as { model: string; reasoningEffort?: string; contextTier?: "default" | "long_context" };
+  const target = isTierChoice(choice) ? settings.modelPresets?.[choice.tier] : choice;
   if (!target?.model) {
     return { role, source: "automatic", ...(tier ? { tier } : {}), ...isDefault, warning: `${tier ? `The ${MODEL_TIER_INFO[tier].label} tier` : "That choice"} has no model yet, so this uses ${fallback}.` };
   }

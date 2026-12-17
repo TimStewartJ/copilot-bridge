@@ -14,6 +14,7 @@ import { isRetryableRuntimeFenceError, RUNTIME_FENCE_BUDGET_MS } from "../server
 import { createDeadline, settleByDeadline } from "../server/deadline.js";
 import type { AgentModelInfo, AgentSession, AgentSessionConfig } from "../server/agent-backend/types.js";
 import { isAnnexSession, isWireId, type AnnexUpdateState } from "../shared/annex.js";
+import { BRIDGE_CUSTOM_AGENTS } from "../shared/bridge-subagents.js";
 import type { WorkerRelease } from "./update.js";
 import { isRecord } from "../shared/is-record.js";
 import { createChannel, MAX_FRAME, sessionMethods, type Channel, type Method } from "./channel.js";
@@ -68,6 +69,9 @@ function sessionConfig(home: string, dir: string, channel: Channel, handle: stri
   }
   return {
     ...config, tools, workingDirectory: dir, enableConfigDiscovery: true, mcpServers,
+    customAgents: BRIDGE_CUSTOM_AGENTS.map((agent) => ({
+      name: agent.name, displayName: agent.displayName, description: agent.description, prompt: agent.prompt, tools: [...agent.tools],
+    })),
     skillDirectories: [fileURLToPath(new URL("./skills", import.meta.url)), join(home, "copilot", "skills")],
     instructionDirectories: [], continuePendingWork: false,
     hooks: Object.fromEntries((Array.isArray(config.hooks) ? config.hooks : []).map(key => [key, callback(key)])),

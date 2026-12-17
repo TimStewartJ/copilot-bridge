@@ -128,20 +128,68 @@ describe("ModelsSection", () => {
     await harness.render(createElement(ModelsSection, { draft: DRAFT, setDraft }));
 
     const helm = group(harness.dom.container, "Helm brief runs on");
-    expect(findAllByTag(helm, "button").map((element) => element.textContent)).toEqual(["Fast", "Standard", "Deep", "Custom"]);
+    expect(findAllByTag(helm, "button").map((element) => element.textContent)).toEqual(["Fast", "Standard", "Deep", "Family", "Custom"]);
     const deep = getReactProps(button(helm, "Deep"))!;
     expect(deep["aria-pressed"] ?? deep["aria-checked"]).toBe(true);
     await harness.act(() => getReactProps(button(helm, "Standard"))!.onClick());
     expect(setDraft).toHaveBeenLastCalledWith(expect.objectContaining({ modelRoles: { helm: { tier: "preset2" } } }));
 
-    const reviewers = group(harness.dom.container, "Reviewers and delegated work runs on");
-    expect(findAllByTag(reviewers, "button").map((element) => element.textContent)).toEqual(["Fast", "Standard", "Deep", "Same as chat"]);
+    const reviewers = group(harness.dom.container, "Reviewers runs on");
+    expect(findAllByTag(reviewers, "button").map((element) => element.textContent)).toEqual(["Fast", "Standard", "Deep", "Family", "Chat", "Custom"]);
 
-    // Use recommended leaves Reviewers on the chat's model.
+    // Use recommended leaves Chat-default sub-agents unset while putting Helpers on Fast.
     await harness.act(() => getReactProps(button(harness!.dom.container, "Use recommended"))!.onClick());
     const recommended = setDraft.mock.lastCall?.[0].modelRoles;
-    expect(recommended).toMatchObject({ chat: { tier: "preset2" }, helm: { tier: "preset3" } });
-    expect(recommended).not.toHaveProperty("reviewers");
+    expect(recommended).toMatchObject({ chat: { tier: "preset2" }, helm: { tier: "preset3" }, subagents: { tier: "preset1" } });
+    for (const role of ["workers", "coder", "visualReview", "writer", "reviewers"]) {
+      expect(recommended).not.toHaveProperty(role);
+    }
+  });
+
+  it("renders all six sub-agent roles under Sub-agents and resolves family choices from bestModels", async () => {
+    const priced = (id: string, name: string, outputPrice: number) => ({
+      id, name, supportedReasoningEfforts: ["low", "high"], billing: { tokenPrices: { outputPrice } },
+    });
+    mocks.useModelsQuery.mockReturnValue({
+      data: [
+        priced("gpt-6-luna", "GPT-6 Luna", 50),
+        priced("gpt-6.1-sol", "GPT-6.1 Sol", 1000),
+        priced("claude-opus-5.5", "Claude Opus 5.5", 2000),
+      ],
+    });
+    const setDraft = vi.fn();
+    harness = await createReactDomHarness({ installDom: installSelectAwareDomShim });
+    const draftWithBest: AppSettings = {
+      ...DRAFT,
+      bestModels: { gpt: { model: "gpt-6-luna", reasoningEffort: "low" } },
+    };
+    await harness.render(createElement(ModelsSection, { draft: draftWithBest, setDraft }));
+
+    const subagentsSection = findAllByTag(harness.dom.container, "section")
+      .find((element) => getReactProps(element)?.["aria-labelledby"] === "role-group-Sub-agents");
+    expect(subagentsSection).toBeDefined();
+    for (const label of ["Helpers", "General workers", "Coding", "Visual review", "Writing", "Reviewers"]) {
+      expect(group(subagentsSection, `${label} runs on`)).toBeDefined();
+    }
+    expect(getReactProps(button(group(subagentsSection, "Helpers runs on"), "Fast"))?.["aria-pressed"]).toBe(true);
+    expect(getReactProps(button(group(subagentsSection, "General workers runs on"), "Chat"))?.["aria-pressed"]).toBe(true);
+    expect(getReactProps(button(group(subagentsSection, "Reviewers runs on"), "Chat"))?.["aria-pressed"]).toBe(true);
+
+    // Picking Family on Coding selects the strongest family and shows its resolved best model.
+    await harness.act(() => getReactProps(button(group(subagentsSection, "Coding runs on"), "Family"))!.onClick());
+    const onClaude = setDraft.mock.lastCall?.[0];
+    expect(onClaude.modelRoles).toEqual({ coder: { family: "claude" } });
+    await harness.render(createElement(ModelsSection, { draft: onClaude, setDraft }));
+    const familyRow = group(harness.dom.container, "Coding family");
+    expect(findAllByTag(familyRow, "button").map((element) => element.textContent)).toEqual(["Claude", "GPT"]);
+    expect(harness.dom.container.textContent).toContain("Runs on Claude Opus 5.5 · High · Claude family");
+
+    // Switching to GPT follows the user's bestModels override for the GPT family.
+    await harness.act(() => getReactProps(button(familyRow, "GPT"))!.onClick());
+    const onGpt = setDraft.mock.lastCall?.[0];
+    expect(onGpt.modelRoles).toEqual({ coder: { family: "gpt" } });
+    await harness.render(createElement(ModelsSection, { draft: onGpt, setDraft }));
+    expect(harness.dom.container.textContent).toContain("Runs on GPT-6 Luna · Low · GPT family");
   });
 
   it("lists each family's priciest model, and edits or resets one family's choice", async () => {

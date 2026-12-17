@@ -49,7 +49,7 @@ export function applyHelmSessionProfile<T extends Record<string, unknown>>(base:
     ? (base.tools as Array<{ name: string }>).filter((tool) => !ownNames.has(tool.name) && !excluded.has(tool.name))
     : [];
   const baseExcluded = Array.isArray(base.excludedTools) ? (base.excludedTools as string[]) : [];
-  const { onShellAuthenticationRequest: _nobodyToAnswer, ...rest } = base;
+  const { onShellAuthenticationRequest: _nobodyToAnswer, customAgents: _baseCustomAgents, ...rest } = base;
   return {
     ...rest,
     clientName: HELM_CLIENT_NAME,

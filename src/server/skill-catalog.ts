@@ -5,8 +5,11 @@ import {
   type SkillPackRoot,
   type SkillSummary,
 } from "./skills-registry.js";
-import { resolveModelRole, type RoleModelInfo } from "./model-roles.js";
+import { isModelUsable, resolveModelRole, type RoleModelInfo } from "./model-roles.js";
 import type { AppSettings } from "./settings-store.js";
+import { modelMakerLabel } from "../shared/best-models.js";
+import type { ResolvedModelRole } from "../shared/model-roles.js";
+import { BRIDGE_HELPER_DEFAULT } from "../shared/subagent-settings.js";
 import { SKILL_ROLES, SKILL_ROLE_DESCRIPTIONS } from "../shared/workflow-vocabulary.js";
 
 export const SKILL_CATALOG_REFRESH_MS = 5 * 60_000;
@@ -130,20 +133,42 @@ Playbooks name roles instead of services. No installed skill fills a role on thi
 
 /** Stable across chat model changes: the reviewer may be checking a different worker. */
 export function formatModelRolesBlock(
-  settings: Pick<AppSettings, "modelRoles" | "modelPresets" | "model"> | undefined,
+  settings: Pick<AppSettings, "modelRoles" | "modelPresets" | "model" | "bestModels"> | undefined,
   models?: readonly RoleModelInfo[],
 ): string | undefined {
   if (!settings) return undefined;
   const helpers = resolveModelRole(settings, "subagents", models);
+  const workers = resolveModelRole(settings, "workers", models);
+  const coder = resolveModelRole(settings, "coder", models);
+  const visualReview = resolveModelRole(settings, "visualReview", models);
+  const writer = resolveModelRole(settings, "writer", models);
   const reviewers = resolveModelRole(settings, "reviewers", models);
-  const describe = (resolved: { model?: string; reasoningEffort?: string }, fallback: string) => resolved.model
-    ? `${resolved.model}${resolved.reasoningEffort ? ` (${resolved.reasoningEffort})` : ""}`
-    : fallback;
+  const helperFallback = isModelUsable(BRIDGE_HELPER_DEFAULT.model, models)
+    ? `${BRIDGE_HELPER_DEFAULT.model} (${BRIDGE_HELPER_DEFAULT.effortLevel})`
+    : "the runtime's default";
+  const describe = (resolved: ResolvedModelRole, fallback: string) => {
+    const familyLabel = resolved.source === "family" && resolved.family
+      ? `${modelMakerLabel(resolved.family)} family`
+      : undefined;
+    if (resolved.model) {
+      const qualifiers = [
+        ...(resolved.reasoningEffort ? [resolved.reasoningEffort] : []),
+        ...(familyLabel ? [familyLabel] : []),
+      ];
+      return qualifiers.length > 0 ? `${resolved.model} (${qualifiers.join(", ")})` : resolved.model;
+    }
+    return familyLabel ?? fallback;
+  };
   return [
     "<model_roles>",
-    "Routine task calls use these defaults without overrides:",
-    `- helpers (searches, commands, routine sub-tasks): ${describe(helpers, "the runtime's default for sub-agents")}`,
-    `- reviewers (review and judgment): ${describe(reviewers, "the chat's own model")}`,
+    "Route delegated work by picking the matching agent_type rather than passing model; Bridge applies these preferred defaults automatically:",
+    `- helpers (explore, research, task, fast-worker): ${describe(helpers, helperFallback)}`,
+    `- general workers (general-purpose): ${describe(workers, "the chat's own model")}`,
+    `- coder: ${describe(coder, "the chat's own model")}`,
+    `- visual-review: ${describe(visualReview, "the chat's own model")}`,
+    `- writer: ${describe(writer, "the chat's own model")}`,
+    `- reviewers (code-review, security-review): ${describe(reviewers, "the chat's own model")}`,
+    "Use fast-worker for read-only shell/CLI/browser/Bridge lookups, coder for bounded edits/tests, visual-review for UI/screenshot checks, writer for prose/drafts, and code-review/security-review/rubber-duck for reviews or judging (never fast-worker). Override model only when escalating after two failed runs of the same brief or for an explicit user/panel request.",
     "For one second opinion on your own work, launch rubber-duck without overrides. Bridge inserts the random pick at launch; the runtime shows those fields as overrides too.",
     "For a panel, another author or no rubber-duck, call draw_reviewers once (count: 1–4; authorModels: all observed author IDs if different). Never guess. Pass each returned task's model, reasoning_effort if present and context_tier exactly to an overridable role. Do not redraw; use write_agent for follow-ups.",
     "Check read_session(agentModels: true). Count only observedModel and reported vendors for those IDs. Flag shortfalls, unknowns, fallbacks and shared makers or vendors.",

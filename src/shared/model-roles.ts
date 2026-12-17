@@ -2,9 +2,32 @@
 import type { CopilotContextTier } from "./copilot-context.js";
 import type { ModelPresetSlot } from "./model-presets.js";
 
-export type ModelRole = "chat" | "helm" | "handsFree" | "helper" | "background" | "subagents" | "reviewers";
+export type ModelRole =
+  | "chat"
+  | "helm"
+  | "handsFree"
+  | "helper"
+  | "background"
+  | "subagents"
+  | "workers"
+  | "coder"
+  | "visualReview"
+  | "writer"
+  | "reviewers";
 
-export const MODEL_ROLES: readonly ModelRole[] = ["chat", "helm", "handsFree", "background", "subagents", "reviewers", "helper"];
+export const MODEL_ROLES: readonly ModelRole[] = [
+  "chat",
+  "helm",
+  "handsFree",
+  "background",
+  "subagents",
+  "workers",
+  "coder",
+  "visualReview",
+  "writer",
+  "reviewers",
+  "helper",
+];
 
 export interface ModelRoleInfo {
   label: string;
@@ -47,15 +70,39 @@ export const MODEL_ROLE_INFO: Record<ModelRole, ModelRoleInfo> = {
   },
   subagents: {
     label: "Helpers",
-    description: "Sub-agents that run commands, read code and search the web.",
+    description: "Read-only lookups, searches, CLI/browser checks (explore, research, task, fast-worker).",
     automatic: "GPT-6 Luna at max effort (Bridge's built-in default)",
     recommended: "preset1",
   },
-  reviewers: {
-    label: "Reviewers and delegated work",
-    description: "Code review, security review, and agents that take over a build.",
+  workers: {
+    label: "General workers",
+    description: "General-purpose sub-agents for open-ended delegated tasks.",
     automatic: "Runs on the chat's own model.",
-    automaticLabel: "Same as chat",
+    automaticLabel: "Chat",
+  },
+  coder: {
+    label: "Coding",
+    description: "Focused implementation, edits, refactors, and test runs (coder).",
+    automatic: "Runs on the chat's own model.",
+    automaticLabel: "Chat",
+  },
+  visualReview: {
+    label: "Visual review",
+    description: "Live UI, screenshot, layout, and theme inspection (visual-review).",
+    automatic: "Runs on the chat's own model.",
+    automaticLabel: "Chat",
+  },
+  writer: {
+    label: "Writing",
+    description: "Voice-matched drafts, emails, docs, and copy editing (writer).",
+    automatic: "Runs on the chat's own model.",
+    automaticLabel: "Chat",
+  },
+  reviewers: {
+    label: "Reviewers",
+    description: "Code review and security review sub-agents.",
+    automatic: "Runs on the chat's own model.",
+    automaticLabel: "Chat",
   },
   helper: {
     label: "Small jobs",
@@ -82,7 +129,7 @@ export interface ModelRoleCustom {
   contextTier?: CopilotContextTier;
 }
 
-export type ModelRoleChoice = { tier: ModelPresetSlot } | ModelRoleCustom;
+export type ModelRoleChoice = { tier: ModelPresetSlot } | { family: string } | ModelRoleCustom;
 
 export type ModelRoles = Partial<Record<ModelRole, ModelRoleChoice>>;
 
@@ -101,13 +148,18 @@ export function isTierChoice(choice: ModelRoleChoice | undefined): choice is { t
   return !!choice && "tier" in choice;
 }
 
+export function isFamilyChoice(choice: ModelRoleChoice | undefined): choice is { family: string } {
+  return !!choice && "family" in choice;
+}
+
 /** How a role is set up, as the Models page and the role API describe it. */
-export type ModelRoleSource = "tier" | "custom" | "automatic";
+export type ModelRoleSource = "tier" | "family" | "custom" | "automatic";
 
 export interface ResolvedModelRole {
   role: ModelRole;
   source: ModelRoleSource;
   tier?: ModelPresetSlot;
+  family?: string;
   model?: string;
   reasoningEffort?: string;
   contextTier?: CopilotContextTier;

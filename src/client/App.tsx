@@ -87,7 +87,7 @@ import {
 } from "./lib/new-session-launch";
 import type { ModelPresetSelection } from "./lib/model-presets";
 import { getModelPresetSlotLabel, type ModelPresetSlot } from "../shared/model-presets.js";
-import type { ModelRoleChoice } from "../shared/model-roles.js";
+import type { ModelAbTestArmChoice } from "../shared/model-ab-test.js";
 import { modelUsesDynamicSelection, type CopilotContextTier } from "../shared/copilot-context.js";
 import { useTasksQuery } from "./hooks/queries/useTasks";
 import { usePlaybooksQuery } from "./hooks/queries/usePlaybooks";
@@ -2847,7 +2847,7 @@ function SessionRoute({
     && !draftLaunch?.reasoningEffort && !draftLaunch?.contextTier
     ? modelPresetMemory.abTest
     : undefined;
-  const armName = (arm: ModelRoleChoice) => ("tier" in arm
+  const armName = (arm: ModelAbTestArmChoice) => ("tier" in arm
     ? getModelPresetSlotLabel(arm.tier)
     : launchState.availableModels.find((model) => model.id === arm.model)?.name ?? arm.model);
   const rememberModelPreset = modelPresetMemory.remember;

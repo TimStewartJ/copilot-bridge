@@ -31,7 +31,7 @@ function thinks(model: AgentModelInfo | undefined): model is AgentModelInfo {
 
 /** Home briefs prefer their own role, then a reasoning chat default or a priced model. */
 export function chooseBriefModel(
-  settings: Pick<AppSettings, "model" | "reasoningEffort" | "modelPresets" | "modelRoles">,
+  settings: Pick<AppSettings, "model" | "reasoningEffort" | "modelPresets" | "modelRoles" | "bestModels">,
   allModels: readonly AgentModelInfo[],
 ): BriefModelChoice {
   const models = usableModels(allModels);

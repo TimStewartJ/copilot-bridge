@@ -18,11 +18,11 @@ import {
   isModelPresetSlot,
   type ModelPresetSlot,
 } from "../shared/model-presets.js";
-import { MODEL_COMPARISON_JUDGE_COUNT, type ModelAbTestSettings } from "../shared/model-ab-test.js";
+import { MODEL_COMPARISON_JUDGE_COUNT, type ModelAbTestArmChoice, type ModelAbTestSettings } from "../shared/model-ab-test.js";
 import { modelMaker, type BestModels } from "../shared/best-models.js";
 import { MAX_USER_NAME_LENGTH } from "../shared/user-name.js";
 import { isRecord } from "../shared/is-record.js";
-import { isModelRole, isTierChoice, type ModelRoleChoice, type ModelRoles } from "../shared/model-roles.js";
+import { isFamilyChoice, isModelRole, isTierChoice, type ModelRoleChoice, type ModelRoles } from "../shared/model-roles.js";
 import {
   MAX_SKILL_PACKS,
   isAcceptableGitRef,
@@ -575,12 +575,26 @@ function migrateFamilyDefaults(familyDefaults: ModelFamilyDefaults | undefined):
 function normalizeModelRoleChoice(value: unknown, path: string): ModelRoleChoice | undefined {
   if (value === undefined || value === null) return undefined;
   if (!isRecord(value)) validationError(`${path} must be an object`);
+  const hasTier = "tier" in value && value.tier !== undefined;
+  const hasFamily = "family" in value && value.family !== undefined;
+  const hasModel = "model" in value && value.model !== undefined;
+  if (hasFamily && (hasTier || hasModel)) {
+    validationError(`${path} cannot combine family with tier or model`);
+  }
+  if (hasFamily) {
+    if (typeof value.family !== "string") validationError(`${path}.family must be a model family name`);
+    const family = value.family.trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9._-]{0,31}$/.test(family)) {
+      validationError(`${path}.family must be a valid model family name`);
+    }
+    return { family };
+  }
   if ("tier" in value) {
     if (!isModelPresetSlot(value.tier)) validationError(`${path}.tier must be preset1, preset2 or preset3`);
     return { tier: value.tier };
   }
   if (typeof value.model !== "string" || !value.model.trim() || value.model.length > 200) {
-    validationError(`${path} needs a tier or a model`);
+    validationError(`${path} needs a tier, family, or model`);
   }
   if (value.reasoningEffort !== undefined && value.reasoningEffort !== null
     && (typeof value.reasoningEffort !== "string" || value.reasoningEffort.length > 32)) {
@@ -608,9 +622,6 @@ function normalizeModelRoles(value: unknown): ModelRoles | undefined {
     // New chats and background checks keep a custom model in their older fields.
     if (normalized && !isTierChoice(normalized) && (role === "chat" || role === "background")) {
       validationError(`modelRoles.${role} takes a tier; its own model is set with the matching setting`);
-    }
-    if (normalized && !isTierChoice(normalized) && role === "reviewers") {
-      validationError("modelRoles.reviewers takes a tier; leave it unset to use the chat's model");
     }
     if (normalized) roles[role] = normalized;
   }
@@ -679,9 +690,10 @@ function normalizeModelAbTest(value: unknown): ModelAbTestSettings | undefined {
   if (typeof value.enabled !== "boolean") validationError("modelAbTest.enabled must be a boolean");
   // Arms saved as bare tiers belong to the old random test; running both arms needs a new yes.
   const legacy = isModelPresetSlot(value.a) || isModelPresetSlot(value.b);
-  const arm = (raw: unknown, name: "a" | "b"): ModelRoleChoice => {
+  const arm = (raw: unknown, name: "a" | "b"): ModelAbTestArmChoice => {
     const choice = isModelPresetSlot(raw) ? { tier: raw } : normalizeModelRoleChoice(raw, `modelAbTest.${name}`);
     if (!choice) validationError(`modelAbTest.${name} needs a tier or a model`);
+    if (isFamilyChoice(choice)) validationError(`modelAbTest.${name} takes a tier or a model, not a family`);
     return choice;
   };
   const a = arm(value.a, "a");
@@ -705,7 +717,9 @@ function normalizeBestModels(value: unknown): BestModels {
   for (const [maker, raw] of Object.entries(value)) {
     const choice = normalizeModelRoleChoice(raw, `bestModels.${maker}`);
     if (!choice) continue;
-    if (isTierChoice(choice)) validationError(`bestModels.${maker} takes a model, not a tier`);
+    if (isTierChoice(choice) || isFamilyChoice(choice)) {
+      validationError(`bestModels.${maker} takes a model, not a ${isTierChoice(choice) ? "tier" : "family"}`);
+    }
     if (modelMaker(choice.model) !== maker) validationError(`bestModels.${maker} must be a model of that maker`);
     best[maker] = choice;
   }
@@ -722,7 +736,7 @@ function normalizeJudgePins(value: unknown): string[] {
   return ids;
 }
 
-function armSetupKey(settings: AppSettings, choice: ModelRoleChoice): string {
+function armSetupKey(settings: AppSettings, choice: ModelAbTestArmChoice): string {
   const target = isTierChoice(choice) ? settings.modelPresets?.[choice.tier] : choice;
   return target?.model ? `${target.model}|${target.reasoningEffort ?? ""}|${target.contextTier ?? "default"}` : "";
 }
