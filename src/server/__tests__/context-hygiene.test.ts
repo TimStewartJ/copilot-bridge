@@ -12,6 +12,8 @@ import {
 } from "../../shared/context-hygiene.js";
 import type { SessionContextSummary } from "../../shared/session-context.js";
 import { ContextHygieneController } from "../context-hygiene.js";
+import { normalizeLiveSessionContextEvent } from "../session-context-normalizer.js";
+import { createSessionContextStore } from "../session-context-store.js";
 import { createSettingsStore, SettingsValidationError } from "../settings-store.js";
 import { setupTestDb } from "./helpers.js";
 
@@ -250,5 +252,47 @@ describe("context hygiene controller", () => {
     getInsights.mockImplementation(() => { throw new Error("Observation unavailable"); });
     await expect(controller.maybeCompactBeforeColdWake(SESSION_ID, "trigger")).resolves.toBe(false);
     expect(startIdleCompact).not.toHaveBeenCalled();
+  });
+
+  it("does not re-compact an already-compacted session backed by sessionContextStore", async () => {
+    const db = setupTestDb();
+    try {
+      const store = createSessionContextStore(db);
+      store.recordContextEvent(normalizeLiveSessionContextEvent({
+        type: "session.usage_info", id: "u-1", timestamp: "2030-01-01T23:00:00.000Z",
+        data: { model: "example-model", tokenLimit: 900_000, currentTokens: 600_000 },
+      }, { sessionId: SESSION_ID, provider: "copilot", bridgeTurnId: "t-1" })!);
+      store.recordContextEvent(normalizeLiveSessionContextEvent({
+        type: "assistant.usage", id: "a-1", timestamp: "2030-01-01T23:00:01.000Z",
+        data: { model: "example-model", inputTokens: 600_000, cacheExpiresAt: "2030-01-01T23:05:00.000Z" },
+      }, { sessionId: SESSION_ID, provider: "copilot", bridgeTurnId: "t-1" })!);
+      store.recordContextEvent(normalizeLiveSessionContextEvent({
+        type: "session.compaction_complete", id: "c-1", timestamp: "2030-01-01T23:30:00.000Z",
+        data: { success: true, preCompactionTokens: 600_000, postCompactionTokens: 60_000 },
+      }, { sessionId: SESSION_ID, provider: "copilot" })!);
+      // Simulate a legacy summary row persisted before compaction cleared stale state.
+      db.prepare(`
+        UPDATE session_context_summary
+        SET tokensUsed = 600000, latestSnapshotAt = '2030-01-01T23:00:01.000Z', lastClearedAt = NULL
+        WHERE sessionId = ?
+      `).run(SESSION_ID);
+
+      const startIdleCompact = vi.fn().mockResolvedValue({ compacted: true });
+      const controller = new ContextHygieneController({
+        getSettings: () => ({ mcpServers: {}, contextHygiene: { minTokens: 50_000 } }),
+        getSummary: store.getSummary,
+        getInsights: (id) => store.getSessionContext(id, { limit: 1 }).insights
+          ?? { breakdown: null, lastCompaction: null, cacheExpiresAt: null },
+        isSessionBusy: () => false,
+        getSessionHold: () => null,
+        startIdleCompact,
+        now: () => NOW,
+      });
+
+      await expect(controller.maybeCompactBeforeColdWake(SESSION_ID, "trigger")).resolves.toBe(false);
+      expect(startIdleCompact).not.toHaveBeenCalled();
+    } finally {
+      db.close();
+    }
   });
 });

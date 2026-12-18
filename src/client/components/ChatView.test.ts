@@ -1042,6 +1042,60 @@ describe("ChatView cached resume loading state", () => {
       }
     });
 
+    it("clears the hint on idle historyEpoch compaction and ignores stale overlapping refreshes", async () => {
+      const compactedContext: SessionContextResponse = {
+        ...context,
+        insights: {
+          breakdown: null,
+          lastCompaction: {
+            occurredAt: "2024-01-01T00:10:00.000Z",
+            preCompactionTokens: 200_000,
+            postCompactionTokens: 45_000,
+            trigger: null,
+          },
+          cacheExpiresAt: null,
+        },
+        summary: {
+          ...context.summary!,
+          updatedAt: "2024-01-01T00:10:00.000Z",
+          latestSnapshotAt: null,
+          tokensUsed: 45_000,
+          tokensRemaining: 955_000,
+          usageRatio: 0.045,
+          compactionCount: 1,
+        },
+      };
+      const staleRefresh = createDeferred<SessionContextResponse>();
+      const freshRefresh = createDeferred<SessionContextResponse>();
+      const { dom, act, cleanup, render } = await renderChatView({
+        fetchSessionContextResult: context,
+        streamOverrides: { isStreaming: false, historyEpoch: 0 },
+      });
+      try {
+        expect(findButtonByText(dom.container, "Compact first")).toBeTruthy();
+
+        // Newer SSE compaction summary hides the stale banner before HTTP refresh finishes.
+        await render({
+          streamOverrides: {
+            isStreaming: false,
+            historyEpoch: 1,
+            contextSummary: compactedContext.summary,
+          },
+        });
+        expect(dom.container.textContent).not.toContain("Compact first");
+
+        // Overlapping refreshes must discard an older response that resolves last.
+        fetchSessionContextMock.mockReturnValueOnce(staleRefresh.promise).mockReturnValueOnce(freshRefresh.promise);
+        await render({ streamOverrides: { isStreaming: false, historyEpoch: 2, contextSummary: null } });
+        await render({ streamOverrides: { isStreaming: false, historyEpoch: 3, contextSummary: null } });
+        await act(async () => freshRefresh.resolve(compactedContext));
+        await act(async () => staleRefresh.resolve(context));
+        expect(dom.container.textContent).not.toContain("Compact first");
+      } finally {
+        await cleanup();
+      }
+    });
+
     it.each(["succeeded", "failed", "edited"] as const)("sends only an unchanged draft after a successful reset: %s", async (outcome) => {
       const draft: Draft = { text: " Draft for next turn ", attachments: [{ type: "file", path: "example.txt" }] };
       const onDraftClear = vi.fn();

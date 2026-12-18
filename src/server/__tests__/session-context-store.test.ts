@@ -506,14 +506,18 @@ describe("session context telemetry store", () => {
 
   it("resets gauge occupancy on live and replayed session.context_cleared while keeping model and window", async () => {
     const store = createSessionContextStore(setupTestDb());
-    const snapshot = (id: string, timestamp: string) => normalizeLiveSessionContextEvent({
-      type: "usage_info",
+    const snapshot = (id: string, timestamp: string, cacheExpiresAt?: string) => normalizeLiveSessionContextEvent({
+      type: cacheExpiresAt ? "assistant.usage" : "usage_info",
       id,
       timestamp,
-      data: { model: "claude-opus-5.5", contextWindow: 200_000, tokensUsed: 150_000, usage: { inputTokens: 150_000 } },
+      data: cacheExpiresAt
+        ? { model: "claude-opus-5.5", inputTokens: 150_000, cacheExpiresAt }
+        : { model: "claude-opus-5.5", contextWindow: 200_000, tokensUsed: 150_000, usage: { inputTokens: 150_000 } },
     }, { sessionId: "session-clear", provider: "copilot", bridgeTurnId: "turn-1" })!;
 
     store.recordContextEvent(snapshot("u-1", "2026-11-01T10:00:00.000Z"));
+    store.recordContextEvent(snapshot("a-1", "2026-11-01T10:00:01.000Z", "2026-11-01T10:05:00.000Z"));
+    expect(store.getSessionContext("session-clear").insights?.cacheExpiresAt).toBe("2026-11-01T10:05:00.000Z");
     expect(normalizeLiveSessionContextEvent(
       { type: "session.context_cleared", id: "sub-clear", agentId: "sub-1", timestamp: "2026-11-01T10:01:00.000Z", data: { messagesCleared: 2 } },
       { sessionId: "session-clear", provider: "copilot" },
@@ -540,6 +544,7 @@ describe("session context telemetry store", () => {
       contextWindow: "exact",
       modelUsage: "exact",
     });
+    expect(store.getSessionContext("session-clear").insights?.cacheExpiresAt).toBeNull();
 
     // Clearing lastSnapshotHash lets an identical post-clear snapshot record again.
     expect(store.recordContextEvent(snapshot("u-2", "2026-11-01T10:05:00.000Z"))).toMatchObject({
@@ -606,5 +611,88 @@ describe("session context telemetry store", () => {
       usageRatio: 0.75,
       latestSnapshotAt: "2026-11-01T10:08:00.000Z",
     });
+  });
+
+  it("updates occupancy and invalidates stale cache expiry on compaction, including legacy rows", () => {
+    const db = setupTestDb();
+    const store = createSessionContextStore(db);
+    const sid = "session-compact-stale";
+    const usage = (id: string, timestamp: string, currentTokens: number) => normalizeLiveSessionContextEvent({
+      type: "session.usage_info",
+      id,
+      timestamp,
+      data: { model: "example-model", tokenLimit: 900_000, currentTokens },
+    }, { sessionId: sid, provider: "copilot", bridgeTurnId: "turn-1" })!;
+    const cache = (id: string, timestamp: string, cacheExpiresAt: string) => normalizeLiveSessionContextEvent({
+      type: "assistant.usage",
+      id,
+      timestamp,
+      data: { model: "example-model", inputTokens: 600_000, cacheExpiresAt },
+    }, { sessionId: sid, provider: "copilot", bridgeTurnId: "turn-1" })!;
+    const compact = (id: string, timestamp: string, postCompactionTokens?: number) => normalizeLiveSessionContextEvent({
+      type: "session.compaction_complete",
+      id,
+      timestamp,
+      data: {
+        success: true,
+        preCompactionTokens: 600_000,
+        ...(postCompactionTokens !== undefined ? { postCompactionTokens } : {}),
+      },
+    }, { sessionId: sid, provider: "copilot" })!;
+
+    store.recordContextEvent(usage("u-pre", "2026-11-02T10:00:00.000Z", 600_000));
+    store.recordContextEvent(cache("a-pre", "2026-11-02T10:00:01.000Z", "2026-11-02T10:05:00.000Z"));
+    expect(store.recordContextEvent(compact("c-1", "2026-11-02T10:30:00.000Z", 45_000))).toMatchObject({
+      tokensUsed: 45_000,
+      tokensRemaining: 855_000,
+      usageRatio: 45_000 / 900_000,
+      latestSnapshotAt: null,
+      compactionCount: 1,
+    });
+    expect(store.getSessionContext(sid).insights?.cacheExpiresAt).toBeNull();
+
+    // Out-of-order pre-compaction and equal-timestamp snapshots must not restore stale usage.
+    store.recordContextEvent(usage("u-late-pre", "2026-11-02T10:20:00.000Z", 590_000));
+    store.recordContextEvent(cache("a-tie", "2026-11-02T10:30:00.000Z", "2026-11-02T10:35:00.000Z"));
+    expect(store.getSummary(sid)).toMatchObject({ tokensUsed: 45_000, latestSnapshotAt: null });
+    expect(store.getSessionContext(sid).insights?.cacheExpiresAt).toBeNull();
+
+    // Compaction without postCompactionTokens clears occupancy instead of keeping stale tokens.
+    expect(store.recordContextEvent(compact("c-no-post", "2026-11-02T10:31:00.000Z"))).toMatchObject({
+      tokensUsed: null,
+      tokensRemaining: null,
+      usageRatio: null,
+      latestSnapshotAt: null,
+      compactionCount: 2,
+    });
+
+    // Post-compaction snapshots restore usage; older compactions do not clobber them.
+    store.recordContextEvent(usage("u-post", "2026-11-02T10:40:00.000Z", 90_000));
+    store.recordContextEvent(cache("a-post", "2026-11-02T10:40:01.000Z", "2026-11-02T10:45:00.000Z"));
+    store.recordContextEvent(compact("c-older", "2026-11-02T10:35:00.000Z", 30_000));
+    store.recordContextEvent(usage("u-mid-old", "2026-11-02T10:38:00.000Z", 70_000));
+    expect(store.getSummary(sid)).toMatchObject({
+      tokensUsed: 90_000,
+      tokensRemaining: 810_000,
+      latestSnapshotAt: "2026-11-02T10:40:01.000Z",
+      compactionCount: 3,
+    });
+    expect(store.getSessionContext(sid).insights?.cacheExpiresAt).toBe("2026-11-02T10:45:00.000Z");
+
+    // Simulate a legacy pre-fix summary row whose pre-compaction tokensUsed stayed stale on disk.
+    db.prepare(`
+      UPDATE session_context_summary
+      SET tokensUsed = 600000, tokensRemaining = 300000, usageRatio = 0.6667,
+          latestSnapshotAt = '2026-11-02T10:00:01.000Z', lastClearedAt = NULL
+      WHERE sessionId = ?
+    `).run(sid);
+    db.prepare("DELETE FROM session_context_events WHERE sessionId = ? AND occurredAt > '2026-11-02T10:30:00.000Z'").run(sid);
+    const healed = store.getSessionContext(sid);
+    expect(healed.summary).toMatchObject({
+      tokensUsed: 45_000,
+      tokensRemaining: 855_000,
+      latestSnapshotAt: null,
+    });
+    expect(healed.insights?.cacheExpiresAt).toBeNull();
   });
 });

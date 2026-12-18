@@ -1180,37 +1180,51 @@ export default function ChatView({
     return result;
   }, [sessionId, refreshMcpObservation]);
 
+  const contextRequestSeqRef = useRef(0);
+  const contextAbortRef = useRef<AbortController | null>(null);
   const refreshSessionContext = useCallback(async (
     targetSessionId: string,
-    options: { background?: boolean; signal?: AbortSignal } = {},
+    options: { background?: boolean } = {},
   ) => {
+    const requestSeq = ++contextRequestSeqRef.current;
+    contextAbortRef.current?.abort();
+    const controller = new AbortController();
+    contextAbortRef.current = controller;
     if (!options.background) setSessionContextLoading(true);
     setSessionContextError(null);
     try {
-      const nextContext = await fetchSessionContext(targetSessionId, { signal: options.signal });
-      if (options.signal?.aborted) return;
+      const nextContext = await fetchSessionContext(targetSessionId, { signal: controller.signal });
+      if (requestSeq !== contextRequestSeqRef.current || controller.signal.aborted) return;
       setSessionContext(nextContext);
     } catch (error) {
-      if (options.signal?.aborted || isAbortError(error)) return;
+      if (requestSeq !== contextRequestSeqRef.current || controller.signal.aborted || isAbortError(error)) return;
       setSessionContextError(getErrorMessage(error));
     } finally {
-      if (!options.signal?.aborted) setSessionContextLoading(false);
+      if (requestSeq === contextRequestSeqRef.current && !controller.signal.aborted) {
+        setSessionContextLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     if (!sessionId || historicalMode) {
+      contextRequestSeqRef.current += 1;
+      contextAbortRef.current?.abort();
+      contextAbortRef.current = null;
       contextRefreshStreamingRef.current = false;
       setSessionContext(null);
       setSessionContextError(null);
       setSessionContextLoading(false);
       return;
     }
-    const controller = new AbortController();
     setSessionContext(null);
     setSessionContextError(null);
-    void refreshSessionContext(sessionId, { signal: controller.signal });
-    return () => controller.abort();
+    void refreshSessionContext(sessionId);
+    return () => {
+      contextRequestSeqRef.current += 1;
+      contextAbortRef.current?.abort();
+      contextAbortRef.current = null;
+    };
   }, [historicalMode, historySignal, refreshSessionContext, reloadToken, sessionId]);
 
   useEffect(() => {
@@ -1563,7 +1577,15 @@ export default function ChatView({
   });
   // Re-read only the newest entries (live while running, tail after); a window read costs more.
   useCounterAdvance(sessionId, historyEpoch, () => {
-    if (!historicalMode) historyRef.current.refresh({ silent: true, reach: isStreaming ? "live" : "tail" });
+    if (historicalMode) return;
+    historyRef.current.refresh({ silent: true, reach: isStreaming ? "live" : "tail" });
+    if (sessionId && !isStreaming) {
+      void refreshSessionContext(sessionId, { background: true });
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.sessionUsageMetrics(sessionId),
+        exact: true,
+      });
+    }
   });
   // Agent changes outside the streamed run only show in the session list's counts, so reread then.
   const backgroundAgentCounts = backgroundAgents
@@ -3281,12 +3303,19 @@ export default function ChatView({
       showToast({ tone: "error", title: getErrorMessage(err) });
     });
   }, [resetActionsDisabled, sessionId, showToast, startReset]);
-  const cacheExpiresAt = sessionContext?.insights?.cacheExpiresAt;
-  const tokensUsed = sessionContext?.summary?.tokensUsed;
+  const matchingStreamSummary = streamContextSummary?.sessionId === sessionId ? streamContextSummary : null;
+  const summaryFromHttp = sessionContext?.summary?.sessionId === sessionId ? sessionContext.summary : null;
+  const streamSummaryNewer = Boolean(
+    matchingStreamSummary && summaryFromHttp
+    && (matchingStreamSummary.updatedAt > summaryFromHttp.updatedAt
+      || matchingStreamSummary.compactionCount > summaryFromHttp.compactionCount),
+  );
+  const cacheExpiresAt = streamSummaryNewer ? null : sessionContext?.insights?.cacheExpiresAt;
+  const tokensUsed = (streamSummaryNewer ? matchingStreamSummary : summaryFromHttp)?.tokensUsed;
   const { minTokens } = resolveContextHygieneSettings(settings?.contextHygiene);
   const coldCacheTokens = sessionId && canResetContext && !resetActionsDisabled && !composerDisabled
     && !externallyInUse && !streamHold && !sessionContextLoading && !sessionContextError
-    && sessionContext?.summary?.sessionId === sessionId && cacheExpiresAt
+    && summaryFromHttp && cacheExpiresAt
     && dismissedCacheExpiry.get(sessionId) !== cacheExpiresAt && typeof tokensUsed === "number"
     && isColdCacheCompactCandidate({ tokensUsed, cacheExpiresAt, nowMs: Date.now(), minTokens })
     ? tokensUsed

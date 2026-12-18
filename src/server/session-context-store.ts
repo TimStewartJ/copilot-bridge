@@ -493,8 +493,17 @@ export function createSessionContextStore(db: DatabaseSync) {
     ORDER BY occurredAt DESC, id DESC
     LIMIT 1
   `);
+  const selectLatestBoundary = db.prepare(`
+    SELECT type, occurredAt, metadataJson
+    FROM session_context_events
+    WHERE sessionId = ?
+      AND type IN ('compaction', 'context_cleared')
+      AND attribution != 'subagent_turn'
+    ORDER BY occurredAt DESC, id DESC
+    LIMIT 1
+  `);
   const selectLatestCacheExpiry = db.prepare(`
-    SELECT json_extract(metadataJson, '$.cacheExpiresAt') AS cacheExpiresAt
+    SELECT occurredAt, json_extract(metadataJson, '$.cacheExpiresAt') AS cacheExpiresAt
     FROM session_context_events
     WHERE sessionId = ?
       AND type = 'context_snapshot'
@@ -504,8 +513,58 @@ export function createSessionContextStore(db: DatabaseSync) {
     LIMIT 1
   `);
 
+  function applyContextBoundary(
+    summary: HydratedSummary,
+    boundary: {
+      type: "compaction" | "context_cleared";
+      occurredAt: string;
+      metadata: Record<string, unknown> | null;
+    },
+  ): HydratedSummary {
+    const nextLastClearedAt = summary.lastClearedAt === null || boundary.occurredAt > summary.lastClearedAt
+      ? boundary.occurredAt
+      : summary.lastClearedAt;
+    // Older backfilled boundaries must not overwrite a newer snapshot or newer boundary.
+    const supersedesSnapshot = summary.latestSnapshotAt === null || boundary.occurredAt >= summary.latestSnapshotAt;
+    const supersedesBoundary = summary.lastClearedAt === null || boundary.occurredAt >= summary.lastClearedAt;
+    if (!supersedesSnapshot || !supersedesBoundary) {
+      return { ...summary, lastClearedAt: nextLastClearedAt };
+    }
+    const postTokens = boundary.type === "compaction"
+      ? metadataNumber(boundary.metadata, "postCompactionTokens")
+      : null;
+    const tokensRemaining = postTokens !== null && summary.contextWindow !== null
+      ? Math.max(0, summary.contextWindow - postTokens)
+      : null;
+    const usageRatio = postTokens !== null && summary.contextWindow !== null && summary.contextWindow > 0
+      ? normalizeUsageRatio(postTokens / summary.contextWindow)
+      : null;
+    return {
+      ...summary,
+      lastClearedAt: nextLastClearedAt,
+      latestSnapshotAt: null,
+      tokensUsed: postTokens,
+      tokensRemaining,
+      usageRatio,
+      lastSnapshotHash: null,
+    };
+  }
+
   function getSummaryInternal(sessionId: string) {
-    return hydrateSummary(selectSummary.get(sessionId) as SummaryRow | undefined);
+    const summary = hydrateSummary(selectSummary.get(sessionId) as SummaryRow | undefined);
+    if (!summary) return null;
+    const boundary = selectLatestBoundary.get(sessionId) as
+      { type: "compaction" | "context_cleared"; occurredAt: string; metadataJson: string | null } | undefined;
+    if (!boundary) return summary;
+    // Reconcile legacy summaries written before compaction updated boundary state.
+    if (summary.lastClearedAt !== null && boundary.occurredAt <= summary.lastClearedAt) {
+      return summary;
+    }
+    return applyContextBoundary(summary, {
+      type: boundary.type,
+      occurredAt: boundary.occurredAt,
+      metadata: parseJsonObject(boundary.metadataJson),
+    });
   }
 
   function shouldSkipBackfillForProvider(sessionId: string, provider: string): boolean {
@@ -575,61 +634,55 @@ export function createSessionContextStore(db: DatabaseSync) {
     const summary = current ?? createInitialSummary(event);
     // Child calls remain in the event/turn history, not the parent's context gauge.
     if (event.attribution === "subagent_turn") return summary;
-    if (event.type === "context_cleared") {
-      const nextLastClearedAt = summary.lastClearedAt === null || event.occurredAt > summary.lastClearedAt
-        ? event.occurredAt
-        : summary.lastClearedAt;
-      // An older clear backfilled after a newer snapshot must not wipe that newer reading.
-      const clearsCurrent = summary.latestSnapshotAt === null || event.occurredAt >= summary.latestSnapshotAt;
-      return {
+    if (event.type === "context_cleared" || event.type === "compaction") {
+      return applyContextBoundary({
         ...summary,
         provider: normalizeProvider(event.provider),
         providerSessionId: event.providerSessionId ?? summary.providerSessionId,
         updatedAt: event.occurredAt > summary.updatedAt ? event.occurredAt : summary.updatedAt,
-        lastClearedAt: nextLastClearedAt,
-        ...(clearsCurrent ? {
-          latestSnapshotAt: null,
-          tokensUsed: null,
-          tokensRemaining: null,
-          usageRatio: null,
-          lastSnapshotHash: null,
-        } : {}),
-      };
+        currentModel: event.model ?? summary.currentModel,
+        compactionCount: summary.compactionCount + (event.type === "compaction" ? 1 : 0),
+      }, {
+        type: event.type,
+        occurredAt: event.occurredAt,
+        metadata: event.metadata ?? null,
+      });
     }
     const isSnapshot = event.type === "context_snapshot";
-    // Older backfilled snapshots must not restore usage wiped by a newer context clear.
-    const ignoreClearedSnapshotUsage = isSnapshot
-      && summary.lastClearedAt !== null
-      && event.occurredAt <= summary.lastClearedAt;
+    // Older snapshots must not restore pre-boundary usage or regress a newer snapshot.
+    const ignoreStaleSnapshotUsage = isSnapshot && (
+      (summary.lastClearedAt !== null && event.occurredAt <= summary.lastClearedAt)
+      || (summary.latestSnapshotAt !== null && event.occurredAt < summary.latestSnapshotAt)
+    );
     return {
       ...summary,
       provider: normalizeProvider(event.provider),
       providerSessionId: event.providerSessionId ?? summary.providerSessionId,
       updatedAt: event.occurredAt > summary.updatedAt ? event.occurredAt : summary.updatedAt,
       currentModel: event.model ?? summary.currentModel,
-      latestBridgeTurnId: ignoreClearedSnapshotUsage
+      latestBridgeTurnId: ignoreStaleSnapshotUsage
         ? summary.latestBridgeTurnId
         : (event.bridgeTurnId ?? summary.latestBridgeTurnId),
-      latestSnapshotAt: isSnapshot && !ignoreClearedSnapshotUsage ? event.occurredAt : summary.latestSnapshotAt,
-      contextWindow: event.contextWindow ?? summary.contextWindow,
-      tokensUsed: ignoreClearedSnapshotUsage ? summary.tokensUsed : (event.tokensUsed ?? summary.tokensUsed),
-      tokensRemaining: ignoreClearedSnapshotUsage
+      latestSnapshotAt: isSnapshot && !ignoreStaleSnapshotUsage ? event.occurredAt : summary.latestSnapshotAt,
+      contextWindow: ignoreStaleSnapshotUsage ? summary.contextWindow : (event.contextWindow ?? summary.contextWindow),
+      tokensUsed: ignoreStaleSnapshotUsage ? summary.tokensUsed : (event.tokensUsed ?? summary.tokensUsed),
+      tokensRemaining: ignoreStaleSnapshotUsage
         ? summary.tokensRemaining
         : (event.tokensRemaining ?? summary.tokensRemaining),
-      usageRatio: ignoreClearedSnapshotUsage
+      usageRatio: ignoreStaleSnapshotUsage
         ? summary.usageRatio
         : normalizeUsageRatio(event.usageRatio ?? summary.usageRatio),
-      modelUsage: ignoreClearedSnapshotUsage
+      modelUsage: ignoreStaleSnapshotUsage
         ? summary.modelUsage
         : selectLatestTokenUsage(summary.modelUsage, event.modelUsage),
       provenance: mergeProvenance(summary.provenance, event.provenance),
       snapshotCount: summary.snapshotCount + (isSnapshot ? 1 : 0),
-      compactionCount: summary.compactionCount + (event.type === "compaction" ? 1 : 0),
+      compactionCount: summary.compactionCount,
       truncationCount: summary.truncationCount + (event.type === "truncation" ? 1 : 0),
       shutdownCount: summary.shutdownCount + (event.type === "shutdown" ? 1 : 0),
       contextWindowCapability: mergeCapability(summary.contextWindowCapability, event.contextWindowCapability),
       modelUsageCapability: mergeCapability(summary.modelUsageCapability, event.modelUsageCapability),
-      lastSnapshotHash: ignoreClearedSnapshotUsage
+      lastSnapshotHash: ignoreStaleSnapshotUsage
         ? summary.lastSnapshotHash
         : (snapshotHash ?? summary.lastSnapshotHash),
     };
@@ -767,7 +820,14 @@ export function createSessionContextStore(db: DatabaseSync) {
     const compactionRow = selectLatestCompaction.get(sessionId) as
       { occurredAt: string; metadataJson: string | null } | undefined;
     const compactionMetadata = parseJsonObject(compactionRow?.metadataJson ?? null);
-    const cacheRow = selectLatestCacheExpiry.get(sessionId) as { cacheExpiresAt: unknown } | undefined;
+    const boundaryRow = selectLatestBoundary.get(sessionId) as { occurredAt: string } | undefined;
+    const cacheRow = selectLatestCacheExpiry.get(sessionId) as
+      { occurredAt: string; cacheExpiresAt: unknown } | undefined;
+    const cacheValid = Boolean(
+      cacheRow
+      && typeof cacheRow.cacheExpiresAt === "string"
+      && (!boundaryRow || cacheRow.occurredAt > boundaryRow.occurredAt),
+    );
     return {
       breakdown: breakdownRow ? {
         observedAt: breakdownRow.occurredAt,
@@ -782,7 +842,7 @@ export function createSessionContextStore(db: DatabaseSync) {
         postCompactionTokens: metadataNumber(compactionMetadata, "postCompactionTokens"),
         trigger: typeof compactionMetadata?.trigger === "string" ? compactionMetadata.trigger : null,
       } : null,
-      cacheExpiresAt: typeof cacheRow?.cacheExpiresAt === "string" ? cacheRow.cacheExpiresAt : null,
+      cacheExpiresAt: cacheValid ? (cacheRow!.cacheExpiresAt as string) : null,
     };
   }
 
