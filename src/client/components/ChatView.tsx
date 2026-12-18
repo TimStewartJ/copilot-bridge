@@ -10,6 +10,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type TouchEvent as ReactTouchEvent,
+  type WheelEvent as ReactWheelEvent,
 } from "react";
 import { createPortal } from "react-dom";
 import { useQueryClient } from "@tanstack/react-query";
@@ -45,9 +46,6 @@ import {
 import { getCachedChatSnapshot, getLatestEntryActivityTimestamp, keepLoadedEntries, maxActivityTimestamp, replaceHistoryWindow } from "../chat-cache";
 import { NO_AGENT_RECORDS, NO_HISTORY, useChatHistoryWindow } from "./chat/useChatHistoryWindow";
 import {
-  FOLLOW_BOTTOM_THRESHOLD_PX,
-  LATEST_MESSAGE_TOP_THRESHOLD_PX,
-  TAIL_THRESHOLD_PX,
   getDistanceFromBottom,
   getMaxScrollTop,
   getSafeScrollTop,
@@ -55,10 +53,11 @@ import {
 } from "./chat/useChatScroll";
 import { scrollerAtRest, ViewportKeeper, type ScrollActivity } from "./chat/TranscriptViewport";
 import {
-  isHeldOnParkedReply,
   isTranscriptAtRest,
+  isUpwardWheelIntent,
   shouldFillFromTop,
   shouldPrefetchOlderPage,
+  shouldShowJumpToLatest,
 } from "./chat/transcript-scroll-policy";
 import {
   indexUserMessageHistory,
@@ -160,7 +159,11 @@ const HISTORY_REFRESH_THROTTLE_MS = 250;
 const HISTORY_REFRESH_MAX_LIMIT = 200;
 /** A sync faster than this shows no indicator; slower ones get a full-width strip, not a flash. */
 const HISTORY_SYNC_INDICATOR_DELAY_MS = 150;
-const LIVE_STREAMING_MESSAGE_ID = "live-assistant-stream";
+const LIVE_ASSISTANT_ID_PREFIX = "live-assistant-";
+const LIVE_STREAMING_MESSAGE_ID = `${LIVE_ASSISTANT_ID_PREFIX}stream`;
+function isLiveAssistantKey(key: string | null): boolean {
+  return key !== null && key.startsWith(LIVE_ASSISTANT_ID_PREFIX);
+}
 /** How long attaching to a run's stream may take before the status line calls it reconnecting. */
 const RECONNECT_LABEL_DELAY_MS = 600;
 /** How long a pause after visible output must last before the status line appears under it. */
@@ -741,17 +744,23 @@ export default function ChatView({
   const pendingSendsRef = useRef<PendingSend[]>([]);
   const loadingMoreRef = useRef(false);
   const scrollActivityRef = useRef<ScrollActivity>({ movedAt: 0, touching: false });
+  const touchMovedRef = useRef(false);
+  const touchCleanupRef = useRef<AbortController | null>(null);
   const viewportKeeperRef = useRef<ViewportKeeper>(null);
   const historyRef = useRef(NO_HISTORY_READER);
   const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sourceMessageElementRefs = useRef(new Map<string, HTMLDivElement>());
   const latestMessageAnchorKeyRef = useRef<string | null>(null);
-  const pendingLiveAnchorCarryRef = useRef(false);
+  const preLiveMessageKeyRef = useRef<string | null>(null);
+  const pendingLiveCarryRef = useRef<{
+    sessionId: string | null;
+    turnInstanceId: string | null;
+    mode: "parked" | "ignore";
+    priorKey: string | null;
+  } | null>(null);
   /** Armed on session navigation so the first painted history lands on the newest reply's top. */
   const pendingInitialAnchorRef = useRef(false);
   const pendingHistoricalAnchorRef = useRef<string | null>(null);
-  /** Anchor applied by the navigation landing, released when a new run needs the live tail. */
-  const loadAnchoredMessageKeyRef = useRef<string | null>(null);
   const docReturnKey = useMemo(() => ["chat-doc-return", composerKey], [composerKey]);
   const openFullDoc = (path: string, hash: string) => {
     const position = captureReadingPosition();
@@ -895,13 +904,33 @@ export default function ChatView({
   useEffect(() => {
     if (isStreaming) setRetryRunError(null);
   }, [isStreaming]);
-  const offerJump = followTail || isStreaming || creating
-    || pendingUserInputs.length + pendingElicitations.length + pendingShellAuths.length > 0;
   const {
-    scrollContainerRef, contentRef, observeTail, stickToBottomRef, anchoredMessageKeyRef,
-    messageElementRefs, lastScrollTopRef, showJumpToLatest, setShowJumpToLatest,
-    cancelFollowScroll, setScrollTop, getMessageTopWithinScroller, scrollToLatest, handleUserScrollIntent,
-  } = useChatScroll(offerJump);
+    scrollContainerRef,
+    contentRef,
+    observeTail,
+    modeRef,
+    setMode,
+    isFollowing,
+    parkCandidateKeyRef,
+    latestAssistantKeyRef,
+    messageElementRefs,
+    showJumpToLatest,
+    setShowJumpToLatest,
+    setScrollTop,
+    getMessageTopWithinScroller,
+    getThreshold,
+    syncScroll,
+    landOnAnchor,
+    jumpToLatest,
+    resumeFollowing,
+    detach,
+    resetForNavigation,
+    processScrollEvent,
+  } = useChatScroll({
+    followTail,
+    disabled: historicalMode || showAttachments,
+    isTouching: () => scrollActivityRef.current.touching,
+  });
   // A live item leaves the overlay once its source event's entry is in the loaded window.
   const committedSourceEventIds = useMemo(() => getCommittedSourceEventIds(entries), [entries]);
   // Also check the watermark: entries above the loaded window are on disk but not in entries.
@@ -1073,24 +1102,29 @@ export default function ChatView({
     };
   }, [messageElementRefs, scrollContainerRef]);
 
-  // In a short pane even a single line of scrollback matters.
-  const followThreshold = followTail ? TAIL_THRESHOLD_PX : FOLLOW_BOTTOM_THRESHOLD_PX;
   const restoreReadingPosition = useCallback((scroller: HTMLElement, saved: ReadingPosition) => {
-    cancelFollowScroll();
     const top = saved.anchorKey ? getMessageTopWithinScroller(saved.anchorKey) : null;
     setScrollTop(scroller, top == null ? saved.scrollTop : top - saved.offset);
-    const away = getDistanceFromBottom(scroller) > followThreshold;
-    stickToBottomRef.current = followTail && !away;
-    anchoredMessageKeyRef.current = null;
-    setShowJumpToLatest(away);
-  }, [cancelFollowScroll, followTail, followThreshold, getMessageTopWithinScroller, setScrollTop]);
+    const dist = getDistanceFromBottom(scroller);
+    const threshold = getThreshold();
+    const away = dist > threshold;
+    const nextMode = away
+      ? { kind: "detached" as const }
+      : { kind: "following" as const, ignoreParkKey: null };
+    setMode(nextMode);
+    setShowJumpToLatest(shouldShowJumpToLatest(nextMode, dist, threshold));
+  }, [getMessageTopWithinScroller, getThreshold, setMode, setScrollTop, setShowJumpToLatest]);
 
   const captureScrollBeforeAttachments = useCallback(() => {
     const position = captureReadingPosition();
     if (sessionId && position) {
-      attachmentsScrollRef.current = { ...position, sessionId, stickToBottom: stickToBottomRef.current };
+      attachmentsScrollRef.current = {
+        ...position,
+        sessionId,
+        stickToBottom: modeRef.current.kind === "following",
+      };
     }
-  }, [captureReadingPosition, sessionId, stickToBottomRef]);
+  }, [captureReadingPosition, modeRef, sessionId]);
 
   useLayoutEffect(() => {
     const wasShowing = wasShowingAttachmentsRef.current;
@@ -1100,9 +1134,9 @@ export default function ChatView({
     attachmentsScrollRef.current = null;
     const scroller = scrollContainerRef.current;
     if (!saved || saved.sessionId !== sessionId || !scroller) return;
-    if (saved.stickToBottom) scrollToLatest({ immediate: true, force: true });
+    if (saved.stickToBottom) jumpToLatest(null);
     else restoreReadingPosition(scroller, saved);
-  }, [restoreReadingPosition, scrollContainerRef, scrollToLatest, sessionId, showAttachments]);
+  }, [jumpToLatest, restoreReadingPosition, scrollContainerRef, sessionId, showAttachments]);
 
   useEffect(() => {
     if (!sessionId || historicalMode || loading || creating) {
@@ -1193,12 +1227,12 @@ export default function ChatView({
   const handleToggleActivity = useCallback((key: string, expanded: boolean) => {
     setActivityExpansion((current) => ({ ...current, [key]: expanded }));
     // Opening earlier work stops following new output; the block still being written keeps it.
-    if (expanded && key !== liveActivityKeyRef.current) handleUserScrollIntent();
-  }, [handleUserScrollIntent]);
+    if (expanded && key !== liveActivityKeyRef.current) detach();
+  }, [detach]);
 
   const handleJumpToLatest = useCallback(() => {
-    scrollToLatest({ force: true });
-  }, [scrollToLatest]);
+    jumpToLatest();
+  }, [jumpToLatest]);
 
   const handleExitHistoricalMode = useCallback(() => {
     navigate(location.pathname, { replace: true });
@@ -1238,19 +1272,18 @@ export default function ChatView({
       setDiscardedUnsentIds(NO_IDS);
       setListedUnsentIds(NO_IDS);
     }
-    setShowJumpToLatest(false);
-    cancelFollowScroll();
-    anchoredMessageKeyRef.current = null;
-    latestMessageAnchorKeyRef.current = null;
-    pendingLiveAnchorCarryRef.current = false;
+    resetForNavigation(!historicalMode);
+    if (prevSession !== undefined && prevSession !== sessionId) {
+      latestMessageAnchorKeyRef.current = null;
+      preLiveMessageKeyRef.current = null;
+    }
+    pendingLiveCarryRef.current = null;
     messageElementRefs.current.clear();
     loadingMoreRef.current = false;
     setLoadingMore(false);
-    lastScrollTopRef.current = 0;
     if (prevSession !== sessionId) {
       // Arm only per navigation; a re-run for the same session must not yank the reading position.
       pendingInitialAnchorRef.current = sessionId !== null && !historicalMode;
-      loadAnchoredMessageKeyRef.current = null;
     }
     if (!sessionId) {
       applyAgentRecords(NO_AGENT_RECORDS);
@@ -1261,8 +1294,6 @@ export default function ChatView({
       return;
     }
 
-    // A session starts out following output, wherever the previous one was scrolled to.
-    stickToBottomRef.current = true;
     const controller = new AbortController();
     const navigatedAt = performance.now();
     let loadReported = false;
@@ -1327,7 +1358,7 @@ export default function ChatView({
             && (entry.sourceEventId === targetSourceEventId || entry.id === targetSourceEventId));
           setHistoricalUnavailable(!found);
           setHistoricalHasNewer(Boolean(hasNewer));
-          stickToBottomRef.current = false;
+          resetForNavigation(false);
           applyHistory(found ? msgs : [], {
             ...disk,
             firstItemIndex: startOffset ?? windowStart,
@@ -1483,7 +1514,6 @@ export default function ChatView({
   }, [
     applyAgentRecords,
     applyHistory,
-    cancelFollowScroll,
     // Switching between two drafts changes nothing else here, and must still clear the first.
     composerKey,
     ensureConnected,
@@ -1491,6 +1521,7 @@ export default function ChatView({
     historicalMode,
     queryClient,
     reconnect,
+    resetForNavigation,
     sessionId,
     targetSourceEventId,
   ]);
@@ -1556,18 +1587,9 @@ export default function ChatView({
     return () => clearTimeout(timer);
   }, [refreshingHistory]);
 
-  // Follow the bottom unless the reader is elsewhere (`ViewportKeeper` holds that); before paint.
-  useLayoutEffect(() => {
-    keepViewportRef.current = false;
-    // When a message is top-anchored, message-key changes handle the next scroll.
-    if (stickToBottomRef.current && !anchoredMessageKeyRef.current) {
-      scrollToLatest({ immediate: true });
-    }
-  }, [entries, scrollToLatest]);
-
   const shouldKeepViewport = useCallback(
-    () => keepViewportRef.current && (!stickToBottomRef.current || anchoredMessageKeyRef.current !== null),
-    [],
+    () => keepViewportRef.current && modeRef.current.kind !== "following",
+    [modeRef],
   );
   const shiftTranscript = useCallback((scroller: HTMLElement, delta: number) => {
     setScrollTop(scroller, getSafeScrollTop(scroller) + delta);
@@ -1608,50 +1630,69 @@ export default function ChatView({
   }, [applyHistory, historicalMode, sessionId]);
 
   const handleLoadOlderClick = useCallback(() => {
-    handleUserScrollIntent();
+    detach();
     void loadOlderMessages();
-  }, [handleUserScrollIntent, loadOlderMessages]);
+  }, [detach, loadOlderMessages]);
 
   // Track bottom-following, and fetch the previous page as the reader heads for the top.
   const handleScroll = useCallback(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
     viewportKeeperRef.current?.moved();
-    const top = getSafeScrollTop(el);
-    const previousTop = lastScrollTopRef.current;
-    if (top === previousTop) return;
-    lastScrollTopRef.current = top;
-    const parkedOn = anchoredMessageKeyRef.current;
-    const parkedTop = parkedOn ? getMessageTopWithinScroller(parkedOn) : null;
-    if (isHeldOnParkedReply(parkedTop, top, LATEST_MESSAGE_TOP_THRESHOLD_PX)) return;
-    scrollActivityRef.current.movedAt = Date.now();
-
-    const following = getDistanceFromBottom(el) <= followThreshold;
-    if (!following) cancelFollowScroll();
-    stickToBottomRef.current = following;
-    anchoredMessageKeyRef.current = null;
-    if (following || offerJump) setShowJumpToLatest(!following);
+    const moved = processScrollEvent();
+    if (!moved) return;
+    if (!moved.heldOnPark) {
+      scrollActivityRef.current.movedAt = Date.now();
+      if (scrollActivityRef.current.touching) touchMovedRef.current = true;
+    }
 
     if (shouldPrefetchOlderPage({
-      previousScrollTop: previousTop,
-      scrollTop: top,
+      previousScrollTop: moved.previousTop,
+      scrollTop: moved.top,
       clientHeight: el.clientHeight,
       loadFailed: Boolean(loadMoreError),
     })) void loadOlderMessages();
-  }, [cancelFollowScroll, followThreshold, getMessageTopWithinScroller, loadMoreError, loadOlderMessages, offerJump]);
+  }, [loadMoreError, loadOlderMessages, processScrollEvent, scrollContainerRef]);
+
+  const handleWheel = useCallback((event: ReactWheelEvent<HTMLDivElement>) => {
+    const el = scrollContainerRef.current;
+    if (!el || historicalMode || showAttachments) return;
+    if (modeRef.current.kind === "following" && isUpwardWheelIntent(event, getSafeScrollTop(el))) {
+      detach();
+    }
+  }, [detach, historicalMode, modeRef, scrollContainerRef, showAttachments]);
 
   const handleTouchStart = useCallback((event: ReactTouchEvent<HTMLDivElement>) => {
     const activity = scrollActivityRef.current;
     activity.touching = true;
-    // Listen on the node: once replaced, its touchend misses the scroller and stalls older pages.
+    touchMovedRef.current = false;
+    touchCleanupRef.current?.abort();
     const lifted = new AbortController();
-    const onLift = (end: Event) => {
-      lifted.abort();
-      activity.touching = (end as TouchEvent).touches.length > 0;
-      activity.movedAt = Date.now();
+    touchCleanupRef.current = lifted;
+    const onMove = () => {
+      touchMovedRef.current = true;
     };
-    event.target.addEventListener("touchend", onLift, { signal: lifted.signal });
-    event.target.addEventListener("touchcancel", onLift, { signal: lifted.signal });
+    const onLift = (end: Event) => {
+      if (((end as TouchEvent).touches?.length ?? 0) > 0) return;
+      lifted.abort();
+      if (touchCleanupRef.current === lifted) touchCleanupRef.current = null;
+      activity.touching = false;
+      activity.movedAt = Date.now();
+      // Catch up only on a stationary tap so an iOS swipe/momentum flick is never swallowed.
+      if (!touchMovedRef.current && modeRef.current.kind === "following") syncScroll();
+    };
+    const listenerOptions = { signal: lifted.signal };
+    // Listen on target and window so replaced DOM nodes never leave touching stuck true.
+    event.target.addEventListener("touchmove", onMove, listenerOptions);
+    event.target.addEventListener("touchend", onLift, listenerOptions);
+    event.target.addEventListener("touchcancel", onLift, listenerOptions);
+    window.addEventListener("touchend", onLift, listenerOptions);
+    window.addEventListener("touchcancel", onLift, listenerOptions);
+  }, [modeRef, syncScroll]);
+
+  useEffect(() => () => {
+    touchCleanupRef.current?.abort();
+    touchCleanupRef.current = null;
   }, []);
 
   useEffect(() => {
@@ -1782,6 +1823,8 @@ export default function ChatView({
     if (!currentSend || currentSend.delivery?.failed !== true) return;
 
     const ownerSessionId = sessionId;
+    pendingLiveCarryRef.current = null;
+    resumeFollowing();
     updateOptimisticMessageDelivery(
       currentSend.id,
       ownerSessionId,
@@ -1799,7 +1842,7 @@ export default function ChatView({
       currentSend.delivery.mode,
       currentSend.resendOf,
     );
-  }, [deliverOptimisticMessage, sessionId, updateOptimisticMessageDelivery]);
+  }, [deliverOptimisticMessage, resumeFollowing, sessionId, updateOptimisticMessageDelivery]);
 
   /** Sends a not-sent message again as a new message at the end of the chat; the original goes. */
   const handleResendUnsent = useCallback((message: ChatMessage) => {
@@ -1811,7 +1854,8 @@ export default function ChatView({
       ? undefined : storedMode ?? message.agentMode ?? DEFAULT_SEND_MODE;
     const messageId = createClientMessageId();
     historyRef.current.abandonVisibleRefresh();
-    stickToBottomRef.current = true;
+    pendingLiveCarryRef.current = null;
+    resumeFollowing();
     updatePendingSends((current) => [
       ...current,
       {
@@ -1823,7 +1867,7 @@ export default function ChatView({
       },
     ]);
     void deliverOptimisticMessage(messageId, sessionId, message.content, message.attachments, mode, originalId);
-  }, [deliverOptimisticMessage, isStreaming, sessionId, unsentMessages, updatePendingSends]);
+  }, [deliverOptimisticMessage, isStreaming, resumeFollowing, sessionId, unsentMessages, updatePendingSends]);
 
   const handleDiscardUnsent = useCallback(async (message: ChatMessage) => {
     const id = message.clientMessageId;
@@ -1881,6 +1925,8 @@ export default function ChatView({
       const draftMode = mode ?? DEFAULT_SEND_MODE;
       const draftMessageId = createClientMessageId();
       activeCreateSendIdRef.current = draftMessageId;
+      pendingLiveCarryRef.current = null;
+      resumeFollowing();
       setCreating(true);
       updatePendingSends(() => [{
         id: draftMessageId,
@@ -1901,8 +1947,8 @@ export default function ChatView({
     if (!sessionId) return;
     onDraftClear?.();
     historyRef.current.abandonVisibleRefresh();
-    // Force stick-to-bottom so auto-scroll kicks in after the next render
-    stickToBottomRef.current = true;
+    pendingLiveCarryRef.current = null;
+    resumeFollowing();
     const messageMode = isStreaming && typeof mode !== "object" ? undefined : (mode ?? DEFAULT_SEND_MODE);
     const messageId = createClientMessageId();
     updatePendingSends((current) => [
@@ -1924,6 +1970,7 @@ export default function ChatView({
     loading,
     onCreateAndSend,
     onDraftClear,
+    resumeFollowing,
     sessionId,
     updatePendingSends,
   ]);
@@ -2031,7 +2078,7 @@ export default function ChatView({
     }
     for (const segment of uncommittedAssistantSegments) {
       bucketFor(segment.turnInstanceId).push({
-        id: `live-assistant-${segment.id}`,
+        id: `${LIVE_ASSISTANT_ID_PREFIX}${segment.id}`,
         type: "message",
         role: "assistant",
         content: segment.content,
@@ -2258,7 +2305,6 @@ export default function ChatView({
     }
     return { messageAnchorKeys: keys, latestMessageKey: key, latestMessageRole: role };
   }, [displayEntries]);
-  const latestMessageAnchorKey = followTail ? null : latestMessageKey;
   useEffect(() => {
     if (!selectingMessageTarget) return;
     const stillVisible = displayEntries.some((entry, index) => (
@@ -2361,51 +2407,106 @@ export default function ChatView({
   const midRunPause = statusLineWanted && hadVisibleOutput;
   const midRunPauseSustained = useSustained(midRunPause, MID_RUN_STATUS_DELAY_MS);
   const showStatusLine = statusLineWanted && (!midRunPause || midRunPauseSustained);
+  const trailingBlock = renderBlocks[renderBlocks.length - 1];
+  const trailingAssistantKey = !followTail
+    && !hasPendingInteractions
+    && !liveActivityKey
+    && trailingBlock?.type === "message"
+    && trailingBlock.entry.role === "assistant"
+    ? latestMessageKey
+    : null;
+  const latestAssistantKey = !followTail && latestMessageRole === "assistant" ? latestMessageKey : null;
+  parkCandidateKeyRef.current = trailingAssistantKey;
+  latestAssistantKeyRef.current = latestAssistantKey;
 
+  // Carry parked/ignored live stream identity onto its disk commit, and unpark on new work.
   useLayoutEffect(() => {
-    const previousMessageKey = latestMessageAnchorKeyRef.current;
-    if (previousMessageKey === latestMessageAnchorKey) return;
+    const previousKey = latestMessageAnchorKeyRef.current;
+    latestMessageAnchorKeyRef.current = latestMessageKey;
+    const currentMode = modeRef.current;
+    const turnId = activeTurnInstanceId ?? null;
 
-    const wasAnchored = Boolean(previousMessageKey && anchoredMessageKeyRef.current === previousMessageKey);
-    loadAnchoredMessageKeyRef.current = null;
-    const isLiveMessageReplacement = previousMessageKey === LIVE_STREAMING_MESSAGE_ID
-      && latestMessageAnchorKey !== null;
-    latestMessageAnchorKeyRef.current = latestMessageAnchorKey;
-
-    if (!latestMessageAnchorKey) {
-      anchoredMessageKeyRef.current = null;
-      pendingLiveAnchorCarryRef.current = false;
-      return;
-    }
-
-    if (isLiveMessageReplacement) {
-      if (wasAnchored && latestMessageRole === "assistant") {
-        anchoredMessageKeyRef.current = latestMessageAnchorKey;
-        pendingLiveAnchorCarryRef.current = false;
-      } else if (wasAnchored) {
-        anchoredMessageKeyRef.current = null;
-        pendingLiveAnchorCarryRef.current = true;
+    if (previousKey !== latestMessageKey) {
+      if (!isLiveAssistantKey(previousKey) && isLiveAssistantKey(latestMessageKey)) {
+        preLiveMessageKeyRef.current = previousKey;
       }
-      return;
+
+      const heldLiveKey = currentMode.kind === "parked" && isLiveAssistantKey(currentMode.anchorKey)
+        ? currentMode.anchorKey
+        : currentMode.kind === "following" && isLiveAssistantKey(currentMode.ignoreParkKey)
+          ? currentMode.ignoreParkKey
+          : null;
+      if (heldLiveKey !== null && heldLiveKey !== latestMessageKey) {
+        const carryMode = currentMode.kind === "parked" ? "parked" : "ignore";
+        const isGenuineReplacement = latestMessageRole === "assistant"
+          && latestMessageKey !== null
+          && latestMessageKey !== preLiveMessageKeyRef.current;
+        if (isGenuineReplacement) {
+          pendingLiveCarryRef.current = null;
+          setMode(carryMode === "parked"
+            ? { kind: "parked", anchorKey: latestMessageKey, origin: "live" }
+            : { kind: "following", ignoreParkKey: latestMessageKey });
+        } else {
+          pendingLiveCarryRef.current = {
+            sessionId,
+            turnInstanceId: turnId,
+            mode: carryMode,
+            priorKey: latestMessageKey,
+          };
+        }
+        return;
+      }
+
+      const carry = pendingLiveCarryRef.current;
+      if (carry) {
+        const sameContext = carry.sessionId === sessionId
+          && (carry.turnInstanceId === null || turnId === null || carry.turnInstanceId === turnId);
+        const committedReply = sameContext
+          && latestMessageRole === "assistant"
+          && latestMessageKey !== null
+          && latestMessageKey !== carry.priorKey
+          && !isLiveAssistantKey(latestMessageKey);
+        if (committedReply) {
+          pendingLiveCarryRef.current = null;
+          if (carry.mode === "parked") {
+            landOnAnchor(latestMessageKey, "live");
+          } else {
+            setMode({ kind: "following", ignoreParkKey: latestMessageKey });
+          }
+          return;
+        }
+        if (!sameContext || isLiveAssistantKey(latestMessageKey) || latestMessageRole === "user") {
+          pendingLiveCarryRef.current = null;
+        }
+      }
+
+      if (previousKey && currentMode.kind === "parked") {
+        setMode({ kind: "following", ignoreParkKey: null });
+      }
     }
 
-    if (pendingLiveAnchorCarryRef.current && latestMessageRole === "assistant") {
-      anchoredMessageKeyRef.current = latestMessageAnchorKey;
-      pendingLiveAnchorCarryRef.current = false;
-      return;
+    if (modeRef.current.kind === "parked") {
+      const releaseLoadPark = modeRef.current.origin === "load" && (isStreaming || creating);
+      if (hasPendingInteractions || releaseLoadPark) {
+        setMode({ kind: "following", ignoreParkKey: modeRef.current.anchorKey });
+      }
     }
+  }, [
+    activeTurnInstanceId,
+    creating,
+    hasPendingInteractions,
+    isStreaming,
+    landOnAnchor,
+    latestMessageKey,
+    latestMessageRole,
+    modeRef,
+    sessionId,
+    setMode,
+  ]);
 
-    pendingLiveAnchorCarryRef.current = false;
-    anchoredMessageKeyRef.current = null;
-    if (previousMessageKey && stickToBottomRef.current) {
-      scrollToLatest({ anchorKey: latestMessageAnchorKey });
-    }
-  }, [latestMessageAnchorKey, latestMessageRole, scrollToLatest]);
-
-  // Land on the newest reply's start; `entries` re-runs it when cached sessions share its id.
+  // Land on the newest reply's start once per navigation; `entries` covers cached sessions.
   useLayoutEffect(() => {
     if (!pendingInitialAnchorRef.current || loading) return;
-    // Disarm even with nothing to anchor, so a reply in a chat that opened empty is live output.
     pendingInitialAnchorRef.current = false;
     const docReturn = queryClient.getQueryData<ReadingPosition>(docReturnKey);
     const scroller = scrollContainerRef.current;
@@ -2414,43 +2515,43 @@ export default function ChatView({
       restoreReadingPosition(scroller, docReturn);
       return;
     }
-    if (!latestMessageAnchorKey || latestMessageRole !== "assistant") return;
-    // Active runs keep the existing live-follow behaviour; the tail is what matters there.
-    if (isStreaming || creating) return;
-    scrollToLatest({ immediate: true, force: true, anchorKey: latestMessageAnchorKey });
-    loadAnchoredMessageKeyRef.current = anchoredMessageKeyRef.current;
-  }, [creating, docReturnKey, entries, isStreaming, latestMessageAnchorKey, latestMessageRole, loading, queryClient, restoreReadingPosition, scrollToLatest]);
-
-  // Auto-scroll during streaming until the newest message itself reaches the viewport top.
-  useEffect(() => {
-    if (showAttachments || (followTail && typeof ResizeObserver !== "undefined")) return;
-    if (!isStreaming && !creating && !hasPendingInteractions) return;
-    if (loadAnchoredMessageKeyRef.current
-      && anchoredMessageKeyRef.current === loadAnchoredMessageKeyRef.current) {
-      // New work under a still-parked transcript: jump to the live tail so status stays visible.
-      loadAnchoredMessageKeyRef.current = null;
-      scrollToLatest({ force: true });
-      return;
-    }
-    if (latestMessageAnchorKey && anchoredMessageKeyRef.current === latestMessageAnchorKey) return;
-    scrollToLatest({ anchorKey: latestMessageAnchorKey });
+    const landingKey = !isStreaming && !creating && !hasPendingInteractions ? latestAssistantKey : null;
+    landOnAnchor(landingKey);
   }, [
     creating,
+    docReturnKey,
+    entries,
+    hasPendingInteractions,
+    isStreaming,
+    landOnAnchor,
+    latestAssistantKey,
+    loading,
+    queryClient,
+    restoreReadingPosition,
+    scrollContainerRef,
+  ]);
+
+  // Single pre-paint sync for disk commits, streaming growth, tools, status, and prompts.
+  useLayoutEffect(() => {
+    keepViewportRef.current = false;
+    if (pendingInitialAnchorRef.current || loading || historicalMode || showAttachments) return;
+    syncScroll();
+  }, [
     activeTools.length,
     displayedReasoning,
     displayedStreamingContent,
-    followTail,
+    entries,
     hasPendingInteractions,
-    isStreaming,
-    latestMessageAnchorKey,
+    historicalMode,
     liveActivityKey,
     liveEntries.length,
-    pendingUserInputRequests.length,
+    loading,
     pendingElicitationRequests.length,
     pendingShellAuthRequests.length,
+    pendingUserInputRequests.length,
     runHeaderState?.phase,
-    scrollToLatest,
     showAttachments,
+    syncScroll,
   ]);
 
   const handleRetryRun = useCallback(async () => {
@@ -2459,6 +2560,8 @@ export default function ChatView({
     retryingRunRef.current = true;
     setRetryingRun(true);
     setRetryRunError(null);
+    pendingLiveCarryRef.current = null;
+    resumeFollowing();
     try {
       await retryFailedRun(runNotice.retryRunId);
       if (sessionIdRef.current === ownerSessionId) haptic("light");
@@ -2473,7 +2576,7 @@ export default function ChatView({
         setRetryingRun(false);
       }
     }
-  }, [retryFailedRun, runNotice, sessionId]);
+  }, [resumeFollowing, retryFailedRun, runNotice, sessionId]);
 
   // Pending-only UI; live tools and assistant text render in the normal chat flow.
   const retryNow = useNow(providerRetry?.phase === "waiting");
@@ -3426,62 +3529,64 @@ export default function ChatView({
           )
         )
       ) : (
-        <div
-          ref={followTail && !historicalMode ? observeTail : scrollContainerRef}
-          className={cx("flex-1 overflow-y-auto overflow-x-hidden",
-            followTail && !historicalMode && !showJumpToLatest && "[overflow-anchor:none]")}
-          onScroll={handleScroll}
-          onWheel={cancelFollowScroll}
-          onTouchStart={handleTouchStart}
-          onTouchMove={cancelFollowScroll}
-        >
-          {showHistorySync && (
-            // Zero height: the strip overlays the transcript, so toggling it moves nothing.
-            <div className="sticky top-0 z-10 h-0">
-              <div role="status" aria-live="polite" className="border-b border-border bg-bg-primary/90 backdrop-blur-sm">
-                <div className="history-sync-bar" aria-hidden="true" />
-                <div className="flex items-center justify-center gap-2 px-3 py-1.5 text-xs">
-                  <span className={cx("font-medium", DS.motion.live)}>Syncing chat history…</span>
-                  <span className="hidden text-text-faint sm:inline">{historySyncDetail}</span>
+        <div className="relative flex flex-1 min-h-0 flex-col">
+          <div
+            ref={historicalMode ? scrollContainerRef : observeTail}
+            className={cx("flex-1 overflow-y-auto overflow-x-hidden",
+              !historicalMode && isFollowing && "[overflow-anchor:none]")}
+            onScroll={handleScroll}
+            onWheel={handleWheel}
+            onTouchStart={handleTouchStart}
+          >
+            {showHistorySync && (
+              // Zero height: the strip overlays the transcript, so toggling it moves nothing.
+              <div className="sticky top-0 z-10 h-0">
+                <div role="status" aria-live="polite" className="border-b border-border bg-bg-primary/90 backdrop-blur-sm">
+                  <div className="history-sync-bar" aria-hidden="true" />
+                  <div className="flex items-center justify-center gap-2 px-3 py-1.5 text-xs">
+                    <span className={cx("font-medium", DS.motion.live)}>Syncing chat history…</span>
+                    <span className="hidden text-text-faint sm:inline">{historySyncDetail}</span>
+                  </div>
                 </div>
               </div>
+            )}
+            {!historicalMode && (hasMore || loadMoreError) && (
+              // One fixed-height row for every state, so switching never nudges the transcript.
+              <div className="flex min-h-12 items-center justify-center gap-2 px-3 text-xs md:min-h-10">
+                {loadMoreError ? (
+                  <>
+                    <span role="alert" className="text-error">{loadMoreError}</span>
+                    <Button variant="ghost" size="sm" onClick={handleLoadOlderClick}>Retry</Button>
+                  </>
+                ) : loadingMore ? (
+                  <span role="status" className={cx("text-text-muted", DS.motion.live)}>Loading older messages…</span>
+                ) : (
+                  <Button variant="ghost" size="sm" onClick={handleLoadOlderClick}>Load older messages</Button>
+                )}
+              </div>
+            )}
+            <div ref={contentRef}>
+              {/* The cached transcript shimmers during the disk read; live content stays crisp. */}
+              <ChatRunActiveProvider value={runActive}>
+                <TranscriptAgentsProvider value={transcriptAgents}>
+                  <ViewportKeeper
+                    ref={viewportKeeperRef}
+                    scrollerRef={scrollContainerRef}
+                    className={showHistorySync ? "history-syncing" : undefined}
+                    shouldKeep={shouldKeepViewport}
+                    atRest={transcriptAtRest}
+                    shift={shiftTranscript}
+                  >
+                    {renderedEntries}
+                  </ViewportKeeper>
+                </TranscriptAgentsProvider>
+              </ChatRunActiveProvider>
+              {pendingContent && <div className="pt-4">{pendingContent}</div>}
             </div>
-          )}
-          {!historicalMode && (hasMore || loadMoreError) && (
-            // One fixed-height row for every state, so switching never nudges the transcript.
-            <div className="flex min-h-12 items-center justify-center gap-2 px-3 text-xs md:min-h-10">
-              {loadMoreError ? (
-                <>
-                  <span role="alert" className="text-error">{loadMoreError}</span>
-                  <Button variant="ghost" size="sm" onClick={handleLoadOlderClick}>Retry</Button>
-                </>
-              ) : loadingMore ? (
-                <span role="status" className={cx("text-text-muted", DS.motion.live)}>Loading older messages…</span>
-              ) : (
-                <Button variant="ghost" size="sm" onClick={handleLoadOlderClick}>Load older messages</Button>
-              )}
-            </div>
-          )}
-          <div ref={contentRef}>
-            {/* The cached transcript shimmers during the disk read; live content stays crisp. */}
-            <ChatRunActiveProvider value={runActive}>
-              <TranscriptAgentsProvider value={transcriptAgents}>
-                <ViewportKeeper
-                  ref={viewportKeeperRef}
-                  scrollerRef={scrollContainerRef}
-                  className={showHistorySync ? "history-syncing" : undefined}
-                  shouldKeep={shouldKeepViewport}
-                  atRest={transcriptAtRest}
-                  shift={shiftTranscript}
-                >
-                  {renderedEntries}
-                </ViewportKeeper>
-              </TranscriptAgentsProvider>
-            </ChatRunActiveProvider>
-            {pendingContent && <div className="pt-4">{pendingContent}</div>}
+            <div aria-hidden="true" className="h-4" />
           </div>
           {!historicalMode && showJumpToLatest && (
-            <div className="sticky bottom-3 z-20 flex justify-center px-3 pointer-events-none">
+            <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center px-3">
               <button
                 type="button"
                 aria-label="Jump to latest"
@@ -3494,7 +3599,6 @@ export default function ChatView({
               </button>
             </div>
           )}
-          <div aria-hidden="true" className="h-4" />
         </div>
       )}
       {messageMenu && messageMenuTarget && (

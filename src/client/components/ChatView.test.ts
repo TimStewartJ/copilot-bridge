@@ -3920,6 +3920,230 @@ describe("ChatView live streaming UX", () => {
       });
 
       expect(scrollContainer.scrollTop).toBe(505);
+      // Clicking Jump to latest on a parked live reply resumes tail-following without re-parking.
+      expect(dom.container.textContent).toContain("Jump to latest");
+      await act(async () => {
+        clickButton(findButtonByAriaLabel(dom.container, "Jump to latest"));
+      });
+      expect(scrollContainer.scrollTop).toBe(1000);
+
+      setElementTop(liveMessage, -495);
+      setScrollGeometry(scrollContainer, { scrollHeight: 1650, clientHeight: 400, scrollTop: 1000 });
+      await render({
+        streamOverrides: {
+          streamingContent: "A streamed response with even more text after the reader jumped to the tail",
+          streamStatus: "streaming",
+          hadVisibleOutput: true,
+        },
+      });
+      expect(scrollContainer.scrollTop).toBe(1250);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it("keeps following past a tall user prompt and stays pinned when a normal chat pane resizes", async () => {
+    const resizes = stubResizeObserver();
+    const { dom, act, cleanup, render } = await renderChatView({
+      fetchMessagesFastResult: Promise.resolve({
+        messages: [{ id: "tall-user", role: "user", content: "A tall user prompt" }],
+        runState: "busy",
+        total: 1,
+        warm: true,
+        hasMore: false,
+      }),
+      streamOverrides: {
+        isStreaming: true,
+        streamStatus: "thinking",
+        streamingContent: "",
+        hadVisibleOutput: false,
+      },
+    });
+
+    try {
+      await waitUntilAct(act, () => dom.container.textContent?.includes("A tall user prompt") ?? false);
+      const scrollContainer = findScrollContainer(dom.container);
+      const userMessage = findMessageWrapperByAnchorKey(dom.container, "tall-user");
+      setElementTop(scrollContainer, 0);
+      setElementTop(userMessage, -300);
+      setScrollGeometry(scrollContainer, { scrollHeight: 1000, clientHeight: 400, scrollTop: 400 });
+
+      await render({
+        streamOverrides: {
+          isStreaming: true,
+          streamStatus: "thinking",
+          streamingContent: "",
+          hadVisibleOutput: false,
+          liveTools: [{ toolCallId: "t-1", name: "grep", startedAt: "2026-10-01T10:00:00.000Z" }],
+        },
+      });
+      await waitUntilAct(act, () => scrollContainer.scrollTop === 600);
+      expect(scrollContainer.scrollTop).toBe(600);
+
+      // Composer growth shrinks clientHeight; normal chat must stay pinned to the bottom.
+      await act(async () => {
+        setScrollGeometry(scrollContainer, { scrollHeight: 1000, clientHeight: 280, scrollTop: 600 });
+        resizes.notify(scrollContainer);
+      });
+      expect(scrollContainer.scrollTop).toBe(720);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it("re-engages follow when sending from detached mode and unparks when a user question arrives", async () => {
+    const { dom, act, cleanup, render } = await renderChatView({
+      fetchMessagesFastResult: Promise.resolve({
+        messages: [
+          { id: "u-1", role: "user", content: "First question" },
+          { id: "a-1", role: "assistant", content: "A long answer" },
+        ],
+        runState: "idle",
+        total: 2,
+        warm: true,
+        hasMore: false,
+      }),
+      streamOverrides: { isStreaming: false, streamStatus: null, pendingOrigin: null },
+    });
+
+    try {
+      await waitUntilAct(act, () => dom.container.textContent?.includes("A long answer") ?? false);
+      const scrollContainer = findScrollContainer(dom.container);
+      setScrollGeometry(scrollContainer, { scrollHeight: 1600, clientHeight: 400, scrollTop: 200 });
+
+      await act(async () => {
+        getReactProps(scrollContainer)!.onScroll();
+      });
+      expect(dom.container.textContent).toContain("Jump to latest");
+
+      // Sending a message from detached mode must resume following to the bottom.
+      await act(async () => {
+        chatInputMock.mock.calls.at(-1)?.[0].onSend("Follow up");
+      });
+      expect(scrollContainer.scrollTop).toBe(1200);
+      expect(dom.container.textContent).not.toContain("Jump to latest");
+
+      // Parking on a tall live reply releases when a pending user question arrives below.
+      const replyNode = findMessageWrapperByAnchorKey(dom.container, "a-1");
+      setElementTop(scrollContainer, 0);
+      setElementTop(replyNode, 5);
+      setScrollGeometry(scrollContainer, { scrollHeight: 1600, clientHeight: 400, scrollTop: 500 });
+      await render({
+        streamOverrides: {
+          isStreaming: true,
+          streamStatus: "streaming",
+          streamingContent: "Streaming reply",
+          hadVisibleOutput: true,
+        },
+      });
+      await render({
+        streamOverrides: {
+          isStreaming: true,
+          streamStatus: "waiting",
+          streamingContent: "Streaming reply",
+          hadVisibleOutput: true,
+          pendingUserInputs: [{
+            requestId: "req-1",
+            question: "Proceed with staging?",
+            allowFreeform: true,
+          }],
+        },
+      });
+      expect(scrollContainer.scrollTop).toBe(1200);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it("keeps a parked live reply anchored across live-assistant segment handoff and disk commit", async () => {
+    const { dom, act, cleanup, render } = await renderChatView({
+      fetchMessagesFastResult: Promise.resolve({
+        messages: [
+          { id: "u-1", role: "user", content: "Explain everything" },
+        ],
+        runState: "busy",
+        total: 1,
+        warm: true,
+        hasMore: false,
+      }),
+      streamOverrides: {
+        isStreaming: true,
+        streamStatus: "streaming",
+        streamingContent: "First streamed paragraph",
+        hadVisibleOutput: true,
+      },
+    });
+
+    try {
+      await waitUntilAct(act, () => dom.container.textContent?.includes("First streamed paragraph") ?? false);
+      const scrollContainer = findScrollContainer(dom.container);
+      const liveMessage = findMessageWrapperByAnchorKey(dom.container, "live-assistant-stream");
+      setElementTop(scrollContainer, 0);
+      setElementTop(liveMessage, 5);
+      setScrollGeometry(scrollContainer, { scrollHeight: 1200, clientHeight: 400, scrollTop: 500 });
+
+      await render({
+        streamOverrides: {
+          isStreaming: true,
+          streamStatus: "streaming",
+          streamingContent: "First streamed paragraph with enough lines to park at the top",
+          hadVisibleOutput: true,
+        },
+      });
+      await waitUntilAct(act, () => scrollContainer.scrollTop === 505);
+
+      // Stream hands off to live-assistant-<id> with a trailing completion card.
+      await render({
+        streamOverrides: {
+          isStreaming: false,
+          streamStatus: null,
+          streamingContent: "",
+          hadVisibleOutput: true,
+          liveAssistantSegments: [{
+            id: "seg-1",
+            content: "First streamed paragraph with enough lines to park at the top",
+            sourceEventId: "evt-reply-1",
+          }],
+          liveCompletion: {
+            sourceEventId: "evt-done-1",
+            completion: { content: "All checks passed." },
+          },
+        },
+      });
+      expect(scrollContainer.scrollTop).toBe(505);
+
+      // Disk history commits the assistant message and drops the uncommitted live segment.
+      fetchMessagesFastMock.mockResolvedValueOnce({
+        messages: [
+          { id: "u-1", role: "user", content: "Explain everything" },
+          { id: "disk-reply-1", sourceEventId: "evt-reply-1", role: "assistant", content: "First streamed paragraph with enough lines to park at the top" },
+          { id: "disk-done-1", sourceEventId: "evt-done-1", type: "completion", content: "All checks passed.", completion: { content: "All checks passed." } },
+        ],
+        runState: "idle",
+        total: 3,
+        warm: true,
+        hasMore: false,
+      });
+      await render({
+        streamOverrides: {
+          isStreaming: false,
+          streamStatus: null,
+          streamingContent: "",
+          hadVisibleOutput: true,
+          historyEpoch: 1,
+          liveAssistantSegments: [{
+            id: "seg-1",
+            content: "First streamed paragraph with enough lines to park at the top",
+            sourceEventId: "evt-reply-1",
+          }],
+          liveCompletion: {
+            sourceEventId: "evt-done-1",
+            completion: { content: "All checks passed." },
+          },
+        },
+      });
+      await waitUntilAct(act, () => Boolean(findAllByTag(dom.container, "DIV").find((n) => n.getAttribute("data-chat-message-key") === "disk-reply-1")));
+      expect(scrollContainer.scrollTop).toBe(505);
     } finally {
       await cleanup();
     }
