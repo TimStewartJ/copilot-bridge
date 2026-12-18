@@ -3,7 +3,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkBreaks from "remark-breaks";
 import { CircleAlert, Clock, RotateCcw, TextSelect } from "lucide-react";
-import type { ChatMessage } from "../api";
+import type { ChatMessage, VisualArtifact } from "../api";
 import { isAutopilot } from "../../shared/send-mode.js";
 import { buildToolCallForest } from "../lib/tool-call-tree";
 import remarkWikilink from "../lib/remark-wikilink";
@@ -11,6 +11,7 @@ import ToolCallTree from "./ToolCallTree";
 import { bridgeUrlTransform } from "./BridgeReference";
 import { MessageAttachments } from "./ChatAttachments";
 import { MESSAGE_MARKDOWN_COMPONENTS } from "./chat-markdown";
+import { DockedResponseImages, ResponseImageGalleryProvider } from "./InlineImageMedia";
 import { APP_PROSE } from "./shared/prose-classes";
 import { MessageActionToolbar } from "./MessageActions";
 import { DS, cx } from "../design/tokens";
@@ -36,6 +37,10 @@ interface MessageBubbleProps {
   onResendUnsent?: () => void;
   /** Quieter contrast for a progress note beside tools that a later reply superseded. */
   progressNote?: boolean;
+  /** Unembedded image visuals from this turn docked directly onto the final reply. */
+  attachedVisuals?: readonly VisualArtifact[];
+  /** Lookup of session image visuals by canonical URL so inline embeds inherit metadata. */
+  visualsByCanonicalUrl?: ReadonlyMap<string, VisualArtifact>;
 }
 
 const UNSENT_REASON: Record<NonNullable<ChatMessage["unsent"]>["state"], { label: string; title: string }> = {
@@ -110,6 +115,8 @@ export default memo(function MessageBubble({
   sessionId,
   onResendUnsent,
   progressNote = false,
+  attachedVisuals,
+  visualsByCanonicalUrl,
 }: MessageBubbleProps) {
   const isUser = message.role === "user";
   const actionSlot = actions && messageKey !== undefined && (
@@ -230,9 +237,10 @@ export default memo(function MessageBubble({
 
   const hasContent = message.content.trim().length > 0;
   const hasTools = message.toolCalls && message.toolCalls.length > 0;
+  const hasDockedVisuals = Boolean(attachedVisuals && attachedVisuals.length > 0);
 
   // Tool-only message (no text) — render compact tool blocks
-  if (!hasContent && hasTools) {
+  if (!hasContent && !hasDockedVisuals && hasTools) {
     return (
       <div className="flex justify-start min-w-0">
         <div className="group/message-bubble relative w-full max-w-full min-w-0 space-y-1">
@@ -250,21 +258,28 @@ export default memo(function MessageBubble({
           <TextSelectionControls side="left" onDone={onFinishSelectingText} />
         )}
         <BubbleActions side="left">{actionSlot}</BubbleActions>
-        {hasContent && (
-          <div
-            data-progress-note={progressNote ? "true" : undefined}
-            className={`ds-prose max-w-none py-0.5 text-sm leading-[1.7] ${
-              progressNote ? "text-text-secondary" : "text-text-primary"
-            } ${APP_PROSE} prose-p:my-2.5 prose-ul:my-2 prose-ol:my-2 prose-li:my-1 prose-table:my-3 prose-pre:bg-bg-surface prose-th:bg-bg-surface`}
-            aria-busy={isStreaming || undefined}
-          >
-            <div className={isStreaming ? "streaming-text-fade" : undefined}>
-              <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks, remarkWikilink]} components={MESSAGE_MARKDOWN_COMPONENTS} urlTransform={bridgeUrlTransform}>
-                {message.content}
-              </ReactMarkdown>
+        <ResponseImageGalleryProvider
+          markdown={message.content}
+          attachedVisuals={attachedVisuals}
+          visualsByCanonicalUrl={visualsByCanonicalUrl}
+        >
+          {hasContent && (
+            <div
+              data-progress-note={progressNote ? "true" : undefined}
+              className={`ds-prose max-w-none py-0.5 text-sm leading-[1.7] ${
+                progressNote ? "text-text-secondary" : "text-text-primary"
+              } ${APP_PROSE} prose-p:my-2.5 prose-ul:my-2 prose-ol:my-2 prose-li:my-1 prose-table:my-3 prose-pre:bg-bg-surface prose-th:bg-bg-surface`}
+              aria-busy={isStreaming || undefined}
+            >
+              <div className={isStreaming ? "streaming-text-fade" : undefined}>
+                <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks, remarkWikilink]} components={MESSAGE_MARKDOWN_COMPONENTS} urlTransform={bridgeUrlTransform}>
+                  {message.content}
+                </ReactMarkdown>
+              </div>
             </div>
-          </div>
-        )}
+          )}
+          {hasDockedVisuals && <DockedResponseImages visuals={attachedVisuals!} />}
+        </ResponseImageGalleryProvider>
         {hasTools && (
           <div className="space-y-1">
             {renderToolCalls(message.toolCalls!)}

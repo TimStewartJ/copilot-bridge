@@ -63,14 +63,43 @@ describe("publish_visual tool", () => {
     expect(result.title).toBe("My Chart");
     expect(result.mimeType).toBe("image/jpeg");
     expect(result).toMatchObject({ width: 640, height: 360 });
-    expect(bus.getSnapshot().liveVisuals).toMatchObject([{ artifactId: result.artifactId, width: 640, height: 360 }]);
+    expect(bus.getSnapshot().liveVisuals).toMatchObject([{
+      artifactId: result.artifactId,
+      width: 640,
+      height: 360,
+      timestamp: expect.any(String),
+    }]);
     expect(result.url).toMatch(/\/visuals\//);
     expect(result.downloadUrl).toMatch(/\/download/);
     expect(typeof result.artifactId).toBe("string");
     expect(result.artifactId).toMatch(/^[0-9a-f-]{36}$/i);
     expect(result.source).toBeUndefined();
     expect(result.message).toBeUndefined();
-    expect(result.content).toBe('Visual artifact "My Chart" published as a visual card in the chat; state the takeaway without re-listing what the card already shows unless asked.');
+    expect(result.markdown).toBe(`![My Chart](/api/sessions/${createInvocation().sessionId}/visuals/${result.artifactId})`);
+    expect(result.content).toContain(result.markdown);
+  });
+
+  it("emits a canonical /api/ URL in image markdown even under a staging base path", async () => {
+    const copilotHome = makeTmpDir();
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+
+    const { ctx } = createTestApp({ copilotHome });
+    ctx.apiBasePath = "/staging/abc12345/api";
+    const tool = getBridgeToolDefinitions(ctx).find((t) => t.name === "publish_visual");
+    if (!tool) throw new Error("publish_visual tool not found");
+
+    const result: any = await tool.handler(
+      {
+        kind: "image",
+        title: "Shot [dark]",
+        content: pngBytes.toString("base64"),
+        mimeType: "image/png",
+      },
+      createInvocation(),
+    );
+
+    expect(result.url).toBe(`/staging/abc12345/api/sessions/${createInvocation().sessionId}/visuals/${result.artifactId}`);
+    expect(result.markdown).toBe(`![Shot \\[dark\\]](/api/sessions/${createInvocation().sessionId}/visuals/${result.artifactId})`);
   });
 
   it("publishes an image from base64 content", async () => {

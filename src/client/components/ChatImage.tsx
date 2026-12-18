@@ -1,5 +1,5 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import { ImageOff } from "lucide-react";
+import { useCallback, useLayoutEffect, useRef, useState, type ImgHTMLAttributes } from "react";
+import { ExternalLink, ImageOff } from "lucide-react";
 import { isValidImageDimensions, type ImageDimensions } from "../../shared/image-dimensions";
 import { Button } from "../design/primitives";
 import { DS, cx } from "../design/tokens";
@@ -14,14 +14,20 @@ interface ChatImageProps {
   width?: number;
   height?: number;
   mode?: "contain" | "cover";
+  /** Fill lets a parent or className control box geometry in both contain and cover modes. */
+  sizing?: "intrinsic" | "fill";
   maxHeightPx?: number;
   maxWidthPx?: number;
   fallbackWidthPx?: number;
   isVector?: boolean;
   asSpan?: boolean;
+  referrerPolicy?: ImgHTMLAttributes<HTMLImageElement>["referrerPolicy"];
+  /** Shown alongside Retry when an external image fails to load. */
+  externalHref?: string;
   className?: string;
   onOpen?: (img: HTMLImageElement | null) => void;
   onError?: () => void;
+  onDimensionsChange?: (dims: ImageDimensions) => void;
   imgRef?: (el: HTMLImageElement | null) => void;
 }
 
@@ -53,14 +59,18 @@ export default function ChatImage({
   width,
   height,
   mode = "contain",
+  sizing = "intrinsic",
   maxHeightPx = 384,
   maxWidthPx,
   fallbackWidthPx = 448,
   isVector = false,
   asSpan = false,
+  referrerPolicy,
+  externalHref,
   className,
   onOpen,
   onError,
+  onDimensionsChange,
   imgRef,
 }: ChatImageProps) {
   const internalImgRef = useRef<HTMLImageElement | null>(null);
@@ -90,12 +100,13 @@ export default function ChatImage({
     const natural = isValidImageDimensions(naturalWidth, naturalHeight)
       ? { width: naturalWidth, height: naturalHeight }
       : undefined;
+    if (natural) onDimensionsChange?.(natural);
     setRequest((current) => (
       current.status === "loaded" && current.natural?.width === natural?.width && current.natural?.height === natural?.height
         ? current
         : { ...current, status: "loaded", natural }
     ));
-  }, [src]);
+  }, [onDimensionsChange, src]);
 
   // Reveal complete cache hits before the browser paints the new frame.
   useLayoutEffect(() => {
@@ -104,7 +115,7 @@ export default function ChatImage({
   }, [effectiveSrc, markLoaded, request.retryCount]);
 
   const layout = computeImageFrameLayout(known, { maxHeightPx, maxWidthPx, fallbackWidthPx });
-  const style = mode === "cover"
+  const style = mode === "cover" || sizing === "fill"
     ? undefined
     : isVector
       ? { aspectRatio: layout.aspectRatio, maxHeight: maxHeightPx }
@@ -112,7 +123,7 @@ export default function ChatImage({
   const frameClass = cx(
     "relative block max-w-full overflow-hidden rounded-2xl border border-surface-edge",
     isVector && !failed ? "bg-white" : "bg-surface-inset",
-    isVector && mode === "contain" && "w-72",
+    isVector && mode === "contain" && sizing === "intrinsic" && "w-72",
     failed && !onError && "min-h-24 min-w-44",
     className,
   );
@@ -126,6 +137,7 @@ export default function ChatImage({
         alt={alt}
         loading="lazy"
         decoding="async"
+        referrerPolicy={referrerPolicy}
         width={known?.width}
         height={known?.height}
         onLoad={(event) => markLoaded(event.currentTarget)}
@@ -162,10 +174,23 @@ export default function ChatImage({
     <Frame className={frameClass} title={title} style={style}>
       {media}
       {failed && !onError && (
-        <span className={cx("absolute inset-0 flex flex-col items-center justify-center gap-1", DS.text.empty)}>
+        <span className={cx("absolute inset-0 flex flex-col items-center justify-center gap-1.5 px-2 text-center", DS.text.empty)}>
           <ImageOff size={16} aria-hidden />
           <span>Image unavailable</span>
-          <Button size="sm" onClick={() => setRequest(requestImage(src, request.retryCount + 1))}>Retry</Button>
+          <span className="flex flex-wrap items-center justify-center gap-1.5">
+            <Button size="sm" onClick={() => setRequest(requestImage(src, request.retryCount + 1))}>Retry</Button>
+            {externalHref && (
+              <a
+                href={externalHref}
+                target="_blank"
+                rel="noreferrer"
+                className={cx(DS.button.base, DS.button.size.sm, DS.button.variant.ghost, DS.focus)}
+              >
+                <ExternalLink size={12} aria-hidden />
+                <span>Open</span>
+              </a>
+            )}
+          </span>
         </span>
       )}
     </Frame>

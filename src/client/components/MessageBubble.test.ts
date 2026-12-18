@@ -16,10 +16,14 @@ vi.mock("../api", async () => {
   return { ...actual, fetchWorkReferencePreview: apiMocks.fetchWorkReferencePreview };
 });
 
-const previewMocks = vi.hoisted(() => ({ showFile: vi.fn() }));
+const previewMocks = vi.hoisted(() => ({ showFile: vi.fn(), showImages: vi.fn() }));
 vi.mock("./file-preview", async (importOriginal) => ({
   ...await importOriginal<typeof import("./file-preview")>(),
   showFile: previewMocks.showFile,
+}));
+vi.mock("./ChatAttachments", async (importOriginal) => ({
+  ...await importOriginal<typeof import("./ChatAttachments")>(),
+  showImages: previewMocks.showImages,
 }));
 
 let MessageBubble: typeof import("./MessageBubble").default;
@@ -35,6 +39,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   previewMocks.showFile.mockClear();
+  previewMocks.showImages.mockClear();
   apiMocks.fetchWorkReferencePreview.mockReset();
 });
 
@@ -240,15 +245,77 @@ describe("MessageBubble Azure DevOps references", () => {
 });
 
 describe("MessageBubble images", () => {
-  it("renders a markdown image in a reply as a control that opens the viewer", async () => {
+  it("renders a markdown image in a reply as a figure outside <p> with response-wide viewer navigation", async () => {
     const harness = await createReactDomHarness();
-    const src = "/api/sessions/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/attachments/chart.png";
-    const message = { role: "assistant", content: `Here it is:\n\n![chart.png](${src})` } satisfies ChatMessage;
+    const sessionId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    const src1 = `/api/sessions/${sessionId}/attachments/chart.png`;
+    const src2 = `/api/sessions/${sessionId}/visuals/11111111-1111-1111-1111-111111111111`;
+    const src3 = `/api/sessions/${sessionId}/images/gen-1.png`;
+    const message = {
+      role: "assistant",
+      content: `Here it is:\n\n![chart.png](${src1} "Caption one")\n\n![Desktop](${src2}) ![Phone](${src2})`,
+    } satisfies ChatMessage;
+    const attachedVisuals = [{
+      artifactId: "generated-gen-1.png",
+      kind: "image" as const,
+      title: "Generated concept",
+      displayName: "gen-1.png",
+      mimeType: "image/png",
+      size: 4096,
+      width: 1024,
+      height: 1024,
+      url: src3,
+      downloadUrl: `${src3}?download`,
+    }];
     try {
-      await harness.render(createElement(MessageBubble, { message }));
+      await harness.render(createElement(MessageBubble, { message, attachedVisuals }));
+      const figures = findAllByTag(harness.dom.container, "FIGURE");
+      expect(figures.length).toBeGreaterThanOrEqual(3);
+      for (const p of findAllByTag(harness.dom.container, "P")) {
+        expect(findAllByTag(p, "FIGURE")).toHaveLength(0);
+      }
+
       const open = findAllByTag(harness.dom.container, "BUTTON").find((b) => b.getAttribute?.("aria-label") === "Open image chart.png");
       expect(open).toBeDefined();
-      expect(findAllByTag(open, "IMG")[0]?.getAttribute("src")).toBe(src);
+      expect(findAllByTag(open, "IMG")[0]?.getAttribute("src")).toBe(src1);
+
+      await harness.act(async () => {
+        getReactProps(open)?.onClick?.();
+      });
+      expect(previewMocks.showImages).toHaveBeenCalledTimes(1);
+      const [slides, startIndex] = previewMocks.showImages.mock.calls[0]!;
+      expect(startIndex).toBe(0);
+      expect(slides).toHaveLength(4);
+      expect(slides[0]).toMatchObject({ src: src1, caption: "Caption one" });
+      expect(slides[3]).toMatchObject({ src: src3, name: "Generated concept", downloadUrl: `${src3}?download` });
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
+  it("caps gallery tiles at 6 with an overflow badge that opens PhotoSwipe with all images", async () => {
+    const harness = await createReactDomHarness();
+    const sessionId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    const urls = Array.from({ length: 8 }, (_, i) => `/api/sessions/${sessionId}/visuals/00000000-0000-0000-0000-00000000000${i + 1}`);
+    const message = {
+      role: "assistant",
+      content: urls.map((url, i) => `![Shot ${i + 1}](${url})`).join(" "),
+    } satisfies ChatMessage;
+    try {
+      await harness.render(createElement(MessageBubble, { message }));
+      expect(findAllByTag(harness.dom.container, "IMG")).toHaveLength(6);
+      const overflowBtn = findAllByTag(harness.dom.container, "BUTTON").find(
+        (b) => b.getAttribute?.("aria-label") === "Open Shot 6 and 2 more images",
+      );
+      expect(overflowBtn).toBeDefined();
+      expect(harness.dom.container.textContent).toContain("+2");
+
+      await harness.act(async () => {
+        getReactProps(overflowBtn)?.onClick?.();
+      });
+      const [slides, startIndex] = previewMocks.showImages.mock.calls[0]!;
+      expect(startIndex).toBe(5);
+      expect(slides).toHaveLength(8);
     } finally {
       await harness.cleanup();
     }

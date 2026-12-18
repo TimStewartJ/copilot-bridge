@@ -28,10 +28,11 @@ export function createVisualToolDefinitions(ctx: AppContext): BridgeToolDefiniti
   return [
   defineSessionBridgeTool("publish_visual", {
     description:
-      "Publish an inline chat card. image: PNG/JPEG/GIF/WebP/BMP, no SVG. Pass an absolute path to the file or base64 content, not both; " +
-      "mimeType is required with content; with path it's inferred from the extension if omitted. mermaid: plain text diagram source in content, not base64. " +
-      "vega-lite: spec in content as a JSON string or object; inline data.values only, never data.url. " +
-      "For HTML save a file and pass its path to send_attachment. Don't add Markdown for the card. State the takeaway without repeating its contents unless asked.",
+      "Publish an inline image or visual card. image: PNG/JPEG/GIF/WebP/BMP, no SVG; pass an absolute path or base64 content, not both " +
+      "(mimeType is required with content; inferred from path extension if omitted). Returns a markdown embed to place inline in your final response " +
+      "(put multiple images in one paragraph for a side-by-side gallery); unembedded images attach to your reply automatically. " +
+      "mermaid: plain text diagram source in content, not base64. vega-lite: spec in content as a JSON string or object; inline data.values only, never data.url. " +
+      "For HTML save a file and pass its path to send_attachment. Don't add Markdown for mermaid or vega-lite cards. State the takeaway without repeating contents unless asked.",
     parameters: {
       type: "object",
       properties: {

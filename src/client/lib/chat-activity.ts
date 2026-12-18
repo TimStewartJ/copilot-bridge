@@ -1,4 +1,4 @@
-import type { ChatReasoningEntry, ChatToolEntry, ToolCall } from "../api";
+import type { ChatMessage, ChatReasoningEntry, ChatToolEntry, ToolCall, VisualArtifact } from "../api";
 import type { TranscriptAgentDirectory } from "../../shared/transcript-agents.js";
 import type { ChatRenderSegment } from "./tool-call-tree";
 import { coordinationKey, describeCoordination, type CoordinationEntry } from "./coordination";
@@ -6,6 +6,7 @@ import { getOwnToolCallStatus, getToolCallStatus, type ToolCallStatus } from "./
 import { isSettledAskUserCall } from "./ask-user-record";
 import { isRecordedCompletionCall } from "./verification-record";
 import type { ChatTurnDetails } from "../../shared/chat-turn-details.js";
+import { canonicalSessionImageUrl, extractRenderedMarkdownImageCanonicalUrls } from "./inline-images";
 
 /** Thinking and tool calls between two agent messages, rendered as one collapsible block. */
 
@@ -303,6 +304,143 @@ export function groupActivitySegments(
   });
   flush();
   return blocks;
+}
+
+export interface ResolveTurnImagesOptions {
+  streamingMessageId?: string;
+}
+
+export interface ResolvedTurnImages {
+  blocks: ChatRenderBlock[];
+  attachedVisualsByMessage: ReadonlyMap<ChatMessage, VisualArtifact[]>;
+  visualsByCanonicalUrl: ReadonlyMap<string, VisualArtifact>;
+}
+
+function isTurnImageSliceBoundary(block: ChatRenderBlock): boolean {
+  if (block.type === "message") return block.entry.role === "user";
+  return block.type === "continuation-segment"
+    || block.type === "context-boundary-segment"
+    || block.type === "question";
+}
+
+/** Absorbs turn image visuals embedded in Markdown and docks remaining turn images onto replies. */
+export function resolveTurnImageVisuals(
+  blocks: readonly ChatRenderBlock[],
+  options: ResolveTurnImagesOptions = {},
+): ResolvedTurnImages {
+  const visualsByCanonicalUrl = new Map<string, VisualArtifact>();
+  for (const block of blocks) {
+    if (block.type !== "visual-segment" || block.entry.visual.kind !== "image") continue;
+    const canonical = canonicalSessionImageUrl(block.entry.visual.url);
+    if (canonical) visualsByCanonicalUrl.set(canonical, block.entry.visual);
+  }
+
+  if (visualsByCanonicalUrl.size === 0 && !blocks.some((b) => b.type === "visual-segment" && b.entry.visual.kind === "image")) {
+    return {
+      blocks: blocks as ChatRenderBlock[],
+      attachedVisualsByMessage: new Map(),
+      visualsByCanonicalUrl,
+    };
+  }
+
+  const slices: Array<{ start: number; end: number; closed: boolean }> = [];
+  let sliceStart = 0;
+  for (let i = 0; i < blocks.length; i += 1) {
+    if (isTurnImageSliceBoundary(blocks[i]!)) {
+      if (i > sliceStart) slices.push({ start: sliceStart, end: i, closed: true });
+      sliceStart = i + 1;
+    }
+  }
+  if (sliceStart < blocks.length) slices.push({ start: sliceStart, end: blocks.length, closed: false });
+
+  const removedIndices = new Set<number>();
+  const attachedVisualsByMessage = new Map<ChatMessage, VisualArtifact[]>();
+  const streamingId = options.streamingMessageId;
+
+  for (const slice of slices) {
+    const sliceVisuals: Array<{ index: number; visual: VisualArtifact; canonical?: string }> = [];
+    const assistantMessages: ChatMessage[] = [];
+    for (let i = slice.start; i < slice.end; i += 1) {
+      const block = blocks[i]!;
+      if (block.type === "visual-segment" && block.entry.visual.kind === "image") {
+        sliceVisuals.push({
+          index: i,
+          visual: block.entry.visual,
+          canonical: canonicalSessionImageUrl(block.entry.visual.url),
+        });
+      } else if (block.type === "message" && block.entry.role === "assistant" && block.entry.content.trim().length > 0) {
+        assistantMessages.push(block.entry);
+      }
+    }
+    if (sliceVisuals.length === 0 || assistantMessages.length === 0) continue;
+
+    const embeddedUrls = new Set<string>();
+    for (const msg of assistantMessages) {
+      for (const url of extractRenderedMarkdownImageCanonicalUrls(msg.content)) embeddedUrls.add(url);
+    }
+
+    const unembedded: Array<{ index: number; visual: VisualArtifact }> = [];
+    for (const item of sliceVisuals) {
+      if (item.canonical && embeddedUrls.has(item.canonical)) {
+        removedIndices.add(item.index);
+      } else {
+        unembedded.push({ index: item.index, visual: item.visual });
+      }
+    }
+    if (unembedded.length === 0) continue;
+
+    let owner: ChatMessage | undefined;
+    for (let i = assistantMessages.length - 1; i >= 0; i -= 1) {
+      const candidate = assistantMessages[i]!;
+      if (candidate.progressUpdate !== true && (!streamingId || candidate.id !== streamingId)) {
+        owner = candidate;
+        break;
+      }
+    }
+    if (!owner && !slice.closed && streamingId) {
+      const streaming = assistantMessages.find((candidate) => candidate.id === streamingId);
+      if (streaming) owner = streaming;
+    }
+    if (!owner && slice.closed) {
+      owner = assistantMessages[assistantMessages.length - 1];
+    }
+    if (!owner) continue;
+
+    for (const item of unembedded) removedIndices.add(item.index);
+    attachedVisualsByMessage.set(owner, unembedded.map((item) => item.visual));
+  }
+
+  if (removedIndices.size === 0) {
+    return {
+      blocks: blocks as ChatRenderBlock[],
+      attachedVisualsByMessage,
+      visualsByCanonicalUrl,
+    };
+  }
+
+  const nextBlocks: ChatRenderBlock[] = [];
+  for (let i = 0; i < blocks.length; i += 1) {
+    if (removedIndices.has(i)) continue;
+    const block = blocks[i]!;
+    const prev = nextBlocks[nextBlocks.length - 1];
+    if (block.type === "activity" && prev?.type === "activity") {
+      const turnDetails = block.turnDetails ?? prev.turnDetails;
+      nextBlocks[nextBlocks.length - 1] = {
+        type: "activity",
+        key: prev.key,
+        steps: [...prev.steps, ...block.steps],
+        ...(turnDetails ? { turnDetails } : {}),
+      };
+      continue;
+    }
+    nextBlocks.push(block);
+  }
+
+  return {
+    blocks: nextBlocks,
+    attachedVisualsByMessage,
+    visualsByCanonicalUrl,
+  };
 }
 
 export function findSupersededProgressBlockIndices(blocks: readonly ChatRenderBlock[]): ReadonlySet<number> {

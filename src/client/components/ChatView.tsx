@@ -79,7 +79,7 @@ import { deriveLiveRunHeaderState } from "../lib/live-run-phase";
 import { summarizeAutopilotRuns } from "../lib/autopilot-runs";
 import { resolveExternalSessionWorkAction } from "../lib/external-session-work";
 import { buildToolCallForest, getActiveToolCallRoots, segmentChatEntries } from "../lib/tool-call-tree";
-import { findSupersededProgressBlockIndices, groupActivitySegments, mapLatestAgentBlocks } from "../lib/chat-activity";
+import { findSupersededProgressBlockIndices, groupActivitySegments, mapLatestAgentBlocks, resolveTurnImageVisuals } from "../lib/chat-activity";
 import { describeToolCall, describeToolCallBriefly } from "../lib/tool-presentation";
 import {
   attachTranscriptAgents,
@@ -2350,11 +2350,14 @@ export default function ChatView({
   );
   const activeToolForest = useMemo(() => buildToolCallForest(activeToolCalls), [activeToolCalls]);
   const activeRootNodes = useMemo(() => getActiveToolCallRoots(activeToolForest.roots), [activeToolForest.roots]);
-  const renderBlocks = useMemo(
-    () => groupActivitySegments(segmentChatEntries(displayEntries), {
-      includeUnfinishedQuestions: !runActive,
-      agents: agentDirectory,
-    }),
+  const { blocks: renderBlocks, attachedVisualsByMessage, visualsByCanonicalUrl } = useMemo(
+    () => resolveTurnImageVisuals(
+      groupActivitySegments(segmentChatEntries(displayEntries), {
+        includeUnfinishedQuestions: !runActive,
+        agents: agentDirectory,
+      }),
+      { streamingMessageId: LIVE_STREAMING_MESSAGE_ID },
+    ),
     [agentDirectory, displayEntries, runActive],
   );
   const supersededProgressBlocks = useMemo(
@@ -3193,6 +3196,8 @@ export default function ChatView({
           <MessageBubble
             message={msg}
             progressNote={supersededProgressBlocks.has(index)}
+            attachedVisuals={attachedVisualsByMessage.get(msg)}
+            visualsByCanonicalUrl={visualsByCanonicalUrl.size > 0 ? visualsByCanonicalUrl : undefined}
             actions={isLiveStreamingMessage || isSelectingText ? undefined : messageActions}
             messageKey={messageAnchorKey}
             copied={copiedMessageKey === messageAnchorKey}

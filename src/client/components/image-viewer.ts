@@ -14,6 +14,8 @@ export interface ViewerImage {
   /** The name Download saves as; `name` when omitted. */
   fileName?: string;
   alt?: string;
+  /** Optional caption shown in a quiet bar at the bottom of the viewer. */
+  caption?: string;
   /** The thumbnail the viewer opens from and closes back into. */
   element?: HTMLElement | null;
   /** True when the thumbnail crops the image (object-cover), so the animation uncrops it. */
@@ -65,10 +67,11 @@ const ICON_NEW_TAB = svg('<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M
 const ICON_PREV = `<span class="bridge-pswp-arrow">${svg('<path d="m15 18-6-6 6-6"/>', 18)}</span>`;
 const ICON_NEXT = `<span class="bridge-pswp-arrow">${svg('<path d="m9 18 6-6-6-6"/>', 18)}</span>`;
 
-function viewerPadding(viewport: { x: number }) {
+function viewerPadding(viewport: { x: number }, hasCaptions: boolean) {
+  const bottom = hasCaptions ? 64 : viewport.x < 640 ? 16 : 32;
   return viewport.x < 640
-    ? { top: 56, bottom: 16, left: 0, right: 0 }
-    : { top: 64, bottom: 32, left: 72, right: 72 };
+    ? { top: 56, bottom, left: 0, right: 0 }
+    : { top: 64, bottom, left: 72, right: 72 };
 }
 
 let active: PhotoSwipe | null = null;
@@ -77,6 +80,7 @@ export async function openImageViewer(images: ViewerImage[], index = 0): Promise
   if (images.length === 0) return;
   const start = Math.min(Math.max(index, 0), images.length - 1);
   const sizes = await Promise.all(images.map(measure));
+  const hasCaptions = images.some((image) => Boolean(image.caption?.trim()));
   const dataSource: SlideData[] = images.map((image, i) => ({
     src: image.src,
     msrc: image.src,
@@ -86,6 +90,7 @@ export async function openImageViewer(images: ViewerImage[], index = 0): Promise
     element: image.element ?? undefined,
     thumbCropped: image.cropped === true,
     name: image.name,
+    caption: image.caption?.trim() || undefined,
     fileName: image.fileName ?? image.name,
     downloadUrl: image.downloadUrl ?? image.src,
     tabUrl: imageTabUrl(image.src),
@@ -100,7 +105,7 @@ export async function openImageViewer(images: ViewerImage[], index = 0): Promise
     spacing: 0.08,
     loop: false,
     wheelToZoom: true,
-    paddingFn: viewerPadding,
+    paddingFn: (viewport) => viewerPadding(viewport, hasCaptions),
     showHideAnimationType: prefersReducedMotion() ? "none" : "zoom",
     initialZoomLevel: "fit",
     secondaryZoomLevel: 2.5,
@@ -191,6 +196,28 @@ export async function openImageViewer(images: ViewerImage[], index = 0): Promise
         };
         instance.on("change", update);
         update();
+      },
+    });
+    pswp.ui?.registerElement({
+      name: "bridge-caption",
+      order: 9,
+      appendTo: "root",
+      isButton: false,
+      html: "",
+      onInit: (element, instance) => {
+        element.classList.add("bridge-pswp-caption");
+        const render = () => {
+          const caption = instance.currSlide?.data?.caption;
+          if (typeof caption === "string" && caption.trim()) {
+            element.textContent = caption;
+            element.style.display = "";
+          } else {
+            element.textContent = "";
+            element.style.display = "none";
+          }
+        };
+        instance.on("change", render);
+        render();
       },
     });
   });

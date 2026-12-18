@@ -2,7 +2,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { AppContext } from "../app-context.js";
 import { inferOutboundAttachmentMimeType } from "../outbound-attachments.js";
-import { resolvePublishableAttachmentSourcePath } from "../session-formatting.js";
+import { escapeAttachmentMarkdownText, resolvePublishableAttachmentSourcePath } from "../session-formatting.js";
+import { parseSessionImageUrl } from "../../shared/image-url.js";
 import { err, ok, type Result } from "../tool-results.js";
 import {
   publishMermaidArtifact,
@@ -34,15 +35,24 @@ export interface VisualPublishArgs {
 }
 
 export function visualPublishedToolResult(artifact: PublishedVisualArtifact) {
-  const noun = artifact.kind === "mermaid"
-    ? "Mermaid diagram"
-    : artifact.kind === "vega-lite"
-      ? "Vega-Lite chart"
-      : "Visual artifact";
+  const stripped = stripVisualSource(artifact);
+  if (artifact.kind === "image") {
+    const canonicalUrl = parseSessionImageUrl(artifact.url)?.canonicalUrl ?? artifact.url;
+    const label = escapeAttachmentMarkdownText(artifact.title || artifact.displayName || "Image");
+    const markdown = `![${label}](${canonicalUrl})`;
+    return {
+      __kind: "visual.published",
+      success: true,
+      ...stripped,
+      markdown,
+      content: `Image "${artifact.title}" ready. Embed it inline in your final response where you discuss it (put multiple images in one paragraph for a side-by-side grid): ${markdown} — otherwise it attaches to your reply automatically.`,
+    };
+  }
+  const noun = artifact.kind === "mermaid" ? "Mermaid diagram" : "Vega-Lite chart";
   return {
     __kind: "visual.published",
     success: true,
-    ...stripVisualSource(artifact),
+    ...stripped,
     content: `${noun} "${artifact.title}" published as a visual card in the chat; state the takeaway without re-listing what the card already shows unless asked.`,
   };
 }
@@ -52,6 +62,7 @@ export function emitVisualPublished(ctx: AppContext, sessionId: string | undefin
   ctx.eventBusRegistry.getBus(sessionId)?.emit({
     type: "visual_published",
     ...stripVisualSource(artifact),
+    timestamp: new Date().toISOString(),
     ...(artifact.source ? { source: artifact.source } : {}),
   });
 }

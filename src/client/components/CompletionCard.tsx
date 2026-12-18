@@ -12,6 +12,7 @@ import type { AutopilotRunSummary } from "../lib/autopilot-runs";
 import { formatDuration } from "../lib/tool-presentation";
 import remarkWikilink from "../lib/remark-wikilink";
 import { MESSAGE_MARKDOWN_COMPONENTS } from "./chat-markdown";
+import { ResponseImageGalleryProvider } from "./InlineImageMedia";
 import { bridgeUrlTransform } from "./BridgeReference";
 import { APP_PROSE } from "./shared/prose-classes";
 
@@ -33,9 +34,11 @@ const SUMMARY_REMARK_PLUGINS = [remarkGfm, remarkBreaks, remarkWikilink];
 /** Memoized: the transcript re-renders on every streamed chunk, and a summary can be long. */
 const CompletionSummary = memo(function CompletionSummary({ content }: { content: string }) {
   return (
-    <ReactMarkdown remarkPlugins={SUMMARY_REMARK_PLUGINS} components={MESSAGE_MARKDOWN_COMPONENTS} urlTransform={bridgeUrlTransform}>
-      {content}
-    </ReactMarkdown>
+    <ResponseImageGalleryProvider markdown={content}>
+      <ReactMarkdown remarkPlugins={SUMMARY_REMARK_PLUGINS} components={MESSAGE_MARKDOWN_COMPONENTS} urlTransform={bridgeUrlTransform}>
+        {content}
+      </ReactMarkdown>
+    </ResponseImageGalleryProvider>
   );
 });
 

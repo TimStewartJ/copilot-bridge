@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ChatEntry, ChatReasoningEntry, ChatToolEntry, ToolCall, TranscriptAgent } from "../api";
+import type { ChatEntry, ChatMessage, ChatReasoningEntry, ChatToolEntry, ToolCall, TranscriptAgent, VisualArtifact } from "../api";
 import { buildTranscriptAgentDirectory } from "../../shared/transcript-agents.js";
 import {
   findSupersededProgressBlockIndices,
@@ -8,6 +8,7 @@ import {
   getStepStatus,
   groupActivitySegments,
   mapLatestAgentBlocks,
+  resolveTurnImageVisuals,
   summarizeActivity,
   type ActivityBlock,
   type ActivityStep,
@@ -525,6 +526,103 @@ describe("context_boundary segmentation", () => {
       type: "context-boundary-segment",
       entry: { id: "cb-compact", contextBoundary: { kind: "compacted", messagesCleared: 4, tokensRemoved: 12_000 } },
     });
+  });
+});
+
+describe("resolveTurnImageVisuals", () => {
+  const sessionId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+
+  function imageVisual(id: string, title = id, kind: VisualArtifact["kind"] = "image"): ChatEntry {
+    const url = kind === "image"
+      ? `/api/sessions/${sessionId}/visuals/${id}`
+      : `/api/sessions/${sessionId}/visuals/${id}`;
+    return {
+      id: `vis-${id}`,
+      type: "visual",
+      visual: {
+        artifactId: id,
+        kind,
+        title,
+        displayName: `${id}.png`,
+        mimeType: kind === "image" ? "image/png" : "text/vnd.mermaid",
+        size: 1024,
+        url,
+        downloadUrl: `${url}/download`,
+      },
+    };
+  }
+
+  it("absorbs Markdown-embedded image visuals and merges split activity blocks around them", () => {
+    const reply: ChatMessage = {
+      role: "assistant",
+      content: `Here is the shot:\n\n![Desktop](/api/sessions/${sessionId}/visuals/img-1)`,
+    };
+    const resolved = resolveTurnImageVisuals(blocksOf([
+      { role: "user", content: "Show desktop" },
+      tool("shot", "turn-a"),
+      imageVisual("img-1", "Desktop"),
+      tool("check", "turn-b"),
+      reply,
+    ]));
+
+    expect(resolved.blocks.map((block) => block.type)).toEqual(["message", "activity", "message"]);
+    expect(resolved.attachedVisualsByMessage.size).toBe(0);
+    expect(resolved.visualsByCanonicalUrl.get(`/api/sessions/${sessionId}/visuals/img-1`)?.title).toBe("Desktop");
+    const mergedActivity = resolved.blocks[1] as ActivityBlock;
+    expect(mergedActivity.steps).toHaveLength(2);
+  });
+
+  it("docks unembedded turn images onto the reply even when live visuals sort after the reply", () => {
+    const reply: ChatMessage = { role: "assistant", content: "Generated two concepts." };
+    const resolved = resolveTurnImageVisuals(blocksOf([
+      { role: "user", content: "Draw logos" },
+      reply,
+      imageVisual("gen-1", "Concept 1"),
+      imageVisual("gen-2", "Concept 2"),
+    ]));
+
+    expect(resolved.blocks.map((block) => block.type)).toEqual(["message", "message"]);
+    expect(resolved.attachedVisualsByMessage.get(reply)?.map((v) => v.artifactId)).toEqual(["gen-1", "gen-2"]);
+  });
+
+  it("keeps Mermaid cards standalone and keeps image visuals standalone before a question or without a reply", () => {
+    const question = { message: "Pick one?", requestedSchema: { properties: { pick: { type: "string" } } } };
+    const resolved = resolveTurnImageVisuals(
+      groupActivitySegments(segmentChatEntries([
+        { role: "user", content: "Review" },
+        imageVisual("pre-q", "Option A"),
+        tool("ask_user", "turn-a", { args: question, success: true, completedAt: at(10), result: "User responded:\npick: a" }),
+        imageVisual("diag-1", "Flow", "mermaid"),
+        { role: "assistant", content: "Done." },
+      ]), { includeUnfinishedQuestions: true }),
+    );
+
+    expect(resolved.blocks.map((block) => block.type)).toEqual([
+      "message",
+      "visual-segment",
+      "question",
+      "visual-segment",
+      "message",
+    ]);
+  });
+
+  it("docks onto a closed slice's progress note before a continuation instead of stranding the image", () => {
+    const note: ChatMessage = { role: "assistant", content: "Verified step 1.", progressUpdate: true };
+    const resolved = resolveTurnImageVisuals(blocksOf([
+      { role: "user", content: "Run autopilot" },
+      imageVisual("step-1", "Step 1"),
+      note,
+      { id: "cont-1", type: "continuation", turnId: "turn-b" } as ChatEntry,
+      { role: "assistant", content: "Step 2 finished." },
+    ]));
+
+    expect(resolved.blocks.map((block) => block.type)).toEqual([
+      "message",
+      "message",
+      "continuation-segment",
+      "message",
+    ]);
+    expect(resolved.attachedVisualsByMessage.get(note)?.map((v) => v.artifactId)).toEqual(["step-1"]);
   });
 });
 
