@@ -375,7 +375,12 @@ describe("HelmView", () => {
       expect(document.activeElement?.getAttribute("aria-label")).toBe("Filter tasks");
     });
     expect(document.activeElement?.getAttribute("aria-label")).toBe("Filter tasks");
-    await harness.act(() => click(survey.title));
+    // Top matching task is already armed so pressing Enter proceeds immediately.
+    const filterInput = findAllByTag(harness.dom.container, "INPUT")
+      .find((node) => getReactProps(node)?.["aria-label"] === "Filter tasks")!;
+    await harness.act(() => getReactProps(filterInput)!.onKeyDown({
+      key: "Enter", preventDefault: vi.fn(), nativeEvent: { isComposing: false },
+    }));
     expect(api.setSessionContext).toHaveBeenCalledWith(SESSION_B, { taskId: survey.id });
     expect(api.createTaskSession).not.toHaveBeenCalled();
     expect(props.onPendingTaskPin).toHaveBeenCalledWith(SESSION_B);

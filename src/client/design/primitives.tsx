@@ -295,6 +295,7 @@ export function Section({
   action,
   level = "group",
   surface = false,
+  role,
   children,
   className,
   labelClassName,
@@ -309,6 +310,7 @@ export function Section({
   level?: "group" | "page";
   /** One group surface for a significant region; never box individual values or nest groups. */
   surface?: boolean;
+  role?: HTMLAttributes<HTMLElement>["role"];
   children: ReactNode;
   className?: string;
   labelClassName?: string;
@@ -316,7 +318,7 @@ export function Section({
   const headingId = useId();
   const Heading = level === "page" ? "h2" : "h3";
   return (
-    <section id={id} aria-labelledby={headingId} data-ds-surface={surface ? "group" : undefined} className={cx(surface && DS.layout.section, className)}>
+    <section id={id} role={role} aria-labelledby={headingId} data-ds-surface={surface ? "group" : undefined} className={cx(surface && DS.layout.section, className)}>
       <div className={cx("flex items-center justify-between gap-2", level === "page" ? "mb-2 min-h-8" : "min-h-7", labelClassName)}>
         <Heading id={headingId} className={level === "page" ? DS.text.sectionTitle : DS.text.sectionLabel}>
           {label}

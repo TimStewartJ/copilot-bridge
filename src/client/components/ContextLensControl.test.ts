@@ -285,4 +285,90 @@ describe("ContextLensControl", () => {
       await harness.cleanup();
     }
   });
+
+  it("supports keyboard auto-select, arrow navigation, Enter confirm, and IME guards in Context and Fork", async () => {
+    const tasks: Task[] = [
+      makeTask("t-1", "Budget review"),
+      makeTask("t-2", "Bridge local deployment"),
+      makeTask("t-3", "Release checklist"),
+    ];
+    apiMocks.setSessionContext.mockResolvedValue({
+      sessionId: "sess-1",
+      taskId: "t-2",
+      taskTitle: "Bridge local deployment",
+      promotedFromHelm: true,
+      deferredReload: false,
+    });
+    apiMocks.forkSession.mockResolvedValue("sess-forked");
+    const harness = await createDialogTestHarness();
+
+    const press = async (input: unknown, key: string, extra: Record<string, unknown> = {}) => {
+      const preventDefault = vi.fn();
+      await harness.act(async () => {
+        getReactProps(input)!.onKeyDown({ key, preventDefault, nativeEvent: { isComposing: false }, ...extra });
+        await waitTick();
+      });
+      return preventDefault;
+    };
+
+    try {
+      await harness.render(createElement(ContextLensControl, {
+        sessionId: "sess-1",
+        currentTaskId: null,
+        tasks,
+        unlinkedLabel: "Overview",
+      }));
+
+      await clickDialogButton(harness, "Context: Overview");
+      const sheet = findSheet(harness.dom.container);
+      const getInput = () => findAllByTag(sheet, "INPUT").find((node) => getReactProps(node)?.["aria-label"] === "Filter tasks");
+      const filter = (value: string) => harness.act(async () => {
+        getReactProps(getInput())!.onChange({ target: { value } });
+        await waitTick();
+      });
+
+      // Empty Enter on the mixed Context sheet does not accidentally attach to the first task.
+      await press(getInput(), "Enter");
+      expect(apiMocks.setSessionContext).not.toHaveBeenCalled();
+
+      // Multi-term search arms the top match; IME Enter is ignored, normal Enter attaches.
+      await filter("bridge deploy");
+      expect(dialogButton(sheet, "Bridge local deployment").getAttribute("aria-selected")).toBe("true");
+      await press(getInput(), "Enter", { nativeEvent: { isComposing: true } });
+      expect(apiMocks.setSessionContext).not.toHaveBeenCalled();
+      const enterPrevented = await press(getInput(), "Enter");
+      expect(enterPrevented).toHaveBeenCalledOnce();
+      expect(apiMocks.setSessionContext).toHaveBeenCalledWith("sess-1", { taskId: "t-2" });
+
+      // ArrowDown skips the disabled current task and Enter switches to the next selectable task.
+      apiMocks.setSessionContext.mockClear();
+      await harness.render(createElement(ContextLensControl, {
+        sessionId: "sess-1",
+        currentTaskId: "t-1",
+        currentTaskTitle: "Budget review",
+        tasks,
+        unlinkedLabel: "Overview",
+      }));
+      await clickDialogButton(harness, "Context: Budget review");
+      const sheet2 = findSheet(harness.dom.container);
+      const input2 = () => findAllByTag(sheet2, "INPUT").find((node) => getReactProps(node)?.["aria-label"] === "Filter tasks");
+      await press(input2(), "ArrowDown");
+      expect(dialogButton(sheet2, "Bridge local deployment").getAttribute("aria-selected")).toBe("true");
+      await press(input2(), "ArrowDown");
+      expect(dialogButton(sheet2, "Release checklist").getAttribute("aria-selected")).toBe("true");
+      await press(input2(), "Enter");
+      expect(apiMocks.setSessionContext).toHaveBeenCalledWith("sess-1", { taskId: "t-3" });
+
+      // Dedicated Fork picker arms the first task right away so Enter confirms immediately.
+      await clickDialogButton(harness, "Context: Budget review");
+      await clickDialogButton(harness, "Fork into task…");
+      const forkSheet = findSheet(harness.dom.container);
+      const forkInput = findAllByTag(forkSheet, "INPUT").find((node) => getReactProps(node)?.["aria-label"] === "Filter tasks");
+      expect(dialogButton(forkSheet, "Budget review").getAttribute("aria-selected")).toBe("true");
+      await press(forkInput, "Enter");
+      expect(apiMocks.forkSession).toHaveBeenCalledWith("sess-1", { targetTaskId: "t-1" });
+    } finally {
+      await harness.cleanup();
+    }
+  });
 });

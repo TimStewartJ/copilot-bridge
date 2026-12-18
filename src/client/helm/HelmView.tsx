@@ -1318,7 +1318,7 @@ export default function HelmView(props: HelmViewProps) {
   const taskSheet = showStarter && (
     <Sheet title="Start in a task" detail="This chat will be pinned to Multiview." closeLabel="Close task picker"
       focusFirstInput onClose={() => setTaskStarter(null)} bodyClassName="flex flex-col px-4 pt-3">
-      <ContextTaskPicker tasks={props.tasks} disabled={newWorkDisabled || pinState.disabled || starterPane?.replying}
+      <ContextTaskPicker tasks={props.tasks} autoSelectFirst disabled={newWorkDisabled || pinState.disabled || starterPane?.replying}
         onSelect={(id) => void startInTask(id)} />
       {pinState.error && <p role="alert" className="text-xs text-error">{pinState.error}</p>}
     </Sheet>

@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -24,6 +24,7 @@ import { queryKeys } from "../queryClient";
 import { helmStateQueryKey } from "../helm/helm-api";
 import { helmPinsQueryKey } from "../helm/helm-pins";
 import { useSessionResetJobs } from "../hooks/useSessionResetJobs";
+import { hasFinePointer } from "../lib/pointer";
 import { DS, cx } from "../design/tokens";
 import { Button, Notice, Section } from "../design/primitives";
 import Sheet from "../design/Sheet";
@@ -188,6 +189,7 @@ export default function ContextLensControl({
       title={forking ? "Fork into task" : "Context"}
       detail={contextLabel}
       closeLabel="Close context menu"
+      focusFirstInput={hasFinePointer()}
       onClose={closeSheet}
       bodyClassName="flex flex-col px-4 pt-3"
     >
@@ -224,6 +226,8 @@ export default function ContextLensControl({
         tasks={tasks}
         selectedTaskId={forking ? undefined : currentTaskId}
         disabled={pickerDisabled}
+        autoSelectFirst={forking}
+        autoFocus={forking}
         onSelect={(id) => void selectTarget(id)}
         overview={currentTaskId && (
           <button
@@ -247,8 +251,11 @@ export default function ContextLensControl({
             disabled={resetDisabled}
             title={busy ? "Wait for reply to finish" : "Fork into another task"}
             onClick={() => {
-              setView("fork");
-              setError(null);
+              // Remount and focus the fork filter inside the tap so iOS shows the keyboard.
+              flushSync(() => {
+                setView("fork");
+                setError(null);
+              });
             }}
           >
             <GitFork size={14} aria-hidden="true" className="shrink-0 text-text-faint" />
