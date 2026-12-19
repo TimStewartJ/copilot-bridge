@@ -20,7 +20,6 @@ export type BridgeNativeTool = Tool<Record<string, unknown>> & {
 /** Rarely used tools, loaded via tool search; tools the prompt requires (agent_stop) stay out. */
 export const DEFERRED_BRIDGE_TOOL_NAMES: ReadonlySet<string> = new Set([
   "action_remove",
-  "checklist_add", "checklist_list", "checklist_remove", "checklist_update",
   "docs_db_create", "docs_db_delete",
   "docs_snapshot_create", "docs_snapshot_list", "docs_snapshot_restore",
   "draw_reviewers",
@@ -35,7 +34,7 @@ export const DEFERRED_BRIDGE_TOOL_NAMES: ReadonlySet<string> = new Set([
 
 /** Read-only Bridge tools the runtime may repeat if a crash lost the outcome (SDK `idempotent`). */
 export const IDEMPOTENT_BRIDGE_TOOL_NAMES: ReadonlySet<string> = new Set([
-  "action_list", "bridge_overview", "calendar_list", "checklist_list",
+  "action_list", "bridge_overview", "calendar_list",
   "docs_db_query", "docs_db_schema", "docs_list", "docs_read", "docs_search", "docs_snapshot_list",
   "find", "list_models", "list_sessions", "management_job_status", "management_job_wait",
   "read_bridge", "read_conversation", "read_session", "read_source",

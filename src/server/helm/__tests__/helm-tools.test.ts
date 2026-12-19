@@ -522,7 +522,7 @@ describe("Helm tools", () => {
     ]) {
       expect(isHelmBridgeToolName(name), name).toBe(true);
     }
-    for (const name of ["staging_deploy", "self_restart", "browser_exec", "computer_click", "checklist_add", "feed_save", "report_intent", "git_worktree_release", "decision_save", "alert_save", "event_save", "focus_protection_current"]) {
+    for (const name of ["staging_deploy", "self_restart", "browser_exec", "computer_click", "feed_save", "report_intent", "git_worktree_release", "decision_save", "alert_save", "event_save", "focus_protection_current"]) {
       expect(isHelmBridgeToolName(name), name).toBe(false);
     }
   });

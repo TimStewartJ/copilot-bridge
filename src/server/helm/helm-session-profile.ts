@@ -35,7 +35,7 @@ export const HELM_LOOK_EXCLUDED_TOOLS = [
   "browser_sign_in",
   "task_create", "task_history_add", "task_page_publish", "task_link_pr", "task_unlink_pr", "task_link_work_item", "task_unlink_work_item",
   "task_group_create", "task_group_update", "task_group_delete", "tag_create", "tag_update", "tag_delete",
-  "checklist_add", "checklist_update", "checklist_remove", "action_remove",
+  "action_remove",
   "helm_pins", "session_set_context", "session_fork_to_task", "session_open_task_chat", "session_reset_context",
   "trigger_create", "trigger_update", "trigger_cancel", "trigger_delete", "trigger_run",
 ] as const;

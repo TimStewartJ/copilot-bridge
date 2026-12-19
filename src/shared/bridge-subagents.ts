@@ -28,7 +28,7 @@ const READ_CODE_TOOLS = ["view", "grep", "glob"] as const;
 
 const READ_BRIDGE_TOOLS = [
   "docs_search", "docs_read", "docs_list", "docs_db_query", "docs_db_schema",
-  "task_get_info", "task_list", "task_history_list", "action_list", "checklist_list",
+  "task_get_info", "task_list", "task_history_list", "action_list",
   "calendar_list", "find", "list_sessions", "read_session",
 ] as const;
 

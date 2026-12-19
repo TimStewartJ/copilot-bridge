@@ -11,7 +11,7 @@ import {
   type BridgeToolsMcpServer,
 } from "../agent-tools-mcp/index.js";
 
-export type ChecklistAddArgs = { taskId?: string | null; text: string; deadline?: string };
+type ActionAddArgs = { taskId?: string | null; text: string; deadline?: string };
 
 const addProperties = {
   taskId: { type: ["string", "null"], description: "Optional parent task ID." },
@@ -30,10 +30,10 @@ function actionMutation<T>(run: () => T) {
   }
 }
 
-export function createActionHandlers(ctx: AppContext) {
+function createActionHandlers(ctx: AppContext) {
   const store = ctx.checklistStore;
   return {
-    add(args: ChecklistAddArgs & { key?: string; sourceUrl?: string }, invocation: BridgeToolInvocation) {
+    add(args: ActionAddArgs & { key?: string; sourceUrl?: string }, invocation: BridgeToolInvocation) {
       let taskId: string | null = null;
       if (args.taskId != null) {
         const task = ensureTask(ctx, args.taskId);

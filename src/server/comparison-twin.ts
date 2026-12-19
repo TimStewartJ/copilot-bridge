@@ -23,7 +23,7 @@ const OUTWARD_TOOLS: ReadonlySet<string> = new Set([
   "task_create", "task_update", "task_update_momentum", "task_history_add",
   "task_link_pr", "task_unlink_pr", "task_link_work_item", "task_unlink_work_item", "task_page_publish",
   "task_group_create", "task_group_update", "task_group_delete",
-  "checklist_add", "checklist_update", "checklist_remove", "action_add", "action_update", "action_remove",
+  "action_add", "action_update", "action_remove",
   "docs_write", "docs_edit", "docs_delete", "docs_db_add", "docs_db_update", "docs_db_delete", "docs_db_create",
   "docs_snapshot_create", "docs_snapshot_restore",
   "tag_create", "tag_update", "tag_delete", "extensions_manage", "extensions_reload", "git_worktree_release",

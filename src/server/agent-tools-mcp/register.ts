@@ -2,7 +2,6 @@ import { isBridgeSourceManagementAvailable } from "../distribution-mode.js";
 import type { AppContext } from "../app-context.js";
 import { registerAttachmentTools } from "../tools/attachment-tools.js";
 import { registerBrowserSessionTools } from "../browser-session-tools.js";
-import { registerChecklistTools } from "../tools/checklist-tools.js";
 import { registerActionTools } from "../tools/action-tools.js";
 import { registerCalendarTools } from "../tools/calendar-tools.js";
 import { registerDocsTools } from "../tools/docs-tools.js";
@@ -53,7 +52,6 @@ export function registerAllBridgeTools(
   registerTaskGroupTools(server, ctx, { hiddenTools });
   registerTagTools(server, ctx, { hiddenTools });
   registerActionTools(server, ctx, { hiddenTools });
-  registerChecklistTools(server, ctx, { hiddenTools });
   registerCalendarTools(server, ctx, { hiddenTools });
   registerGitWorktreeTools(server, ctx, { hiddenTools });
   registerDocsTools(server, ctx, { hiddenTools });

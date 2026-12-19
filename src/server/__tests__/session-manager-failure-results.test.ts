@@ -3,7 +3,6 @@ import type { AppContext } from "../app-context.js";
 import { getBridgeToolDefinitions } from "../agent-tools-mcp/register.js";
 import { toolFailure } from "../tool-results.js";
 import { buildBridgeContextSections } from "../session-context-block.js";
-import { createChecklistToolDefinitions } from "../tools/checklist-tools.js";
 import { createDocsToolDefinitions } from "../tools/docs-tools.js";
 import { createTagToolDefinitions } from "../tools/tag-tools.js";
 import { createTaskGroupToolDefinitions } from "../tools/task-group-tools.js";
@@ -16,7 +15,6 @@ function getTool(ctx: AppContext, name: string) {
   const tool = [
     ...getBridgeToolDefinitions(ctx),
     ...createTaskToolDefinitions(ctx),
-    ...createChecklistToolDefinitions(ctx),
     ...createTaskGroupToolDefinitions(ctx),
     ...createTagToolDefinitions(ctx),
     ...createDocsToolDefinitions(ctx),
@@ -48,40 +46,37 @@ describe("session manager failure results", () => {
       .resolves.toEqual(toolFailure("Task missing-task not found"));
 
     const call = actionCaller(ctx);
-    const missingTask = { taskId: "missing-task", text: "Ship it", extra: true };
-    for (const name of ["action_add", "checklist_add"]) {
-      expect(await call(name, missingTask)).toEqual(toolFailure("Task missing-task not found"));
-    }
+    expect(await call("action_add", { taskId: "missing-task", text: "Ship it", extra: true }))
+      .toEqual(toolFailure("Task missing-task not found"));
     expect(await call("action_add", { text: "Ship it", b: true, a: true })).toEqual(toolFailure("Unknown field(s): b, a"));
     expect(await call("action_update", { actionId: "missing" })).toEqual(toolFailure("Checklist item missing not found"));
-    expect(await call("checklist_update", { checklistItemId: "missing", extra: true }))
+    expect(await call("action_update", { actionId: "missing", extra: true }))
       .toEqual(toolFailure("Checklist item missing not found"));
+    expect(await call("action_remove", { actionId: "missing" })).toEqual(toolFailure("Checklist item missing not found"));
   });
 
-  it("edits the same global item through both tool families without changing their projections", async ({ onTestFinished }) => {
+  it("manages global and task-scoped Actions across add, list, update, and remove", async ({ onTestFinished }) => {
     vi.useFakeTimers({ toFake: ["Date"], now: new Date("2030-01-02T00:15:00Z") });
     onTestFinished(() => { vi.useRealTimers(); });
     const { ctx } = createTestApp();
     const call = actionCaller(ctx);
     const task = ctx.taskStore.createTask("Checklist host");
     const local = ctx.checklistStore.createChecklistItem(task.id, "Task-specific");
-    const added = await call("checklist_add", { text: "Global", deadline: "2030-01-01", key: "ignored", sourceUrl: "ignored" });
-    expect(added).toEqual({ success: true, message: 'Checklist item added: "Global" (due 2030-01-01)', checklistItemId: expect.any(String) });
-    const { checklistItemId: id } = added as { checklistItemId: string };
+    const added = await call("action_add", { text: "Global", deadline: "2030-01-01" }) as { success: true; action: { id: string } };
+    const id = added.action.id;
     const action = { id, taskId: null, text: "Global", done: false, order: 0, createdAt: "2030-01-02T00:15:00.000Z", deadline: "2030-01-01" };
-    expect(await call("action_list")).toEqual({ actions: [action] });
-    const legacy = { id, text: "Global", done: false, deadline: "2030-01-01", isOverdue: true };
+    expect(added).toEqual({ success: true, action });
     for (const args of [{}, { taskId: null }]) {
-      expect(await call("checklist_list", args)).toEqual({ checklistItems: [legacy], total: 1, done: 0 });
+      expect(await call("action_list", args)).toEqual({ actions: [action] });
     }
+    expect(await call("action_list", { taskId: task.id })).toEqual({ actions: [local] });
     expect(await call("action_update", { actionId: id, done: true, extra: true })).toEqual({
       success: true, action: { ...action, done: true, completedAt: action.createdAt },
     });
-    expect(await call("checklist_list")).toEqual({ checklistItems: [{ ...legacy, done: true, isOverdue: false }], total: 1, done: 1 });
-    expect(await call("checklist_list", { taskId: task.id })).toEqual({
-      checklistItems: [{ id: local.id, text: "Task-specific", done: false, deadline: null, isOverdue: false }], total: 1, done: 0,
+    expect(await call("action_update", { actionId: id, deadline: null })).toEqual({
+      success: true, action: { id, taskId: null, text: "Global", done: true, order: 0, createdAt: action.createdAt, completedAt: action.createdAt },
     });
-    expect(await call("checklist_remove", { checklistItemId: id })).toEqual({ success: true, message: "Checklist item removed" });
+    expect(await call("action_remove", { actionId: id })).toEqual({ success: true });
     expect(await call("action_list")).toEqual({ actions: [] });
   });
 
@@ -95,11 +90,11 @@ describe("session manager failure results", () => {
     expect(await call("action_list", { taskId: null })).toEqual({ actions: [first.action] });
     expect(await call("action_add", { ...args, taskId: ctx.taskStore.createTask("Other").id }))
       .toEqual(toolFailure("key belongs to an Action in a different task"));
-    const checklistItemId = first.action.id;
-    expect(await call("checklist_update", { checklistItemId, done: true })).toEqual({ success: true, message: 'Checklist item completed: "Send report"' });
-    expect(await call("checklist_update", { checklistItemId, deadline: null })).toEqual({ success: true, message: 'Checklist item updated: "Send report"' });
-    expect(await call("action_remove", { actionId: checklistItemId })).toEqual({ success: true });
-    expect(await call("checklist_remove", { checklistItemId })).toEqual(toolFailure(`Checklist item ${checklistItemId} not found`));
+    const actionId = first.action.id;
+    expect(await call("action_update", { actionId, done: true })).toMatchObject({ success: true, action: { id: actionId, done: true } });
+    expect(await call("action_update", { actionId, deadline: null })).toMatchObject({ success: true, action: { id: actionId, done: true } });
+    expect(await call("action_remove", { actionId })).toEqual({ success: true });
+    expect(await call("action_remove", { actionId })).toEqual(toolFailure(`Checklist item ${actionId} not found`));
   });
 
   it("task_group_delete uses the atomic store operation and reports failures", async () => {
