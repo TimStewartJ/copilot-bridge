@@ -97,6 +97,7 @@ function HelmSettingsForm({ settings, preview, nextRunAt, onSave, onRefresh }: {
         <p className={DS.text.meta}>{roles.error ? "Couldn’t check the brief model." : helm?.warning ?? helmModel ?? "Loading…"}</p>
         <p className={DS.text.meta}>Change it in <Link to="/settings?group=models&section=models" className="text-accent hover:underline">Settings › Models</Link>.</p>
       </div>
+      <HelmChatMcpSummary />
       <label className="block space-y-1"><span className="text-[13px] text-text-primary">What Helm may do by itself</span>
         <Select value={settings.autonomy} onChange={(event) => void onSave({ autonomy: event.target.value as "propose" | "routine" })}>
           <option value="routine">Edit local tasks, mark FYIs read</option>
@@ -125,13 +126,30 @@ function HelmSettingsForm({ settings, preview, nextRunAt, onSave, onRefresh }: {
   </div>;
 }
 
+function HelmChatMcpSummary() {
+  const servers = useQuery({ queryKey: ["mcp-servers"], queryFn: () => fetchMcpServers() });
+  const active = (servers.data ?? []).filter((server) => server.enabledForHelm || server.enabledByDefault);
+  const summary = servers.error
+    ? "Couldn’t check MCP servers."
+    : !servers.data
+      ? "Loading…"
+      : active.length > 0
+        ? active.map((server) => server.name).join(", ")
+        : "None";
+  return <div className="space-y-1">
+    <p className={DS.setting.label}>MCP servers in Helm chats</p>
+    <p className={DS.text.meta}>{summary}</p>
+    <p className={DS.text.meta}>Change in <Link to="/settings?group=connections&section=mcp-servers" className="text-accent hover:underline">Settings › MCP servers</Link>.</p>
+  </div>;
+}
+
 /** Which tools of this Bridge's MCP servers Helm's looks may read, such as a mail reader. */
 function HelmSources({ selected, onSave }: { selected: HelmSourceSelection[]; onSave: (sources: HelmSourceSelection[]) => Promise<boolean> }) {
   const servers = useQuery({ queryKey: ["mcp-servers"], queryFn: () => fetchMcpServers() });
   const local = (servers.data ?? []).filter((server) => server.config.type !== "http" && server.config.type !== "sse");
   const missing = selected.filter((source) => servers.data && !servers.data.some((server) => server.id === source.serverId));
   return <div className="space-y-2">
-    <p className="text-[13px] text-text-primary">Sources Helm may read</p>
+    <p className="text-[13px] text-text-primary">Brief sources Helm may read</p>
     <p className={DS.text.meta}>Only tools marked read-only can be chosen.</p>
     {servers.error && <Notice tone="warning" title="MCP servers couldn't load">{servers.error instanceof Error ? servers.error.message : String(servers.error)}</Notice>}
     {missing.length > 0 && <Notice tone="warning" title="A chosen server no longer exists">

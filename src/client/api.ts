@@ -809,6 +809,7 @@ export interface McpServer {
   name: string;
   config: McpServerConfig;
   enabledByDefault: boolean;
+  enabledForHelm: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -817,9 +818,10 @@ export interface CreateMcpServerInput {
   name: string;
   config: McpServerConfig;
   enabledByDefault?: boolean;
+  enabledForHelm?: boolean;
 }
 
-export type UpdateMcpServerInput = Partial<Pick<McpServer, "name" | "config" | "enabledByDefault">>;
+export type UpdateMcpServerInput = Partial<Pick<McpServer, "name" | "config" | "enabledByDefault" | "enabledForHelm">>;
 
 // ── Checklist item types ──────────────────────────────────────────
 

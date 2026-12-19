@@ -76,13 +76,16 @@ export function registerCatalogRoutes(router: Router, ctx: AppContext, getCopilo
     const store = getMcpServerStore();
     if (!store) return res.status(501).json({ error: "MCP server registry not available" });
     if (!isRecord(req.body)) return res.status(400).json({ error: "request body is required" });
-    const { name, config, enabledByDefault } = req.body;
+    const { name, config, enabledByDefault, enabledForHelm } = req.body;
     if (typeof name !== "string") return res.status(400).json({ error: "name is required" });
     if (enabledByDefault !== undefined && typeof enabledByDefault !== "boolean") {
       return res.status(400).json({ error: "enabledByDefault must be a boolean" });
     }
+    if (enabledForHelm !== undefined && typeof enabledForHelm !== "boolean") {
+      return res.status(400).json({ error: "enabledForHelm must be a boolean" });
+    }
     try {
-      const server = store.createMcpServer({ name, config: config as McpServerConfig, enabledByDefault });
+      const server = store.createMcpServer({ name, config: config as McpServerConfig, enabledByDefault, enabledForHelm });
       console.log("[mcp] MCP server registry changed — evicting cached sessions");
       void ctx.sessionManager.evictAllCachedSessions();
       res.status(201).json({ server });
@@ -95,7 +98,7 @@ export function registerCatalogRoutes(router: Router, ctx: AppContext, getCopilo
     const store = getMcpServerStore();
     if (!store) return res.status(501).json({ error: "MCP server registry not available" });
     if (!isRecord(req.body)) return res.status(400).json({ error: "request body is required" });
-    const updates: { name?: string; config?: McpServerConfig; enabledByDefault?: boolean } = {};
+    const updates: { name?: string; config?: McpServerConfig; enabledByDefault?: boolean; enabledForHelm?: boolean } = {};
     if ("name" in req.body) {
       if (typeof req.body.name !== "string") return res.status(400).json({ error: "name must be a string" });
       updates.name = req.body.name;
@@ -106,6 +109,12 @@ export function registerCatalogRoutes(router: Router, ctx: AppContext, getCopilo
         return res.status(400).json({ error: "enabledByDefault must be a boolean" });
       }
       updates.enabledByDefault = req.body.enabledByDefault;
+    }
+    if ("enabledForHelm" in req.body) {
+      if (typeof req.body.enabledForHelm !== "boolean") {
+        return res.status(400).json({ error: "enabledForHelm must be a boolean" });
+      }
+      updates.enabledForHelm = req.body.enabledForHelm;
     }
     try {
       const server = store.updateMcpServer(req.params.id, updates);

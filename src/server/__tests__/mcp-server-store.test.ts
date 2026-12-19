@@ -21,8 +21,11 @@ describe("mcp-server-store", () => {
     const remote = store.createMcpServer({
       name: "Remote",
       config: { type: "http", url: "https://example.test/mcp" },
+      enabledForHelm: true,
     });
 
+    expect(local.enabledForHelm).toBe(false);
+    expect(remote.enabledForHelm).toBe(true);
     expect(store.listMcpServers().map((server) => server.name)).toEqual(["Local", "Remote"]);
     expect(store.resolveMcpServers()).toEqual({
       Local: { command: "echo", args: ["ok"], executionScope: "shared" },
@@ -41,11 +44,13 @@ describe("mcp-server-store", () => {
         executionScope: "session",
       },
       enabledByDefault: false,
+      enabledForHelm: true,
     });
     expect(updated).toMatchObject({
       id: local.id,
       name: "Renamed",
       enabledByDefault: false,
+      enabledForHelm: true,
       config: {
         command: "printf",
         args: ["ok"],

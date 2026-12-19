@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ChevronRight, Pencil, Trash2 } from "lucide-react";
-import type { McpServerConfig, McpServerStatus } from "../../api";
+import type { McpServer, McpServerConfig, McpServerStatus } from "../../api";
 import {
   classifyMcpServerExecution,
   getMcpServerTransport,
@@ -8,8 +8,24 @@ import {
 } from "../../../mcp-config";
 import { MCP_CONNECTION_GUIDANCE, mcpObservationLabel, mcpObservationTitle } from "../mcp-status-display";
 import { summarizeMcpServerExecution } from "./mcp-display";
-import { Button, Field, FieldList, StatusIcon, Switch } from "../../design/primitives";
+import { Button, Field, FieldList, SegmentedControl, StatusIcon, type SegmentedOption } from "../../design/primitives";
 import { DS, cx, type DsStatusKind } from "../../design/tokens";
+
+export type McpServerAttachScope = "off" | "helm" | "all";
+
+export function getMcpServerAttachScope(
+  server: Pick<McpServer, "enabledByDefault" | "enabledForHelm">,
+): McpServerAttachScope {
+  if (server.enabledByDefault) return "all";
+  if (server.enabledForHelm) return "helm";
+  return "off";
+}
+
+const ATTACH_SCOPE_OPTIONS: ReadonlyArray<SegmentedOption<McpServerAttachScope>> = [
+  { value: "off", label: "By tag", title: "Only attached to tasks with a linked tag" },
+  { value: "helm", label: "Helm", title: "Attached to interactive Helm chats only (not briefs), plus linked tags" },
+  { value: "all", label: "All", title: "Attached to every new session, including tasks, Helm chats, and briefs" },
+];
 
 type StatusDisplay = { kind?: DsStatusKind; word: string; tone: string; title?: string };
 
@@ -36,9 +52,9 @@ export function ServerCard({
   name,
   config,
   status,
-  enabledByDefault,
-  onToggleEnabledByDefault,
-  defaultToggleDisabled,
+  attachScope,
+  onChangeAttachScope,
+  scopeDisabled,
   onEdit,
   onRemove,
   defaultExpanded = false,
@@ -46,9 +62,9 @@ export function ServerCard({
   name: string;
   config: McpServerConfig;
   status?: McpServerStatus;
-  enabledByDefault?: boolean;
-  onToggleEnabledByDefault?: (enabled: boolean) => void;
-  defaultToggleDisabled?: boolean;
+  attachScope?: McpServerAttachScope;
+  onChangeAttachScope?: (scope: McpServerAttachScope) => void;
+  scopeDisabled?: boolean;
   onEdit: () => void;
   onRemove: () => void;
   defaultExpanded?: boolean;
@@ -62,7 +78,7 @@ export function ServerCard({
 
   return (
     <div className="min-w-0 py-1.5 first:pt-0 last:pb-0">
-      <div className="flex min-w-0 items-center gap-3">
+      <div className="flex min-w-0 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
         <button
           type="button"
           onClick={() => setExpanded((open) => !open)}
@@ -78,14 +94,17 @@ export function ServerCard({
             {display.word}
           </span>
         </button>
-        {onToggleEnabledByDefault && (
-          <Switch
-            checked={!!enabledByDefault}
-            disabled={defaultToggleDisabled}
-            onChange={(event) => onToggleEnabledByDefault(event.target.checked)}
-            aria-label={`Attach ${name} to every session`}
-            title="Attach to every session"
-          />
+        {onChangeAttachScope && attachScope && (
+          <div className="shrink-0 pl-6 sm:pl-0">
+            <SegmentedControl
+              size="sm"
+              ariaLabel={`Attach scope for ${name}`}
+              options={ATTACH_SCOPE_OPTIONS}
+              value={attachScope}
+              disabled={scopeDisabled}
+              onChange={onChangeAttachScope}
+            />
+          </div>
         )}
       </div>
 

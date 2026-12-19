@@ -127,6 +127,8 @@ export interface SessionConfigOptions {
   promptRole?: string;
   /** Guidance appended after the Bridge's own, for chats with a role of their own (Helm). */
   extraGuidance?: string;
+  /** Attaches MCP servers enabled for interactive Helm chats (not scheduled briefs). */
+  includeHelmMcpServers?: boolean;
   /** Omits model and effort: the SDK swaps models on resume without fixing history's tool calls. */
   forResume?: boolean;
   modelMetadata?: readonly CopilotModelContextMetadata[];
@@ -176,7 +178,7 @@ export interface BuildSessionConfigParams {
 
 function resolveSessionMcpServers(
   deps: SessionConfigBuilderDeps,
-  tagSelectedServerIds: string[] = [],
+  options: { tagSelectedServerIds?: readonly string[]; includeHelmServers?: boolean } = {},
 ): Record<string, McpServerConfig> {
   if (!deps.mcpServerStore) {
     return deps.settingsStore?.getMcpServers() ?? deps.config.sessionMcpServers;
@@ -184,11 +186,11 @@ function resolveSessionMcpServers(
 
   const byId = new Map<string, { name: string; config: McpServerConfig }>();
   for (const server of deps.mcpServerStore.listMcpServers()) {
-    if (server.enabledByDefault) {
+    if (server.enabledByDefault || (options.includeHelmServers && server.enabledForHelm)) {
       byId.set(server.id, { name: server.name, config: server.config });
     }
   }
-  for (const serverId of tagSelectedServerIds) {
+  for (const serverId of options.tagSelectedServerIds ?? []) {
     if (byId.has(serverId)) continue;
     const server = deps.mcpServerStore.getMcpServer(serverId);
     if (!server) continue;
@@ -336,7 +338,10 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
     : BUNDLED_PLAYBOOK_IDS;
   const disabledSkills = [...new Set(playbookIds)].sort();
 
-  const resolvedMcpServers = resolveSessionMcpServers(deps);
+  const resolvedMcpServers = resolveSessionMcpServers(deps, {
+    tagSelectedServerIds: resolvedTags?.mcpServerIds,
+    includeHelmServers: params.options?.includeHelmMcpServers,
+  });
   const cfg: BuiltSessionConfigBase = {
     pendingInteractionEvents: true,
     enableExperimentalMode: true,
@@ -610,23 +615,12 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
     },
   };
 
-  // Tag-based configuration — merge tag instructions and tag-selected MCP servers
-  if (tagTask && resolvedTags) {
-    const resolved = resolvedTags;
-    if (task && resolved.mergedInstructions) {
-      contextParts.push(`\n<tag_instructions>\n${resolved.mergedInstructions}\n</tag_instructions>`);
-    }
-    // Merge tag-selected MCP registry servers into session config.
-    if (resolved.mcpServerIds.length > 0) {
-      cfg.mcpServers = addBuiltInMcpServers(
-        deps,
-        resolveSessionMcpServers(deps, resolved.mcpServerIds),
-        sessionId,
-      );
-    }
+  // Tag-based configuration — merge tag instructions.
+  if (tagTask && resolvedTags && task && resolvedTags.mergedInstructions) {
+    contextParts.push(`\n<tag_instructions>\n${resolvedTags.mergedInstructions}\n</tag_instructions>`);
   }
 
-  // After the tag merge, which rebuilds the server list.
+  // Built-in Cua Driver MCP server when desktop control uses the Cua engine.
   if (cuaMcpServer) cfg.mcpServers = { ...cfg.mcpServers, [CUA_MCP_SERVER_NAME]: cuaMcpServer };
 
   // current_datetime has only an offset; scheduling needs the IANA zone name.

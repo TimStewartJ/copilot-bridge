@@ -78,6 +78,8 @@ export interface DisposableTriggerWorkerDeps {
   getParentWorkingDirectory(sessionId: string): string | undefined;
   /** The parent chat's linked task; the worker gets its tag-linked MCP servers. */
   getParentTask?(sessionId: string): Pick<Task, "id" | "groupId"> | undefined;
+  /** True when the parent chat is an interactive Helm chat, so the worker gets Helm MCP servers. */
+  isParentHelmSession?(sessionId: string): boolean;
   beginLifecycle(): () => void;
   reserveCapacity(config: Record<string, unknown>): Promise<() => void>;
   createSession(config: Record<string, unknown>): Promise<AgentSession>;
@@ -467,9 +469,11 @@ export class DisposableTriggerWorker {
       ({ model, reasoningEffort, contextTier: configuredContextTier } = resolveDisposableWorkerModel(this.deps.getSettings(), models));
       const workingDirectory = this.deps.getParentWorkingDirectory(input.parentSessionId);
       const parentTask = this.deps.getParentTask?.(input.parentSessionId);
+      const includeHelmMcpServers = this.deps.isParentHelmSession?.(input.parentSessionId) === true;
       const { onShellAuthenticationRequest: _noShellPrompts, ...baseConfig } = this.deps.buildSessionConfig({
         sessionId,
         ...(parentTask ? { mcpServerTask: parentTask } : {}),
+        ...(includeHelmMcpServers ? { includeHelmMcpServers: true } : {}),
         ...(workingDirectory ? { cwdOverride: workingDirectory } : {}),
         ...(model ? { modelOverride: model } : {}),
         ...(reasoningEffort ? { reasoningEffortOverride: reasoningEffort } : {}),

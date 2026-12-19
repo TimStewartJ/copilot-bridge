@@ -46,7 +46,7 @@ function fixtureServer(env: Record<string, string> = {}): { server: McpServer; p
   writeFileSync(script, FIXTURE);
   const pidFile = join(dir, "pid");
   const server: McpServer = {
-    id: "srv-fixture", name: "Fixture", enabledByDefault: false, createdAt: "", updatedAt: "",
+    id: "srv-fixture", name: "Fixture", enabledByDefault: false, enabledForHelm: false, createdAt: "", updatedAt: "",
     config: { type: "local", command: process.execPath, args: [script], env: { PID_FILE: pidFile, ...env } },
   };
   return { server, pidFile };
@@ -65,7 +65,7 @@ function fakeConnection(tools: SourceToolInfo[], answer: (tool: string, args: Re
 }
 
 function server(id: string, name: string): McpServer {
-  return { id, name, enabledByDefault: false, createdAt: "", updatedAt: "", config: { type: "local", command: "unused", args: [] } };
+  return { id, name, enabledByDefault: false, enabledForHelm: false, createdAt: "", updatedAt: "", config: { type: "local", command: "unused", args: [] } };
 }
 
 describe("Helm outside sources", () => {

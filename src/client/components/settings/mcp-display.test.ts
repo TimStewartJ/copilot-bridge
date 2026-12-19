@@ -33,12 +33,13 @@ describe("tag MCP selection UI", () => {
     expect(getNextTagMcpServerIds(["alpha", "beta"], "alpha", false)).toEqual(["beta"]);
   });
 
-  it("renders registered server identity, default badge, and selected state", () => {
+  it("renders registered server identity, default or helm badge, and selected state", () => {
     const server: McpServer = {
       id: "server-linear",
       name: "linear",
       config: { type: "http", url: "https://linear.example/mcp" },
       enabledByDefault: true,
+      enabledForHelm: false,
       createdAt: "2026-05-01T00:00:00.000Z",
       updatedAt: "2026-05-01T00:00:00.000Z",
     };
@@ -56,21 +57,33 @@ describe("tag MCP selection UI", () => {
     expect(text).toContain("http: https://linear.example/mcp");
     expect(html).toMatch(/<input[^>]*checked/);
     expect(html).toMatch(/<input[^>]*disabled/);
+
+    const helmHtml = renderToStaticMarkup(createElement(TagMcpServerOption, {
+      server: { ...server, enabledByDefault: false, enabledForHelm: true },
+      checked: false,
+      disabled: false,
+      onChange: vi.fn(),
+    }));
+    expect(helmHtml.replace(/<!-- -->/g, "")).toContain("helm");
   });
 });
 
 describe("ServerCard", () => {
-  it("offers enabled-by-default as a labelled switch on the row", () => {
+  it("offers By tag, Helm, and All attachment scopes as a segmented control on the row", () => {
     const html = renderToStaticMarkup(createElement(ServerCard, {
       name: "github",
       config: { type: "http", url: "https://example.com/mcp" },
-      enabledByDefault: true,
-      onToggleEnabledByDefault: vi.fn(),
+      attachScope: "helm",
+      onChangeAttachScope: vi.fn(),
       onEdit: vi.fn(),
       onRemove: vi.fn(),
     }));
 
-    expect(html).toMatch(/<input[^>]*role="switch"[^>]*aria-label="Attach github to every session"[^>]*checked/);
+    expect(html).toContain('aria-label="Attach scope for github"');
+    expect(html).toContain("By tag");
+    expect(html).toContain("Helm");
+    expect(html).toContain("All");
+    expect(html).toMatch(/<button[^>]*aria-pressed="true"[^>]*>.*Helm/);
   });
 });
 

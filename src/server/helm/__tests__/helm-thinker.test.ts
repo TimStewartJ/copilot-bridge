@@ -36,7 +36,7 @@ function setup(options: { staging?: boolean; fetchImpl?: typeof fetch } = {}) {
     taskStore: { listTasks: () => [], getTask: () => undefined },
     mcpServerStore: {
       getMcpServer: (id: string) => id === "mail-id"
-        ? { id, name: "Mail", enabledByDefault: false, createdAt: "", updatedAt: "", config: { type: "local", command: "mail-mcp", args: [] } }
+        ? { id, name: "Mail", enabledByDefault: false, enabledForHelm: false, createdAt: "", updatedAt: "", config: { type: "local", command: "mail-mcp", args: [] } }
         : undefined,
     },
   };

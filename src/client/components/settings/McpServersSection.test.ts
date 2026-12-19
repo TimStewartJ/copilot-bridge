@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { McpServerConfig } from "../../api";
+import { queryClient } from "../../queryClient";
 import {
   createReactDomHarness,
   findAllByTag,
@@ -26,6 +27,7 @@ const server = {
   name: "example",
   config: { command: "node", args: ["server.js"] },
   enabledByDefault: false,
+  enabledForHelm: false,
   createdAt: "2026-05-20T12:00:00.000Z",
   updatedAt: "2026-05-20T12:00:00.000Z",
 };
@@ -98,5 +100,24 @@ describe("McpServersSection remove confirmation", () => {
 
     expect(confirmSpy).toHaveBeenCalledTimes(1);
     expect(apiMocks.deleteMcpServer).not.toHaveBeenCalled();
+  });
+
+  it("switches a server's attach scope to Helm without turning on enabledByDefault", async () => {
+    apiMocks.updateMcpServer.mockResolvedValue({ ...server, enabledByDefault: false, enabledForHelm: true });
+    await renderSection(false);
+    const helmButton = findAllByTag(harness!.dom.container, "BUTTON").find(
+      (candidate) => candidate.textContent?.trim() === "Helm",
+    );
+    expect(helmButton).toBeDefined();
+    await harness!.act(async () => {
+      await getReactProps(helmButton)?.onClick?.({});
+    });
+    expect(apiMocks.updateMcpServer).toHaveBeenCalledWith("server-1", {
+      enabledByDefault: false,
+      enabledForHelm: true,
+    });
+    expect(queryClient.getQueryData(["mcp-servers"])).toEqual([
+      { ...server, enabledByDefault: false, enabledForHelm: true },
+    ]);
   });
 });

@@ -314,6 +314,7 @@ export class HelmService implements HelmToolRuntime {
           const settings = this.ctx.settingsStore.getSettings();
           return {
             promptRole: HELM_CHAT_ROLE,
+            includeHelmMcpServers: true,
             extraGuidance: buildHelmChatGuidance({
               timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
               ...(settings.model ? { defaultWorkModel: settings.model } : {}),

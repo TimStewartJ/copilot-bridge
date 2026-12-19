@@ -11,6 +11,7 @@ export interface McpServer {
   name: string;
   config: McpServerConfig;
   enabledByDefault: boolean;
+  enabledForHelm: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -19,12 +20,14 @@ export interface CreateMcpServerInput {
   name: string;
   config: McpServerConfig;
   enabledByDefault?: boolean;
+  enabledForHelm?: boolean;
 }
 
 export interface UpdateMcpServerInput {
   name?: string;
   config?: McpServerConfig;
   enabledByDefault?: boolean;
+  enabledForHelm?: boolean;
 }
 
 function normalizeServerName(name: string): string {
@@ -47,6 +50,7 @@ type McpServerRow = {
   name: string;
   config: string;
   enabledByDefault: number;
+  enabledForHelm: number;
   createdAt: string;
   updatedAt: string;
 };
@@ -59,6 +63,7 @@ function hydrate(row: McpServerRow): McpServer {
     name: row.name,
     config,
     enabledByDefault: row.enabledByDefault === 1,
+    enabledForHelm: row.enabledForHelm === 1,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -101,9 +106,9 @@ export function createMcpServerStore(db: DatabaseSync) {
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
     db.prepare(`
-      INSERT INTO mcp_servers (id, name, config, enabledByDefault, createdAt, updatedAt)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).run(id, name, configJson, input.enabledByDefault ? 1 : 0, now, now);
+      INSERT INTO mcp_servers (id, name, config, enabledByDefault, enabledForHelm, createdAt, updatedAt)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(id, name, configJson, input.enabledByDefault ? 1 : 0, input.enabledForHelm ? 1 : 0, now, now);
 
     return getMcpServer(id)!;
   }
@@ -129,6 +134,10 @@ export function createMcpServerStore(db: DatabaseSync) {
     if (updates.enabledByDefault !== undefined) {
       fields.push("enabledByDefault = ?");
       values.push(updates.enabledByDefault ? 1 : 0);
+    }
+    if (updates.enabledForHelm !== undefined) {
+      fields.push("enabledForHelm = ?");
+      values.push(updates.enabledForHelm ? 1 : 0);
     }
 
     values.push(id);

@@ -1039,6 +1039,62 @@ describe("session-config-builder", () => {
     expect(cfg.githubMcpToolConfig).toEqual(createGitHubCopilotMcpToolConfig());
   });
 
+  it("attaches Helm-scoped MCP servers only when includeHelmMcpServers is set and strips executionScope", () => {
+    const { mcpServerStore, tagStore } = createMcpRegistryDeps();
+    mcpServerStore.createMcpServer({
+      name: "Default MCP",
+      config: { command: "default-mcp", args: [] },
+      enabledByDefault: true,
+    });
+    mcpServerStore.createMcpServer({
+      name: "Helm MCP",
+      config: { command: "helm-mcp", args: ["serve"], executionScope: "shared" },
+      enabledForHelm: true,
+    });
+    const tagGithub = mcpServerStore.createMcpServer({
+      name: GITHUB_COPILOT_MCP_SERVER_NAME,
+      config: { type: "http", url: GITHUB_COPILOT_MCP_READONLY_URL },
+    });
+    const tagLocal = mcpServerStore.createMcpServer({
+      name: "Tag Local",
+      config: { command: "tag-mcp", args: [], executionScope: "shared" },
+    });
+    const tag = tagStore.createTag("Tagged");
+    tagStore.addTagMcpServerRef(tag.id, tagGithub.id);
+    tagStore.addTagMcpServerRef(tag.id, tagLocal.id);
+    tagStore.setEntityTags("task", "task-1", [tag.id]);
+
+    const ordinary = buildSessionConfig({
+      deps: createDeps({ mcpServerStore, tagStore, clientEnv: { BRIDGE_COPILOT_GITHUB_TOKEN: " " } }),
+      callbacks: createCallbacks(),
+    });
+    expect(ordinary.mcpServers).toEqual({
+      "Default MCP": { command: "default-mcp", args: [] },
+    });
+
+    const helmChat = buildSessionConfig({
+      deps: createDeps({ mcpServerStore, tagStore, clientEnv: { BRIDGE_COPILOT_GITHUB_TOKEN: " " } }),
+      options: { includeHelmMcpServers: true },
+      callbacks: createCallbacks(),
+    });
+    expect(helmChat.mcpServers).toEqual({
+      "Default MCP": { command: "default-mcp", args: [] },
+      "Helm MCP": { command: "helm-mcp", args: ["serve"] },
+    });
+
+    const taggedTask = buildSessionConfig({
+      deps: createDeps({ mcpServerStore, tagStore, clientEnv: { BRIDGE_COPILOT_GITHUB_TOKEN: " " } }),
+      options: { task: createTask() },
+      callbacks: createCallbacks(),
+    });
+    expect(taggedTask.mcpServers).toEqual({
+      "Default MCP": { command: "default-mcp", args: [] },
+      [GITHUB_COPILOT_MCP_SERVER_NAME]: { type: "http", url: GITHUB_COPILOT_MCP_READONLY_URL },
+      "Tag Local": { command: "tag-mcp", args: [] },
+    });
+    expect(taggedTask.githubMcpToolConfig).toBeUndefined();
+  });
+
   it("deduplicates one registry server selected by 'task and group tags on resume'", () => {
     const { mcpServerStore, tagStore } = createMcpRegistryDeps();
     const sharedServer = mcpServerStore.createMcpServer({

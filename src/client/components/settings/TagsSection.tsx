@@ -126,11 +126,15 @@ export function TagMcpServerOption({
       <span className="min-w-0 flex-1">
         <span className="flex min-w-0 items-center gap-1.5">
           <span className="truncate font-mono text-text-primary">{server.name}</span>
-          {server.enabledByDefault && (
+          {server.enabledByDefault ? (
             <span className={cx(DS.badge.base, DS.row.selected, "shrink-0 text-[9px] text-accent")}>
               default
             </span>
-          )}
+          ) : server.enabledForHelm ? (
+            <span className={cx(DS.badge.base, DS.row.selected, "shrink-0 text-[9px] text-text-secondary")}>
+              helm
+            </span>
+          ) : null}
         </span>
         <span className="mt-0.5 block truncate text-[10px] text-text-faint">
           {summarizeMcpServerConfig(server.config)}

@@ -659,8 +659,8 @@ export interface SessionConfigProfile {
   expectedToolNames(bridgeToolNames: readonly string[]): readonly string[];
   /** True when the chat picks playbooks like any chat (Helm's chat); profiles default to none. */
   usesPlaybooks?: boolean;
-  /** Prompt choices for the profile's base config; they win over the chat's stored ones. */
-  configOptions?(): Pick<SessionConfigOptions, "promptRole" | "extraGuidance">;
+  /** Prompt and MCP choices for the profile's base config; they win over stored ones. */
+  configOptions?(): Pick<SessionConfigOptions, "promptRole" | "extraGuidance" | "includeHelmMcpServers">;
   apply<T extends Record<string, unknown>>(config: T): T;
   /** Effort for a turn that set none; read per turn, so settings changes apply to the next one. */
   defaultTurnReasoningEffort?(): string | undefined;
@@ -1289,6 +1289,7 @@ export class SessionManager {
       buildSessionConfig: (options) => this.buildSessionConfig(options),
       getParentWorkingDirectory: (sessionId) => this.getEffectiveSessionCwd(sessionId),
       getParentTask: (sessionId) => this.findLinkedTask(sessionId),
+      isParentHelmSession: (sessionId) => this.deps.helmStore?.isHelmSession(sessionId) === true,
       beginLifecycle: () => {
         if (this.shuttingDown) throw new Error(PROMPT_DELIVERY_SHUTDOWN_MESSAGE);
         return this.beginSessionCreationLifetime();

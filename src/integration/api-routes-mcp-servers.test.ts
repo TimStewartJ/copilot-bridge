@@ -22,7 +22,7 @@ describe("MCP server registry routes", () => {
 
     const created = await request(app)
       .post("/api/mcp-servers")
-      .send({ name: "Alpha", config: localConfig, enabledByDefault: true });
+      .send({ name: "Alpha", config: localConfig, enabledByDefault: true, enabledForHelm: false });
 
     expect(created.status).toBe(201);
     expect(created.body.server).toMatchObject({
@@ -30,6 +30,7 @@ describe("MCP server registry routes", () => {
       name: "Alpha",
       config: localConfig,
       enabledByDefault: true,
+      enabledForHelm: false,
     });
     expect(evictSpy).toHaveBeenCalledTimes(1);
 
@@ -38,7 +39,7 @@ describe("MCP server registry routes", () => {
 
     const patched = await request(app)
       .patch(`/api/mcp-servers/${created.body.server.id}`)
-      .send({ name: "Beta", config: updatedLocalConfig, enabledByDefault: false });
+      .send({ name: "Beta", config: updatedLocalConfig, enabledByDefault: false, enabledForHelm: true });
 
     expect(patched.status).toBe(200);
     expect(patched.body.server).toMatchObject({
@@ -46,6 +47,7 @@ describe("MCP server registry routes", () => {
       name: "Beta",
       config: updatedLocalConfig,
       enabledByDefault: false,
+      enabledForHelm: true,
     });
     expect(evictSpy).toHaveBeenCalledTimes(2);
 
@@ -197,6 +199,12 @@ describe("MCP server registry routes", () => {
       .send({ enabledByDefault: "yes" });
     expect(invalidPatch.status).toBe(400);
     expect(ctx.mcpServerStore!.getMcpServer(existing.id)!.enabledByDefault).toBe(false);
+
+    const invalidHelmPatch = await request(app)
+      .patch(`/api/mcp-servers/${existing.id}`)
+      .send({ enabledForHelm: "yes" });
+    expect(invalidHelmPatch.status).toBe(400);
+    expect(ctx.mcpServerStore!.getMcpServer(existing.id)!.enabledForHelm).toBe(false);
 
     const missingDelete = await request(app).delete("/api/mcp-servers/missing-server");
     expect(missingDelete.status).toBe(404);

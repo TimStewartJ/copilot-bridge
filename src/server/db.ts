@@ -803,6 +803,7 @@ function initSchema(db: DatabaseSync): void {
       name TEXT NOT NULL UNIQUE COLLATE NOCASE,
       config TEXT NOT NULL,
       enabledByDefault INTEGER NOT NULL DEFAULT 0,
+      enabledForHelm INTEGER NOT NULL DEFAULT 0,
       createdAt TEXT NOT NULL,
       updatedAt TEXT NOT NULL
     );
@@ -1099,6 +1100,7 @@ function initSchema(db: DatabaseSync): void {
   addColumn("bridge_session_state", "lastReplyPreview", "TEXT");
   addColumn("schedules", "playbook", "TEXT");
   addColumn("tasks", "playbook", "TEXT");
+  addColumn("mcp_servers", "enabledForHelm", "INTEGER NOT NULL DEFAULT 0");
   db.exec(`
     UPDATE bridge_session_state SET playbook = 'watch', playbookSource = 'user'
       WHERE promptProfile = 'monitor' AND playbook IS NULL;

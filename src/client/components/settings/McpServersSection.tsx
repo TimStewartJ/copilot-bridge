@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { DS } from "../../design/tokens";
+import { queryClient } from "../../queryClient";
 import {
   createMcpServer,
   deleteMcpServer,
@@ -10,7 +11,7 @@ import {
   type McpServerConfig,
   type McpServerStatus,
 } from "../../api";
-import { ServerCard } from "./ServerCard";
+import { getMcpServerAttachScope, ServerCard, type McpServerAttachScope } from "./ServerCard";
 import { ServerEditor } from "./ServerEditor";
 import { SettingsSection } from "./SettingsSection";
 import { settingsSectionAnchor } from "./settings-layout";
@@ -30,11 +31,21 @@ export function McpServersSection() {
   const [savingServerId, setSavingServerId] = useState<string | null>(null);
   const [mcpStatuses, setMcpStatuses] = useState<Record<string, McpServerStatus>>({});
 
+  const applyServers = (updater: (current: McpServer[]) => McpServer[]) => {
+    setServers((current) => {
+      const next = sortServers(updater(current));
+      queryClient.setQueryData(["mcp-servers"], next);
+      return next;
+    });
+  };
+
   const loadServers = async () => {
     setLoadingServers(true);
     setError(null);
     try {
-      setServers(sortServers(await fetchMcpServers()));
+      const loaded = sortServers(await fetchMcpServers());
+      setServers(loaded);
+      queryClient.setQueryData(["mcp-servers"], loaded);
     } catch (err) {
       console.error("Failed to load MCP server registry:", err);
       setError(`Failed to load MCP servers: ${err instanceof Error ? err.message : err}`);
@@ -61,7 +72,7 @@ export function McpServersSection() {
   }, []);
 
   const setUpdatedServer = (server: McpServer) => {
-    setServers((current) => sortServers(current.map((item) => (item.id === server.id ? server : item))));
+    applyServers((current) => current.map((item) => (item.id === server.id ? server : item)));
   };
 
   const removeServer = async (server: McpServer) => {
@@ -73,7 +84,7 @@ export function McpServersSection() {
     setError(null);
     try {
       await deleteMcpServer(server.id);
-      setServers((current) => current.filter((item) => item.id !== server.id));
+      applyServers((current) => current.filter((item) => item.id !== server.id));
       if (editingServerId === server.id) setEditingServerId(null);
       await loadStatuses();
     } catch (err) {
@@ -116,8 +127,9 @@ export function McpServersSection() {
         name,
         config,
         enabledByDefault: false,
+        enabledForHelm: false,
       });
-      setServers((current) => sortServers([...current, created]));
+      applyServers((current) => [...current, created]);
       setAddingServer(false);
       await loadStatuses();
     } catch (err) {
@@ -128,15 +140,20 @@ export function McpServersSection() {
     }
   };
 
-  const toggleEnabledByDefault = async (server: McpServer, enabledByDefault: boolean) => {
+  const changeAttachScope = async (server: McpServer, scope: McpServerAttachScope) => {
     setSavingServerId(server.id);
     setError(null);
+    const updates = scope === "all"
+      ? { enabledByDefault: true, enabledForHelm: false }
+      : scope === "helm"
+        ? { enabledByDefault: false, enabledForHelm: true }
+        : { enabledByDefault: false, enabledForHelm: false };
     try {
-      setUpdatedServer(await updateMcpServer(server.id, { enabledByDefault }));
+      setUpdatedServer(await updateMcpServer(server.id, updates));
       await loadStatuses();
     } catch (err) {
-      console.error("Failed to update MCP server default state:", err);
-      setError(`Failed to update MCP server default state: ${err instanceof Error ? err.message : err}`);
+      console.error("Failed to update MCP server scope:", err);
+      setError(`Failed to update MCP server scope: ${err instanceof Error ? err.message : err}`);
     } finally {
       setSavingServerId(null);
     }
@@ -148,7 +165,7 @@ export function McpServersSection() {
     <SettingsSection
       id={settingsSectionAnchor("mcp-servers")}
       title="MCP servers"
-      description="Switch on to attach a server to every new session."
+      description="Attach by tag, to Helm chats, or to all sessions."
       action={
         <Button size="sm" variant="ghost" icon={<Plus size={13} />} onClick={() => setAddingServer(true)} disabled={addingServer || loadingServers}>
           Add server
@@ -174,9 +191,9 @@ export function McpServersSection() {
               name={server.name}
               config={server.config}
               status={mcpStatuses[server.name]}
-              enabledByDefault={server.enabledByDefault}
-              defaultToggleDisabled={savingServerId === server.id}
-              onToggleEnabledByDefault={(enabled) => toggleEnabledByDefault(server, enabled)}
+              attachScope={getMcpServerAttachScope(server)}
+              scopeDisabled={savingServerId === server.id}
+              onChangeAttachScope={(scope) => changeAttachScope(server, scope)}
               onEdit={() => setEditingServerId(server.id)}
               onRemove={() => removeServer(server)}
             />

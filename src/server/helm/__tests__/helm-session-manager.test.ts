@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { BridgeToolsMcpServer } from "../../agent-tools-mcp/server.js";
 import { defineBridgeTool } from "../../agent-tools-mcp/adapter.js";
 import { createEventBusRegistry } from "../../event-bus.js";
+import { createMcpServerStore } from "../../mcp-server-store.js";
 import { createSessionTitlesStore } from "../../session-titles.js";
 import type { SessionConfigBuilderDeps } from "../../session-config-builder.js";
 import { SessionManager, type SessionConfigProfile, type SessionManagerDeps } from "../../session-manager.js";
@@ -68,6 +69,9 @@ function createManager(
 ) {
   const db = setupTestDb();
   const looks = createHelmThinkerStore(db);
+  const mcpServerStore = createMcpServerStore(db);
+  mcpServerStore.createMcpServer({ name: "custom", config: { command: "custom-mcp", args: [] }, enabledByDefault: true });
+  mcpServerStore.createMcpServer({ name: "helm-only", config: { command: "helm-mcp", args: [] }, enabledForHelm: true });
   const runtimePaths = makeTestRuntimePaths("helm-session-manager");
   const bridgeToolsMcpServer = new BridgeToolsMcpServer({} as any);
   bridgeToolsMcpServer.registerTool(defineBridgeTool("staging_deploy", { description: "Deploys", handler: async () => "deployed" }));
@@ -94,7 +98,11 @@ function createManager(
   const profile: SessionConfigProfile = {
     usesPlaybooks: true,
     expectedToolNames: (bridgeToolNames) => [...bridgeToolNames, ...chatTools.map((tool) => tool.name)],
-    configOptions: () => ({ promptRole: "In this chat you are Helm.", extraGuidance: "<helm>Helm's guidance</helm>" }),
+    configOptions: () => ({
+      promptRole: "In this chat you are Helm.",
+      includeHelmMcpServers: true,
+      extraGuidance: "<helm>Helm's guidance</helm>",
+    }),
     apply: (config) => applyHelmChatProfile(config, { tools: chatTools }),
     ...(options.defaultTurnEffort ? { defaultTurnReasoningEffort: options.defaultTurnEffort } : {}),
     ...(options.conversationContext ? { conversationContext: options.conversationContext } : {}),
@@ -110,7 +118,8 @@ function createManager(
     eventBusRegistry: createEventBusRegistry(),
     sessionTitles: createSessionTitlesStore(db),
     taskStore: { findTaskBySessionId: vi.fn().mockReturnValue(null), getTask: vi.fn().mockReturnValue(null), listTasks: vi.fn().mockReturnValue([]), unlinkSession: vi.fn() } as any,
-    config: { sessionMcpServers: { custom: { command: "custom-mcp", args: [] } } },
+    config: { sessionMcpServers: {} },
+    mcpServerStore,
     bridgeToolsMcpServer,
     clientEnv: { BRIDGE_COPILOT_GITHUB_TOKEN: "" },
     createBackend: vi.fn(() => backend as any),
@@ -168,12 +177,14 @@ describe("SessionManager with the Helm profile", () => {
         // Helm picks playbooks like any chat; its own playbook is where every conversation starts.
         expect(config.systemMessage.sections.guidelines.content).toContain("playbook_select");
         expect(config.disabledSkills).toContain("helm");
-        expect(Object.keys(config.mcpServers)).toContain("custom");
+        expect(Object.keys(config.mcpServers)).toEqual(expect.arrayContaining(["custom", "helm-only"]));
         expect(config.skillDirectories.length).toBeGreaterThan(0);
       }
 
       const plainConfig = backend.createSession.mock.calls[1]![0];
       expect(plainConfig.clientName).toBeUndefined();
+      expect(Object.keys(plainConfig.mcpServers)).toContain("custom");
+      expect(Object.keys(plainConfig.mcpServers)).not.toContain("helm-only");
       expect(plainConfig.systemMessage.sections.preamble.content).not.toContain("you are Helm");
       expect(plainConfig.systemMessage.content).not.toContain("<helm>");
       expect(plainConfig.tools.map((tool: { name: string }) => tool.name)).not.toContain("bridge_overview");
@@ -208,6 +219,7 @@ describe("SessionManager with the Helm profile", () => {
         // Nobody can answer a look, and its browser stays signed out.
         expect(config.excludedTools).toEqual(expect.arrayContaining(["ask_user", "browser_exec", "browser_sign_in"]));
         expect(config.tools.map((tool: { name: string }) => tool.name)).not.toContain("browser_session_start");
+        expect(Object.keys(config.mcpServers)).not.toContain("helm-only");
         expect(config.memory).toEqual({ enabled: false });
       }
       const { persist, ...history } = retentionFixture(db, runtimePaths.copilotHome);
