@@ -465,6 +465,8 @@ describe("browser session tools", () => {
       ? Buffer.from(command[2], "base64").toString("utf-8")
       : "");
     const readsSignInPage = (command: string[]): boolean => script(command).startsWith("[location.href");
+    const marksSignInForm = (command: string[]): boolean => script(command).includes("data-bridge-signin-user") && script(command).includes("setAttribute");
+    const clearsSignInMarkers = (command: string[]): boolean => script(command).includes("data-bridge-signin-user") && script(command).includes("removeAttribute") && !script(command).includes("setAttribute");
     const authLogins = (browser: FakeAgentBrowser): string[][] => browser.calls.map((call) => call.command).filter((command) => command[0] === "auth");
 
     function saveLogin(): void {
@@ -478,7 +480,9 @@ describe("browser session tools", () => {
       let looks = 0;
       const browser = fakeAgentBrowser((command) => respond(command) ?? (readsSignInPage(command)
         ? { data: { result: JSON.stringify([SIGN_IN_URL, looks++ < formReads ? 1 : 0]) } }
-        : undefined));
+        : marksSignInForm(command)
+          ? { data: { result: "submit" } }
+          : undefined));
       return browser;
     }
 
@@ -516,8 +520,39 @@ describe("browser session tools", () => {
       const result = await tools.browser_sign_in.handler({ browserSessionId: await startSession(tools) }, invocation) as any;
 
       expect(result).toMatchObject({ signIn: "submitted", username: "alex@example.com", state: { url: SIGN_IN_URL } });
-      expect(authLogins(browser)).toEqual([["auth", "login", LOGIN_ID, "--no-navigate"]]);
+      expect(authLogins(browser)).toEqual([[
+        "auth", "login", LOGIN_ID, "--no-navigate",
+        "--username-selector", expect.stringMatching(/^\[data-bridge-signin-user=b[0-9a-f]{16}\]$/),
+        "--password-selector", expect.stringMatching(/^\[data-bridge-signin-pass=b[0-9a-f]{16}\]$/),
+        "--submit-selector", expect.stringMatching(/^\[data-bridge-signin-submit=b[0-9a-f]{16}\]$/),
+      ]]);
+      expect(browser.calls.some((call) => clearsSignInMarkers(call.command) && !script(call.command).includes('e.value = ""'))).toBe(true);
       expect(JSON.stringify(result)).not.toContain(LOGIN_ID);
+    });
+
+    it("omits --submit-selector on no-form pages and fails closed without calling auth login when marking finds no form", async () => {
+      saveLogin();
+      const noFormBrowser = browserOnSignInPage(1, (command) => (marksSignInForm(command) ? { data: { result: "fields" } } : undefined));
+      const { tools: noFormTools } = await loadBrowserSessionTools();
+
+      const fieldsRes = await noFormTools.browser_sign_in.handler({ browserSessionId: await startSession(noFormTools) }, invocation) as any;
+
+      expect(fieldsRes).toMatchObject({ signIn: "submitted" });
+      expect(authLogins(noFormBrowser)).toEqual([[
+        "auth", "login", LOGIN_ID, "--no-navigate",
+        "--username-selector", expect.stringMatching(/^\[data-bridge-signin-user=b[0-9a-f]{16}\]$/),
+        "--password-selector", expect.stringMatching(/^\[data-bridge-signin-pass=b[0-9a-f]{16}\]$/),
+      ]]);
+      expect(noFormBrowser.calls.some((call) => clearsSignInMarkers(call.command))).toBe(true);
+
+      const missingBrowser = browserOnSignInPage(1, (command) => (marksSignInForm(command) ? { data: { result: null } } : undefined));
+      const { tools: missingTools, runtime } = await loadBrowserSessionTools();
+
+      const missingRes = await missingTools.browser_sign_in.handler({ browserSessionId: await startSession(missingTools) }, invocation) as any;
+
+      expect(missingRes).toMatchObject({ signIn: "failed", detail: "No sign-in form found on the page" });
+      expect(authLogins(missingBrowser)).toEqual([]);
+      expect((await runtime.logins.list())[0].failedAt).toBeUndefined();
     });
 
     it("reports a login the site refused, empties the field, and does not try it a second time", async () => {
@@ -555,6 +590,7 @@ describe("browser session tools", () => {
       const result = await tools.browser_sign_in.handler({ browserSessionId: await startSession(tools) }, invocation) as any;
 
       expect(result).toMatchObject({ signIn: "failed", detail: "Timed out waiting for username field", guidance: expect.stringContaining("browser_session_handoff") });
+      expect(browser.calls.some((call) => clearsSignInMarkers(call.command) && script(call.command).includes('e.value = ""'))).toBe(true);
       expect(browser.calls.some((call) => script(call.command).includes("password.value = ''"))).toBe(true);
     });
 

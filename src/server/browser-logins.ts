@@ -5,6 +5,13 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
 import { ab, saveAgentBrowserLogin, type BrowserCommandOptions, type BrowserCommandResult, type BrowserTarget } from "./agent-browser.js";
+import {
+  buildSignInSelectorArgs,
+  clearSignInMarkersScript,
+  createSignInMarkerToken,
+  markSignInFormScript,
+  parseSignInMarkerMode,
+} from "./browser-sign-in-form.js";
 
 export interface BrowserLogin {
   /** Its name in agent-browser's vault. */
@@ -35,10 +42,43 @@ export interface BrowserLoginVault {
 /** Longer than agent-browser waits for a form's fields, so its own answer arrives. */
 const SIGN_IN_TIMEOUT_MS = 45_000;
 const VAULT_TIMEOUT_MS = 20_000;
+const MARK_SIGN_IN_TIMEOUT_MS = 5_000;
+const CLEANUP_SIGN_IN_TIMEOUT_MS = 5_000;
+const base64 = (script: string): string => Buffer.from(script, "utf-8").toString("base64");
+
+async function signInWithAgentBrowser(id: string, options: BrowserCommandOptions): Promise<BrowserCommandResult> {
+  const commandOptions: BrowserCommandOptions = { ...options, skipRecovery: true };
+  const token = createSignInMarkerToken();
+  const mark = await ab(["eval", "-b", base64(markSignInFormScript(token))], MARK_SIGN_IN_TIMEOUT_MS, commandOptions)
+    .catch((error: unknown): BrowserCommandResult => ({ ok: false, output: String(error) }));
+  const mode = mark.ok ? parseSignInMarkerMode(mark.output) : undefined;
+  // A failed or timed-out eval may still have mutated the DOM, so only a clean miss skips cleanup.
+  const shouldClean = mode !== undefined || !mark.ok;
+  let result: BrowserCommandResult | undefined;
+  try {
+    if (!mode) {
+      return {
+        ok: false,
+        output: mark.ok ? "No sign-in form found on the page" : (mark.output || "Could not locate sign-in form"),
+      };
+    }
+    const selectorArgs = buildSignInSelectorArgs(token, mode);
+    result = await ab(["auth", "login", id, "--no-navigate", ...selectorArgs], SIGN_IN_TIMEOUT_MS, commandOptions);
+    return result;
+  } finally {
+    if (shouldClean) {
+      await ab(
+        ["eval", "-b", base64(clearSignInMarkersScript(token, !result?.ok))],
+        CLEANUP_SIGN_IN_TIMEOUT_MS,
+        commandOptions,
+      ).catch(() => undefined);
+    }
+  }
+}
 
 const agentBrowserVault: BrowserLoginVault = {
   save: (id, form, target) => saveAgentBrowserLogin(id, form, target, VAULT_TIMEOUT_MS),
-  signIn: (id, options) => ab(["auth", "login", id, "--no-navigate"], SIGN_IN_TIMEOUT_MS, { ...options, skipRecovery: true }),
+  signIn: signInWithAgentBrowser,
   remove: (id, options) => ab(["auth", "delete", id], VAULT_TIMEOUT_MS, { ...options, skipRecovery: true }),
 };
 

@@ -5,30 +5,12 @@ import { createHash } from "node:crypto";
 import type { BrowserLiveLoginMessage } from "../shared/browser-live.js";
 import type { BrowserCommandOptions, BrowserTarget } from "./agent-browser.js";
 import { loginHost, type BrowserLogin, type BrowserLogins, type SignInForm } from "./browser-logins.js";
-
-/** Like a password manager: one visible current-password field and the text field before it. */
-const FIND_SIGN_IN_FORM = `
-  const shown = (e) => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length);
-  const inputs = [...document.querySelectorAll("input")].filter(shown);
-  const passwords = inputs.filter((e) => (e.type === "password" || e.bridgePassword) && e.getAttribute("autocomplete") !== "new-password");
-  const password = passwords.length === 1 ? passwords[0] : null;
-  const before = password
-    ? inputs.filter((e) => (e.type === "text" || e.type === "email") && (!password.form || e.form === password.form) && (password.compareDocumentPosition(e) & 2)).reverse()
-    : [];
-  const username = before.find((e) => e.type === "email" || /username|email/.test(e.getAttribute("autocomplete") || "")) || before[0] || null;`;
-
-const script = (result: string): string => `(() => {${FIND_SIGN_IN_FORM}\n  ${result}\n})()`;
-
-/** An expression that is 1 on a page showing a sign-in form with both fields, else 0. */
-export const SIGN_IN_FORM_PRESENT = script("return username && password ? 1 : 0;");
-/** The form's address and its two field values, or null. Holds a password: log it nowhere. */
-export const SIGN_IN_FORM_VALUES_SCRIPT = script(
-  "if (!username || !password) return null; password.bridgePassword = true; return [location.href, username.value, password.value];",
-);
-/** The page's address, and whether it shows a sign-in form. */
-export const SIGN_IN_PAGE_SCRIPT = `[location.href, ${SIGN_IN_FORM_PRESENT}]`;
-/** Empties a password field that a refused sign-in left filled. */
-export const CLEAR_PASSWORD_SCRIPT = script("if (password) password.value = ''; return 0;");
+export {
+  CLEAR_PASSWORD_SCRIPT,
+  SIGN_IN_FORM_PRESENT,
+  SIGN_IN_FORM_VALUES_SCRIPT,
+  SIGN_IN_PAGE_SCRIPT,
+} from "./browser-sign-in-form.js";
 
 export function parseSignInForm(output: string): SignInForm | undefined {
   try {

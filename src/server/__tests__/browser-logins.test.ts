@@ -6,6 +6,16 @@ import type { BrowserLiveLoginMessage } from "../../shared/browser-live.js";
 import type { BrowserTarget } from "../agent-browser.js";
 import { LoginWatch, parseSignInForm } from "../browser-login-watch.js";
 import { BrowserLogins, loginHost, type BrowserLoginVault, type SignInForm } from "../browser-logins.js";
+import {
+  buildSignInSelectorArgs,
+  clearSignInMarkersScript,
+  markSignInFormScript,
+  parseSignInMarkerMode,
+  SIGN_IN_FORM_ATTR,
+  SIGN_IN_PASS_ATTR,
+  SIGN_IN_SUBMIT_ATTR,
+  SIGN_IN_USER_ATTR,
+} from "../browser-sign-in-form.js";
 import { makeTestDir } from "./helpers.js";
 
 const TARGET: BrowserTarget = { sessionName: "test-browser", profileDir: "profile" };
@@ -274,4 +284,225 @@ describe("LoginWatch", () => {
     expect(last()).toEqual({ type: "login", state: "none" });
   });
 
+});
+
+describe("sign-in form selector scripts", () => {
+  interface StubNode {
+    id: string;
+    tagName: "FORM" | "INPUT" | "BUTTON";
+    type?: string;
+    form: StubNode | null;
+    value: string;
+    disabled: boolean;
+    readOnly: boolean;
+    offsetWidth: number;
+    offsetHeight: number;
+    attrs: Map<string, string>;
+    order: number;
+    getClientRects: () => unknown[];
+    getAttribute: (name: string) => string | null;
+    setAttribute: (name: string, val: string) => void;
+    removeAttribute: (name: string) => void;
+    compareDocumentPosition: (other: StubNode) => number;
+  }
+
+  function createDom(options: { href?: string; baseURI?: string } = {}) {
+    const nodes: StubNode[] = [];
+    const href = options.href ?? "https://accounts.example.com/login";
+    const baseURI = options.baseURI ?? href;
+
+    const add = (
+      tagName: StubNode["tagName"],
+      id: string,
+      props: {
+        type?: string;
+        form?: StubNode | null;
+        value?: string;
+        disabled?: boolean;
+        readOnly?: boolean;
+        hidden?: boolean;
+        attrs?: Record<string, string>;
+      } = {},
+    ): StubNode => {
+      const attrs = new Map(Object.entries(props.attrs ?? {}));
+      const node: StubNode = {
+        id,
+        tagName,
+        type: props.type ?? (tagName === "BUTTON" ? "submit" : undefined),
+        form: props.form ?? null,
+        value: props.value ?? "",
+        disabled: props.disabled ?? false,
+        readOnly: props.readOnly ?? false,
+        offsetWidth: props.hidden ? 0 : 120,
+        offsetHeight: props.hidden ? 0 : 32,
+        attrs,
+        order: nodes.length,
+        getClientRects: () => (props.hidden ? [] : [{}]),
+        getAttribute: (name) => attrs.get(name) ?? null,
+        setAttribute: (name, val) => { attrs.set(name, val); },
+        removeAttribute: (name) => { attrs.delete(name); },
+        // Node.DOCUMENT_POSITION_PRECEDING === 2 when `other` precedes `node`.
+        compareDocumentPosition: (other) => (other.order < node.order ? 2 : 4),
+      };
+      nodes.push(node);
+      return node;
+    };
+
+    const documentStub = {
+      baseURI,
+      querySelectorAll(selector: string): StubNode[] {
+        if (selector === "input") return nodes.filter((n) => n.tagName === "INPUT");
+        if (selector === "button, input") return nodes.filter((n) => n.tagName === "BUTTON" || n.tagName === "INPUT");
+        const attrMatch = /^\[([a-z0-9-]+)(?:=([a-z0-9-]+))?\]$/i.exec(selector);
+        if (attrMatch) {
+          const [, name, value] = attrMatch;
+          return nodes.filter((n) => (value === undefined ? n.attrs.has(name) : n.attrs.get(name) === value));
+        }
+        throw new Error(`Unexpected selector in stub: ${selector}`);
+      },
+    };
+    const elementStub = {
+      prototype: {
+        getAttribute(this: StubNode, name: string): string | null {
+          return this.attrs.get(name) ?? null;
+        },
+      },
+    };
+    const run = (code: string): unknown => new Function("document", "location", "Element", `return ${code}`)(
+      documentStub,
+      { href },
+      elementStub,
+    );
+    return { add, run, nodes };
+  }
+
+  it("scopes combined login and signup pages to the login form and skips alternate formaction submits", () => {
+    const dom = createDom();
+    const loginForm = dom.add("FORM", "loginform", { attrs: { action: "https://accounts.example.com/login", method: "POST" } });
+    const handle = dom.add("INPUT", "inputEmailHandle", { type: "text", form: loginForm });
+    const password = dom.add("INPUT", "inputPassword", { type: "password", form: loginForm });
+    const onetime = dom.add("BUTTON", "onetime", {
+      type: "submit",
+      form: loginForm,
+      attrs: { formmethod: "post", formaction: "https://accounts.example.com/login/onetime" },
+    });
+    const loginBtn = dom.add("BUTTON", "login", { type: "submit", form: loginForm });
+    const signupForm = dom.add("FORM", "signupform", { attrs: { action: "https://accounts.example.com/signup", method: "POST" } });
+    const signupEmail = dom.add("INPUT", "emailAddress", { type: "email", form: signupForm });
+    const createBtn = dom.add("BUTTON", "create", { type: "submit", form: signupForm });
+
+    const mode = dom.run(markSignInFormScript("btok1"));
+
+    expect(mode).toBe("submit");
+    expect(handle.getAttribute(SIGN_IN_USER_ATTR)).toBe("btok1");
+    expect(password.getAttribute(SIGN_IN_PASS_ATTR)).toBe("btok1");
+    expect(loginBtn.getAttribute(SIGN_IN_SUBMIT_ATTR)).toBe("btok1");
+    expect(onetime.getAttribute(SIGN_IN_SUBMIT_ATTR)).toBeNull();
+    expect(signupEmail.getAttribute(SIGN_IN_USER_ATTR)).toBeNull();
+    expect(createBtn.getAttribute(SIGN_IN_SUBMIT_ATTR)).toBeNull();
+    expect(buildSignInSelectorArgs("btok1", "submit")).toEqual([
+      "--username-selector", `[${SIGN_IN_USER_ATTR}=btok1]`,
+      "--password-selector", `[${SIGN_IN_PASS_ATTR}=btok1]`,
+      "--submit-selector", `[${SIGN_IN_SUBMIT_ATTR}=btok1]`,
+    ]);
+  });
+
+  it("marks all default submits so disabled state is evaluated dynamically after filling", () => {
+    const dom = createDom();
+    const form = dom.add("FORM", "loginform", { attrs: { action: "/login", method: "POST" } });
+    dom.add("INPUT", "u", { type: "text", form });
+    dom.add("INPUT", "p", { type: "password", form });
+    const first = dom.add("BUTTON", "first", { type: "submit", form });
+    const second = dom.add("BUTTON", "second", { type: "submit", form, disabled: true });
+
+    expect(dom.run(markSignInFormScript("btok2"))).toBe("submit");
+    expect(first.getAttribute(SIGN_IN_SUBMIT_ATTR)).toBe("btok2");
+    expect(second.getAttribute(SIGN_IN_SUBMIT_ATTR)).toBe("btok2");
+  });
+
+  it("prefers hidden default submits over visible alternate formaction buttons, and falls back when none exist", () => {
+    const dom = createDom({ href: "https://accounts.example.com/login", baseURI: "https://cdn.example.com/" });
+    const form = dom.add("FORM", "loginform", { attrs: { action: "", method: "POST" } });
+    // Simulate DOM clobbering where <input name="action"> shadows form.action.
+    (form as unknown as Record<string, unknown>).action = { tagName: "INPUT" };
+    dom.add("INPUT", "u", { type: "text", form });
+    dom.add("INPUT", "p", { type: "password", form });
+    const alt = dom.add("BUTTON", "alt", { type: "submit", form, attrs: { formaction: "https://accounts.example.com/magic" } });
+    const hiddenDefault = dom.add("BUTTON", "login", { type: "submit", form, hidden: true, attrs: { formaction: "" } });
+
+    expect(dom.run(markSignInFormScript("btok3"))).toBe("submit");
+    expect(alt.getAttribute(SIGN_IN_SUBMIT_ATTR)).toBeNull();
+    expect(hiddenDefault.getAttribute(SIGN_IN_SUBMIT_ATTR)).toBe("btok3");
+
+    const onlyAltDom = createDom();
+    const altForm = onlyAltDom.add("FORM", "f", { attrs: { action: "/login", method: "POST" } });
+    onlyAltDom.add("INPUT", "u", { type: "email", form: altForm });
+    onlyAltDom.add("INPUT", "p", { type: "password", form: altForm });
+    const onlyBtn = onlyAltDom.add("BUTTON", "go", { type: "submit", form: altForm, attrs: { formaction: "/auth" } });
+
+    expect(onlyAltDom.run(markSignInFormScript("btok4"))).toBe("submit");
+    expect(onlyBtn.getAttribute(SIGN_IN_SUBMIT_ATTR)).toBe("btok4");
+  });
+
+  it("marks the enclosing form when it has no native submit controls yet", () => {
+    const dom = createDom();
+    const form = dom.add("FORM", "spaForm");
+    dom.add("INPUT", "u", { type: "email", form });
+    dom.add("INPUT", "p", { type: "password", form });
+    dom.add("BUTTON", "jsOnly", { type: "button", form });
+
+    expect(dom.run(markSignInFormScript("btok5"))).toBe("form");
+    expect(form.getAttribute(SIGN_IN_FORM_ATTR)).toBe("btok5");
+    const args = buildSignInSelectorArgs("btok5", "form");
+    expect(args[5]).toContain(`[${SIGN_IN_FORM_ATTR}=btok5] button[type=submit i]:not([form])`);
+    expect(args[5]).toContain(`[${SIGN_IN_FORM_ATTR}=btok5] button:not([type]):not([form])`);
+  });
+
+  it("handles no-form layouts without matching inputs in other forms or readonly decoys, and omits --submit-selector", () => {
+    const dom = createDom();
+    const headerForm = dom.add("FORM", "search");
+    const searchInput = dom.add("INPUT", "q", { type: "email", form: headerForm });
+    const decoy = dom.add("INPUT", "decoy", { type: "email", readOnly: true });
+    const username = dom.add("INPUT", "u", { type: "text" });
+    const password = dom.add("INPUT", "p", { type: "password" });
+
+    expect(dom.run(markSignInFormScript("btok6"))).toBe("fields");
+    expect(searchInput.getAttribute(SIGN_IN_USER_ATTR)).toBeNull();
+    expect(decoy.getAttribute(SIGN_IN_USER_ATTR)).toBeNull();
+    expect(username.getAttribute(SIGN_IN_USER_ATTR)).toBe("btok6");
+    expect(password.getAttribute(SIGN_IN_PASS_ATTR)).toBe("btok6");
+    expect(buildSignInSelectorArgs("btok6", "fields")).toEqual([
+      "--username-selector", `[${SIGN_IN_USER_ATTR}=btok6]`,
+      "--password-selector", `[${SIGN_IN_PASS_ATTR}=btok6]`,
+    ]);
+  });
+
+  it("cleans attempt-scoped markers and empties only the marked password field on failure", () => {
+    const dom = createDom();
+    const form = dom.add("FORM", "f");
+    const user = dom.add("INPUT", "u", { type: "text", form });
+    const pass = dom.add("INPUT", "p", { type: "password", form, value: "filled-secret" });
+    const submit = dom.add("BUTTON", "s", { type: "submit", form });
+    user.setAttribute(SIGN_IN_USER_ATTR, "bstale");
+
+    expect(dom.run(markSignInFormScript("btok7"))).toBe("submit");
+    expect(user.getAttribute(SIGN_IN_USER_ATTR)).toBe("btok7");
+
+    dom.run(clearSignInMarkersScript("bother", true));
+    expect(pass.value).toBe("filled-secret");
+    expect(user.getAttribute(SIGN_IN_USER_ATTR)).toBe("btok7");
+
+    dom.run(clearSignInMarkersScript("btok7", false));
+    expect(pass.value).toBe("filled-secret");
+    expect(user.getAttribute(SIGN_IN_USER_ATTR)).toBeNull();
+    expect(pass.getAttribute(SIGN_IN_PASS_ATTR)).toBeNull();
+    expect(submit.getAttribute(SIGN_IN_SUBMIT_ATTR)).toBeNull();
+
+    dom.run(markSignInFormScript("btok8"));
+    dom.run(clearSignInMarkersScript("btok8", true));
+    expect(pass.value).toBe("");
+    expect(pass.getAttribute(SIGN_IN_PASS_ATTR)).toBeNull();
+    expect(parseSignInMarkerMode("submit")).toBe("submit");
+    expect(parseSignInMarkerMode("null")).toBeUndefined();
+  });
 });
