@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { buildSessionConfig, subagentOrigin, type SessionConfigBuilderCallbacks, type SessionConfigBuilderDeps } from "../session-config-builder.js";
+import { fingerprintPromptConfig } from "../session-prompt-fingerprint.js";
 import type { Task } from "../task-store.js";
 import { createSettingsStore, type SettingsStore } from "../settings-store.js";
 import { DEFAULT_RESPONSE_STYLE_GUIDANCE } from "../../shared/response-style.js";
@@ -424,7 +425,7 @@ describe("session-config-builder", () => {
       callbacks: createCallbacks(),
     });
 
-    it("attaches Bridge custom sub-agents and all 6 sub-agent roles with preferred policy, contextTier, and family descriptions on create and resume", () => {
+    it("attaches Bridge custom sub-agents and all 6 sub-agent roles with preferred policy and contextTier on create and resume", () => {
       const models = [
         ...catalog,
         { id: "gpt-review", supportedReasoningEfforts: allEfforts, billing: { tokenPrices: { outputPrice: 300, longContext: { maxPromptTokens: 500_000 } } } },
@@ -461,25 +462,31 @@ describe("session-config-builder", () => {
         expect(plan.agents.writer).toEqual(plan.agents["visual-review"]);
         expect(plan.agents["code-review"]).toEqual({ model: "gpt-6.1-sol", modelPolicy: "preferred", effortLevel: "max", contextTier: "default" });
         expect(plan.reviews.candidates.map((entry) => entry.model)).toEqual(["gpt-review", "claude-opus-5.5"]);
-        expect(cfg.systemMessage.content).toContain("- helpers (explore, research, task, fast-worker): gpt-6-luna (max)");
-        expect(cfg.systemMessage.content).toContain("- visual-review: claude-opus-5.5 (high, Claude family)");
+        expect(cfg.systemMessage.content).toContain("<model_roles>");
         expect(cfg.systemMessage.content).toContain("draw_reviewers");
       }
     });
 
-    it("omits unavailable models, uses accurate helper fallbacks, and describes unloaded family roles", () => {
+    it("omits unavailable helper models for built-ins and fast-worker, and keeps prompt prefix byte-stable across role and catalog changes", () => {
       const missingCfg = build({ modelPresets }, { models: [{ id: "gpt-6.1-sol", supportedReasoningEfforts: allEfforts }, { id: "gpt-6-luna", policy: { state: "disabled" } }] });
       expect(missingCfg.subagents!.agents).not.toHaveProperty("task");
+      expect(missingCfg.subagents!.agents).not.toHaveProperty("fast-worker");
       expect(missingCfg.subagents!.reviews.candidates).toMatchObject([{ model: "gpt-6.1-sol", reasoningEffort: "high" }]);
-      expect(missingCfg.systemMessage.content).toContain("- helpers (explore, research, task, fast-worker): the runtime's default");
-      const fallbackCfg = build({}, { models: catalog });
-      expect(fallbackCfg.systemMessage.content).toContain("- helpers (explore, research, task, fast-worker): gpt-6-luna (max)");
-      for (const models of [undefined, []]) {
-        const unknownCfg = build({ modelPresets, modelRoles: { writer: { family: "claude" } } }, { models });
-        expect(unknownCfg.subagents!.agents.task).toEqual({ model: "gpt-6-luna", modelPolicy: "preferred" });
-        expect(unknownCfg.subagents!.reviews.candidates).toEqual([]);
-        expect(unknownCfg.systemMessage.content).toContain("- writer: Claude family");
-      }
+
+      const beforeCatalog = build({ modelPresets, modelRoles: { coder: { tier: "preset1" }, writer: { family: "claude" } } }, { forResume: true });
+      const afterCatalog = build({ modelPresets, modelRoles: { coder: { tier: "preset1" }, writer: { family: "claude" } } }, { forResume: true, models: catalog });
+      const changedRoles = build({
+        modelPresets,
+        modelRoles: { coder: { tier: "preset2" }, visualReview: { family: "claude" }, writer: { tier: "preset3" } },
+      }, { forResume: true, models: catalog });
+
+      expect(beforeCatalog.subagents!.agents.task).toEqual({ model: "gpt-6-luna", modelPolicy: "preferred" });
+      expect(beforeCatalog.subagents!.reviews.candidates).toEqual([]);
+      expect(changedRoles.subagents!.agents.coder).toEqual({ model: "gpt-6.1-sol", modelPolicy: "preferred", effortLevel: "max" });
+      expect(afterCatalog.systemMessage.content).toBe(beforeCatalog.systemMessage.content);
+      expect(changedRoles.systemMessage.content).toBe(beforeCatalog.systemMessage.content);
+      expect(fingerprintPromptConfig(afterCatalog)).toEqual(fingerprintPromptConfig(beforeCatalog));
+      expect(fingerprintPromptConfig(changedRoles)).toEqual(fingerprintPromptConfig(beforeCatalog));
     });
 
   });

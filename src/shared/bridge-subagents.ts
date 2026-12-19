@@ -1,11 +1,22 @@
 // Built-in Bridge custom sub-agents: slim tool allowlists so workers stay cheap and focused.
 
+export type BridgeCustomAgentRole = "helpers" | "workers" | "coder" | "visualReview" | "writer" | "reviewers";
+
 export interface BridgeCustomAgentSpec {
   readonly name: string;
   readonly displayName: string;
   readonly description: string;
+  readonly modelRole: BridgeCustomAgentRole;
   readonly tools: readonly string[];
   readonly prompt: string;
+}
+
+export interface SdkCustomAgentConfig {
+  name: string;
+  displayName: string;
+  description: string;
+  prompt: string;
+  tools: string[];
 }
 
 const SHELL_TOOLS = [
@@ -34,6 +45,7 @@ export const BRIDGE_CUSTOM_AGENTS: readonly BridgeCustomAgentSpec[] = [
     name: FAST_WORKER_SUBAGENT,
     displayName: "Fast worker",
     description: "Read-only shell, browser, web, and Bridge lookup worker. Runs CLI queries, DB checks, doc/session reads, and scripted verification; returns facts and evidence without editing files.",
+    modelRole: "helpers",
     tools: [...SHELL_TOOLS, ...READ_CODE_TOOLS, ...WEB_READ_TOOLS, "browser_exec", ...READ_BRIDGE_TOOLS, "skill", "playbook_select"],
     prompt: [
       "You are a fast, read-only lookup and verification worker.",
@@ -46,6 +58,7 @@ export const BRIDGE_CUSTOM_AGENTS: readonly BridgeCustomAgentSpec[] = [
     name: CODER_SUBAGENT,
     displayName: "Coder",
     description: "Focused implementation worker for bounded code changes, edits, refactors, and test runs. Owns its assigned files and verifies behavior with targeted checks.",
+    modelRole: "coder",
     tools: [...SHELL_TOOLS, ...READ_CODE_TOOLS, "edit", "create", "sql", "web_fetch", "docs_search", "docs_read", "task_get_info", "read_session", "skill", "playbook_select"],
     prompt: [
       "You are a focused implementation worker.",
@@ -58,6 +71,7 @@ export const BRIDGE_CUSTOM_AGENTS: readonly BridgeCustomAgentSpec[] = [
     name: VISUAL_REVIEW_SUBAGENT,
     displayName: "Visual review",
     description: "Read-only visual and UI reviewer. Opens live pages or screenshots across desktop and mobile widths and themes, inspects layout, contrast, and polish, and reports concrete defects.",
+    modelRole: "visualReview",
     tools: [...READ_CODE_TOOLS, ...SHELL_TOOLS, "browser_fetch", "browser_exec", "browser_session_start", "browser_session_exec", "browser_session_get_state", "browser_session_close", "read_session", "skill", "playbook_select"],
     prompt: [
       "You are a read-only visual and UX reviewer.",
@@ -70,6 +84,7 @@ export const BRIDGE_CUSTOM_AGENTS: readonly BridgeCustomAgentSpec[] = [
     name: WRITER_SUBAGENT,
     displayName: "Writer",
     description: "Read-only drafting and editing specialist for emails, docs, summaries, listings, and voice-matched prose. Returns ready-to-use copy without sending or publishing.",
+    modelRole: "writer",
     tools: [...READ_CODE_TOOLS, ...WEB_READ_TOOLS, ...READ_BRIDGE_TOOLS, "skill", "playbook_select"],
     prompt: [
       "You are a read-only drafting and editing specialist.",
@@ -79,6 +94,17 @@ export const BRIDGE_CUSTOM_AGENTS: readonly BridgeCustomAgentSpec[] = [
     ].join("\n"),
   },
 ];
+
+/** SDK customAgents payload in stable registry order so the task tool schema stays cache-stable. */
+export function buildBridgeCustomAgents(): SdkCustomAgentConfig[] {
+  return BRIDGE_CUSTOM_AGENTS.map((agent) => ({
+    name: agent.name,
+    displayName: agent.displayName,
+    description: agent.description,
+    prompt: agent.prompt,
+    tools: [...agent.tools],
+  }));
+}
 
 export const BRIDGE_CUSTOM_AGENT_NAMES: ReadonlySet<string> = new Set(
   BRIDGE_CUSTOM_AGENTS.map((agent) => agent.name),

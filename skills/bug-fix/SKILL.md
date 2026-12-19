@@ -23,6 +23,7 @@ You own the fix from the first reproduction to before-and-after proof on the sur
 4. When two fixes fail on the same premise, stop fixing and test the premise itself (principles skill: Attack the premise).
 5. Revert every change a refuted hypothesis motivated, including temporary instrumentation, before you go on. Once the evidence confirms a root cause, record it and its evidence with task_history_add when the chat has a task.
 6. Make the smallest fix the evidence justifies, at the place that causes the bug rather than where the symptom shows. A guard, retry or caught error is a fix only when the state it handles is legitimate (principles skill: Fix root causes). When people misread a screen, fix its layout or names rather than adding explanatory text.
+   - When the confirmed fix spans multiple files or needs an edit-and-test loop, you may delegate that bounded change to a coding sub-agent (`coder` when listed in `task`) and verify the diff and reproduction yourself; keep small single-file fixes local.
 7. Rerun the exact reproduction from step 2 and keep the failing-then-passing output (or before and after screenshots) to paste in the reply.
    - For a slowdown or regression, compare repeated runs before and after and report n and spread (principles skill: Explain the number).
 8. Add a regression test only where it is cheap and the repository's test rules call for one; extend an existing test before writing a new one. Run the checks for the area you touched.

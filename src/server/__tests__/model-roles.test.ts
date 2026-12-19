@@ -253,6 +253,16 @@ describe("sub-agent plan", () => {
     expect(configured.writer).toEqual({ model: "claude-opus-5.5", modelPolicy: "preferred", effortLevel: "high", contextTier: "long_context" });
     expect(configured["security-review"]).toEqual({ model: "claude-opus-5.5", modelPolicy: "preferred", effortLevel: "high", contextTier: "long_context" });
     expect(configured["code-review"]).toEqual(configured["security-review"]);
+
+    // Unavailable helper omits both built-in and custom helper entries instead of writing inherit.
+    const unavailableHelpers = buildSubagentPlan(
+      { helpers: { model: "old-model", reasoningEffort: "high" } },
+      MODELS,
+    ).agents;
+    expect(unavailableHelpers).not.toHaveProperty("task");
+    expect(unavailableHelpers).not.toHaveProperty("explore");
+    expect(unavailableHelpers).not.toHaveProperty("fast-worker");
+    expect(unavailableHelpers.coder).toEqual({ model: "inherit", modelPolicy: "preferred" });
   });
 
   it("uses saved family picks and checks the author's vendor even outside the shortlist", () => {

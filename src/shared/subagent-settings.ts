@@ -1,5 +1,5 @@
 import { modelMaker, resolveBestModels, type BestModels, type ResolvedBestModel } from "./best-models.js";
-import { CODER_SUBAGENT, FAST_WORKER_SUBAGENT, VISUAL_REVIEW_SUBAGENT, WRITER_SUBAGENT } from "./bridge-subagents.js";
+import { BRIDGE_CUSTOM_AGENTS, type BridgeCustomAgentRole } from "./bridge-subagents.js";
 import {
   modelSupportsLongContext,
   modelUsesDynamicSelection,
@@ -10,7 +10,11 @@ import {
 /** Use the parent session's model. Understood by the runtime. */
 export const SUBAGENT_INHERIT_MODEL = "inherit";
 
-export const HELPER_SUBAGENTS = ["task", "explore", "research", FAST_WORKER_SUBAGENT] as const;
+export const BUILTIN_HELPER_SUBAGENTS = ["task", "explore", "research"] as const;
+export const HELPER_SUBAGENTS: readonly string[] = [
+  ...BUILTIN_HELPER_SUBAGENTS,
+  ...BRIDGE_CUSTOM_AGENTS.filter((agent) => agent.modelRole === "helpers").map((agent) => agent.name),
+];
 export const WORKER_SUBAGENTS = ["general-purpose"] as const;
 export const REVIEWER_SUBAGENTS = ["code-review", "security-review"] as const;
 export const SECOND_OPINION_SUBAGENT = "rubber-duck";
@@ -115,15 +119,9 @@ export function resolveReviewPool(models?: readonly SubagentModelMetadata[], cho
   return pool;
 }
 
-export interface SubagentRoleInputs {
-  helpers?: SubagentModelChoice;
-  workers?: SubagentModelChoice;
-  coder?: SubagentModelChoice;
-  visualReview?: SubagentModelChoice;
-  writer?: SubagentModelChoice;
-  reviewers?: SubagentModelChoice;
+export type SubagentRoleInputs = Partial<Record<BridgeCustomAgentRole, SubagentModelChoice>> & {
   bestModels?: BestModels;
-}
+};
 
 export function buildSubagentPlan(
   roles: SubagentRoleInputs,
@@ -133,13 +131,14 @@ export function buildSubagentPlan(
   const helper = roles.helpers?.model
     ? entryFor(roles.helpers.model, roles.helpers.reasoningEffort, roles.helpers.contextTier, models)
     : entryFor(BRIDGE_HELPER_DEFAULT.model, BRIDGE_HELPER_DEFAULT.effortLevel, undefined, models);
-  // Without a usable helper model the runtime chooses, as it does for any unknown model.
+  // Without a usable helper model the runtime chooses, for both built-in and custom helpers.
   if (helper) for (const name of HELPER_SUBAGENTS) agents[name] = { ...helper };
   assignRole(agents, WORKER_SUBAGENTS, roles.workers, models);
-  assignRole(agents, [CODER_SUBAGENT], roles.coder, models);
-  assignRole(agents, [VISUAL_REVIEW_SUBAGENT], roles.visualReview, models);
-  assignRole(agents, [WRITER_SUBAGENT], roles.writer, models);
   assignRole(agents, REVIEWER_SUBAGENTS, roles.reviewers, models);
+  for (const agent of BRIDGE_CUSTOM_AGENTS) {
+    if (agent.modelRole === "helpers") continue;
+    assignRole(agents, [agent.name], roles[agent.modelRole], models);
+  }
   return { agents, reviews: resolveReviewPool(models, roles.bestModels) };
 }
 

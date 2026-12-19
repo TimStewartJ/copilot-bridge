@@ -4,8 +4,9 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { isRecord } from "../../shared/is-record.js";
-import { BRIDGE_CUSTOM_AGENTS, FAST_WORKER_SUBAGENT } from "../../shared/bridge-subagents.js";
+import { buildBridgeCustomAgents, FAST_WORKER_SUBAGENT } from "../../shared/bridge-subagents.js";
 import { buildSubagentPlan } from "../../shared/subagent-settings.js";
+import { formatModelRolesBlock } from "../skill-catalog.js";
 import { subagentOrigin } from "../session-config-builder.js";
 import { CopilotBackend } from "../agent-backend/copilot-backend.js";
 import type { AgentSession } from "../agent-backend/types.js";
@@ -250,9 +251,7 @@ it("dispatches fast-worker with preferred model, effort, contextTier and slim to
     const session = await backend.createSession({
       ...config,
       availableTools: [...config.availableTools, "view"],
-      customAgents: BRIDGE_CUSTOM_AGENTS.map((agent) => ({
-        name: agent.name, displayName: agent.displayName, description: agent.description, prompt: agent.prompt, tools: [...agent.tools],
-      })),
+      customAgents: buildBridgeCustomAgents(),
       inference: { ...config.inference, models: [config.model, helperModel].map((id) => ({ id, provider: "fixture" })) },
       subagents: buildSubagentPlan({
         helpers: { model: helperModel, reasoningEffort: "high", contextTier: "long_context" },
@@ -282,6 +281,61 @@ it("dispatches fast-worker with preferred model, effort, contextTier and slim to
     expect(childTools).not.toContain("fixture-read_0");
     expect(fixtureErrors).toEqual([]);
     await session.release();
+  } finally { await cleanup(); }
+});
+
+it("keeps task tool schema and Bridge system prefix byte-stable across cold resume after role-only model changes", async ({ signal }) => {
+  const { backend, config, requests, fixtureErrors, cleanup } = await fixture(signal);
+  try {
+    const modelA = "gpt-6-luna";
+    const modelB = "gpt-6.1-sol";
+    const catalog = [
+      { id: config.model },
+      { id: modelA, supportedReasoningEfforts: ["high"] },
+      { id: modelB, supportedReasoningEfforts: ["high"] },
+    ];
+    const shared = {
+      ...config,
+      customAgents: buildBridgeCustomAgents(),
+      systemMessage: { mode: "customize" as const, content: formatModelRolesBlock() },
+      inference: { ...config.inference, models: catalog.map(({ id }) => ({ id, provider: "fixture" })) },
+    };
+    const taskToolJson = (request: Record<string, unknown> | undefined) => JSON.stringify(
+      Array.isArray(request?.tools)
+        ? request.tools.find((tool: unknown) => isRecord(tool) && isRecord(tool.function) && tool.function.name === "task")
+        : undefined,
+    );
+    const systemText = (request: Record<string, unknown> | undefined) => {
+      const first = Array.isArray(request?.messages) ? request.messages[0] : undefined;
+      return isRecord(first) && typeof first.content === "string" ? first.content : "";
+    };
+
+    const session = await backend.createSession({
+      ...shared,
+      subagents: buildSubagentPlan({ coder: { model: modelA, reasoningEffort: "high" } }, catalog),
+    });
+    await session.sendAndWait({ prompt: "Initial turn before role change." }, null);
+    const beforeReq = requests.at(-1);
+    const beforeSys = systemText(beforeReq);
+    const beforeTask = taskToolJson(beforeReq);
+    expect(beforeSys).toContain("<model_roles>");
+    expect(beforeSys).toContain(`<subagent_model_preferences>`);
+    expect(beforeSys).toContain(`- coder: ${modelA}`);
+    await session.release();
+
+    const resumed = await backend.resumeSession(session.sessionId, {
+      ...shared,
+      subagents: buildSubagentPlan({ coder: { model: modelB, reasoningEffort: "high" } }, catalog),
+    });
+    await resumed.sendAndWait({ prompt: "Follow-up turn after changing coder role model." }, null);
+    const afterReq = requests.at(-1);
+    const afterSys = systemText(afterReq);
+    expect(taskToolJson(afterReq)).toBe(beforeTask);
+    expect(afterSys).toContain(`- coder: ${modelB}`);
+    const split = "<subagent_model_preferences>";
+    expect(afterSys.slice(0, afterSys.indexOf(split))).toBe(beforeSys.slice(0, beforeSys.indexOf(split)));
+    expect(fixtureErrors).toEqual([]);
+    await resumed.release();
   } finally { await cleanup(); }
 });
 
