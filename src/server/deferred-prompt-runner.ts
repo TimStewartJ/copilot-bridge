@@ -26,6 +26,7 @@ export interface DeferredPromptRunnerOptions extends ChatWorkOptions {
   contextHygiene?: Pick<ContextHygieneController, "maybeCompactBeforeColdWake">;
 }
 
+/** Deliver due outbox messages one at a time per chat. */
 export function createDeferredPromptRunner(
   store: DeferredPromptStore,
   sessionManager: SessionManager,
@@ -124,6 +125,10 @@ export function createDeferredPromptRunner(
           if (peer) {
             const peerClaim = { id: item.id, token: claimToken };
             try {
+              if (options.contextHygiene && !sessionManager.isSessionBusy(item.sessionId)) {
+                await options.contextHygiene.maybeCompactBeforeColdWake(item.sessionId, "peer");
+                if (store.get(item.id)?.claimToken !== claimToken) return;
+              }
               if (sessionManager.isSessionBusy(item.sessionId)) {
                 await sessionManager.steerSession(item.sessionId, item.prompt, undefined, undefined, { peer, peerClaim, sender: peer.sender });
               } else {

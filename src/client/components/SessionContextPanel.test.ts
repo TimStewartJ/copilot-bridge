@@ -205,7 +205,7 @@ describe("SessionContextPanel", () => {
       expect(cacheIndex).toBeGreaterThan(0);
       expect(labels[cacheIndex - 1]).toBe("Prompt cache");
       const cacheRow = findAllByTag(harness.dom.container, "DD")[cacheIndex];
-      expect(cacheRow.textContent).toBe("6 · 420k lost tools changed · TTL expired");
+      expect(cacheRow.textContent).toBe("6 · 420k tokens lost · tools changed · TTL expired");
       const reason = findAllByTag(cacheRow, "SPAN").find((node) => node.textContent === "tools changed · TTL expired");
       expect(getReactProps(reason!)?.title).toBe("Added: notes.find");
     } finally {

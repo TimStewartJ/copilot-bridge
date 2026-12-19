@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   isColdCacheCompactCandidate,
   isPhaseBoundaryCompactCandidate,
@@ -11,15 +11,22 @@ import {
   type ContextHygieneSettings,
 } from "../../shared/context-hygiene.js";
 import type { SessionContextSummary } from "../../shared/session-context.js";
+import { ChatMessageIdConflictError, sendChatMessage, type ChatMessageDeliveryContext } from "../chat-message-delivery.js";
 import { ContextHygieneController } from "../context-hygiene.js";
+import type { DatabaseSync } from "../db.js";
+import { createDeferredPromptStore } from "../deferred-prompt-store.js";
+import { createGlobalBus } from "../global-bus.js";
+import { peerDelivery } from "../peer-message.js";
 import { normalizeLiveSessionContextEvent } from "../session-context-normalizer.js";
 import { createSessionContextStore } from "../session-context-store.js";
+import { createSessionMetaStore } from "../session-meta-store.js";
 import { createSettingsStore, SettingsValidationError } from "../settings-store.js";
-import { setupTestDb } from "./helpers.js";
+import { createMockSessionManager, setupTestDb } from "./helpers.js";
 
 const SESSION_ID = "session-example";
 const NOW = Date.UTC(2030, 0, 2);
 const EXPIRED = new Date(NOW - 1).toISOString();
+const COLD_ACTIVITY = new Date(NOW - 11 * 60_000).toISOString();
 
 function controllerFixture(overrides: Partial<{
   settings: ContextHygieneSettings;
@@ -28,6 +35,8 @@ function controllerFixture(overrides: Partial<{
   hold: string | null;
   activeSubagents: boolean;
   cacheExpiresAt: string | null;
+  latestSnapshotAt: string | null;
+  updatedAt: string;
 }> = {}) {
   const state = {
     settings: {} as ContextHygieneSettings,
@@ -36,6 +45,8 @@ function controllerFixture(overrides: Partial<{
     hold: null as string | null,
     activeSubagents: false,
     cacheExpiresAt: EXPIRED as string | null,
+    latestSnapshotAt: EXPIRED as string | null,
+    updatedAt: EXPIRED,
     nowMs: NOW,
     ...overrides,
   };
@@ -43,10 +54,10 @@ function controllerFixture(overrides: Partial<{
     sessionId: SESSION_ID,
     provider: "example",
     providerSessionId: null,
-    updatedAt: EXPIRED,
+    updatedAt: state.updatedAt,
     currentModel: null,
     latestBridgeTurnId: null,
-    latestSnapshotAt: EXPIRED,
+    latestSnapshotAt: state.latestSnapshotAt,
     contextWindow: 1_000_000,
     tokensUsed: null,
     tokensRemaining: null,
@@ -75,6 +86,12 @@ function controllerFixture(overrides: Partial<{
   return { controller, state, startIdleCompact, recordSpan, getInsights };
 }
 
+function holdCompaction(startIdleCompact: ReturnType<typeof controllerFixture>["startIdleCompact"]) {
+  let finish!: (result: { compacted: boolean }) => void;
+  startIdleCompact.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  return () => finish({ compacted: true });
+}
+
 afterEach(() => vi.restoreAllMocks());
 
 describe("compaction eligibility", () => {
@@ -91,17 +108,22 @@ describe("compaction eligibility", () => {
   });
 
   it.each([
-    [undefined, false],
-    [null, false],
-    ["invalid", false],
-    [new Date(NOW + 1).toISOString(), false],
-    [new Date(NOW).toISOString(), false],
-    [EXPIRED, true],
-  ] as const)("requires a cache expiry strictly in the past: %s", (cacheExpiresAt, eligible) => {
+    [undefined, undefined, false],
+    [null, undefined, false],
+    ["invalid", "invalid", false],
+    [undefined, COLD_ACTIVITY, true],
+    [undefined, new Date(NOW - 10 * 60_000).toISOString(), true],
+    [undefined, new Date(NOW - 10 * 60_000 + 1).toISOString(), false],
+    ["invalid", COLD_ACTIVITY, true],
+    [new Date(NOW + 1).toISOString(), COLD_ACTIVITY, false],
+    [new Date(NOW).toISOString(), COLD_ACTIVITY, false],
+    [EXPIRED, EXPIRED, true],
+  ] as const)("prefers provider expiry %s to last activity %s", (cacheExpiresAt, lastActivityAt, eligible) => {
     expect(isColdCacheCompactCandidate({
       tokensUsed: SMART_COMPACT_MIN_ALLOWED_TOKENS,
       minTokens: SMART_COMPACT_MIN_ALLOWED_TOKENS,
       cacheExpiresAt,
+      lastActivityAt,
       nowMs: NOW,
     })).toBe(eligible);
   });
@@ -196,17 +218,29 @@ describe("context hygiene controller", () => {
 
   it("awaits cold-wake compaction without starting another while it is in flight", async () => {
     const { controller, state, startIdleCompact } = controllerFixture();
-    let finish!: (result: { compacted: boolean }) => void;
-    startIdleCompact.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const finish = holdCompaction(startIdleCompact);
     const wake = controller.maybeCompactBeforeColdWake(SESSION_ID, "deferred_prompt");
     state.tokensUsed += SMART_COMPACT_REARM_GROWTH_TOKENS;
     try {
       await expect(controller.maybeCompactBeforeColdWake(SESSION_ID, "trigger")).resolves.toBe(false);
       expect(startIdleCompact).toHaveBeenCalledExactlyOnceWith(SESSION_ID);
     } finally {
-      finish({ compacted: true });
+      finish();
     }
     await expect(wake).resolves.toBe(true);
+  });
+
+  it.each([
+    ["peer", { latestSnapshotAt: COLD_ACTIVITY }],
+    ["automated_chat", { latestSnapshotAt: null, updatedAt: COLD_ACTIVITY }],
+  ] as const)("compacts a cold %s wake without provider expiry", async (source, activity) => {
+    const { controller, startIdleCompact, recordSpan } = controllerFixture({ cacheExpiresAt: null, ...activity });
+    expect(controller.isColdWakeCompactEligible(SESSION_ID)).toBe(true);
+    expect(startIdleCompact).not.toHaveBeenCalled();
+    await expect(controller.maybeCompactBeforeColdWake(SESSION_ID, source)).resolves.toBe(true);
+    expect(recordSpan).toHaveBeenCalledWith("session.context_hygiene.compact", 0, SESSION_ID, {
+      trigger: "cold_wake", reason: source, preTokens: SMART_COMPACT_MIN_TOKENS, outcome: "compacted",
+    });
   });
 
   it.each([
@@ -216,9 +250,10 @@ describe("context hygiene controller", () => {
     ["running a subagent", { activeSubagents: true }],
     ["small", { tokensUsed: SMART_COMPACT_MIN_TOKENS - 1 }],
     ["warm", { cacheExpiresAt: new Date(NOW + 60_000).toISOString() }],
-    ["unknown", { cacheExpiresAt: null }],
+    ["recent despite an older summary update", { cacheExpiresAt: null, updatedAt: COLD_ACTIVITY }],
   ] as const)("does not compact before a wake when %s", async (_label, overrides) => {
     const { controller, startIdleCompact } = controllerFixture(overrides);
+    expect(controller.isColdWakeCompactEligible(SESSION_ID)).toBe(false);
     await expect(controller.maybeCompactBeforeColdWake(SESSION_ID, "trigger")).resolves.toBe(false);
     expect(startIdleCompact).not.toHaveBeenCalled();
   });
@@ -250,6 +285,7 @@ describe("context hygiene controller", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const { controller, getInsights, startIdleCompact } = controllerFixture();
     getInsights.mockImplementation(() => { throw new Error("Observation unavailable"); });
+    expect(controller.isColdWakeCompactEligible(SESSION_ID)).toBe(false);
     await expect(controller.maybeCompactBeforeColdWake(SESSION_ID, "trigger")).resolves.toBe(false);
     expect(startIdleCompact).not.toHaveBeenCalled();
   });
@@ -289,10 +325,131 @@ describe("context hygiene controller", () => {
         now: () => NOW,
       });
 
+      expect(controller.isColdWakeCompactEligible(SESSION_ID)).toBe(false);
       await expect(controller.maybeCompactBeforeColdWake(SESSION_ID, "trigger")).resolves.toBe(false);
       expect(startIdleCompact).not.toHaveBeenCalled();
+
+      store.recordContextEvent(normalizeLiveSessionContextEvent({
+        type: "session.usage_info", id: "u-2", timestamp: "2030-01-01T23:40:00.000Z",
+        data: { model: "example-model", tokenLimit: 900_000, currentTokens: 100_000 },
+      }, { sessionId: SESSION_ID, provider: "copilot", bridgeTurnId: "t-2" })!);
+      await expect(controller.maybeCompactBeforeColdWake(SESSION_ID, "trigger")).resolves.toBe(true);
     } finally {
       db.close();
     }
+  });
+});
+
+describe("chat message cold wakes", () => {
+  let db: DatabaseSync;
+  beforeEach(() => { db = setupTestDb(); });
+  afterEach(() => db.close());
+
+  function chatFixture() {
+    const hygiene = controllerFixture({ cacheExpiresAt: null, latestSnapshotAt: COLD_ACTIVITY });
+    const manager: ChatMessageDeliveryContext["sessionManager"] = createMockSessionManager();
+    vi.spyOn(manager, "isSessionBusy").mockImplementation(() => hygiene.state.busy);
+    const ctx: ChatMessageDeliveryContext = {
+      sessionManager: manager,
+      sessionMetaStore: createSessionMetaStore(db),
+      globalBus: createGlobalBus(),
+      deferredPromptStore: createDeferredPromptStore(db),
+      contextHygiene: hygiene.controller,
+    };
+    return {
+      ...hygiene, ctx, start: vi.spyOn(manager, "startWork"),
+      startAndWait: vi.spyOn(manager, "startWorkAndWaitForDelivery"), steer: vi.spyOn(manager, "steerSession"),
+    };
+  }
+
+  it.each([false, true])("awaits peer compaction before delivery (becomes busy: %s)", async (becomesBusy) => {
+    const { ctx, state, startIdleCompact, startAndWait, steer, recordSpan } = chatFixture();
+    const finish = holdCompaction(startIdleCompact);
+    const peer = peerDelivery({ kind: "agent", sessionId: "sender-example" }, "request");
+    const delivery = sendChatMessage(ctx, SESSION_ID, "Check status", { peer, waitForDelivery: true });
+    try {
+      expect(startIdleCompact).toHaveBeenCalledExactlyOnceWith(SESSION_ID);
+      expect(startAndWait).not.toHaveBeenCalled();
+      expect(steer).not.toHaveBeenCalled();
+      state.busy = becomesBusy;
+    } finally {
+      finish();
+      await delivery;
+    }
+    expect(await delivery).toEqual({ delivery: becomesBusy ? "steered" : "accepted" });
+    if (becomesBusy) {
+      expect(steer).toHaveBeenCalledExactlyOnceWith(SESSION_ID, "Check status", undefined, undefined, { peer, sender: peer.sender });
+      expect(startAndWait).not.toHaveBeenCalled();
+    } else {
+      expect(startAndWait).toHaveBeenCalledExactlyOnceWith(SESSION_ID, "Check status", undefined, { peer });
+      expect(steer).not.toHaveBeenCalled();
+    }
+    expect(recordSpan).toHaveBeenCalledWith("session.context_hygiene.compact", 0, SESSION_ID, {
+      trigger: "cold_wake", reason: "peer", preTokens: SMART_COMPACT_MIN_TOKENS, outcome: "compacted",
+    });
+  });
+
+  it("returns started during automated compaction and admits the message only once", async () => {
+    const { ctx, startIdleCompact, start, recordSpan } = chatFixture();
+    const finish = holdCompaction(startIdleCompact);
+    const started = new Promise<void>((resolve) => start.mockImplementation(() => resolve()));
+    const options = { sender: { kind: "user" }, waitForDelivery: false, clientMessageId: "message-example", keepUndelivered: true } as const;
+    try {
+      await expect(sendChatMessage(ctx, SESSION_ID, "Check status", options)).resolves.toEqual({ delivery: "started" });
+      expect(startIdleCompact).toHaveBeenCalledExactlyOnceWith(SESSION_ID);
+      await expect(sendChatMessage(ctx, SESSION_ID, "Check status", options)).resolves.toEqual({ delivery: "started" });
+      await expect(sendChatMessage(ctx, SESSION_ID, "Other prompt", options)).rejects.toBeInstanceOf(ChatMessageIdConflictError);
+      expect(start).not.toHaveBeenCalled();
+    } finally {
+      finish();
+      await started;
+    }
+    expect(start).toHaveBeenCalledExactlyOnceWith(SESSION_ID, "Check status", undefined, {
+      clientMessageId: options.clientMessageId, keepUndelivered: true,
+    });
+    expect(recordSpan).toHaveBeenCalledWith("session.context_hygiene.compact", 0, SESSION_ID, {
+      trigger: "cold_wake", reason: "automated_chat", preTokens: SMART_COMPACT_MIN_TOKENS, outcome: "compacted",
+    });
+  });
+
+  it("queues an automated message if its start after compaction fails", async () => {
+    const { ctx, start } = chatFixture();
+    start.mockImplementationOnce(() => { throw new Error("Example start failed"); });
+    const queued = new Promise<void>((resolve) => {
+      ctx.deferredPromptRunner = { start: () => {}, poke: () => resolve(), shutdown: () => {} };
+    });
+    await expect(sendChatMessage(ctx, SESSION_ID, "Check status", { sender: { kind: "user" } }))
+      .resolves.toEqual({ delivery: "started" });
+    await queued;
+    expect(ctx.deferredPromptStore?.listDeliveriesForSession(SESSION_ID)).toMatchObject([
+      { prompt: "Check status", status: "pending" },
+    ]);
+  });
+
+  it("does not compact a direct browser message even if the chat is cold", async () => {
+    const { ctx, startIdleCompact, start } = chatFixture();
+    await expect(sendChatMessage(ctx, SESSION_ID, "Check status", { sender: { kind: "user" }, directChat: true }))
+      .resolves.toEqual({ delivery: "started" });
+    expect(start).toHaveBeenCalledExactlyOnceWith(SESSION_ID, "Check status", undefined);
+    expect(startIdleCompact).not.toHaveBeenCalled();
+  });
+
+  it("does not background-compact when failure cannot queue so errors reach the caller", async () => {
+    const { ctx, startIdleCompact, start } = chatFixture();
+    start.mockImplementationOnce(() => { throw new Error("Backend unavailable"); });
+    await expect(sendChatMessage(ctx, SESSION_ID, "Check status", {
+      sender: { kind: "user" }, queue: "none",
+    })).rejects.toThrow("Backend unavailable");
+    expect(startIdleCompact).not.toHaveBeenCalled();
+  });
+
+  it("ignores fallback idle activity that is no newer than the last compaction", () => {
+    expect(isColdCacheCompactCandidate({
+      tokensUsed: SMART_COMPACT_MIN_TOKENS,
+      cacheExpiresAt: null,
+      lastActivityAt: COLD_ACTIVITY,
+      lastCompactionAt: COLD_ACTIVITY,
+      nowMs: NOW,
+    })).toBe(false);
   });
 });

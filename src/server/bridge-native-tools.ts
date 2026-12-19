@@ -19,16 +19,16 @@ export type BridgeNativeTool = Tool<Record<string, unknown>> & {
 
 /** Rarely used tools, loaded via tool search; tools the prompt requires (agent_stop) stay out. */
 export const DEFERRED_BRIDGE_TOOL_NAMES: ReadonlySet<string> = new Set([
-  "action_add", "action_remove", "action_update",
+  "action_remove",
   "checklist_add", "checklist_list", "checklist_remove", "checklist_update",
-  "docs_db_add", "docs_db_create", "docs_db_delete", "docs_delete",
+  "docs_db_create", "docs_db_delete",
   "docs_snapshot_create", "docs_snapshot_list", "docs_snapshot_restore",
   "draw_reviewers",
   "git_worktree_release",
-  "self_restart", "self_update", "staging_cleanup",
-  "helm_pins", "session_archive", "session_rename", "session_set_workspace",
-  "tag_create", "tag_delete", "tag_list", "tag_update",
-  "task_create", "task_group_create", "task_group_delete", "task_group_list", "task_group_update",
+  "self_restart", "self_update",
+  "session_archive", "session_rename", "session_set_workspace",
+  "tag_create", "tag_delete", "tag_update",
+  "task_group_create", "task_group_delete", "task_group_list", "task_group_update",
   "task_link_work_item", "task_page_publish", "task_unlink_work_item",
   "trigger_delete", "trigger_run",
 ]);

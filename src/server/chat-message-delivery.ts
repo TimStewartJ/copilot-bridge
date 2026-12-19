@@ -6,6 +6,7 @@ import { PeerRejectedError } from "./agent-backend/types.js";
 import type { AppContext } from "./app-context.js";
 import { isBackendUnavailableError } from "./backend-availability.js";
 import { queueChatMessageDelivery } from "./chat-message-outbox.js";
+import type { ColdWakeSource } from "./context-hygiene.js";
 import { CHAT_MESSAGE_DELIVERY_ID_PREFIX } from "./deferred-prompt-store.js";
 import { PROMPT_DELIVERY_ABORTED_MESSAGE } from "./prompt-delivery-errors.js";
 import type { StartWorkAttachment } from "./session-attachment-routing.js";
@@ -59,9 +60,12 @@ export interface ChatMessageDelivery {
   deliveryId?: string;
 }
 
+/** Services used to admit, start or retain a chat message. */
 export type ChatMessageDeliveryContext = Pick<AppContext,
   "sessionManager" | "sessionMetaStore" | "globalBus" | "deferredPromptStore" | "deferredPromptRunner"
-> & Partial<Pick<AppContext, "chatMessageIdStore" | "unsentMessageStore" | "eventBusRegistry" | "annex">>;
+> & Partial<Pick<AppContext,
+  "chatMessageIdStore" | "unsentMessageStore" | "eventBusRegistry" | "annex" | "contextHygiene"
+>>;
 
 /** The earlier outcome for this message id, or undefined if new; throws if the id was reused. */
 function findPreviousDelivery(
@@ -95,6 +99,7 @@ function findPreviousDelivery(
   return undefined;
 }
 
+/** Deliver or retain a message without starting a second turn in a busy chat. */
 export async function sendChatMessage(
   ctx: ChatMessageDeliveryContext,
   sessionId: string,
@@ -110,6 +115,8 @@ export async function sendChatMessage(
     encodePeerMessage(peer, prompt);
   }
   const keepUndelivered = options.keepUndelivered === true && Boolean(clientMessageId);
+  let releaseAdmission: (() => void) | undefined;
+  let admissionInBackground = false;
   if (keepUndelivered && clientMessageId) {
     const admitting = admittingMessages.get(sessionId) ?? new Map<string, Admission>();
     const inFlight = admitting.get(clientMessageId);
@@ -120,24 +127,28 @@ export async function sendChatMessage(
     }
     const previous = findPreviousDelivery(ctx, sessionId, clientMessageId, prompt, mode);
     if (previous) return previous;
-    // Held until its run starts: a repeat arriving meanwhile shares its outcome.
+    // Hold admission until the run starts, even if compaction outlives the caller.
+    releaseAdmission = () => {
+      admitting.delete(clientMessageId);
+      if (admitting.size === 0 && admittingMessages.get(sessionId) === admitting) admittingMessages.delete(sessionId);
+    };
     const outcome = deliver();
     admitting.set(clientMessageId, { prompt, mode, outcome });
     admittingMessages.set(sessionId, admitting);
     try {
       return await outcome;
     } finally {
-      admitting.delete(clientMessageId);
-      if (admitting.size === 0 && admittingMessages.get(sessionId) === admitting) admittingMessages.delete(sessionId);
+      if (!admissionInBackground) releaseAdmission();
     }
   }
   return deliver();
 
   async function deliver(): Promise<ChatMessageDelivery> {
     const queuePolicy = options.queue ?? (waitForDelivery ? "none" : "on_failure");
+    const isCommand = Boolean(parseSlashCommandPrompt(prompt));
     const canKeep = (!Array.isArray(attachments) || attachments.length === 0)
       && (mode === undefined || mode === DEFAULT_SEND_MODE)
-      && !parseSlashCommandPrompt(prompt);
+      && !isCommand;
 
     function restore(): void {
       if (!ctx.sessionMetaStore.getMeta(sessionId)?.archived) return;
@@ -165,6 +176,35 @@ export async function sendChatMessage(
       }
       ctx.deferredPromptRunner?.poke();
       return { delivery: "queued", deliveryId };
+    }
+
+    function queueAfterFailure(error: unknown, queueEvenIfIdle: boolean): ChatMessageDelivery | undefined {
+      if (
+        queuePolicy === "on_failure" && store && canKeep
+        && !(peer && error instanceof PeerRejectedError)
+        && (queueEvenIfIdle || manager.isSessionBusy(sessionId) || isBackendUnavailableError(error))
+      ) {
+        try {
+          return queue(error instanceof Error ? error.message : String(error));
+        } catch (queueError) {
+          console.warn("[chat] Could not queue message:", queueError instanceof Error ? queueError.message : queueError);
+        }
+      }
+      return undefined;
+    }
+
+    async function steer(): Promise<ChatMessageDelivery> {
+      if (typeof mode === "object") throw new Error("Not accepting steering with a new Autopilot mode. Wait for this run to finish.");
+      // Any message sets the open questions aside so it is acted on now; a command does not.
+      if (!isCommand) {
+        await manager.steerSession(sessionId, prompt, attachments, clientMessageId,
+          options.peer ? { sender: options.peer.sender, peer: options.peer } : { sender: options.sender });
+      } else if (clientMessageId) {
+        await manager.steerSession(sessionId, prompt, attachments, clientMessageId);
+      } else {
+        await manager.steerSession(sessionId, prompt, attachments);
+      }
+      return { delivery: isCommand ? "command" : "steered" };
     }
 
     signal?.throwIfAborted();
@@ -207,28 +247,50 @@ export async function sendChatMessage(
       await manager.waitWhileSessionSettles(sessionId, SETTLING_SESSION_WAIT_MS);
       signal?.throwIfAborted();
     }
-    const busyAtSend = manager.isSessionBusy(sessionId);
+    let busyAtSend = manager.isSessionBusy(sessionId);
     try {
-      if (busyAtSend) {
-        if (typeof mode === "object") throw new Error("Not accepting steering with a new Autopilot mode. Wait for this run to finish.");
-        const isCommand = Boolean(parseSlashCommandPrompt(prompt));
-        // Any message sets the open questions aside so it is acted on now; a command does not.
-        if (!isCommand) {
-          await manager.steerSession(sessionId, prompt, attachments, clientMessageId,
-            options.peer ? { sender: options.peer.sender, peer: options.peer } : { sender: options.sender });
-        } else if (clientMessageId) {
-          await manager.steerSession(sessionId, prompt, attachments, clientMessageId);
-        } else {
-          await manager.steerSession(sessionId, prompt, attachments);
-        }
-        return { delivery: isCommand ? "command" : "steered" };
-      }
+      if (busyAtSend) return await steer();
       const launchOptions = peer || mode || clientMessageId ? {
         ...(peer ? { peer } : {}),
         ...(mode ? { mode } : {}),
         ...(clientMessageId ? { clientMessageId } : {}),
         ...(keepUndelivered ? { keepUndelivered: true } : {}),
       } : undefined;
+      function start(): ChatMessageDelivery {
+        if (launchOptions) manager.startWork(sessionId, prompt, attachments, launchOptions);
+        else manager.startWork(sessionId, prompt, attachments);
+        return { delivery: "started" };
+      }
+      const coldWakeSource: ColdWakeSource | undefined = peer ? "peer" : !options.directChat ? "automated_chat" : undefined;
+      const { contextHygiene } = ctx;
+      if (coldWakeSource && contextHygiene && !isAnnexSession(sessionId) && !isCommand) {
+        if (waitForDelivery) {
+          await contextHygiene.maybeCompactBeforeColdWake(sessionId, coldWakeSource);
+          signal?.throwIfAborted();
+          busyAtSend = manager.isSessionBusy(sessionId);
+          if (busyAtSend) return await steer();
+        } else if (
+          queuePolicy === "on_failure" && Boolean(store) && canKeep
+          && contextHygiene.isColdWakeCompactEligible(sessionId)
+        ) {
+          admissionInBackground = true;
+          // A caller that does not wait for delivery must not wait for the reset either.
+          void (async () => {
+            try {
+              await contextHygiene.maybeCompactBeforeColdWake(sessionId, coldWakeSource);
+              if (manager.isSessionBusy(sessionId)) await steer();
+              else start();
+            } catch (error) {
+              if (!queueAfterFailure(error, true)) {
+                console.warn("[chat] Could not deliver message after cold-wake compaction:", error);
+              }
+            } finally {
+              releaseAdmission?.();
+            }
+          })();
+          return { delivery: "started" };
+        }
+      }
       if (waitForDelivery) {
         try {
           await manager.startWorkAndWaitForDelivery(sessionId, prompt, attachments, launchOptions);
@@ -241,24 +303,10 @@ export async function sendChatMessage(
         }
         return { delivery: "accepted" };
       }
-      if (launchOptions) {
-        manager.startWork(sessionId, prompt, attachments, launchOptions);
-      } else {
-        manager.startWork(sessionId, prompt, attachments);
-      }
-      return { delivery: "started" };
+      return start();
     } catch (error) {
-      if (
-        queuePolicy === "on_failure" && store && canKeep
-        && !(peer && error instanceof PeerRejectedError)
-        && (busyAtSend || manager.isSessionBusy(sessionId) || isBackendUnavailableError(error))
-      ) {
-        try {
-          return queue(error instanceof Error ? error.message : String(error));
-        } catch (queueError) {
-          console.warn("[chat] Could not queue message:", queueError instanceof Error ? queueError.message : queueError);
-        }
-      }
+      const queued = queueAfterFailure(error, busyAtSend);
+      if (queued) return queued;
       throw error;
     }
   }

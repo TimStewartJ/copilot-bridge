@@ -163,30 +163,43 @@ describe("Bridge prompt fingerprints", () => {
 
 describe("Unexpected warm cache drops", () => {
   const previous = { inputTokens: 50_000, cacheExpiresAt: "2026-05-01T10:05:00Z" };
+  const recent = { inputTokens: 50_000, occurredAt: "2026-05-01T10:04:00Z", model: "example-model" };
   const current = {
-    attribution: "session_overhead" as const, occurredAt: "2026-05-01T10:04:59Z",
+    attribution: "session_overhead" as const, occurredAt: "2026-05-01T10:04:59Z", model: "example-model",
     inputTokens: 75_000, cacheReadTokens: 12_500, cacheWriteTokens: 62_500,
   };
 
-  it("measures early cache loss against the previous main-agent input size", () => {
-    expect(detectUnexpectedWarmCacheDrop(previous, current)).toEqual({
+  it.each([
+    ["unexpired cache", previous, { warmBasis: "cache_expiry", prevCacheExpiresAt: previous.cacheExpiresAt }],
+    ["recent call without expiry", recent, { warmBasis: "elapsed_gap", elapsedMs: 59_000 }],
+    [
+      "recent call with invalid expiry",
+      { ...recent, cacheExpiresAt: "invalid" },
+      { warmBasis: "elapsed_gap", elapsedMs: 59_000, prevCacheExpiresAt: "invalid" },
+    ],
+  ] as const)("measures cache loss against the previous input (%s)", (_label, baseline, basis) => {
+    expect(detectUnexpectedWarmCacheDrop(baseline, current)).toStrictEqual({
       droppedTokens: 37_500,
       retentionRatio: 0.25,
       prevInputTokens: 50_000,
       currentInputTokens: 75_000,
       cacheReadTokens: 12_500,
       cacheWriteTokens: 62_500,
-      prevCacheExpiresAt: "2026-05-01T10:05:00Z",
+      ...basis,
     });
   });
 
   it.each([
     ["no baseline", undefined, current],
     ["small previous input", { ...previous, inputTokens: 49_999 }, current],
-    ["unknown previous expiry", { inputTokens: 50_000 }, current],
-    ["invalid previous expiry", { ...previous, cacheExpiresAt: "invalid" }, current],
+    ["missing previous timestamp and expiry", { inputTokens: 50_000 }, current],
+    ["invalid previous timestamp", { ...recent, occurredAt: "invalid" }, current],
     ["invalid call timestamp", previous, { ...current, occurredAt: "invalid" }],
-    ["expired cache", previous, { ...current, occurredAt: previous.cacheExpiresAt }],
+    ["explicitly expired cache despite a short gap", { ...recent, cacheExpiresAt: current.occurredAt }, current],
+    ["a gap of exactly 60 seconds", recent, { ...current, occurredAt: previous.cacheExpiresAt }],
+    ["out-of-order calls", recent, { ...current, occurredAt: "2026-05-01T10:03:59Z" }],
+    ["model switch", { ...previous, model: "other-model" }, current],
+    ["sharp context shrinkage", { ...recent, inputTokens: 100_000 }, { ...current, inputTokens: 74_999 }],
     ["small current input", previous, { ...current, inputTokens: 49_999 }],
     ["half the previous input retained", previous, { ...current, cacheReadTokens: 25_000 }],
     ["subagent turn", previous, { ...current, attribution: "subagent_turn" as const }],
@@ -221,6 +234,29 @@ describe("Prompt cache break summaries", () => {
       lastBreakAt: latestAt, lastReason: "tools_changed", lastShortfallTokens: 120_000,
       lastDetail: "Added: notes.find · Redefined: notes · Cache: ttl · Rewrite at message 0",
     });
+  });
+
+  it("omits only small, high-retention breaks with an unknown reason", () => {
+    const noise = {
+      createdAt: "2026-05-01T10:06:00Z",
+      metadata: { primaryReasonCategory: "unknown", shortfallTokens: 4_999, retentionRatio: 0.9 },
+    };
+    const latestAt = "2026-05-01T10:05:00Z";
+    expect(summarizePromptCacheBreaks([
+      noise,
+      { createdAt: "2026-05-01T10:01:00Z", metadata: { shortfallTokens: 5_000, retentionRatio: 0.99 } },
+      { createdAt: "2026-05-01T10:02:00Z", metadata: { shortfallTokens: 900, retentionRatio: 0.89 } },
+      { createdAt: "2026-05-01T10:03:00Z", metadata: { shortfallTokens: 800 } },
+      { createdAt: "2026-05-01T10:04:00Z", metadata: { shortfallTokens: 700, retentionRatio: Infinity } },
+      {
+        createdAt: latestAt,
+        metadata: { primaryReasonCategory: "tools_changed", shortfallTokens: 600, retentionRatio: 0.99 },
+      },
+    ])).toEqual({
+      count: 5, shortfallTokens: 8_000, byReason: { unknown: 4, tools_changed: 1 },
+      lastBreakAt: latestAt, lastReason: "tools_changed", lastShortfallTokens: 600, lastDetail: null,
+    });
+    expect(summarizePromptCacheBreaks([noise])).toBeNull();
   });
 
   it("bounds tooltip detail and does not invent a shortfall for invalid metadata", () => {

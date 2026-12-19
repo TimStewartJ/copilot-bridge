@@ -6,6 +6,9 @@ import { createManagementJobStore } from "../management-job-store.js";
 import { managementJobDeliveryId } from "../management-job-delivery.js";
 import { createDeferredPromptStore } from "../deferred-prompt-store.js";
 import { createDeferredPromptRunner } from "../deferred-prompt-runner.js";
+import { ContextHygieneController } from "../context-hygiene.js";
+import { normalizeLiveSessionContextEvent } from "../session-context-normalizer.js";
+import { createSessionContextStore } from "../session-context-store.js";
 import { createSessionMetaStore } from "../session-meta-store.js";
 import { setSessionsArchived } from "../session-archive.js";
 import {
@@ -141,6 +144,64 @@ describe("deferred-prompt-runner", () => {
       expect(store.get(delivery.id)?.status).toBe("completed");
       runner.shutdown();
     });
+
+    it.each(["compacted", "failed", "cancelled"] as const)(
+      "delivers a queued peer after cold-wake compaction unless its claim is lost (%s)",
+      async (outcome) => {
+        const sessionId = "session-1";
+        const prompt = "Check status";
+        const store = createDeferredPromptStore(db);
+        const peer = peerDelivery({ kind: "agent", sessionId: "sender" }, "request");
+        const id = queueChatMessageDelivery(store, sessionId, prompt, undefined, peer);
+        const contexts = createSessionContextStore(db);
+        contexts.recordContextEvent(normalizeLiveSessionContextEvent({
+          type: "session.usage_info", id: "usage-1", timestamp: new Date(Date.now() - 11 * 60_000).toISOString(),
+          data: { model: "example-model", tokenLimit: 900_000, currentTokens: 250_000 },
+        }, { sessionId, provider: "copilot", bridgeTurnId: "turn-1" })!);
+
+        let finishCompact!: () => void;
+        const compacting = new Promise<void>((resolve) => { finishCompact = resolve; });
+        const startIdleCompact = vi.fn(async () => {
+          await compacting;
+          if (outcome === "failed") throw new Error("Example compaction failed");
+          return { compacted: true };
+        });
+        if (outcome === "failed") vi.spyOn(console, "warn").mockImplementation(() => {});
+        const manager = makeMockDeferSessionManager({ sessions: [sessionId] });
+        const sm = { ...manager, hasPersistedPeerMessage: async () => manager._started.length > 0 };
+        const recordSpan = vi.fn();
+        const contextHygiene = new ContextHygieneController({
+          getSettings: () => ({ mcpServers: {} }),
+          getSummary: contexts.getSummary,
+          getInsights: () => ({ breakdown: null, lastCompaction: null, cacheExpiresAt: null }),
+          isSessionBusy: sm.isSessionBusy,
+          getSessionHold: () => null,
+          startIdleCompact,
+          recordSpan,
+        });
+        const runner = createDeferredPromptRunner(store, sm as any, createGlobalBus(), undefined, { contextHygiene });
+
+        runner.start();
+        try {
+          await vi.advanceTimersByTimeAsync(0);
+          expect(store.get(id)?.status).toBe("running");
+          expect(startIdleCompact).toHaveBeenCalledExactlyOnceWith(sessionId);
+          expect(sm._started).toEqual([]);
+          if (outcome === "cancelled") store.cancelPendingPeers(sessionId);
+        } finally {
+          finishCompact();
+          await vi.advanceTimersByTimeAsync(0);
+          runner.shutdown();
+        }
+
+        const cancelled = outcome === "cancelled";
+        expect(sm._started).toEqual(cancelled ? [] : [{ sessionId, prompt }]);
+        expect(store.get(id)?.status).toBe(cancelled ? "cancelled" : "completed");
+        expect(recordSpan).toHaveBeenCalledWith("session.context_hygiene.compact", 0, sessionId, expect.objectContaining({
+          trigger: "cold_wake", reason: "peer", outcome: outcome === "failed" ? "failed" : "compacted",
+        }));
+      },
+    );
 
     it("does not redispatch an ambiguous live peer or replay stopped work", async () => {
       const store = createDeferredPromptStore(db);

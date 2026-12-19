@@ -237,10 +237,11 @@ export default function SessionContextPanel({
             {cacheBreaks && cacheBreaks.count > 0 && (
               <Field label="Cache breaks">
                 <span className={DS.usage.value}>
-                  {formatNumber(cacheBreaks.count)} · {formatCompactTokens(cacheBreaks.shortfallTokens)} lost
+                  {formatNumber(cacheBreaks.count)} · {formatCompactTokens(cacheBreaks.shortfallTokens)} tokens lost
                 </span>{" "}
-                <span className={DS.usage.meta} title={cacheBreaks.lastDetail ?? undefined}>
-                  {topCacheBreakReasons(cacheBreaks)}
+                <span className={cx("inline-block", DS.usage.meta)}>
+                  {"· "}
+                  <span title={cacheBreaks.lastDetail ?? undefined}>{topCacheBreakReasons(cacheBreaks)}</span>
                 </span>
               </Field>
             )}

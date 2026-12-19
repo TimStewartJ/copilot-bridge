@@ -9,7 +9,10 @@ import type { SessionContextInsights, SessionContextSummary } from "../shared/se
 import type { AppSettings } from "./settings-store.js";
 
 type PhaseBoundaryReason = "verify_complete" | "playbook_switch";
-type ColdWakeSource = "trigger" | "deferred_prompt";
+
+/** Automated delivery that may compact a cold context before waking the chat. */
+export type ColdWakeSource = "trigger" | "deferred_prompt" | "peer" | "automated_chat";
+
 type CompactTrigger =
   | { trigger: "phase_boundary"; reason: PhaseBoundaryReason }
   | { trigger: "cold_wake"; reason: ColdWakeSource };
@@ -31,6 +34,12 @@ interface CompactAttempt {
   lastAttemptAt: number;
   lastAttemptTokens: number;
   failures: number;
+}
+
+interface IdleCompactCandidate {
+  tokensUsed: number;
+  nowMs: number;
+  lastActivityAt?: string;
 }
 
 /** Coordinates optional compaction between turns, never inside a running turn. */
@@ -66,27 +75,42 @@ export class ContextHygieneController {
     }
   }
 
+  /** Check without starting a compaction or counting an attempt. */
+  isColdWakeCompactEligible(sessionId: string): boolean {
+    return this.getColdWakeCandidate(sessionId) !== null;
+  }
+
   /** A failed or unsupported reset never prevents the caller from delivering the wake. */
   async maybeCompactBeforeColdWake(sessionId: string, source: ColdWakeSource): Promise<boolean> {
+    const candidate = this.getColdWakeCandidate(sessionId);
+    return candidate ? this.compact(sessionId, candidate, { trigger: "cold_wake", reason: source }) : false;
+  }
+
+  private getColdWakeCandidate(sessionId: string): IdleCompactCandidate | null {
     try {
       const { autoCompactOnColdWake, minTokens } = resolveContextHygieneSettings(this.deps.getSettings().contextHygiene);
-      if (!autoCompactOnColdWake) return false;
+      if (!autoCompactOnColdWake) return null;
       const candidate = this.getIdleCandidate(sessionId, minTokens);
-      if (!candidate) return false;
-      const { cacheExpiresAt } = this.deps.getInsights(sessionId);
-      if (!isColdCacheCompactCandidate({ ...candidate, cacheExpiresAt, minTokens })) return false;
-      return await this.compact(sessionId, candidate, { trigger: "cold_wake", reason: source });
+      if (!candidate) return null;
+      const { cacheExpiresAt, lastCompaction } = this.deps.getInsights(sessionId);
+      return isColdCacheCompactCandidate({
+        ...candidate,
+        cacheExpiresAt,
+        lastCompactionAt: lastCompaction?.occurredAt,
+        minTokens,
+      }) ? candidate : null;
     } catch (error) {
       console.warn("[context-hygiene] Could not check cold-wake compaction:", error);
-      return false;
+      return null;
     }
   }
 
-  private getIdleCandidate(sessionId: string, minTokens: number): { tokensUsed: number; nowMs: number } | null {
+  private getIdleCandidate(sessionId: string, minTokens: number): IdleCompactCandidate | null {
     if (this.inFlight.has(sessionId) || this.deps.isSessionBusy(sessionId)
       || this.deps.getSessionHold(sessionId) || this.deps.hasActiveSubagents?.(sessionId)) return null;
 
-    const tokensUsed = this.deps.getSummary(sessionId)?.tokensUsed;
+    const summary = this.deps.getSummary(sessionId);
+    const tokensUsed = summary?.tokensUsed;
     if (typeof tokensUsed !== "number" || !isPhaseBoundaryCompactCandidate({ tokensUsed, minTokens })) return null;
     const nowMs = this.now();
     const previous = this.attempts.get(sessionId);
@@ -94,12 +118,12 @@ export class ContextHygieneController {
       nowMs - previous.lastAttemptAt < SMART_COMPACT_COOLDOWN_MS
       && tokensUsed < previous.lastAttemptTokens + SMART_COMPACT_REARM_GROWTH_TOKENS
     ))) return null;
-    return { tokensUsed, nowMs };
+    return { tokensUsed, nowMs, lastActivityAt: summary?.latestSnapshotAt ?? summary?.updatedAt };
   }
 
   private async compact(
     sessionId: string,
-    { tokensUsed, nowMs }: { tokensUsed: number; nowMs: number },
+    { tokensUsed, nowMs }: IdleCompactCandidate,
     trigger: CompactTrigger,
   ): Promise<boolean> {
     const attempt: CompactAttempt = {

@@ -391,6 +391,7 @@ export function createVoiceJobManager({
       try {
         const { delivery } = await sendChatMessage(chatDelivery, sessionId, transcript, {
           clientMessageId: `voice-job-${job.id}`,
+          directChat: true,
           keepUndelivered: true,
           sender: { kind: "user" },
           queue: "none",

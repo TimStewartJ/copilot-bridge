@@ -3316,18 +3316,25 @@ export default function ChatView({
       || matchingStreamSummary.compactionCount > summaryFromHttp.compactionCount),
   );
   const cacheExpiresAt = streamSummaryNewer ? null : sessionContext?.insights?.cacheExpiresAt;
+  const lastActivityAt = streamSummaryNewer
+    ? null
+    : (summaryFromHttp?.latestSnapshotAt ?? summaryFromHttp?.updatedAt ?? null);
+  const lastCompactionAt = streamSummaryNewer ? null : (sessionContext?.insights?.lastCompaction?.occurredAt ?? null);
+  const coldCacheDismissKey = cacheExpiresAt ?? lastActivityAt;
   const tokensUsed = (streamSummaryNewer ? matchingStreamSummary : summaryFromHttp)?.tokensUsed;
   const { minTokens } = resolveContextHygieneSettings(settings?.contextHygiene);
   const coldCacheTokens = sessionId && canResetContext && !resetActionsDisabled && !composerDisabled
     && !externallyInUse && !streamHold && !sessionContextLoading && !sessionContextError
-    && summaryFromHttp && cacheExpiresAt
-    && dismissedCacheExpiry.get(sessionId) !== cacheExpiresAt && typeof tokensUsed === "number"
-    && isColdCacheCompactCandidate({ tokensUsed, cacheExpiresAt, nowMs: Date.now(), minTokens })
+    && summaryFromHttp && coldCacheDismissKey
+    && dismissedCacheExpiry.get(sessionId) !== coldCacheDismissKey && typeof tokensUsed === "number"
+    && isColdCacheCompactCandidate({
+      tokensUsed, cacheExpiresAt, lastActivityAt, lastCompactionAt, nowMs: Date.now(), minTokens,
+    })
     ? tokensUsed
     : null;
   const hasDraftText = Boolean(draft?.text.trim());
   const compactFromComposer = () => {
-    if (!sessionId || !cacheExpiresAt || coldCacheTokens === null) return;
+    if (!sessionId || !coldCacheDismissKey || coldCacheTokens === null) return;
     if (!draft?.text.trim()) {
       triggerReset("compact");
       return;
@@ -3689,7 +3696,7 @@ export default function ChatView({
           runId={runId}
         />
       )}
-      {coldCacheTokens !== null && sessionId && cacheExpiresAt && (
+      {coldCacheTokens !== null && sessionId && coldCacheDismissKey && (
         <div className={CHAT_RAIL_CLASS}>
           <div className={cx("flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t py-1", DS.surface.hairline)}>
             <span className={DS.text.meta}>Cache expired · {formatCompactTokens(coldCacheTokens)} tokens</span>
@@ -3699,7 +3706,7 @@ export default function ChatView({
               </Button>
               <IconButton
                 label="Dismiss cache hint"
-                onClick={() => setDismissedCacheExpiry((current) => new Map(current).set(sessionId, cacheExpiresAt))}
+                onClick={() => setDismissedCacheExpiry((current) => new Map(current).set(sessionId, coldCacheDismissKey))}
               >
                 <X size={13} aria-hidden="true" />
               </IconButton>

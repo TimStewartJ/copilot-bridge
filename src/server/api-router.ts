@@ -2865,6 +2865,7 @@ export function createApiRouter(
         ...(claimed.attachments?.length ? { attachments: claimed.attachments } : {}),
         ...(claimed.mode ? { mode: claimed.mode } : {}),
         clientMessageId,
+        directChat: true,
         keepUndelivered: true,
         sender: { kind: "user" },
       });

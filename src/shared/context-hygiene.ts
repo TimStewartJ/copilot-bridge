@@ -10,6 +10,9 @@ export const SMART_COMPACT_MAX_ALLOWED_TOKENS = 800_000;
 /** Minimum time between attempts unless context has grown substantially. */
 export const SMART_COMPACT_COOLDOWN_MS = 10 * 60_000;
 
+/** Idle time required to infer a cold cache when the provider does not report a valid expiry. */
+export const COLD_CACHE_FALLBACK_IDLE_MS = 10 * 60_000;
+
 /** Context growth needed to rearm compaction before the cooldown elapses. */
 export const SMART_COMPACT_REARM_GROWTH_TOKENS = 30_000;
 
@@ -49,12 +52,25 @@ export function isPhaseBoundaryCompactCandidate(input: CompactCandidate): boolea
   return typeof tokensUsed === "number" && Number.isFinite(tokensUsed) && tokensUsed >= minTokens;
 }
 
-/** Missing or invalid cache telemetry does not establish that the cache is cold. */
+/** A valid provider expiry takes precedence over the idle fallback. */
 export function isColdCacheCompactCandidate(input: CompactCandidate & {
   cacheExpiresAt?: string | null;
+  lastActivityAt?: string | null;
+  lastCompactionAt?: string | null;
   nowMs?: number;
 }): boolean {
-  if (!isPhaseBoundaryCompactCandidate(input) || !input.cacheExpiresAt) return false;
-  const expiresAt = Date.parse(input.cacheExpiresAt);
-  return Number.isFinite(expiresAt) && expiresAt < (input.nowMs ?? Date.now());
+  if (!isPhaseBoundaryCompactCandidate(input)) return false;
+  const now = input.nowMs ?? Date.now();
+  if (input.cacheExpiresAt) {
+    const expiresAt = Date.parse(input.cacheExpiresAt);
+    if (Number.isFinite(expiresAt)) return expiresAt < now;
+  }
+  if (input.lastActivityAt) {
+    const lastAt = Date.parse(input.lastActivityAt);
+    if (!Number.isFinite(lastAt)) return false;
+    const compactedAt = input.lastCompactionAt ? Date.parse(input.lastCompactionAt) : Number.NaN;
+    if (Number.isFinite(compactedAt) && lastAt <= compactedAt) return false;
+    return now - lastAt >= COLD_CACHE_FALLBACK_IDLE_MS;
+  }
+  return false;
 }

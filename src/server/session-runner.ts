@@ -1775,22 +1775,31 @@ export class SessionRunner {
         attribution,
       });
       if (!normalized) return;
+      if (!isSubagent && (normalized.type === "compaction" || normalized.type === "truncation")) {
+        previousPromptCacheCall = undefined;
+      }
       const usage = normalized.modelUsage;
       if (normalized.type === "context_snapshot" && attribution !== "subagent_turn"
         && usage?.inputTokens !== undefined && usage.cacheReadTokens !== undefined) {
         const { inputTokens, cacheReadTokens, cacheWriteTokens } = usage;
+        const model = normalized.model ?? undefined;
         const drop = live ? detectUnexpectedWarmCacheDrop(previousPromptCacheCall, {
-          attribution, occurredAt: normalized.occurredAt, inputTokens, cacheReadTokens, cacheWriteTokens,
+          attribution, occurredAt: normalized.occurredAt, model, inputTokens, cacheReadTokens, cacheWriteTokens,
         }) : undefined;
         const cacheExpiresAt = normalized.metadata?.cacheExpiresAt;
-        previousPromptCacheCall = { inputTokens, cacheExpiresAt: typeof cacheExpiresAt === "string" ? cacheExpiresAt : undefined };
+        previousPromptCacheCall = {
+          inputTokens,
+          occurredAt: normalized.occurredAt,
+          model,
+          cacheExpiresAt: typeof cacheExpiresAt === "string" ? cacheExpiresAt : undefined,
+        };
         if (drop) {
           this.recordSpan("session.prompt_cache_warm_drop", 0, sessionId, {
             ...drop,
             ...promptProcessMetadata,
             attribution,
             ...(bridgeTurnId ? { bridgeTurnId } : {}),
-            ...(normalized.model ? { model: normalized.model } : {}),
+            ...(model ? { model } : {}),
           });
         }
       }

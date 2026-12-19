@@ -8,7 +8,7 @@ import { defineBridgeTool } from "../agent-tools-mcp/adapter.js";
 import { createTestBus, makeAgentSessionStub, makeTestRuntimePaths, setupTestDb } from "./helpers.js";
 
 const EXTRA_MCP_SERVER_NAME = "extra-tools";
-const DEFAULT_NATIVE_TOOLS = [{ name: "global_bridge_tool" }, { name: "session_bridge_tool" }, { name: "tag_list", defer: "auto" }];
+const DEFAULT_NATIVE_TOOLS = [{ name: "global_bridge_tool" }, { name: "session_bridge_tool" }, { name: "tag_create", defer: "auto" }];
 
 function createCapabilities() {
   return {
@@ -116,7 +116,7 @@ function createBridgeToolServer() {
     scope: "session",
     handler: async () => "session",
   }));
-  server.registerTool(defineBridgeTool("tag_list", {
+  server.registerTool(defineBridgeTool("tag_create", {
     description: "Rarely used Bridge tool",
     handler: async () => "tags",
   }));
@@ -305,7 +305,7 @@ describe("SessionManager native Bridge tools", () => {
     expect(Object.fromEntries(config.tools.map((tool: any) => [tool.name, tool.defer]))).toEqual({
       global_bridge_tool: "never",
       session_bridge_tool: "never",
-      tag_list: "auto",
+      tag_create: "auto",
     });
     expect(config.tools.every((tool: any) => tool.skipPermission === true)).toBe(true);
     expect(config.mcpServers.custom).toEqual({ command: "custom-mcp", args: [] });
@@ -911,7 +911,7 @@ describe("SessionManager native Bridge tools", () => {
     expect(config.tools.map((tool: any) => tool.name).sort()).toEqual([
       "global_bridge_tool",
       "session_bridge_tool",
-      "tag_list",
+      "tag_create",
     ]);
     expect(config.mcpServers.custom).toEqual({ command: "custom-mcp", args: [] });
     expect(config.mcpServers[EXTRA_MCP_SERVER_NAME]).toEqual({ command: "node", args: ["extra-mcp.js"] });

@@ -1,7 +1,7 @@
 import { createElement, Fragment, memo, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useLocation } from "react-router-dom";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Attachment, ChatEntry, ChatMessage, PendingUserInputRequestView, SessionResetJobSummary, SessionRunState, StartSessionResetResponse, TranscriptAgent } from "../api";
 import { ApiError } from "../api";
 import type { SessionContextResponse } from "../../shared/session-context.js";
@@ -1017,7 +1017,7 @@ describe("ChatView cached resume loading state", () => {
 
   describe("ChatView cold-cache compaction", () => {
     const cacheExpiresAt = "2024-01-01T00:00:00.000Z";
-    const context: SessionContextResponse = {
+    const context = {
       ...createEmptyContext(),
       insights: { breakdown: null, lastCompaction: null, cacheExpiresAt },
       summary: {
@@ -1027,11 +1027,24 @@ describe("ChatView cached resume loading state", () => {
         usageRatio: 0.2, modelUsage: null, snapshotCount: 1, compactionCount: 0,
         truncationCount: 0, shutdownCount: 0,
       },
+    } satisfies SessionContextResponse;
+    const idleContext = {
+      ...context,
+      insights: { ...context.insights, cacheExpiresAt: null },
+      summary: { ...context.summary, updatedAt: "2024-01-01T00:10:00.000Z" },
     };
 
-    it("dismisses the empty composer's hint for that cache expiry", async () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2024-01-01T00:11:00.000Z"));
+    });
+
+    it.each([
+      { source: "cache expiry", reading: context },
+      { source: "idle time without an expiry", reading: idleContext },
+    ])("dismisses the empty composer's hint based on $source", async ({ reading }) => {
       const { dom, act, cleanup } = await renderChatView({
-        fetchSessionContextResult: context, streamOverrides: { isStreaming: false },
+        fetchSessionContextResult: reading, streamOverrides: { isStreaming: false },
       });
       try {
         expect(findButtonByText(dom.container, "Compact first")).toBeTruthy();
@@ -1056,7 +1069,7 @@ describe("ChatView cached resume loading state", () => {
           cacheExpiresAt: null,
         },
         summary: {
-          ...context.summary!,
+          ...context.summary,
           updatedAt: "2024-01-01T00:10:00.000Z",
           latestSnapshotAt: null,
           tokensUsed: 45_000,
@@ -1102,7 +1115,7 @@ describe("ChatView cached resume loading state", () => {
       const accepted = createDeferred<StartSessionResetResponse>();
       startSessionResetMock.mockReset().mockReturnValueOnce(accepted.promise);
       const { dom, act, cleanup, render, resetJobsBridge, sendMessageMock } = await renderChatView({
-        draft, onDraftClear, withResetJobs: true, fetchSessionContextResult: context,
+        draft, onDraftClear, withResetJobs: true, fetchSessionContextResult: idleContext,
         streamOverrides: { isStreaming: false },
       });
       const job: SessionResetJobSummary = {

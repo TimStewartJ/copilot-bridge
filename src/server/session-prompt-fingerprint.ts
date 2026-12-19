@@ -26,6 +26,15 @@ const CACHE_BREAK_IDENTIFIER_FIELDS = [
 ] as const;
 const WARM_CACHE_MIN_INPUT_TOKENS = 50_000;
 
+/** Max gap for judging a cache warm when the provider gives no valid expiry. */
+export const WARM_CACHE_FALLBACK_MAX_GAP_MS = 60_000;
+/** Minimum input size ratio to avoid treating context shrinkage as a warm drop. */
+export const WARM_CACHE_FALLBACK_MIN_SIZE_RATIO = 0.75;
+/** Exclusive upper bound on the token shortfall of a suppressed unknown break. */
+export const CACHE_BREAK_NOISE_MAX_SHORTFALL_TOKENS = 5_000;
+/** Inclusive lower bound on the retention ratio of a suppressed unknown break. */
+export const CACHE_BREAK_NOISE_MIN_RETENTION_RATIO = 0.9;
+
 export function safePromptCorrelationId(value: unknown): string | undefined {
   return typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value) ? value : undefined;
 }
@@ -133,26 +142,45 @@ export function normalizePromptCacheBreak(event: unknown): Record<string, unknow
 /** A main-agent call used as the next warm-cache comparison baseline. */
 export interface PromptCacheBaseline {
   inputTokens: number;
+  occurredAt?: string;
+  model?: string;
   cacheExpiresAt?: string;
 }
 
-/** Detect a large loss in cache reads before the previous main-agent call's cache expires. */
+/** Detect a large cache-read loss using explicit expiry or a recent, similar-sized call. */
 export function detectUnexpectedWarmCacheDrop(
   previous: PromptCacheBaseline | undefined,
   current: {
     attribution: SessionContextAttribution;
     occurredAt: string;
+    model?: string;
     inputTokens: number;
     cacheReadTokens: number;
     cacheWriteTokens?: number;
   },
 ) {
-  if (!previous?.cacheExpiresAt || current.attribution === "subagent_turn") return undefined;
+  if (!previous || current.attribution === "subagent_turn") return undefined;
+  if (previous.model && current.model && previous.model !== current.model) return undefined;
   const { inputTokens: prevInputTokens, cacheExpiresAt: prevCacheExpiresAt } = previous;
   const { inputTokens: currentInputTokens, cacheReadTokens, cacheWriteTokens } = current;
   if (!(prevInputTokens >= WARM_CACHE_MIN_INPUT_TOKENS && currentInputTokens >= WARM_CACHE_MIN_INPUT_TOKENS
-    && Date.parse(current.occurredAt) < Date.parse(prevCacheExpiresAt)
     && cacheReadTokens < prevInputTokens * 0.5)) return undefined;
+
+  const currentMs = Date.parse(current.occurredAt);
+  if (!Number.isFinite(currentMs)) return undefined;
+  const expiresAt = Date.parse(prevCacheExpiresAt ?? "");
+  const warmBasis = Number.isFinite(expiresAt) ? "cache_expiry" : "elapsed_gap";
+  let elapsedMs: number | undefined;
+  if (warmBasis === "cache_expiry") {
+    if (currentMs >= expiresAt) return undefined;
+  } else {
+    const prevMs = Date.parse(previous.occurredAt ?? "");
+    if (!Number.isFinite(prevMs)) return undefined;
+    elapsedMs = currentMs - prevMs;
+    if (elapsedMs < 0 || elapsedMs >= WARM_CACHE_FALLBACK_MAX_GAP_MS
+      || currentInputTokens < prevInputTokens * WARM_CACHE_FALLBACK_MIN_SIZE_RATIO) return undefined;
+  }
+
   return {
     droppedTokens: Math.max(0, prevInputTokens - cacheReadTokens),
     retentionRatio: cacheReadTokens / prevInputTokens,
@@ -160,7 +188,9 @@ export function detectUnexpectedWarmCacheDrop(
     currentInputTokens,
     cacheReadTokens,
     cacheWriteTokens,
-    prevCacheExpiresAt,
+    warmBasis,
+    ...(prevCacheExpiresAt ? { prevCacheExpiresAt } : {}),
+    ...(warmBasis === "elapsed_gap" ? { elapsedMs } : {}),
   };
 }
 
@@ -197,6 +227,10 @@ export function summarizePromptCacheBreaks(
     if (metadata?.attribution === "subagent_turn") continue;
     const reason = cacheBreakReason(metadata?.primaryReasonCategory);
     const shortfall = nonNegativeInteger(metadata?.shortfallTokens);
+    const retentionRatio = metadata?.retentionRatio;
+    if (reason === "unknown" && shortfall !== undefined && shortfall < CACHE_BREAK_NOISE_MAX_SHORTFALL_TOKENS
+      && typeof retentionRatio === "number" && Number.isFinite(retentionRatio)
+      && retentionRatio >= CACHE_BREAK_NOISE_MIN_RETENTION_RATIO) continue;
     summary.count++;
     summary.shortfallTokens += shortfall ?? 0;
     summary.byReason[reason] = (summary.byReason[reason] ?? 0) + 1;

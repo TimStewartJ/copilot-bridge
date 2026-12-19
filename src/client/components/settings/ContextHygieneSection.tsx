@@ -21,7 +21,7 @@ export function ContextHygieneSection({ draft, setDraft }: {
         <SettingRow
           label="Compact at phase boundaries"
           htmlFor="settings-compact-phase-boundaries"
-          hint={`Compacts idle chats over ${threshold} after verified phases`}
+          hint={`Compacts idle chats over ${threshold} tokens after verified phases`}
           control={
             <Switch
               id="settings-compact-phase-boundaries"
@@ -37,7 +37,7 @@ export function ContextHygieneSection({ draft, setDraft }: {
         <SettingRow
           label="Compact before cold wakes"
           htmlFor="settings-compact-cold-wakes"
-          hint={`Compacts idle chats over ${threshold} after cache expiry`}
+          hint={`Compacts idle chats over ${threshold} tokens after cache expiry`}
           control={
             <Switch
               id="settings-compact-cold-wakes"

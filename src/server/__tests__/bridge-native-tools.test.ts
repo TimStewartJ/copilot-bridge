@@ -59,17 +59,30 @@ describe("bridge-native-tools", () => {
   });
 
   it("lets only the rarely used Bridge tools load on demand, and only when asked, and marks only read-only tools idempotent", () => {
-    const definitions = ["sample_tool", "tag_create", "docs_read"].map((name): BridgeToolDefinition => ({
+    const expectedDeferral = {
+      sample_tool: "never",
+      docs_read: "never",
+      action_add: "never",
+      action_update: "never",
+      docs_db_add: "never",
+      docs_delete: "never",
+      helm_pins: "never",
+      staging_cleanup: "never",
+      tag_list: "never",
+      task_create: "never",
+      action_remove: "auto",
+      docs_db_create: "auto",
+      tag_create: "auto",
+    };
+    const definitions = Object.keys(expectedDeferral).map((name): BridgeToolDefinition => ({
       name, description: name, inputSchema: { type: "object", properties: {} }, handler: async () => "ok",
     }));
-    const policy = (tools: ReturnType<typeof createNativeBridgeTools>) =>
-      Object.fromEntries(tools.map((tool) => [tool.name, tool.defer]));
+    const deferred = createNativeBridgeTools(definitions, { deferRarelyUsed: true });
+    expect(Object.fromEntries(deferred.map((tool) => [tool.name, tool.defer]))).toEqual(expectedDeferral);
 
-    expect(policy(createNativeBridgeTools(definitions, { deferRarelyUsed: true })))
-      .toEqual({ sample_tool: "never", tag_create: "auto", docs_read: "never" });
-    expect(policy(createNativeBridgeTools(definitions))).toEqual({ sample_tool: "never", tag_create: "never", docs_read: "never" });
-    expect(Object.fromEntries(createNativeBridgeTools(definitions).map((tool) => [tool.name, tool.idempotent])))
-      .toEqual({ sample_tool: undefined, tag_create: undefined, docs_read: true });
+    const eager = createNativeBridgeTools(definitions);
+    expect(eager.map((tool) => tool.defer)).toEqual(definitions.map(() => "never"));
+    expect(eager.filter((tool) => tool.idempotent).map((tool) => tool.name)).toEqual(["docs_read", "tag_list"]);
   });
 
   it("propagates isTerminal from defineBridgeTool and defineSessionBridgeTool to native SDK tools", () => {
