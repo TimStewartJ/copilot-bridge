@@ -40,6 +40,10 @@ import {
 import { HelmError } from "../helm-service.js";
 import { chooseBriefModel } from "../helm-model.js";
 import { applyHelmSessionProfile, HELM_LOOK_EXCLUDED_TOOLS } from "../helm-session-profile.js";
+import {
+  HELM_LOOK_ROUTINE_WRITE_TOOL_NAMES,
+  isHelmLookAllowedBaseTool,
+} from "../../bridge-tool-catalog.js";
 import { createHelmToolDefinitions, type HelmBridgeFacade, type HelmToolRuntime } from "../helm-tools.js";
 import { bridgeStatuses, buildThinkerPacket, countChanges, readBridgeForChat, renderThinkerPacket, tasksNeedingUser, type ChatBridgeView, type ThinkerPacket } from "./context.js";
 import { localAttentionInputs } from "../attention-live.js";
@@ -78,6 +82,8 @@ const TASK_WRITES: Record<string, { description: string; fields: string[]; requi
   action_update: { description: "Mark verified checklist work complete.", fields: ["actionId", "done"], required: ["actionId", "done"] },
   action_add: { description: "Track work the user already accepted. Reuse the same key on retries.", fields: ["taskId", "text", "key", "sourceUrl"], required: ["taskId", "text", "key"] },
 };
+/** Tool names Thinker exposes through read-before-write wrappers when routine autonomy is on. */
+export const THINKER_TASK_WRITE_NAMES: readonly string[] = Object.keys(TASK_WRITES);
 /** How long shutdown waits for a run's sources to close. */
 const SOURCE_CLOSE_TIMEOUT_MS = 10_000;
 
@@ -337,8 +343,9 @@ export class HelmThinker {
 
   private getTools(): BridgeToolDefinition[] {
     if (this.tools) return this.tools;
-    const base = createHelmToolDefinitions(this.ctx, this.facade, this.runtime)
-      .filter((tool) => THINKER_TOOL_NAMES.has(tool.name) || Object.hasOwn(TASK_WRITES, tool.name))
+    const allowedFromHelm = new Set<string>([...THINKER_TOOL_NAMES, ...Object.keys(TASK_WRITES)]);
+    const base = createHelmToolDefinitions(this.ctx, this.facade, this.runtime, { reuseToolNames: allowedFromHelm })
+      .filter((tool) => allowedFromHelm.has(tool.name))
       .map((tool): BridgeToolDefinition => tool.name === "read_session"
         // Reading is never "the user has seen it".
         ? { ...tool, handler: (args, extra) => tool.handler({ ...(args as object), markRead: false }, extra) }
@@ -396,9 +403,17 @@ export class HelmThinker {
     const tools = this.getTools().filter(tool => routine || !Object.hasOwn(TASK_WRITES, tool.name));
     const own = tools.map((tool) => tool.name);
     // A missing scoped tool must not fall back to the unrestricted one from the base profile.
-    const excluded = new Set<string>([...HELM_LOOK_EXCLUDED_TOOLS, ...Object.keys(TASK_WRITES).filter(name => !own.includes(name))]);
+    const excluded = new Set<string>([
+      ...HELM_LOOK_EXCLUDED_TOOLS,
+      ...HELM_LOOK_ROUTINE_WRITE_TOOL_NAMES.filter((name) => !own.includes(name)),
+    ]);
     return {
-      expectedToolNames: (bridgeToolNames) => [...new Set([...bridgeToolNames, ...own])].filter((name) => !excluded.has(name)),
+      expectedToolNames: (bridgeToolNames) => [
+        ...new Set([
+          ...bridgeToolNames.filter((name) => isHelmLookAllowedBaseTool(name) && !excluded.has(name)),
+          ...own,
+        ]),
+      ],
       apply: (config) => {
         const settings = this.store.getSettings();
         return applyHelmSessionProfile(config, {

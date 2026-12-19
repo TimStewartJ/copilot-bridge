@@ -11,35 +11,14 @@ import { normalizeToolResult } from "./agent-tools-mcp/server.js";
 import { isRecord } from "../shared/is-record.js";
 import { NATIVE_INVOCATION } from "./agent-tools-mcp/adapter.js";
 import { sniffImageMimeFromBase64 } from "./image-mime.js";
+import { DEFERRED_BRIDGE_TOOL_NAMES, IDEMPOTENT_BRIDGE_TOOL_NAMES } from "./bridge-tool-catalog.js";
+
+export { DEFERRED_BRIDGE_TOOL_NAMES, IDEMPOTENT_BRIDGE_TOOL_NAMES };
 
 export type BridgeNativeTool = Tool<Record<string, unknown>> & {
   /** "auto" lets the runtime load the tool on demand through its tool search. */
   defer?: "auto" | "never";
 };
-
-/** Rarely used tools, loaded via tool search; tools the prompt requires (agent_stop) stay out. */
-export const DEFERRED_BRIDGE_TOOL_NAMES: ReadonlySet<string> = new Set([
-  "action_remove",
-  "docs_db_create", "docs_db_delete",
-  "docs_snapshot_create", "docs_snapshot_list", "docs_snapshot_restore",
-  "draw_reviewers",
-  "git_worktree_release",
-  "self_restart", "self_update",
-  "session_archive", "session_rename", "session_set_workspace",
-  "tag_create", "tag_delete", "tag_update",
-  "task_group_create", "task_group_delete", "task_group_list", "task_group_update",
-  "task_link_work_item", "task_page_publish", "task_unlink_work_item",
-  "trigger_delete", "trigger_run",
-]);
-
-/** Read-only Bridge tools the runtime may repeat if a crash lost the outcome (SDK `idempotent`). */
-export const IDEMPOTENT_BRIDGE_TOOL_NAMES: ReadonlySet<string> = new Set([
-  "action_list", "bridge_overview", "calendar_list",
-  "docs_db_query", "docs_db_schema", "docs_list", "docs_read", "docs_search", "docs_snapshot_list",
-  "find", "list_models", "list_sessions", "management_job_status", "management_job_wait",
-  "read_bridge", "read_conversation", "read_session", "read_source",
-  "tag_list", "task_get_info", "task_group_list", "task_history_list", "task_list", "trigger_list",
-]);
 
 const SDK_TOOL_RESULT_TYPES = new Set([
   "success",

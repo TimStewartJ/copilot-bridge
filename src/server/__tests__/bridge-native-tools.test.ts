@@ -64,8 +64,10 @@ describe("bridge-native-tools", () => {
       docs_read: "never",
       action_add: "never",
       action_update: "never",
+      browser_session_get_state: "never",
       docs_db_add: "never",
       docs_delete: "never",
+      helm_brief: "never",
       helm_pins: "never",
       staging_cleanup: "never",
       tag_list: "never",
@@ -82,7 +84,8 @@ describe("bridge-native-tools", () => {
 
     const eager = createNativeBridgeTools(definitions);
     expect(eager.map((tool) => tool.defer)).toEqual(definitions.map(() => "never"));
-    expect(eager.filter((tool) => tool.idempotent).map((tool) => tool.name)).toEqual(["docs_read", "tag_list"]);
+    expect(eager.filter((tool) => tool.idempotent).map((tool) => tool.name))
+      .toEqual(["docs_read", "browser_session_get_state", "helm_brief", "tag_list"]);
   });
 
   it("propagates isTerminal from defineBridgeTool and defineSessionBridgeTool to native SDK tools", () => {

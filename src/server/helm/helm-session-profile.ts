@@ -1,6 +1,10 @@
 // Helm chat and looks are ordinary sessions plus Helm's tools; a look also gets Helm's own prompt.
 import type { BridgeToolDefinition } from "../agent-tools-mcp/server.js";
 import { createNativeBridgeTools } from "../bridge-native-tools.js";
+import {
+  HELM_LOOK_EXCLUDED_BRIDGE_TOOL_NAMES,
+  isHelmLookAllowedBaseTool,
+} from "../bridge-tool-catalog.js";
 
 export interface HelmCustomAgentConfig {
   name: string;
@@ -23,38 +27,38 @@ export interface HelmSessionProfileOptions {
 
 export const HELM_CLIENT_NAME = "Copilot Bridge Helm";
 
-/** Nobody answers a look, and its browser stays signed out (Helm's own browser_fetch is public). */
-export const HELM_LOOK_EXCLUDED_TOOLS = [
+/** Nobody answers a look, and base Bridge tools fail closed unless allowlisted for looks. */
+export const HELM_LOOK_EXCLUDED_TOOLS: readonly string[] = [
   "ask_user",
-  "browser_exec",
-  "browser_session_start",
-  "browser_session_exec",
-  "browser_session_get_state",
-  "browser_session_close",
-  "browser_session_handoff",
-  "browser_sign_in",
-  "task_create", "task_history_add", "task_page_publish", "task_link_pr", "task_unlink_pr", "task_link_work_item", "task_unlink_work_item",
-  "task_group_create", "task_group_update", "task_group_delete", "tag_create", "tag_update", "tag_delete",
-  "action_remove",
-  "helm_pins", "session_set_context", "session_fork_to_task", "session_open_task_chat", "session_reset_context",
-  "trigger_create", "trigger_update", "trigger_cancel", "trigger_delete", "trigger_run",
-] as const;
+  ...HELM_LOOK_EXCLUDED_BRIDGE_TOOL_NAMES,
+];
 
-/** A look: an ordinary session with Helm's prompt and tools; the prompt does the steering. */
+/** A look: allowlisted base Bridge tools plus the look's own tools, never excluded. */
 export function applyHelmSessionProfile<T extends Record<string, unknown>>(base: T, options: HelmSessionProfileOptions): T {
   const own = createNativeBridgeTools(options.tools);
   const ownNames = new Set(own.map((tool) => tool.name));
-  const excluded = options.excluded ?? new Set<string>(HELM_LOOK_EXCLUDED_TOOLS);
-  const baseTools = Array.isArray(base.tools)
-    ? (base.tools as Array<{ name: string }>).filter((tool) => !ownNames.has(tool.name) && !excluded.has(tool.name))
-    : [];
+  const explicitExcluded = options.excluded ?? new Set<string>(HELM_LOOK_EXCLUDED_TOOLS);
   const baseExcluded = Array.isArray(base.excludedTools) ? (base.excludedTools as string[]) : [];
+  const baseExcludedSet = new Set(baseExcluded);
+  const rawBaseTools = Array.isArray(base.tools) ? (base.tools as Array<{ name: string }>) : [];
+  const baseTools: Array<{ name: string }> = [];
+  const droppedBaseNames: string[] = [];
+  for (const tool of rawBaseTools) {
+    if (ownNames.has(tool.name)) continue;
+    if (baseExcludedSet.has(tool.name) || explicitExcluded.has(tool.name) || !isHelmLookAllowedBaseTool(tool.name)) {
+      droppedBaseNames.push(tool.name);
+      continue;
+    }
+    baseTools.push(tool);
+  }
+  const excludedTools = [...new Set([...baseExcluded, ...explicitExcluded, ...droppedBaseNames])]
+    .filter((name) => !ownNames.has(name));
   const { onShellAuthenticationRequest: _nobodyToAnswer, customAgents: _baseCustomAgents, ...rest } = base;
   return {
     ...rest,
     clientName: HELM_CLIENT_NAME,
     tools: [...baseTools, ...own],
-    excludedTools: [...new Set([...baseExcluded, ...excluded])],
+    excludedTools,
     pendingInteractionEvents: false,
     ...(options.customAgents?.length ? { customAgents: options.customAgents.map((agent) => ({ ...agent, tools: agent.tools ? [...agent.tools] : null })) } : {}),
     ...(options.disabledSkills?.length ? { disabledSkills: [...options.disabledSkills] } : {}),

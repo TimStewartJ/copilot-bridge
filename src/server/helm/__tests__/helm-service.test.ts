@@ -558,7 +558,7 @@ describe("Helm session profiles", () => {
       onPermissionRequest,
       onShellAuthenticationRequest: () => undefined,
       pendingInteractionEvents: true,
-      tools: [{ name: "read_session" }, { name: "task_update" }, { name: "browser_exec" }],
+      tools: [{ name: "read_session" }, { name: "docs_read" }, { name: "task_update" }, { name: "browser_exec" }],
       excludedTools: ["report_intent"],
       mcpServers: { custom: {} },
       skillDirectories: ["/skills"],
@@ -567,10 +567,10 @@ describe("Helm session profiles", () => {
     expect(applied).toMatchObject({ sessionId: "abc", model: "gpt-5.6-luna", mcpServers: { custom: {} }, skillDirectories: ["/skills"] });
     expect(applied.onPermissionRequest).toBe(onPermissionRequest);
     expect(applied.availableTools).toBeUndefined();
-    // Helm's own read_session replaces the ordinary one; the signed-in browser is left out.
-    expect(applied.tools.map((tool: { name: string }) => tool.name)).toEqual(["task_update", "read_session"]);
+    // Helm's read_session replaces the ordinary one; unscoped writes and browser_exec stay out.
+    expect(applied.tools.map((tool: { name: string }) => tool.name)).toEqual(["docs_read", "read_session"]);
     expect(applied.tools.at(-1).description).toBe("Helm's read_session");
-    expect(applied.excludedTools).toEqual(expect.arrayContaining(["report_intent", "ask_user", "browser_exec", "browser_sign_in"]));
+    expect(applied.excludedTools).toEqual(expect.arrayContaining(["report_intent", "ask_user", "task_update", "browser_exec", "browser_sign_in"]));
     // Nobody is there to answer a question or a password prompt.
     expect(applied.pendingInteractionEvents).toBe(false);
     expect(applied.onShellAuthenticationRequest).toBeUndefined();

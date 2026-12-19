@@ -78,10 +78,10 @@ import {
 } from "./cua-driver.js";
 import { readSecondsSinceLastInput } from "./platform.js";
 import { resolveComputerUseAwayMinutes, resolveComputerUseEngine } from "./settings-store.js";
+import { CHECKOUT_STAGING_TOOL_NAMES } from "./bridge-tool-catalog.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolveBridgeControlRoot(join(__dirname, "..", ".."));
-const CHECKOUT_STAGING_TOOLS = ["staging_init", "staging_preview", "staging_deploy", "staging_cleanup", "management_job_wait"];
 
 function isNestedDirectory(parent: string, cwd: string): boolean {
   const subpath = relative(parent, cwd);
@@ -349,7 +349,7 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
     enableFileHooks: false,
     streaming: true,
     includeSubAgentStreamingEvents: false,
-    excludedTools: [...new Set([...BRIDGE_EXCLUDED_TOOLS, ...(stagingApplies ? [] : CHECKOUT_STAGING_TOOLS)])],
+    excludedTools: [...new Set([...BRIDGE_EXCLUDED_TOOLS, ...(stagingApplies ? [] : CHECKOUT_STAGING_TOOL_NAMES)])],
     mcpServers: toRuntimeMcpServerConfigs(
       addBuiltInMcpServers(deps, resolvedMcpServers, sessionId),
     ),

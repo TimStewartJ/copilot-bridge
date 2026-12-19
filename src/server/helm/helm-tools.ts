@@ -59,27 +59,6 @@ export const HELM_TOOL_NAMES = [
   "refresh_brief",
 ] as const;
 
-/** Every schema rides on every turn and Helm must answer fast, so only orchestration tools. */
-const HELM_BRIDGE_TOOL_PREFIXES = ["task_", "tag_", "action_", "trigger_", "docs_"];
-const HELM_BRIDGE_TOOL_NAMES = new Set([
-  "session_rename",
-  "session_set_context",
-  "session_fork_to_task",
-  "session_reset_context",
-  "publish_visual",
-]);
-const HELM_BRIDGE_TOOL_EXCLUDED_PREFIXES = ["docs_snapshot_"];
-const HELM_BRIDGE_TOOL_EXCLUSIONS = new Set([
-  "docs_db_create",
-  "docs_db_delete",
-]);
-
-export function isHelmBridgeToolName(name: string): boolean {
-  if (HELM_BRIDGE_TOOL_EXCLUSIONS.has(name)) return false;
-  if (HELM_BRIDGE_TOOL_EXCLUDED_PREFIXES.some((prefix) => name.startsWith(prefix))) return false;
-  return HELM_BRIDGE_TOOL_NAMES.has(name) || HELM_BRIDGE_TOOL_PREFIXES.some((prefix) => name.startsWith(prefix));
-}
-
 const MAX_REPLY_CHARS = 3_000;
 const MAX_HISTORY_MESSAGES = 12;
 
@@ -575,10 +554,16 @@ export function createReadSessionTool(ctx: AppContext, options: ReadSessionToolO
   });
 }
 
+export interface CreateHelmToolDefinitionsOptions {
+  /** Ordinary Bridge tool names to reuse wrapped with boundToolResult (used by HelmThinker). */
+  reuseToolNames?: ReadonlySet<string>;
+}
+
 export function createHelmToolDefinitions(
   ctx: AppContext,
   facade: HelmBridgeFacade,
   runtime: HelmToolRuntime,
+  options: CreateHelmToolDefinitionsOptions = {},
 ): BridgeToolDefinition[] {
   const { destination, shortRef, findDestination, resolutionFailure } = sessionLookups(ctx, facade);
 
@@ -1002,18 +987,21 @@ export function createHelmToolDefinitions(
   ];
 
   const ownNames = new Set(tools.map((tool) => tool.name));
-  const reused = ctx.bridgeToolsMcpServer
-    ?.getToolDefinitions("all")
-    .filter((definition) => isHelmBridgeToolName(definition.name) && !ownNames.has(definition.name))
-    .map((definition): BridgeToolDefinition => ({
-      ...definition,
-      handler: async (args, extra) => {
-        const result = await definition.handler(args, extra);
-        // A notes page is already bounded, and its nextOffset only works if the page stays whole.
-        return (definition.name === "task_get_info" && args.notesSource ? result : boundToolResult(result)) as Awaited<ReturnType<BridgeToolDefinition["handler"]>>;
-      },
-    }))
-    ?? [];
+  const reuseToolNames = options.reuseToolNames;
+  const reused = reuseToolNames?.size
+    ? ctx.bridgeToolsMcpServer
+      ?.getToolDefinitions("all")
+      .filter((definition) => reuseToolNames.has(definition.name) && !ownNames.has(definition.name))
+      .map((definition): BridgeToolDefinition => ({
+        ...definition,
+        handler: async (args, extra) => {
+          const result = await definition.handler(args, extra);
+          // A notes page is already bounded, and its nextOffset only works if the page stays whole.
+          return (definition.name === "task_get_info" && args.notesSource ? result : boundToolResult(result)) as Awaited<ReturnType<BridgeToolDefinition["handler"]>>;
+        },
+      }))
+      ?? []
+    : [];
   return [...tools, ...reused];
 }
 

@@ -21,7 +21,6 @@ import {
   createHelmToolDefinitions,
   createReadSessionTool,
   describeProgress,
-  isHelmBridgeToolName,
   resolveSession,
   type HelmBridgeFacade,
   type HelmSessionSummary,
@@ -513,27 +512,22 @@ describe("Helm tools", () => {
     });
   });
 
-  it("reuses Bridge management tools but nothing that does real work", () => {
-    for (const name of [
-      "task_list", "task_update", "task_group_create", "task_link_pr", "action_add",
-      "trigger_create", "trigger_list", "docs_write", "docs_db_query",
-      "session_rename", "session_set_context", "session_fork_to_task",
-      "session_reset_context", "publish_visual", "tag_list",
-    ]) {
-      expect(isHelmBridgeToolName(name), name).toBe(true);
-    }
-    for (const name of ["staging_deploy", "self_restart", "browser_exec", "computer_click", "feed_save", "report_intent", "git_worktree_release", "decision_save", "alert_save", "event_save", "focus_protection_current"]) {
-      expect(isHelmBridgeToolName(name), name).toBe(false);
-    }
-  });
-
-  it("leaves producer governance and backup administration to ordinary sessions", () => {
-    for (const name of [
-      "focus_authority_save", "focus_authority_revoke", "focus_authority_list", "focus_coverage_save", "focus_coverage_delete", "focus_audit_save",
-      "focus_episode_get", "focus_quality_metrics", "focus_digest_mark_viewed", "docs_snapshot_create", "docs_snapshot_restore", "docs_db_create", "docs_db_delete",
-    ]) {
-      expect(isHelmBridgeToolName(name), name).toBe(false);
-    }
+  it("reuses only explicitly requested Bridge tools and bounds their results", async () => {
+    const { ctx: app } = createTestApp();
+    const task = app.taskStore.createTask("Long notes");
+    const notes = "Keep this context. ".repeat(1000);
+    app.taskStore.updateTask(task.id, { notes });
+    const reusing = { ...app, bridgeToolsMcpServer: { getToolDefinitions: () => createTaskToolDefinitions(app) } } as unknown as AppContext;
+    expect(createHelmToolDefinitions(reusing, createFacade(), createRuntime().runtime).some((tool) => tool.name === "task_get_info")).toBe(false);
+    const definitions = createHelmToolDefinitions(reusing, createFacade(), createRuntime().runtime, {
+      reuseToolNames: new Set(["task_get_info"]),
+    });
+    expect(definitions.some((tool) => tool.name === "task_create")).toBe(false);
+    const info = definitions.find((candidate) => candidate.name === "task_get_info")!;
+    const page = await info.handler({ taskId: task.id, notesSource: "task" }, {}) as { text: string; nextOffset: number };
+    expect(page.text).toBe(notes.slice(0, page.nextOffset));
+    const full = await info.handler({ taskId: task.id }, {}) as { notes: string };
+    expect(full.notes.endsWith("… (truncated)")).toBe(true);
   });
 
   it("bounds long reused tool results", () => {
@@ -541,19 +535,6 @@ describe("Helm tools", () => {
     expect(bounded.notes.endsWith("… (truncated)")).toBe(true);
     expect(bounded.items).toHaveLength(61);
     expect(bounded.items.at(-1)).toBe("… 10 more");
-  });
-
-  it("keeps a page of notes whole for a read-only Helm look, but still bounds a full read", async () => {
-    const { ctx: app } = createTestApp();
-    const task = app.taskStore.createTask("Long notes");
-    const notes = "Keep this context. ".repeat(1000);
-    app.taskStore.updateTask(task.id, { notes });
-    const reusing = { ...app, bridgeToolsMcpServer: { getToolDefinitions: () => createTaskToolDefinitions(app) } } as unknown as AppContext;
-    const info = createHelmToolDefinitions(reusing, createFacade(), createRuntime().runtime).find((candidate) => candidate.name === "task_get_info")!;
-    const page = await info.handler({ taskId: task.id, notesSource: "task" }, {}) as { text: string; nextOffset: number };
-    expect(page.text).toBe(notes.slice(0, page.nextOffset));
-    const full = await info.handler({ taskId: task.id }, {}) as { notes: string };
-    expect(full.notes.endsWith("… (truncated)")).toBe(true);
   });
 });
 

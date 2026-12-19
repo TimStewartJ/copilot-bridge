@@ -21,7 +21,8 @@ import { registerCompletionTools } from "../tools/completion-tools.js";
 import { registerComputerUseTools } from "../tools/computer-use-tools.js";
 import { registerTaskPageTools } from "../tools/task-page-tools.js";
 import { BRIDGE_TOOLS_REPO_ROOT } from "../tools/helpers.js";
-import { registerStagingTools, STAGING_TOOLS } from "../staging-tools.js";
+import { SOURCE_MANAGEMENT_TOOL_NAMES } from "../bridge-tool-catalog.js";
+import { registerStagingTools } from "../staging-tools.js";
 import { registerWebSearchTools } from "../web-search-tools.js";
 import { registerBrowserFetchTools } from "../browser-fetch-tools.js";
 import { registerBrowserExecTools } from "../browser-exec-tools.js";
@@ -42,8 +43,7 @@ export function registerAllBridgeTools(
 ): void {
   const hiddenTools = new Set<string>(options.excludedToolNames ?? []);
   if (isSourceManagementUnavailable(ctx)) {
-    hiddenTools.add("self_update");
-    for (const tool of STAGING_TOOLS) hiddenTools.add(tool.name);
+    for (const name of SOURCE_MANAGEMENT_TOOL_NAMES) hiddenTools.add(name);
   }
 
   registerReportIntentTool(server, ctx);

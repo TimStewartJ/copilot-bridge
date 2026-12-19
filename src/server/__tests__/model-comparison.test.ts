@@ -129,7 +129,10 @@ describe("judgeEvidenceTools", () => {
 
 describe("decideComparisonTwinTool", () => {
   it.each([
+    ["staging_init", undefined, true],
+    ["staging_preview", undefined, true],
     ["staging_deploy", undefined, true],
+    ["computer_use_request_foreground", undefined, true],
     ["helm_pins", { action: "pin" }, true],
     ["session_set_context", undefined, true],
     ["session_fork_to_task", undefined, true],

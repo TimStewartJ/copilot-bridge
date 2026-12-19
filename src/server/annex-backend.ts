@@ -8,12 +8,10 @@ import type { AgentBackend, AgentModelInfo, AgentSession, AgentSessionConfig, Ag
 import { COPILOT_CAPABILITIES } from "./agent-backend/copilot-backend.js";
 import { applyAdaptiveReplyDirective, applyConciseReplyDirective } from "./session-instructions.js";
 import type { BridgeNativeTool } from "./bridge-native-tools.js";
+import { ANNEX_PARENT_TOOL_NAMES } from "./bridge-tool-catalog.js";
 
 // Device-bound tools are native to the worker. Never forward a parent host command or path.
-export const annexParentTools = new Set(["playbook_select", "verify_complete", "agent_stop", "agent_dismiss",
-  "task_get_info", "task_list", "task_group_list", "task_history_list", "task_history_add",
-  "action_list", "action_add", "calendar_list", "tag_list",
-  "docs_search", "docs_read", "docs_list", "docs_db_schema", "docs_db_query", "send_attachment", "publish_visual"]);
+export const annexParentTools: ReadonlySet<string> = ANNEX_PARENT_TOOL_NAMES;
 
 /** Functions arrive as `{}`; a worker rebuilds only the transforms its own version knows. */
 function withoutTransforms(message: unknown): unknown {

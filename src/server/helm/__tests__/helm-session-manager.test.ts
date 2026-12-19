@@ -75,6 +75,7 @@ function createManager(
   const runtimePaths = makeTestRuntimePaths("helm-session-manager");
   const bridgeToolsMcpServer = new BridgeToolsMcpServer({} as any);
   bridgeToolsMcpServer.registerTool(defineBridgeTool("staging_deploy", { description: "Deploys", handler: async () => "deployed" }));
+  bridgeToolsMcpServer.registerTool(defineBridgeTool("docs_read", { description: "Reads docs", handler: async () => "doc" }));
   bridgeToolsMcpServer.registerTool(HELM_TOOLS[1]!);
   const backend = {
     id: "copilot" as const,
@@ -214,10 +215,11 @@ describe("SessionManager with the Helm profile", () => {
         expect(config.clientName).toBe("Copilot Bridge Helm");
         expect(config.systemMessage).toEqual({ mode: "replace", content: "You are Helm's look." });
         expect(config.availableTools).toBeUndefined();
-        expect(config.tools.map((tool: { name: string }) => tool.name)).toEqual(expect.arrayContaining(["staging_deploy", "bridge_overview", "task_list"]));
+        expect(config.tools.map((tool: { name: string }) => tool.name)).toEqual(expect.arrayContaining(["docs_read", "bridge_overview", "task_list"]));
+        expect(config.tools.map((tool: { name: string }) => tool.name)).not.toContain("staging_deploy");
         expect(config.skillDirectories.length).toBeGreaterThan(0);
         // Nobody can answer a look, and its browser stays signed out.
-        expect(config.excludedTools).toEqual(expect.arrayContaining(["ask_user", "browser_exec", "browser_sign_in"]));
+        expect(config.excludedTools).toEqual(expect.arrayContaining(["ask_user", "browser_exec", "browser_sign_in", "staging_deploy"]));
         expect(config.tools.map((tool: { name: string }) => tool.name)).not.toContain("browser_session_start");
         expect(Object.keys(config.mcpServers)).not.toContain("helm-only");
         expect(config.memory).toEqual({ enabled: false });
