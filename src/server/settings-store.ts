@@ -623,7 +623,13 @@ function normalizeModelRoles(value: unknown): ModelRoles | undefined {
   if (value === undefined || value === null) return undefined;
   if (!isRecord(value)) validationError("modelRoles must be an object");
   const roles: ModelRoles = {};
+  let legacyVisual: ModelRoleChoice | undefined;
   for (const [role, choice] of Object.entries(value)) {
+    // Migrate saved visualReview settings to the broadened visual role.
+    if (role === "visualReview") {
+      legacyVisual = normalizeModelRoleChoice(choice, "modelRoles.visualReview");
+      continue;
+    }
     if (!isModelRole(role)) validationError(`modelRoles key "${role}" is not a known role`);
     const normalized = normalizeModelRoleChoice(choice, `modelRoles.${role}`);
     // New chats and background checks keep a custom model in their older fields.
@@ -632,6 +638,7 @@ function normalizeModelRoles(value: unknown): ModelRoles | undefined {
     }
     if (normalized) roles[role] = normalized;
   }
+  if (legacyVisual && !("visual" in value)) roles.visual = legacyVisual;
   return roles;
 }
 

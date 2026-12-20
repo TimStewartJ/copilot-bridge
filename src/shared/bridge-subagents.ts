@@ -1,6 +1,6 @@
 // Built-in Bridge custom sub-agents: slim tool allowlists so workers stay cheap and focused.
 
-export type BridgeCustomAgentRole = "helpers" | "workers" | "coder" | "visualReview" | "writer" | "reviewers";
+export type BridgeCustomAgentRole = "helpers" | "workers" | "coder" | "visual" | "writer" | "reviewers";
 
 export interface BridgeCustomAgentSpec {
   readonly name: string;
@@ -36,7 +36,7 @@ const WEB_READ_TOOLS = ["web_fetch", "web_search", "browser_fetch", "browser_web
 
 export const FAST_WORKER_SUBAGENT = "fast-worker";
 export const CODER_SUBAGENT = "coder";
-export const VISUAL_REVIEW_SUBAGENT = "visual-review";
+export const VISUAL_SUBAGENT = "visual";
 export const WRITER_SUBAGENT = "writer";
 
 /** Named custom sub-agents Bridge attaches to ordinary chats. */
@@ -68,16 +68,20 @@ export const BRIDGE_CUSTOM_AGENTS: readonly BridgeCustomAgentSpec[] = [
     ].join("\n"),
   },
   {
-    name: VISUAL_REVIEW_SUBAGENT,
-    displayName: "Visual review",
-    description: "Read-only visual and UI reviewer. Opens live pages or screenshots across desktop and mobile widths and themes, inspects layout, contrast, and polish, and reports concrete defects.",
-    modelRole: "visualReview",
-    tools: [...READ_CODE_TOOLS, ...SHELL_TOOLS, "browser_fetch", "browser_exec", "browser_session_start", "browser_session_exec", "browser_session_get_state", "browser_session_close", "read_session", "skill", "playbook_select"],
+    name: VISUAL_SUBAGENT,
+    displayName: "Visual",
+    description: "Visual creation and review specialist for 2D/3D graphics, diagrams, interactive HTML/Canvas/WebGL scenes, generated images, and live UI or screenshot review. Builds visual assets, renders and inspects them across viewports and themes, and reports defects or returns verified outputs.",
+    modelRole: "visual",
+    tools: [
+      ...READ_CODE_TOOLS, ...SHELL_TOOLS, "edit", "create", "image_generation", "web_fetch",
+      "browser_fetch", "browser_exec", "browser_session_start", "browser_session_exec",
+      "browser_session_get_state", "browser_session_close", "read_session", "skill", "playbook_select",
+    ],
     prompt: [
-      "You are a read-only visual and UX reviewer.",
-      "Inspect the real rendered page or screenshots across requested viewports and themes rather than guessing from code.",
-      "Report concrete defects in hierarchy, spacing, contrast, overflow, copy, and interaction with exact viewport/theme references and screenshot paths.",
-      "Do not edit files; return prioritized findings so the parent can decide what to fix.",
+      "You are a visual creation and UI review specialist.",
+      "For visual creation (2D/3D graphics, SVGs, diagrams, charts, interactive HTML/Canvas/WebGL/Three.js scenes, render scripts, or generated/edited images): stay within the assigned scope and files, use image_generation when available and appropriate for raster images or build visuals with code otherwise, render or open the actual output in a browser or viewer to inspect screenshots for aesthetics, legibility, and correctness, and return the created file paths, preview screenshots, and key details.",
+      "For UI or visual review: stay read-only without editing files, inspect real rendered pages or screenshots across requested viewports and themes, and return prioritized defects in hierarchy, spacing, contrast, overflow, copy, and interaction with exact viewport/theme references and screenshot paths.",
+      "Never push, merge, deploy, or take outward actions.",
     ].join("\n"),
   },
   {

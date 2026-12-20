@@ -61,7 +61,7 @@ const ROLES_KEY = ["models", "roles"] as const;
 const ROLE_GROUPS: ReadonlyArray<{ label: string; roles: readonly ModelRole[] }> = [
   { label: "Chats", roles: ["chat", "handsFree"] },
   { label: "Bridge automation", roles: ["helm", "background", "helper"] },
-  { label: "Sub-agents", roles: ["subagents", "workers", "coder", "visualReview", "writer", "reviewers"] },
+  { label: "Sub-agents", roles: ["subagents", "workers", "coder", "visual", "writer", "reviewers"] },
 ];
 
 /** New chats and Trigger workers keep their own model in older settings; empty means this. */

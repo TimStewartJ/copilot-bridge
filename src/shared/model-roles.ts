@@ -11,7 +11,7 @@ export type ModelRole =
   | "subagents"
   | "workers"
   | "coder"
-  | "visualReview"
+  | "visual"
   | "writer"
   | "reviewers";
 
@@ -23,7 +23,7 @@ export const MODEL_ROLES: readonly ModelRole[] = [
   "subagents",
   "workers",
   "coder",
-  "visualReview",
+  "visual",
   "writer",
   "reviewers",
   "helper",
@@ -86,9 +86,9 @@ export const MODEL_ROLE_INFO: Record<ModelRole, ModelRoleInfo> = {
     automatic: "Runs on the chat's own model.",
     automaticLabel: "Chat",
   },
-  visualReview: {
-    label: "Visual review",
-    description: "Live UI, screenshot, layout, and theme inspection (visual-review).",
+  visual: {
+    label: "Visual",
+    description: "2D/3D visuals, generated images, diagrams, and live UI review (visual).",
     automatic: "Runs on the chat's own model.",
     automaticLabel: "Chat",
   },

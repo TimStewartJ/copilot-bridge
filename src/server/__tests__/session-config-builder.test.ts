@@ -438,7 +438,7 @@ describe("session-config-builder", () => {
         modelRoles: {
           workers: { model: "gpt-review", reasoningEffort: "high", contextTier: "long_context" },
           coder: { tier: "preset2" },
-          visualReview: { family: "claude" },
+          visual: { family: "claude" },
           writer: { family: "claude" },
           reviewers: { tier: "preset2" },
         },
@@ -449,17 +449,20 @@ describe("session-config-builder", () => {
       };
       for (const forResume of [false, true]) {
         const cfg = build(settings, { forResume, models });
-        expect(cfg.customAgents?.map((agent) => agent.name)).toEqual(["fast-worker", "coder", "visual-review", "writer"]);
+        expect(cfg.customAgents?.map((agent) => agent.name)).toEqual(["fast-worker", "coder", "visual", "writer"]);
         for (const agent of cfg.customAgents ?? []) expect(agent.tools).toContain("playbook_select");
         expect(cfg.customAgents?.find((agent) => agent.name === "fast-worker")?.tools).toContain("docs_read");
         expect(cfg.customAgents?.find((agent) => agent.name === "fast-worker")?.tools).not.toContain("edit");
+        expect(cfg.customAgents?.find((agent) => agent.name === "visual")?.tools).toEqual(
+          expect.arrayContaining(["edit", "create", "image_generation", "browser_exec"]),
+        );
         const plan = cfg.subagents!;
         expect(plan.agents.task).toEqual({ model: "gpt-6-luna", modelPolicy: "preferred", effortLevel: "max" });
         expect(plan.agents["fast-worker"]).toEqual(plan.agents.task);
         expect(plan.agents["general-purpose"]).toEqual({ model: "gpt-review", modelPolicy: "preferred", effortLevel: "high", contextTier: "long_context" });
         expect(plan.agents.coder).toEqual({ model: "gpt-6.1-sol", modelPolicy: "preferred", effortLevel: "max", contextTier: "default" });
-        expect(plan.agents["visual-review"]).toEqual({ model: "claude-opus-5.5", modelPolicy: "preferred", effortLevel: "high", contextTier: "default" });
-        expect(plan.agents.writer).toEqual(plan.agents["visual-review"]);
+        expect(plan.agents.visual).toEqual({ model: "claude-opus-5.5", modelPolicy: "preferred", effortLevel: "high", contextTier: "default" });
+        expect(plan.agents.writer).toEqual(plan.agents.visual);
         expect(plan.agents["code-review"]).toEqual({ model: "gpt-6.1-sol", modelPolicy: "preferred", effortLevel: "max", contextTier: "default" });
         expect(plan.reviews.candidates.map((entry) => entry.model)).toEqual(["gpt-review", "claude-opus-5.5"]);
         expect(cfg.systemMessage.content).toContain("<model_roles>");
@@ -477,7 +480,7 @@ describe("session-config-builder", () => {
       const afterCatalog = build({ modelPresets, modelRoles: { coder: { tier: "preset1" }, writer: { family: "claude" } } }, { forResume: true, models: catalog });
       const changedRoles = build({
         modelPresets,
-        modelRoles: { coder: { tier: "preset2" }, visualReview: { family: "claude" }, writer: { tier: "preset3" } },
+        modelRoles: { coder: { tier: "preset2" }, visual: { family: "claude" }, writer: { tier: "preset3" } },
       }, { forResume: true, models: catalog });
 
       expect(beforeCatalog.subagents!.agents.task).toEqual({ model: "gpt-6-luna", modelPolicy: "preferred" });

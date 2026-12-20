@@ -85,7 +85,7 @@ describe("model roles in settings", () => {
         subagents: { model: "gpt-6.1-sol", reasoningEffort: "xhigh" },
         workers: { family: " GPT " },
         coder: { tier: "preset2" },
-        visualReview: { family: "gemini" },
+        visual: { family: "gemini" },
         writer: { family: "Claude" },
         reviewers: { model: "claude-opus-5.5", reasoningEffort: "high" },
         helm: { model: "claude-opus-5.5", reasoningEffort: "high" },
@@ -95,11 +95,37 @@ describe("model roles in settings", () => {
       subagents: { model: "gpt-6.1-sol", reasoningEffort: "xhigh" },
       workers: { family: "gpt" },
       coder: { tier: "preset2" },
-      visualReview: { family: "gemini" },
+      visual: { family: "gemini" },
       writer: { family: "claude" },
       reviewers: { model: "claude-opus-5.5", reasoningEffort: "high" },
       helm: { model: "claude-opus-5.5", reasoningEffort: "high" },
     });
+  });
+
+  it("migrates legacy visualReview settings into the broadened visual role", () => {
+    const store = storeWith({
+      modelPresets: PRESETS,
+      modelRoles: { visualReview: { family: "Gemini" }, coder: { tier: "preset2" } },
+    });
+    expect(store.getSettings().modelRoles).toEqual({
+      visual: { family: "gemini" },
+      coder: { tier: "preset2" },
+    });
+
+    // Explicit visual takes precedence over legacy visualReview, including clearing it.
+    store.updateSettings({
+      modelRoles: { visualReview: { family: "gemini" }, visual: { tier: "preset3" } } as never,
+    });
+    expect(store.getSettings().modelRoles).toEqual({ visual: { tier: "preset3" } });
+
+    store.updateSettings({
+      modelRoles: { visualReview: { family: "gemini" }, visual: null } as never,
+    });
+    expect(store.getSettings().modelRoles).toEqual({});
+
+    expect(() => store.updateSettings({
+      modelRoles: { visualReview: { family: "bad family!" } } as never,
+    })).toThrow(/valid model family/);
   });
 });
 
@@ -180,7 +206,7 @@ describe("resolveModelRole", () => {
       modelRoles: {
         writer: { family: "Claude" },
         coder: { family: "gpt" },
-        visualReview: { family: "gemini" },
+        visual: { family: "gemini" },
         handsFree: { family: "gpt" },
         helper: { family: "gpt" },
       },
@@ -197,8 +223,8 @@ describe("resolveModelRole", () => {
     expect(resolveModelRole(familySettings, "helper", MODELS)).toMatchObject({
       source: "family", family: "gpt", model: "gpt-6.1-sol", reasoningEffort: "low",
     });
-    expect(resolveModelRole(familySettings, "visualReview", MODELS)).toEqual({
-      role: "visualReview",
+    expect(resolveModelRole(familySettings, "visual", MODELS)).toEqual({
+      role: "visual",
       source: "automatic",
       family: "gemini",
       warning: "No Gemini models are available right now, so this uses the chat's own model.",
@@ -220,7 +246,7 @@ describe("sub-agent plan", () => {
       helpers: resolveModelRole(settings, "subagents", MODELS),
       workers: resolveModelRole(settings, "workers", MODELS),
       coder: resolveModelRole(settings, "coder", MODELS),
-      visualReview: resolveModelRole(settings, "visualReview", MODELS),
+      visual: resolveModelRole(settings, "visual", MODELS),
       writer: resolveModelRole(settings, "writer", MODELS),
       reviewers: resolveModelRole(settings, "reviewers", MODELS),
     }, MODELS);
@@ -233,7 +259,7 @@ describe("sub-agent plan", () => {
     expect(automatic["fast-worker"]).toEqual(automatic.task);
     expect(automatic["general-purpose"]).toEqual({ model: "inherit", modelPolicy: "preferred" });
     expect(automatic.coder).toEqual({ model: "inherit", modelPolicy: "preferred" });
-    expect(automatic["visual-review"]).toEqual({ model: "inherit", modelPolicy: "preferred" });
+    expect(automatic.visual).toEqual({ model: "inherit", modelPolicy: "preferred" });
     expect(automatic.writer).toEqual({ model: "inherit", modelPolicy: "preferred" });
     expect(automatic["code-review"]).toEqual({ model: "inherit", modelPolicy: "preferred" });
     expect(automatic["security-review"]).toEqual({ model: "inherit", modelPolicy: "preferred" });
@@ -241,7 +267,7 @@ describe("sub-agent plan", () => {
       subagents: { tier: "preset2" },
       workers: { model: "gpt-6.1-sol", reasoningEffort: "xhigh", contextTier: "long_context" },
       coder: { family: "gpt" },
-      visualReview: { model: "gpt-6-luna", reasoningEffort: "high", contextTier: "long_context" },
+      visual: { model: "gpt-6-luna", reasoningEffort: "high", contextTier: "long_context" },
       writer: { family: "claude" },
       reviewers: { tier: "preset3" },
     }, { claude: { model: "claude-opus-5.5", reasoningEffort: "high", contextTier: "long_context" } }).agents;
@@ -249,7 +275,7 @@ describe("sub-agent plan", () => {
     expect(configured["fast-worker"]).toEqual(configured.explore);
     expect(configured["general-purpose"]).toEqual({ model: "gpt-6.1-sol", modelPolicy: "preferred", effortLevel: "xhigh", contextTier: "long_context" });
     expect(configured.coder).toEqual({ model: "gpt-6.1-sol", modelPolicy: "preferred", effortLevel: "high", contextTier: "default" });
-    expect(configured["visual-review"]).toEqual({ model: "gpt-6-luna", modelPolicy: "preferred", effortLevel: "high", contextTier: "default" });
+    expect(configured.visual).toEqual({ model: "gpt-6-luna", modelPolicy: "preferred", effortLevel: "high", contextTier: "default" });
     expect(configured.writer).toEqual({ model: "claude-opus-5.5", modelPolicy: "preferred", effortLevel: "high", contextTier: "long_context" });
     expect(configured["security-review"]).toEqual({ model: "claude-opus-5.5", modelPolicy: "preferred", effortLevel: "high", contextTier: "long_context" });
     expect(configured["code-review"]).toEqual(configured["security-review"]);

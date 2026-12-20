@@ -384,7 +384,7 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
       helpers: resolveModelRole(settings, "subagents", models),
       workers: resolveModelRole(settings, "workers", models),
       coder: resolveModelRole(settings, "coder", models),
-      visualReview: resolveModelRole(settings, "visualReview", models),
+      visual: resolveModelRole(settings, "visual", models),
       writer: resolveModelRole(settings, "writer", models),
       reviewers: resolveModelRole(settings, "reviewers", models),
       bestModels: settings.bestModels,

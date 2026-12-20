@@ -39,7 +39,7 @@ const BUILTIN_CLI_TOOLS = new Set([
   "bash", "read_bash", "stop_bash", "list_bash",
   "powershell", "read_powershell", "stop_powershell", "list_powershell",
   "view", "grep", "glob", "edit", "create", "sql", "skill", "ask_user",
-  "web_fetch", "web_search",
+  "web_fetch", "web_search", "image_generation",
 ]);
 
 function createSourceManagedApp() {
@@ -123,13 +123,18 @@ describe("BRIDGE_TOOL_CATALOG completeness and invariants", () => {
       }
     }
 
+    const fileEditingAgents = new Set(["coder", "visual"]);
+    const fileMutationTools = new Set(["edit", "create", "image_generation"]);
     for (const agent of BRIDGE_CUSTOM_AGENTS) {
       for (const toolName of agent.tools) {
         const policy = getBridgeToolPolicy(toolName);
         expect(policy !== undefined || BUILTIN_CLI_TOOLS.has(toolName), `${agent.name} -> ${toolName}`).toBe(true);
-        if (agent.name !== "coder" && policy) {
-          expect(policy.effect, `${agent.name} read-only agent must not get write tool ${toolName}`).not.toBe("write");
-          expect(policy.effect, `${agent.name} read-only agent must not get user-wait tool ${toolName}`).not.toBe("user-wait");
+        if (policy) {
+          expect(policy.effect, `${agent.name} must not get Bridge write tool ${toolName}`).not.toBe("write");
+          expect(policy.effect, `${agent.name} must not get Bridge user-wait tool ${toolName}`).not.toBe("user-wait");
+        }
+        if (!fileEditingAgents.has(agent.name)) {
+          expect(fileMutationTools.has(toolName), `${agent.name} read-only agent must not get ${toolName}`).toBe(false);
         }
       }
     }

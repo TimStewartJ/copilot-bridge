@@ -141,7 +141,7 @@ describe("ModelsSection", () => {
     await harness.act(() => getReactProps(button(harness!.dom.container, "Use recommended"))!.onClick());
     const recommended = setDraft.mock.lastCall?.[0].modelRoles;
     expect(recommended).toMatchObject({ chat: { tier: "preset2" }, helm: { tier: "preset3" }, subagents: { tier: "preset1" } });
-    for (const role of ["workers", "coder", "visualReview", "writer", "reviewers"]) {
+    for (const role of ["workers", "coder", "visual", "writer", "reviewers"]) {
       expect(recommended).not.toHaveProperty(role);
     }
   });
@@ -168,7 +168,7 @@ describe("ModelsSection", () => {
     const subagentsSection = findAllByTag(harness.dom.container, "section")
       .find((element) => getReactProps(element)?.["aria-labelledby"] === "role-group-Sub-agents");
     expect(subagentsSection).toBeDefined();
-    for (const label of ["Helpers", "General workers", "Coding", "Visual review", "Writing", "Reviewers"]) {
+    for (const label of ["Helpers", "General workers", "Coding", "Visual", "Writing", "Reviewers"]) {
       expect(group(subagentsSection, `${label} runs on`)).toBeDefined();
     }
     expect(getReactProps(button(group(subagentsSection, "Helpers runs on"), "Fast"))?.["aria-pressed"]).toBe(true);
