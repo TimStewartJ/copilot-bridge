@@ -103,6 +103,68 @@ describe("session model move routes", () => {
     expect(stillOpen.body.models[0]).toMatchObject({ model: NEW, sessionCount: 2 });
   });
 
+  it("excludes chats whose linked tasks are all archived by default, and includes them with includeArchived", async () => {
+    const { app, ctx, models, setSessionModel } = createMoveApp();
+    const activeTask = ctx.taskStore.createTask("Active work");
+    const archivedTask = ctx.taskStore.createTask("Closed work");
+    ctx.taskStore.updateTask(archivedTask.id, { status: "archived" });
+    // Shared with an active task stays in the default scope; archived-task-only moves out of it.
+    ctx.taskStore.linkSession(activeTask.id, SESSIONS.first);
+    ctx.taskStore.linkSession(archivedTask.id, SESSIONS.first);
+    ctx.taskStore.linkSession(archivedTask.id, SESSIONS.second);
+
+    const open = await request(app).get("/api/session-model-move/models").expect(200);
+    expect(open.body.models[0]).toMatchObject({ model: OLD, sessionCount: 1 });
+    const all = await request(app).get("/api/session-model-move/models?includeArchived=true").expect(200);
+    expect(all.body.models[0]).toMatchObject({ model: OLD, sessionCount: 3 });
+
+    const plan = await request(app)
+      .post("/api/session-model-move")
+      .send({ fromModel: OLD, toModel: NEW, sessionIds: [SESSIONS.first, SESSIONS.second, SESSIONS.archived], dryRun: true })
+      .expect(200);
+    expect(plan.body.sessions).toMatchObject([{ sessionId: SESSIONS.first }]);
+
+    await request(app).post("/api/session-model-move").send({ fromModel: OLD, toModel: NEW }).expect(202);
+    expect(await waitForMoveToFinish(app)).toMatchObject({ counts: { moved: 1 } });
+    expect(models.get(SESSIONS.first)).toBe(NEW);
+    expect(models.get(SESSIONS.second)).toBe(OLD);
+    expect(models.get(SESSIONS.archived)).toBe(OLD);
+
+    await request(app).post("/api/session-model-move").send({ fromModel: OLD, toModel: NEW, includeArchived: true }).expect(202);
+    expect(await waitForMoveToFinish(app)).toMatchObject({ includeArchived: true, total: 2, counts: { moved: 2 } });
+    expect(setSessionModel.mock.calls.map(([id]) => id)).toEqual([SESSIONS.first, SESSIONS.second, SESSIONS.archived]);
+    expect(models.get(SESSIONS.second)).toBe(NEW);
+    expect(models.get(SESSIONS.archived)).toBe(NEW);
+  });
+
+  it("skips a chat whose task is archived after the move starts", async () => {
+    let releaseFirst!: () => void;
+    const firstSwitch = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const setSessionModel = vi.fn(async (_sessionId: string, model: string) => {
+      await firstSwitch;
+      return { status: "applied" as const, model };
+    });
+    const { app, ctx } = createMoveApp({ setSessionModel });
+    const closingTask = ctx.taskStore.createTask("Closing work");
+    ctx.taskStore.linkSession(closingTask.id, SESSIONS.second);
+
+    await request(app).post("/api/session-model-move").send({ fromModel: OLD, toModel: NEW }).expect(202);
+    await vi.waitFor(() => expect(setSessionModel).toHaveBeenCalledTimes(1));
+    ctx.taskStore.updateTask(closingTask.id, { status: "archived" });
+    releaseFirst();
+
+    const job = await waitForMoveToFinish(app);
+    expect(setSessionModel.mock.calls.map(([id]) => id)).toEqual([SESSIONS.first]);
+    expect(job).toMatchObject({
+      status: "completed",
+      counts: { moved: 1, changed: 1 },
+      results: [
+        { sessionId: SESSIONS.first, outcome: "moved" },
+        { sessionId: SESSIONS.second, outcome: "changed", detail: "Archived since the count" },
+      ],
+    });
+  });
+
   it("refuses a second move while one runs, and stops the running one on cancel", async () => {
     let releaseFirst!: () => void;
     const firstSwitch = new Promise<void>((resolve) => { releaseFirst = resolve; });

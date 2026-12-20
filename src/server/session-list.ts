@@ -28,6 +28,7 @@ export type SessionListRow = {
   lastAttentionAt?: string;
   lastActivityAt?: string;
   archived?: boolean;
+  linkedTaskIds?: string[];
   eventLogSizeBytes?: number;
   context?: Record<string, unknown>;
   runState?: SessionRunState;

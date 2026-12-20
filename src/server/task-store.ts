@@ -73,10 +73,11 @@ export interface TaskSessionSummary {
   sessionLinksRevision: string;
 }
 
-/** One task a session is linked to, with the only task field the session list needs. */
+/** One task a session is linked to, with the fields session readers need. */
 export interface SessionTaskLink {
   id: string;
   cwd?: string;
+  status: TaskStatus;
 }
 
 /** A task without its session links, which can number thousands and most readers skip. */

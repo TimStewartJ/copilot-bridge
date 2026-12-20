@@ -477,8 +477,8 @@ context; it does not link the chats to future tier changes. Custom lets you keep
 where supported. Chats already on the destination are excluded unless you apply an effort or context.
 Review the count and choose **Move**. You can close the dialog while it runs; reopen it to see progress or stop.
 
-The count covers non-archived chats by default. Turn on **Include archived chats**
-to count and move archived chats too. They stay archived. The choice applies to this move and its retries.
+The count covers non-archived chats outside archived tasks by default. Turn on **Include archived chats and tasks**
+to count and move archived chats and chats in archived tasks too. They stay archived. The choice applies to this move and its retries.
 Neither scope includes hidden chats such as Helm conversations or temporary worker sessions.
 The model for new chats, trigger-started chats, trigger workers and sub-agents is a setting of its own and does not
 change.
@@ -492,7 +492,7 @@ context keeps it when the new model offers long context. A chat is left as it is
 | --- | --- |
 | `busy` | A turn or another operation was in flight. |
 | `needs-compaction` | The conversation does not fit the new model and `compact` was not set. |
-| `changed` | The chat left the source model, or was archived during a move that excludes archived chats. |
+| `changed` | The chat left the source model, or it or its task was archived during a move that excludes archived chats. |
 | `failed` | The switch raised an error or the runtime did not apply it. |
 
 Three failures in a row stop the move (`status: "stopped"`), so a runtime that is down does not fail every
@@ -502,8 +502,8 @@ results. One move runs at a time. **Last results** is available until another mo
 
 | Request | Purpose |
 | --- | --- |
-| `GET /api/session-model-move/models` | Chats per model: `{ scannedAt, sessionCount, unknownCount, models: [{ model, sessionCount, busyCount }] }`. Set `includeArchived=true` to include archived chats. Dry runs and moves reuse the count for the same scope; `refresh=true` reads again. |
-| `POST /api/session-model-move` | Body `{ fromModels, toModel, includeArchived?, reasoningEffort?, contextTier?, compact?, sessionIds?, dryRun? }`. Give a non-empty `fromModels` array or a single `fromModel` string, not both. Only `includeArchived: true` includes archived chats. `dryRun: true` answers 200 with the chats that would move. Otherwise it answers 202 with `{ job }` and the move runs in the background. 400 for a body it cannot use or a `toModel` the runtime does not offer, 409 with the running `job` while another move runs. |
+| `GET /api/session-model-move/models` | Chats per model: `{ scannedAt, sessionCount, unknownCount, models: [{ model, sessionCount, busyCount }] }`. Set `includeArchived=true` to include archived chats and chats in archived tasks. Dry runs and moves reuse the count for the same scope; `refresh=true` reads again. |
+| `POST /api/session-model-move` | Body `{ fromModels, toModel, includeArchived?, reasoningEffort?, contextTier?, compact?, sessionIds?, dryRun? }`. Give a non-empty `fromModels` array or a single `fromModel` string, not both. Only `includeArchived: true` includes archived chats and chats in archived tasks. `dryRun: true` answers 200 with the chats that would move. Otherwise it answers 202 with `{ job }` and the move runs in the background. 400 for a body it cannot use or a `toModel` the runtime does not offer, 409 with the running `job` while another move runs. |
 | `GET /api/session-model-move` | `{ job }` for the running or last move, or `{ job: null }`. The job has `status` (`running`, `completed`, `cancelled`, `stopped`), `total`, `processed`, `counts` per outcome, and `results` with one entry per chat. |
 | `POST /api/session-model-move/cancel` | Stops after the chat being switched. Chats already moved stay moved. Send `{ jobId }` to refuse a stale Stop (409). |
 

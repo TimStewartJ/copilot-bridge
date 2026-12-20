@@ -271,6 +271,7 @@ describe("ModelMoveTool", () => {
     const harness = await renderSection();
     try {
       await openAndChoose(harness);
+      expect(text(harness)).toContain("Include archived chats and tasks");
       apiMocks.fetchSessionModelUsage.mockResolvedValueOnce({
         ...USAGE, sessionCount: 16, models: [{ model: "model-old", sessionCount: 16, busyCount: 1 }],
       });
@@ -281,6 +282,7 @@ describe("ModelMoveTool", () => {
         fromModels: ["model-old"], toModel: "model-new", includeArchived: true,
       });
       await waitUntilAct(harness.act, () => text(harness).includes("Moved 13 of 16 chats"));
+      expect(text(harness)).toContain("Includes archived chats and tasks");
 
       apiMocks.startSessionModelMove.mockResolvedValueOnce({ ...finished, id: "move-2" });
       await click(harness, "Compact and move 1 chat");

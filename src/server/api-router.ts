@@ -2441,13 +2441,30 @@ export function createApiRouter(
   // ── Moving chats from one model to another ─────────────────────────
 
   const sessionModelMover = createSessionModelMover({
-    // The same chats the session list shows, newest first, so the chats in use move first.
-    listSessions: async (includeArchived) => (await sessionList.read(includeArchived))
-      .map((session) => ({
-        sessionId: session.sessionId,
-        ...(typeof session.summary === "string" && session.summary ? { title: session.summary } : {}),
-      })),
-    isSessionArchived: (sessionId) => ctx.sessionMetaStore.isArchived(sessionId),
+    // The same chats the session list shows, newest first, excluding archived tasks by default.
+    listSessions: async (includeArchived) => {
+      const rows = await sessionList.read(includeArchived);
+      const archivedTaskIds = includeArchived
+        ? undefined
+        : new Set(ctx.taskStore.listTasksWithoutSessions()
+          .filter((task) => task.status === "archived")
+          .map((task) => task.id));
+      return rows
+        .filter((session) => {
+          if (!archivedTaskIds) return true;
+          const linked = session.linkedTaskIds;
+          return !linked?.length || linked.some((id) => !archivedTaskIds.has(id));
+        })
+        .map((session) => ({
+          sessionId: session.sessionId,
+          ...(typeof session.summary === "string" && session.summary ? { title: session.summary } : {}),
+        }));
+    },
+    isSessionArchived: (sessionId) => {
+      if (ctx.sessionMetaStore.isArchived(sessionId)) return true;
+      const links = ctx.taskStore.listTaskLinksBySession([sessionId]).get(sessionId);
+      return Boolean(links?.length && links.every((task) => task.status === "archived"));
+    },
     getSessionModelState: (sessionId) => ctx.sessionManager.getSessionModelState(sessionId),
     isSessionBusy: (sessionId) => ctx.sessionManager.isSessionBusy(sessionId),
     isSessionLoaded: (sessionId) => ctx.sessionManager.isSessionWarm(sessionId),

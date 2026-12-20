@@ -147,7 +147,7 @@ function MoveForm({ presets, starting, start, lastResults }: {
             setIncludeArchived(event.target.checked);
             void loadUsage(false, event.target.checked);
           }} />
-          <label className="cursor-pointer text-xs text-text-secondary" htmlFor="model-move-archived">Include archived chats</label>
+          <label className="cursor-pointer text-xs text-text-secondary" htmlFor="model-move-archived">Include archived chats and tasks</label>
           {lastResults && <Button size="sm" variant="ghost" className="ml-auto" disabled={starting} onClick={lastResults}>Last results</Button>}
         </div>
         {usage && usage.unknownCount > 0 && <p className={cx(DS.field.help, "mt-2")}>Unknown model: {countChats(usage.unknownCount)} excluded.</p>}
@@ -356,7 +356,7 @@ export function ModelMoveTool({ presets, open, onOpenChange }: {
       {!job ? <MoveForm presets={presets} starting={starting} start={start}
         lastResults={lastJob ? () => { setError(null); setJob(lastJob); } : undefined} /> : (
         <div className="min-h-0 space-y-3 overflow-y-auto break-words px-4 pb-4 sm:px-5">
-          {job.includeArchived && <p className={DS.field.help}>Includes archived chats</p>}
+          {job.includeArchived && <p className={DS.field.help}>Includes archived chats and tasks</p>}
           {running ? <>
             <p className={DS.text.sectionLabel}>Moving chats from {from} to {to}</p>
             <div className={DS.meter.track}>

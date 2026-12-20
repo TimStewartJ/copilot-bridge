@@ -27,7 +27,7 @@ export type SessionModelMoveRequest = (
   | { fromModels: string[]; fromModel?: never }
 ) & {
   toModel: string;
-  /** Omitted or false leaves archived chats alone, even when named in sessionIds. */
+  /** Omitted or false skips archived chats and archived-task chats, even in sessionIds. */
   includeArchived?: boolean;
   /** Omitted: each chat keeps its effort, or the nearest one the new model supports. */
   reasoningEffort?: string;
