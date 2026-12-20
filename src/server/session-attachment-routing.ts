@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
-import { isPathAtOrUnder } from "./path-utils.js";
+import { join } from "node:path";
+import { isPathAtOrUnder, safeFileName } from "./path-utils.js";
 
 export type StartWorkAttachment =
   | { type: "blob"; data: string; mimeType: string; displayName?: string }
@@ -16,8 +16,7 @@ export interface AttachmentRoutingDeps {
 
 /** Generate a unique filename in dir, appending (1), (2) etc. if needed */
 export function deduplicateFilename(dir: string, name: string): string {
-  // Sanitize: use basename to strip directory components, then remove any remaining traversal
-  const safe = basename(name).replace(/\.\./g, "_") || "attachment";
+  const safe = safeFileName(name);
   if (!existsSync(join(dir, safe))) return safe;
   const dot = safe.lastIndexOf(".");
   const stem = dot > 0 ? safe.slice(0, dot) : safe;
@@ -90,7 +89,7 @@ export function persistSessionAttachments(
   for (const att of attachments) {
     if (att.type === "uploaded") {
       // File already on disk from multipart upload
-      const safeName = basename(att.displayName).replace(/\.\./g, "_") || "attachment";
+      const safeName = safeFileName(att.displayName);
       const filePath = join(filesDir, safeName);
       if (!isPathAtOrUnder(filesDir, filePath)) {
         logger.warn(`[sdk] [${sessionId.slice(0, 8)}] Skipping uploaded attachment with unsafe name: ${att.displayName}`);

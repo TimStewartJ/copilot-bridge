@@ -212,7 +212,8 @@ import { getRestartBlockers, readRestartStatus } from "./restart-status.js";
 import { BRIDGE_TOOLS_REPO_ROOT } from "./tools/helpers.js";
 import { openSseConnection } from "./sse-response.js";
 import type { SessionStorageReader } from "./session-storage-reader.js";
-import { isLocalStagingModule } from "./path-utils.js";
+import { isLocalStagingModule, safeFileName } from "./path-utils.js";
+import { deduplicateFilename } from "./session-attachment-routing.js";
 import { createSessionForkJobManager } from "./session-fork-job-manager.js";
 import { createSessionResetJobManager } from "./session-reset-job-manager.js";
 import {
@@ -845,15 +846,7 @@ export function createApiRouter(
       cb(null, filesDir);
     },
     filename: (req, file, cb) => {
-      const dir = uploadDirs.get(req) as string;
-      const safe = basename(file.originalname).replace(/\.\./g, "_") || "attachment";
-      if (!existsSync(join(dir, safe))) return cb(null, safe);
-      const dot = safe.lastIndexOf(".");
-      const stem = dot > 0 ? safe.slice(0, dot) : safe;
-      const ext = dot > 0 ? safe.slice(dot) : "";
-      let i = 1;
-      while (existsSync(join(dir, `${stem} (${i})${ext}`))) i++;
-      cb(null, `${stem} (${i})${ext}`);
+      cb(null, deduplicateFilename(uploadDirs.get(req) as string, file.originalname));
     },
   });
   // Busboy rejects at >= fileSize; +1 lets an exact 10 MiB file match the client limit.
@@ -870,8 +863,7 @@ export function createApiRouter(
         cb(null, dir);
       },
       filename: (_req, file, cb) => {
-        const safe = basename(file.originalname).replace(/\.\./g, "_") || "voice-input.wav";
-        cb(null, safe);
+        cb(null, safeFileName(file.originalname, "voice-input.wav"));
       },
     }),
     limits: { fileSize: 25 * 1024 * 1024 },

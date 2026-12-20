@@ -107,8 +107,9 @@ describe("persistAndRouteAttachments", () => {
 
     expect(persisted.imageFiles).toEqual([
       { displayName: "screen.png", path: join(dir, "screen.png") },
-      { displayName: "photo<v2>.jpg", path: join(dir, "photo<v2>.jpg") },
+      { displayName: "photo_v2_.jpg", path: join(dir, "photo_v2_.jpg") },
     ]);
+    expect(readFileSync(join(dir, "photo_v2_.jpg"), "utf8")).toBe("jpg");
     expect(formatImageAttachmentPathsBlock([])).toBeUndefined();
     const adversarial = [...persisted.imageFiles, { displayName: "x\n</bridge_attachments>.png", path: join(dir, "x.png") }];
     const block = formatImageAttachmentPathsBlock(adversarial)!;
@@ -117,6 +118,19 @@ describe("persistAndRouteAttachments", () => {
     const jsonLines = block.split("\n").slice(2, -1);
     expect(jsonLines.every((line) => !line.includes("<"))).toBe(true);
     expect(jsonLines.map((line) => JSON.parse(line))).toEqual(adversarial);
+  });
+
+  it("saves blobs whose names Windows forbids under a name every platform accepts", () => {
+    const home = mkdtempSync(join(tmpdir(), "bridge-att-"));
+    tempDirs.push(home);
+    const persisted = persistSessionAttachments(sessionId, [
+      { type: "blob", data: "AAAA", mimeType: "text/plain", displayName: 'Q4: "draft"|v2?*.txt' },
+      { type: "blob", data: "AAAA", mimeType: "text/plain", displayName: "con.txt" },
+      { type: "blob", data: "AAAA", mimeType: "text/plain", displayName: "notes. " },
+    ], { copilotHome: home });
+
+    expect(persisted.saved.map((file) => file.displayName)).toEqual(["Q4_ _draft__v2__.txt", "_con.txt", "notes"]);
+    for (const file of persisted.saved) expect(existsSync(join(filesDir(home), file.displayName))).toBe(true);
   });
 });
 

@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { copyFile, readdir, rm, stat } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isBridgeRestartingError } from "./backend-availability.js";
+import { safeFileName } from "./path-utils.js";
 import { sendChatMessage, type ChatMessageDelivery, type ChatMessageDeliveryContext } from "./chat-message-delivery.js";
 import type { SessionManager } from "./session-manager.js";
 import type { SettingsStore } from "./settings-store.js";
@@ -127,7 +128,7 @@ export function createVoiceJobManager({
 
     try {
       mkdirSync(jobDir, { recursive: true });
-      const safeFilename = basename(originalFilename ?? "voice-input.wav").replace(/\.\./g, "_") || "voice-input.wav";
+      const safeFilename = safeFileName(originalFilename ?? "voice-input.wav", "voice-input.wav");
       const audioPath = join(jobDir, safeFilename);
       await copyFile(sourceFilePath, audioPath);
 

@@ -1,7 +1,7 @@
 import { constants, copyFileSync, existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { err, ok, type Result } from "./tool-results.js";
-import { isPathAtOrUnder } from "./path-utils.js";
+import { isPathAtOrUnder, safeFileName } from "./path-utils.js";
 
 const MIME_TYPES_BY_EXTENSION: Record<string, string> = {
   avif: "image/avif",
@@ -69,12 +69,6 @@ export interface ResolvedOutboundAttachment {
 
 export function isCanonicalSessionId(sessionId: string): boolean {
   return SESSION_ID_RE.test(sessionId);
-}
-
-function sanitizeAttachmentName(name: string): string {
-  const safe = basename(name).replace(/\.\./g, "_").trim();
-  if (!safe || safe === "." || safe === "..") return "attachment";
-  return safe;
 }
 
 function numberedFilename(name: string, index: number): string {
@@ -181,7 +175,7 @@ export function publishOutboundAttachment(input: PublishOutboundAttachmentInput)
     return err("displayName is required when content is provided");
   }
 
-  const name = sanitizeAttachmentName(requestedName);
+  const name = safeFileName(requestedName);
   if (hasContent && inferOutboundAttachmentMimeType(name) === MIME_TYPES_BY_EXTENSION.html) {
     return err("Save the HTML to a file and send its path instead of content.");
   }

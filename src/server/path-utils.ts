@@ -65,6 +65,17 @@ export function isPathAtOrUnder(
     || normalizedCandidate.startsWith(parentWithSeparator);
 }
 
+const UNSAFE_FILE_NAME_CHARS = /[<>:"/\\|?*\x00-\x1F]/g;
+const WINDOWS_RESERVED_DEVICE_NAME = /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\..*)?$/i;
+
+/** One file name segment that saves on every platform: no traversal, no Windows-invalid name. */
+export function safeFileName(name: string, fallback = "attachment"): string {
+  // Windows silently drops trailing dots and spaces, so the saved name would differ.
+  const safe = basename(name).replace(/\.\./g, "_").replace(UNSAFE_FILE_NAME_CHARS, "_").replace(/[. ]+$/, "").trim();
+  if (!safe) return fallback;
+  return WINDOWS_RESERVED_DEVICE_NAME.test(safe) ? `_${safe}` : safe;
+}
+
 export function isLocalStagingModule(
   ctx: LocalStagingContext,
   options: LocalStagingModuleOptions = {},
