@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { TransformedEntry } from "../event-transform.js";
 import { readSessionHistory } from "../session-history-read.js";
@@ -48,5 +49,35 @@ describe("readSessionHistory", () => {
     expect(result.matches).toBe(1);
     expect(result.items[0]!.content).toContain("## Attention: the save proof has no failing control.");
     expect(result.items[0]!.content.length).toBeLessThan(4_100);
+  });
+
+  it("includes resolved attachment paths, image-only user turns, and attachment-name queries", async () => {
+    const filesDir = join("fake-home", "session-state", SESSION, "files");
+    const entries: TransformedEntry[] = [
+      message("u-img", "user", "", {
+        attachments: [
+          { type: "blob", mimeType: "image/png", displayName: "mockup-v2.png" },
+          { type: "blob", mimeType: "image/png", displayName: "../escape.png" },
+          { type: "file", path: join(filesDir, "spec.pdf"), displayName: "spec.pdf" },
+        ],
+      }),
+      message("a-img", "assistant", "Reviewed the mockup."),
+    ];
+    const read = vi.fn(async () => ({ messages: entries, total: entries.length }));
+
+    const result = await readSessionHistory(read, SESSION, { filesDir, query: "mockup-v2" });
+    expect(result.matches).toBe(1);
+    expect(result.items).toEqual([
+      expect.objectContaining({
+        offset: 0,
+        role: "user",
+        content: "",
+        attachments: [
+          { displayName: "mockup-v2.png", mimeType: "image/png", path: join(filesDir, "mockup-v2.png") },
+          { displayName: "../escape.png", mimeType: "image/png" },
+          { displayName: "spec.pdf", path: join(filesDir, "spec.pdf") },
+        ],
+      }),
+    ]);
   });
 });

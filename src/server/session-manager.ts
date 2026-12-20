@@ -1349,7 +1349,7 @@ export class SessionManager {
       imageBudget: this.imageBudget,
       persistAndRouteAttachments: (sessionId, attachments) => this.persistAndRouteAttachments(sessionId, attachments),
       persistSessionAttachments: (sessionId, attachments) => persistSessionAttachments(sessionId, attachments, {
-        copilotHome: this.deps.copilotHome,
+        copilotHome: this.deps.remote?.uploads ?? this.deps.copilotHome,
         logger: console,
       }),
       notifySessionReleased: (sessionId) => this.notifySessionReleased(sessionId),

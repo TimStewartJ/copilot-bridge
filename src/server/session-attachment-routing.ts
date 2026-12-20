@@ -35,11 +35,32 @@ export interface SavedSessionAttachment {
   size?: number;
 }
 
+/** A saved image attachment's name and absolute disk path for view or sub-agent handoff. */
+export interface SavedImageAttachment {
+  displayName: string;
+  path: string;
+}
+
 export interface PersistedSessionAttachments {
   /** What the SDK is given. */
   routed: RoutedSdkAttachment[] | undefined;
   /** Files kept on disk under their saved names, so the message can be shown or sent again. */
   saved: SavedSessionAttachment[];
+  /** Uploaded images saved on disk, keyed by their validated absolute path. */
+  imageFiles: SavedImageAttachment[];
+}
+
+/** Formats saved image paths as a model-only block; JSON escaping prevents tag breakout. */
+export function formatImageAttachmentPathsBlock(
+  imageFiles: readonly SavedImageAttachment[] | undefined,
+): string | undefined {
+  if (!imageFiles?.length) return undefined;
+  return [
+    "<bridge_attachments>",
+    "Copilot Bridge saved the attached image(s) on disk; the user did not type this block. Pass a path to view or a sub-agent task prompt when needed; do not quote local paths in your reply.",
+    ...imageFiles.map((file) => JSON.stringify({ displayName: file.displayName, path: file.path }).replaceAll("<", "\\u003c")),
+    "</bridge_attachments>",
+  ].join("\n");
 }
 
 /** Saves blobs to files/; non-images become path-based `file` attachments, images stay blobs. */
@@ -56,7 +77,7 @@ export function persistSessionAttachments(
   attachments?: StartWorkAttachment[],
   deps: AttachmentRoutingDeps = {},
 ): PersistedSessionAttachments {
-  if (!attachments?.length) return { routed: undefined, saved: [] };
+  if (!attachments?.length) return { routed: undefined, saved: [], imageFiles: [] };
 
   const logger = deps.logger ?? console;
   const copilotHome = deps.copilotHome ?? join(homedir(), ".copilot");
@@ -65,6 +86,7 @@ export function persistSessionAttachments(
 
   const result: RoutedSdkAttachment[] = [];
   const saved: SavedSessionAttachment[] = [];
+  const imageFiles: SavedImageAttachment[] = [];
   for (const att of attachments) {
     if (att.type === "uploaded") {
       // File already on disk from multipart upload
@@ -83,6 +105,7 @@ export function persistSessionAttachments(
         const bytes = readFileSync(filePath);
         result.push({ type: "blob", data: bytes.toString("base64"), mimeType: att.mimeType, displayName: safeName });
         saved.push({ type: "uploaded", displayName: safeName, mimeType: att.mimeType, size: bytes.length });
+        imageFiles.push({ displayName: safeName, path: filePath });
       } else {
         result.push({ type: "file", path: filePath, displayName: safeName });
         saved.push({ type: "uploaded", displayName: safeName, mimeType: att.mimeType });
@@ -103,11 +126,12 @@ export function persistSessionAttachments(
       if (att.mimeType.startsWith("image/")) {
         // Named as saved: history shows a sent image from the session's copy by this name.
         result.push({ ...att, displayName: safeName });
+        imageFiles.push({ displayName: safeName, path: filePath });
       } else {
         result.push({ type: "file", path: filePath, displayName: safeName });
       }
       logger.log(`[sdk] [${sessionId.slice(0, 8)}] Saved attachment: ${safeName} (${att.mimeType})`);
     }
   }
-  return { routed: result, saved };
+  return { routed: result, saved, imageFiles };
 }

@@ -1,5 +1,7 @@
+import { join } from "node:path";
 import type { TransformedEntry } from "./event-transform.js";
 import type { ReadMessagesFromDiskResult } from "./session-disk-reader.js";
+import { safeDirectName } from "./session-attachments.js";
 import { isRecord } from "../shared/is-record.js";
 
 export const SESSION_HISTORY_DEFAULT_LIMIT = 10;
@@ -8,6 +10,12 @@ const SESSION_HISTORY_MAX_CHARS = 4_000;
 /** Transcript entries a latest-page read scans for items before it reads the whole log. */
 const SESSION_HISTORY_TAIL_ENTRIES = 400;
 
+export interface SessionHistoryAttachment {
+  displayName: string;
+  path?: string;
+  mimeType?: string;
+}
+
 export interface SessionHistoryItem {
   offset: number;
   role: "user" | "assistant" | "agent" | "automation";
@@ -15,6 +23,7 @@ export interface SessionHistoryItem {
   agent?: string;
   timestamp?: string;
   content: string;
+  attachments?: SessionHistoryAttachment[];
   truncated?: boolean;
 }
 
@@ -30,6 +39,8 @@ export interface SessionHistoryOptions {
   query?: string;
   before?: number;
   limit?: number;
+  /** Session `files/` folder, used to attach disk paths to saved blob uploads. */
+  filesDir?: string;
 }
 
 type ReadTranscript = (
@@ -37,10 +48,45 @@ type ReadTranscript = (
   opts?: { limit?: number },
 ) => Promise<Pick<ReadMessagesFromDiskResult, "messages" | "total">>;
 
-function readableItem(entry: TransformedEntry, offset: number): SessionHistoryItem | undefined {
-  if (entry.type === "message" && (entry.role === "user" || entry.role === "assistant")
-    && typeof entry.content === "string" && entry.content.trim() && !entry.progressUpdate) {
-    return { offset, role: entry.role, timestamp: entry.timestamp, content: entry.content };
+/** Normalizes transcript attachments and resolves saved blob names under `filesDir`. */
+export function formatHistoryAttachments(
+  attachments: TransformedEntry["attachments"],
+  filesDir?: string,
+): SessionHistoryAttachment[] | undefined {
+  if (!attachments?.length) return undefined;
+  const formatted: SessionHistoryAttachment[] = [];
+  for (const att of attachments) {
+    if (att.type === "file") {
+      formatted.push({ displayName: att.displayName, path: att.path });
+      continue;
+    }
+    const safeName = att.displayName ? safeDirectName(att.displayName) : null;
+    formatted.push({
+      displayName: safeName ?? att.displayName ?? "image",
+      mimeType: att.mimeType,
+      ...(filesDir && safeName ? { path: join(filesDir, safeName) } : {}),
+    });
+  }
+  return formatted.length > 0 ? formatted : undefined;
+}
+
+function readableItem(
+  entry: TransformedEntry,
+  offset: number,
+  filesDir?: string,
+): SessionHistoryItem | undefined {
+  if (entry.type === "message" && (entry.role === "user" || entry.role === "assistant") && !entry.progressUpdate) {
+    const content = typeof entry.content === "string" ? entry.content : "";
+    const attachments = formatHistoryAttachments(entry.attachments, filesDir);
+    if (content.trim() || attachments) {
+      return {
+        offset,
+        role: entry.role,
+        timestamp: entry.timestamp,
+        content,
+        ...(attachments ? { attachments } : {}),
+      };
+    }
   }
   if (entry.type === "coordination" && entry.coordination && entry.content) {
     return {
@@ -74,7 +120,7 @@ export async function readSessionHistory(
   const limit = Math.min(SESSION_HISTORY_MAX_LIMIT, Math.max(1, Math.floor(options.limit ?? SESSION_HISTORY_DEFAULT_LIMIT)));
   const tokens = (options.query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
   const readable = (entries: TransformedEntry[], firstOffset: number) => entries
-    .map((entry, index) => readableItem(entry, firstOffset + index))
+    .map((entry, index) => readableItem(entry, firstOffset + index, options.filesDir))
     .filter((item): item is SessionHistoryItem => item !== undefined);
 
   let items: SessionHistoryItem[] | undefined;
@@ -93,8 +139,12 @@ export async function readSessionHistory(
   const matched = tokens.length === 0
     ? items.map((item) => ({ item, at: 0 }))
     : items.flatMap((item) => {
-      const lower = item.content.toLowerCase();
-      return tokens.every((token) => lower.includes(token)) ? [{ item, at: lower.indexOf(tokens[0]!) }] : [];
+      const lowerContent = item.content.toLowerCase();
+      const attachmentText = (item.attachments ?? []).map((att) => att.displayName.toLowerCase()).join("\n");
+      const searchable = attachmentText ? `${lowerContent}\n${attachmentText}` : lowerContent;
+      if (!tokens.every((token) => searchable.includes(token))) return [];
+      const firstHit = lowerContent.indexOf(tokens[0]!);
+      return [{ item, at: firstHit >= 0 ? firstHit : 0 }];
     });
   const page = matched.slice(-limit);
   const hasEarlier = page.length > 0 && (matched.length > page.length || windowStart > 0);

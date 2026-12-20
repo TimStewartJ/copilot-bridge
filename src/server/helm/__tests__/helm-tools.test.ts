@@ -289,6 +289,34 @@ describe("Helm tools", () => {
     expect(facade.marked).toEqual([["aaaaaaaa-1111-4000-8000-000000000001"]]);
   });
 
+  it("exposes attachment disk paths on lastPromptAttachments, recentMessages, and paged history", async () => {
+    const { ctx } = createContext();
+    const copilotHome = makeTestDir("helm-read-session");
+    ctx.copilotHome = copilotHome;
+    const sessionId = "aaaaaaaa-1111-4000-8000-000000000001";
+    const expectedPath = join(copilotHome, "session-state", sessionId, "files", "screen.png");
+    ctx.sessionManager.readMessagesFromDisk = vi.fn(async () => ({
+      messages: [
+        { id: "m1", type: "message", role: "user", content: "", attachments: [{ type: "blob", mimeType: "image/png", displayName: "screen.png" }] },
+        { id: "m2", type: "message", role: "assistant", content: "Looks aligned." },
+      ],
+      total: 2,
+    })) as any;
+
+    const result = await tool(ctx, createFacade(), "read_session").run({ session: "aaaaaaaa", history: 5, limit: 5 });
+    expect(result.lastPrompt).toBeUndefined();
+    expect(result.lastPromptAttachments).toEqual([{ displayName: "screen.png", mimeType: "image/png", path: expectedPath }]);
+    expect(result.recentMessages).toEqual([
+      { role: "user", content: "", attachments: [{ displayName: "screen.png", mimeType: "image/png", path: expectedPath }] },
+      { role: "assistant", content: "Looks aligned." },
+    ]);
+    expect(result.items[0]).toMatchObject({
+      role: "user",
+      content: "",
+      attachments: [{ displayName: "screen.png", mimeType: "image/png", path: expectedPath }],
+    });
+  });
+
   it("reads the calling chat's history only in the worker chats' read_session", async () => {
     const { ctx } = createContext();
     const workerChat = "aaaaaaaa-1111-4000-8000-000000000001";

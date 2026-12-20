@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1677,6 +1677,48 @@ describe("SessionManager run state", () => {
     reset.mockClear();
     getHandler()?.({ type: "session.compaction_complete", data: {}, timestamp: "2026-04-24T12:00:00.500Z" });
     expect(reset).toHaveBeenCalledWith("session-1");
+
+    getHandler()?.({ type: "session.idle", data: {}, timestamp: "2026-04-24T12:00:01.000Z" });
+    await flushMicrotasks();
+  });
+
+  it("stamps saved image paths onto model prompts for startWork and steer without altering displayPrompt", async () => {
+    const copilotHome = makeTestDir("bridge-img-handoff");
+    const { manager, eventBusRegistry } = createManager({ copilotHome });
+    const { session, getHandler, getReleaseSend } = makeSession();
+    manager.backend = { resumeSession: vi.fn().mockResolvedValue(session) };
+    const sessionId = "00000000-0000-4000-8000-000000000099";
+    const expectedPath = join(copilotHome, "session-state", sessionId, "files", "layout.png");
+    const imgBlob = { type: "blob" as const, data: Buffer.from("png").toString("base64"), mimeType: "image/png", displayName: "layout.png" };
+
+    // Image-only send: prompt carries <bridge_attachments> while displayPrompt stays "".
+    manager.startWork(sessionId, "", [imgBlob]);
+    await flushMicrotasks();
+    await flushMicrotasks();
+
+    expect(session.send).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      prompt: expect.stringContaining(JSON.stringify({ displayName: "layout.png", path: expectedPath })),
+      displayPrompt: "",
+      attachments: [expect.objectContaining({ type: "blob", displayName: "layout.png" })],
+    }));
+    expect(existsSync(join(copilotHome, "session-state", sessionId, "files", "layout (1).png"))).toBe(false);
+
+    // Steering with an image keeps the visible bubble clean while giving the model the saved path.
+    getReleaseSend()?.();
+    await flushMicrotasks();
+    const steerPath = join(copilotHome, "session-state", sessionId, "files", "detail.png");
+    const steerPromise = manager.steerSession(sessionId, "check the header too", [
+      { type: "blob", data: Buffer.from("png2").toString("base64"), mimeType: "image/png", displayName: "detail.png" },
+    ]);
+    await flushMicrotasks();
+    expect(session.send).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      prompt: expect.stringContaining(JSON.stringify({ displayName: "detail.png", path: steerPath })),
+      displayPrompt: "check the header too",
+      mode: "immediate",
+    }));
+    expect(eventBusRegistry.getBus(sessionId)?.getSnapshot().pendingUserMessages.some((m) => m.content === "check the header too")).toBe(true);
+    getReleaseSend()?.();
+    await steerPromise;
 
     getHandler()?.({ type: "session.idle", data: {}, timestamp: "2026-04-24T12:00:01.000Z" });
     await flushMicrotasks();

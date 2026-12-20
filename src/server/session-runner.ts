@@ -49,10 +49,11 @@ import {
   resolveToolOutcome,
 } from "./subagent-correlation.js";
 import { createToolLoopGuard } from "./tool-loop-guard.js";
-import type {
-  PersistedSessionAttachments,
-  RoutedSdkAttachment,
-  StartWorkAttachment,
+import {
+  formatImageAttachmentPathsBlock,
+  type PersistedSessionAttachments,
+  type RoutedSdkAttachment,
+  type StartWorkAttachment,
 } from "./session-attachment-routing.js";
 import type { SessionConfigOptions } from "./session-config-builder.js";
 import type { McpServerConfig } from "./mcp-config.js";
@@ -974,7 +975,7 @@ export class SessionRunner {
         attachments,
         options,
         projectedUserMessageId,
-        persistedAttachments.routed,
+        persistedAttachments,
       ),
       {
         ...(userPrompt ? { pendingPrompt: visiblePrompt } : {}),
@@ -1135,7 +1136,12 @@ export class SessionRunner {
       return;
     }
 
-    const sdkAttachments = this.deps.persistAndRouteAttachments(sessionId, attachments);
+    const persisted = this.deps.persistSessionAttachments(sessionId, attachments);
+    const sdkAttachments = persisted.routed;
+    const imageAttachmentsBlock = isAnnexSession(sessionId)
+      ? undefined
+      : formatImageAttachmentPathsBlock(persisted.imageFiles);
+    const steerPrompt = [prompt, imageAttachmentsBlock].filter(Boolean).join("\n\n");
     const attachCount = sdkAttachments?.length ?? 0;
     const t0 = Date.now();
     console.log(`[sdk] [${sid}] Steering prompt (${prompt.length} chars${attachCount ? `, ${attachCount} attachment${attachCount > 1 ? "s" : ""}` : ""})...`);
@@ -1151,7 +1157,8 @@ export class SessionRunner {
         throw new Error("Session ended before steering could attach; send a normal message instead");
       }
       const messageId = await session.send({
-        prompt,
+        prompt: steerPrompt,
+        ...(imageAttachmentsBlock ? { displayPrompt: prompt } : {}),
         ...(sdkAttachments?.length ? { attachments: sdkAttachments } : {}),
         mode: "immediate",
       });
@@ -1257,11 +1264,15 @@ export class SessionRunner {
     /** The live entry showing this prompt, from `setPendingPrompt`; absent for hidden prompts. */
     projectedUserMessageId?: string,
     /** `attachments` as already saved and routed by the caller. */
-    routedAttachments?: RoutedSdkAttachment[],
+    persistedAttachments?: PersistedSessionAttachments,
   ): Promise<void> {
     const sid = sessionId.slice(0, 8);
     let projectedEntryId = projectedUserMessageId;
-    const sdkAttachments = routedAttachments ?? this.deps.persistAndRouteAttachments(sessionId, attachments);
+    const persisted = persistedAttachments ?? this.deps.persistSessionAttachments(sessionId, attachments);
+    const sdkAttachments = persisted.routed;
+    const imageAttachmentsBlock = isAnnexSession(sessionId)
+      ? undefined
+      : formatImageAttachmentPathsBlock(persisted.imageFiles);
     const attachCount = sdkAttachments?.length ?? 0;
     const activeRunController = runController ?? this.createRunController(sessionId, bus);
     activeRunController.markSendPending();
@@ -1333,15 +1344,16 @@ export class SessionRunner {
         if (keptMessageId) this.updateKeptMessage(sessionId, (store) => store.markSending(sessionId, keptMessageId));
         const framedPrompt = automated ? `${AUTOMATION_NOTICE}\n\n${sendPrompt}` : sendPrompt;
         const guidance = meter.guidance();
-        const turnPrompt = [turnContext?.block, guidance, framedPrompt].filter(Boolean).join("\n\n");
-        const turnDisplayPrompt = displayPrompt ?? (automated || turnContext?.block || guidance ? sendPrompt : undefined);
+        const turnPrompt = [turnContext?.block, guidance, framedPrompt, imageAttachmentsBlock].filter(Boolean).join("\n\n");
+        const turnDisplayPrompt = displayPrompt
+          ?? (automated || turnContext?.block || guidance || imageAttachmentsBlock ? sendPrompt : undefined);
         let messageId: unknown;
         try {
           meter.begin();
           if (meter.mode) bus.setCustomAutopilotProgress(meter.progress());
           const args = {
             prompt: turnPrompt,
-            ...(turnDisplayPrompt ? { displayPrompt: turnDisplayPrompt } : {}),
+            ...(turnDisplayPrompt !== undefined ? { displayPrompt: turnDisplayPrompt } : {}),
             ...(options.promptSource ? { source: options.promptSource } : {}),
             ...(sdkAttachments?.length ? { attachments: sdkAttachments } : {}),
           };

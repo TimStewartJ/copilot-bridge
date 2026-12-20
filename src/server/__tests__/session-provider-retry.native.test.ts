@@ -149,7 +149,7 @@ async function fixture(
     resumeSessionWithTimeout: (_backend, _id, resume) => resume,
     notifySessionCapacityChanged: () => {}, findLinkedTask: () => undefined, lookupGroupNotes: () => null,
     persistAndRouteAttachments: () => undefined,
-    persistSessionAttachments: () => ({ routed: undefined, saved: [] }),
+    persistSessionAttachments: () => ({ routed: undefined, saved: [], imageFiles: [] }),
     resumeRuntimeSession: (backend: any, sessionId: string, config: any) => backend.resumeSession(sessionId, config),
     cacheResumedSession: async (_id, resumed: AgentSession) => resumed,
     waitForSessionToolInitialization: () => true, abandonCachedSession: async () => {},

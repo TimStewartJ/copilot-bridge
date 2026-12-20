@@ -435,6 +435,23 @@ describe("native Bridge system prompt", () => {
       const events = (await readFile(eventsFile!, "utf8")).split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
       const userMessage = events.find((event) => event.type === "user.message");
       expect(userMessage?.data?.content).toBe(question);
+
+      // Empty displayPrompt keeps content "" in events.jsonl while the model sees the block.
+      const attachBlock = `<bridge_attachments>\n${JSON.stringify({ displayName: "dot.png", path: join(home, "dot.png") })}\n</bridge_attachments>`;
+      const dotPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRX0AAAAASUVORK5CYII=";
+      const session2 = await backend.createSession(configFor("gpt-5-mini"));
+      await session2.sendAndWait({
+        prompt: attachBlock,
+        displayPrompt: "",
+        attachments: [{ type: "blob", data: dotPng, mimeType: "image/png", displayName: "dot.png" }],
+      }, null);
+      expect(lastUserMessageOf(requests.at(-1), "<bridge_attachments>")).toContain(attachBlock);
+      const sid2 = session2.sessionId;
+      await session2.release();
+      const events2 = (await readFile(join(home, "session-state", sid2, "events.jsonl"), "utf8"))
+        .split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
+      const imageUserMessage = events2.find((event) => event.type === "user.message");
+      expect(imageUserMessage?.data?.content).toBe("");
     } finally { await cleanup(); }
   });
 

@@ -127,7 +127,8 @@ function isSessionUploadPath(rawPath: string, sessionId: string): boolean {
     && parts[count - 4] === "session-state";
 }
 
-function safeDirectName(rawName: string): string | null {
+/** Returns a trimmed direct filename under files/, or null for empty or traversal inputs. */
+export function safeDirectName(rawName: string): string | null {
   const name = rawName.trim();
   if (!name || basename(name) !== name || name.includes("..") || name.includes("/") || name.includes("\\")) {
     return null;

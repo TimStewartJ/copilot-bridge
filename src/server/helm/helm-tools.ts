@@ -1,3 +1,5 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { AppContext } from "../app-context.js";
 import type { Coordination } from "../../shared/coordination.js";
 import { defineBridgeTool, defineSessionBridgeTool, type BridgeToolInvocation } from "../agent-tools-mcp/adapter.js";
@@ -12,7 +14,14 @@ import type { AgentModelInfo } from "../agent-backend/types.js";
 import { formatBridgeLink } from "../../shared/bridge-links.js";
 import { liveLocalAttention, threadOutOfDate, type LiveTaskAttention } from "./attention-live.js";
 import { describeMomentumStamp, momentumAgeFields, NEXT_STEP_UNVERIFIED_NOTE } from "../../shared/momentum-age.js";
-import { readSessionHistory, SESSION_HISTORY_DEFAULT_LIMIT, SESSION_HISTORY_MAX_LIMIT } from "../session-history-read.js";
+import { getSessionFilesDir } from "../outbound-attachments.js";
+import {
+  formatHistoryAttachments,
+  readSessionHistory,
+  SESSION_HISTORY_DEFAULT_LIMIT,
+  SESSION_HISTORY_MAX_LIMIT,
+  type SessionHistoryAttachment,
+} from "../session-history-read.js";
 
 export interface HelmSessionSummary {
   sessionId: string;
@@ -433,7 +442,7 @@ export interface ReadSessionToolOptions {
 
 const READ_SESSION_DESCRIPTION = "Read the latest reply, live progress and pending user questions. Give session, or task for its most recently active session. "
   + "Summarize unless asked for verbatim. Use query, before or limit to page messages, replies and sub-agent results. "
-  + "Never open events.jsonl or other live session-state files directly; it can prevent saves.";
+  + "Never open events.jsonl or other live runtime state files directly; it can prevent saves (saved images under files/ or images/ are safe to view).";
 
 const READ_SESSION_CALLER_NOTE = " Omit both to read this chat, including the conversation that launched a sub-agent.";
 
@@ -512,14 +521,26 @@ export function createReadSessionTool(ctx: AppContext, options: ReadSessionToolO
       }
       if (!resolution.ok) return resolutionFailure(resolution);
       const { session } = resolution;
+      const filesDir = getSessionFilesDir(ctx.copilotHome ?? join(homedir(), ".copilot"), session.sessionId);
       // Thinking entries roughly double the non-message entries of an agentic run.
       const { messages } = await ctx.sessionManager.readMessagesFromDisk(session.sessionId, { limit: 80 });
-      const textMessages = messages.filter((entry) => (entry?.type === "message" || entry?.type === "coordination")
-        && typeof entry.content === "string" && entry.content.trim()) as Array<{
-          role: string; content: string; timestamp?: string; coordination?: Coordination;
-        }>;
-      const latestReply = [...textMessages].reverse().find((entry) => entry.role === "assistant");
-      const latestPrompt = [...textMessages].reverse().find((entry) => entry.role === "user");
+      const conversationMessages = messages.flatMap((entry) => {
+        if (entry?.type !== "message" && entry?.type !== "coordination") return [];
+        const content = typeof entry.content === "string" ? entry.content : "";
+        const attachments = entry.type === "message" ? formatHistoryAttachments(entry.attachments, filesDir) : undefined;
+        if (!content.trim() && !attachments?.length) return [];
+        return [{
+          role: String(entry.role ?? ""),
+          content,
+          timestamp: entry.timestamp,
+          coordination: entry.coordination,
+          ...(attachments?.length ? { attachments } : {}),
+        }];
+      }) as Array<{
+        role: string; content: string; timestamp?: string; coordination?: Coordination; attachments?: SessionHistoryAttachment[];
+      }>;
+      const latestReply = [...conversationMessages].reverse().find((entry) => entry.role === "assistant" && entry.content.trim());
+      const latestPrompt = [...conversationMessages].reverse().find((entry) => entry.role === "user");
       const bus = ctx.eventBusRegistry.getBus(session.sessionId);
       const live = session.runState !== "idle" ? bus?.getLastAssistantSegment() : undefined;
       const questions = pendingQuestions(ctx, session.sessionId);
@@ -528,19 +549,27 @@ export function createReadSessionTool(ctx: AppContext, options: ReadSessionToolO
         ? await readSessionHistory(
           (sessionId, opts) => ctx.sessionManager.readMessagesFromDisk(sessionId, opts),
           session.sessionId,
-          { query: args.query, before: args.before, limit: args.limit },
+          { query: args.query, before: args.before, limit: args.limit, filesDir },
         )
         : undefined;
       if (args.markRead === true && session.unread) facade.markRead([session.sessionId]);
       return {
         ...describeSession(ctx, session),
         ...taskInfo,
-        ...(latestPrompt ? { lastPrompt: truncate(latestPrompt.content, 500) } : {}),
+        ...(latestPrompt?.content.trim() ? { lastPrompt: truncate(latestPrompt.content, 500) } : {}),
+        ...(latestPrompt?.attachments?.length ? { lastPromptAttachments: latestPrompt.attachments } : {}),
         ...(latestReply ? { latestReply: truncate(latestReply.content, MAX_REPLY_CHARS), repliedAt: latestReply.timestamp } : { latestReply: null }),
         ...(live?.content ? { liveProgress: truncate(live.content, 800) } : {}),
         ...(session.runState !== "idle" ? { progress: describeProgress(messages as TranscriptEntry[]) } : {}),
         ...(historyCount > 0
-          ? { recentMessages: textMessages.slice(-historyCount).map((entry) => ({ role: entry.role, ...(entry.coordination ? { coordination: entry.coordination } : {}), content: truncate(entry.content, 1_200) })) }
+          ? {
+            recentMessages: conversationMessages.slice(-historyCount).map((entry) => ({
+              role: entry.role,
+              ...(entry.coordination ? { coordination: entry.coordination } : {}),
+              content: truncate(entry.content, 1_200),
+              ...(entry.attachments?.length ? { attachments: entry.attachments } : {}),
+            })),
+          }
           : {}),
         ...(page ? page : {}),
         ...(questions.userInputs.length
