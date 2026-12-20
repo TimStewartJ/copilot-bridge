@@ -138,26 +138,39 @@ describe("Bridge prompt fingerprints", () => {
     });
   });
 
-  it("preserves counts but only keeps bounded identifiers from schema-confirmed lists", () => {
+  it("preserves counts and rewrite diagnostics while keeping only bounded safe identifiers", () => {
     const toolIds = Array.from({ length: 20 }, (_, i) => `mcp:example/search-v1.read_${i}`);
     const segmentId = "s".repeat(80);
     const result = normalizePromptCacheBreak({ type: "prompt_cache_break", data: {
       contributingReasons: ["unbounded reason text"],
-      survivedTokens: 5, frontierTokens: 10, shortfallTokens: 5, retentionRatio: 0.5,
+      survivedTokens: 5, frontierTokens: 10, shortfallTokens: 5, excessTokens: 4, retentionRatio: 0.5,
+      rewriteMessageIndex: 64, rewriteIndexLowerBound: 32, rewriteTokenOffset: 40_000,
+      rewriteIndexExact: false, rewriteIsInsertion: true, rewriteExplainsShortfall: false,
+      rewriteShape: "grew", rewriteRole: "user",
+      rewriteSource: ["compaction", "discard prose"], rewritePartKinds: ["text", "image"],
+      rewritePreviousPartKinds: ["text"], rewriteChangedFields: ["content", "bad field"],
       beforeRequest: { headers: "secret" }, afterRequest: "private prompt", modelFrom: "private model",
       toolsAddedRaw: ["private-tool"], toolsAdded: ["discard prose", ...toolIds, "overflow"],
       toolsRemoved: ["read"], toolsRedefined: ["write", "multiline\n"], toolsReordered: true,
       systemSegmentsChanged: [segmentId, `${segmentId}-`], cacheConfigChangedFields: [false, "ttl"],
     } });
     expect(result).toMatchObject({
-      survivedTokens: 5, shortfallTokens: 5, retentionRatio: 0.5, contributingReasonsCount: 1,
+      survivedTokens: 5, shortfallTokens: 5, excessTokens: 4, retentionRatio: 0.5, contributingReasonsCount: 1,
+      rewriteMessageIndex: 64, rewriteIndexLowerBound: 32, rewriteTokenOffset: 40_000,
+      rewriteIndexExact: false, rewriteIsInsertion: true, rewriteExplainsShortfall: false,
+      rewriteShape: "grew", rewriteRole: "user",
+      rewriteSource: ["compaction"], rewritePartKinds: ["text", "image"],
+      rewritePreviousPartKinds: ["text"], rewriteChangedFields: ["content"],
       toolsAdded: toolIds, toolsAddedCount: 22, toolsRemoved: ["read"], toolsRemovedCount: 1,
       toolsRedefined: ["write"], toolsRedefinedCount: 2, systemSegmentsChanged: [segmentId],
       systemSegmentsChangedCount: 2, cacheConfigChangedFields: ["ttl"], cacheConfigChangedFieldsCount: 2,
     });
-    expect(JSON.stringify(result)).not.toMatch(/secret|private|discard prose|unbounded reason text|overflow/);
+    expect(JSON.stringify(result)).not.toMatch(/secret|private|discard prose|unbounded reason text|overflow|bad field/);
     expect(normalizePromptCacheBreak({ type: "assistant.usage", data: {} })).toBeUndefined();
-    expect(normalizePromptCacheBreak({ type: "prompt_cache_break", data: { survivedTokens: -1, retentionRatio: Infinity } })).toEqual({});
+    expect(normalizePromptCacheBreak({ type: "prompt_cache_break", data: {
+      survivedTokens: -1, excessTokens: -2, rewriteTokenOffset: 1.5, retentionRatio: Infinity,
+      rewriteShape: "invalid prose", rewriteRole: "role with space", rewriteSource: [], rewriteChangedFields: ["bad prose"],
+    } })).toEqual({});
   });
 });
 

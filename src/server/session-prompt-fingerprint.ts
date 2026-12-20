@@ -24,6 +24,17 @@ const CACHE_BREAK_IDENTIFIER_FIELDS = [
   ["systemSegmentsChanged", "System"],
   ["cacheConfigChangedFields", "Cache"],
 ] as const;
+const CACHE_BREAK_INT_FIELDS = [
+  "survivedTokens", "frontierTokens", "shortfallTokens", "excessTokens",
+  "rewriteMessageIndex", "rewriteIndexLowerBound", "rewriteTokenOffset",
+] as const;
+const CACHE_BREAK_BOOL_FIELDS = [
+  "toolsReordered", "rewriteIndexExact", "rewriteIsInsertion", "rewriteExplainsShortfall",
+] as const;
+const CACHE_BREAK_REWRITE_STRING_FIELDS = ["rewriteShape", "rewriteRole"] as const;
+const CACHE_BREAK_REWRITE_LIST_FIELDS = [
+  "rewriteSource", "rewritePartKinds", "rewritePreviousPartKinds", "rewriteChangedFields",
+] as const;
 const WARM_CACHE_MIN_INPUT_TOKENS = 50_000;
 
 /** Max gap for judging a cache warm when the provider gives no valid expiry. */
@@ -47,11 +58,16 @@ function nonNegativeInteger(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
+function safeCacheBreakIdentifier(value: unknown): string | undefined {
+  return typeof value === "string" && /^[a-zA-Z0-9_.:/-]{1,80}$/.test(value) ? value : undefined;
+}
+
 function safeCacheBreakIdentifiers(values: readonly unknown[]): string[] {
   const identifiers: string[] = [];
   for (const value of values) {
-    if (typeof value !== "string" || !/^[a-zA-Z0-9_.:/-]{1,80}$/.test(value)) continue;
-    identifiers.push(value);
+    const identifier = safeCacheBreakIdentifier(value);
+    if (!identifier) continue;
+    identifiers.push(identifier);
     if (identifiers.length === 20) break;
   }
   return identifiers;
@@ -117,13 +133,25 @@ export function normalizePromptCacheBreak(event: unknown): Record<string, unknow
   for (const key of ["modelFrom", "modelTo", "agentName"] as const) {
     if (typeof data[key] === "string" && data[key].length <= 256) result[`${key}Hash`] = hash(data[key]);
   }
-  for (const key of ["survivedTokens", "frontierTokens", "shortfallTokens", "rewriteMessageIndex"] as const) {
+  for (const key of CACHE_BREAK_INT_FIELDS) {
     const value = nonNegativeInteger(data[key]);
     if (value !== undefined) result[key] = value;
   }
   if (typeof data.retentionRatio === "number" && Number.isFinite(data.retentionRatio)
     && data.retentionRatio >= 0 && data.retentionRatio <= 1) result.retentionRatio = data.retentionRatio;
-  if (typeof data.toolsReordered === "boolean") result.toolsReordered = data.toolsReordered;
+  for (const key of CACHE_BREAK_BOOL_FIELDS) {
+    if (typeof data[key] === "boolean") result[key] = data[key];
+  }
+  for (const key of CACHE_BREAK_REWRITE_STRING_FIELDS) {
+    const value = safeCacheBreakIdentifier(data[key]);
+    if (value) result[key] = value;
+  }
+  for (const key of CACHE_BREAK_REWRITE_LIST_FIELDS) {
+    const values = data[key];
+    if (!Array.isArray(values)) continue;
+    const identifiers = safeCacheBreakIdentifiers(values);
+    if (identifiers.length > 0) result[key] = identifiers;
+  }
   if (typeof data.primaryReason === "string") {
     if (data.primaryReason.length <= 256) result.primaryReasonHash = hash(data.primaryReason);
     result.primaryReasonCategory = cacheBreakReason(data.primaryReason);
