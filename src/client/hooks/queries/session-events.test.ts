@@ -261,4 +261,24 @@ describe("session event projection", () => {
       [{ queryKey: activeKey }], [{ queryKey: queryKeys.dashboard }],
     ]);
   });
+
+  it("wakes open chats on compaction/reset holds only, not model switches or undo holds", () => {
+    const { queryClient, project, effects, activeKey } = fixture();
+    for (const hold of ["context-compact", "context-handoff", "image-compaction"] as const) {
+      effects.onBusy.mockClear();
+      project({ type: "session:hold", sessionId: "one", hold, intent: "Compacting" });
+      expect(effects.onBusy).toHaveBeenCalledExactlyOnceWith("one");
+    }
+    for (const hold of ["model-switching", "history-undo", "fork-source"] as const) {
+      effects.onBusy.mockClear();
+      project({ type: "session:hold", sessionId: "one", hold, intent: "Busy" });
+      expect(effects.onBusy).not.toHaveBeenCalled();
+    }
+    project({ type: "session:hold", sessionId: "one", hold: "context-compact", intent: "Compacting context" });
+    project({ type: "session:hold", sessionId: "one", hold: null, runState: "busy" });
+    expect(queryClient.getQueryData<Session[]>(activeKey)?.[0]).toMatchObject({
+      runState: "busy",
+      intentText: null,
+    });
+  });
 });

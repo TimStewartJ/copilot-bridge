@@ -1682,6 +1682,57 @@ describe("SessionManager run state", () => {
     await flushMicrotasks();
   });
 
+  it("streams main-agent compaction_state and intent across start, failure, and success", async () => {
+    const { manager, eventBusRegistry, globalBus } = createManager();
+    const { session, getHandler, getReleaseSend } = makeSession();
+    manager.backend = { resumeSession: vi.fn().mockResolvedValue(session) };
+    const globalEvents: Array<{ type: string; intent?: string }> = [];
+    globalBus.subscribe((event) => globalEvents.push(event));
+
+    manager.startWork("session-1", "continue work");
+    await flushMicrotasks();
+    await flushMicrotasks();
+    getReleaseSend()?.();
+    await flushMicrotasks();
+
+    const bus = eventBusRegistry.getBus("session-1")!;
+    const streamEvents: Array<Record<string, unknown>> = [];
+    bus.subscribe((event) => streamEvents.push(event));
+
+    // Sub-agent compaction does not change main-agent stream state.
+    getHandler()?.({
+      type: "session.compaction_start",
+      agentId: "sub-1",
+      data: { compactionAttemptId: "sub-a" },
+      timestamp: "2026-04-24T12:00:00.100Z",
+    });
+    expect(bus.isCompacting()).toBe(false);
+
+    // Main-agent compaction starts, survives compaction_summarized, and clears even on failure.
+    getHandler()?.({
+      type: "session.compaction_start",
+      data: { compactionAttemptId: "main-1" },
+      timestamp: "2026-04-24T12:00:00.200Z",
+    });
+    expect(bus.getSnapshot()).toMatchObject({ compacting: true, compactionStartedAt: "2026-04-24T12:00:00.200Z" });
+    expect(globalEvents.at(-1)).toMatchObject({ type: "session:intent", intent: "Compacting context" });
+
+    getHandler()?.({
+      type: "session.compaction_complete",
+      data: { compactionAttemptId: "main-1", success: false },
+      timestamp: "2026-04-24T12:00:01.000Z",
+    });
+    expect(bus.isCompacting()).toBe(false);
+    expect(streamEvents.filter((event) => event.type === "compaction_state")).toEqual([
+      { type: "compaction_state", compacting: true, compactionStartedAt: "2026-04-24T12:00:00.200Z" },
+      { type: "compaction_state", compacting: false },
+    ]);
+    expect(globalEvents.at(-1)).toMatchObject({ type: "session:intent", intent: "" });
+
+    getHandler()?.({ type: "session.idle", data: {}, timestamp: "2026-04-24T12:00:02.000Z" });
+    await flushMicrotasks();
+  });
+
   it("stamps saved image paths onto model prompts for startWork and steer without altering displayPrompt", async () => {
     const copilotHome = makeTestDir("bridge-img-handoff");
     const { manager, eventBusRegistry } = createManager({ copilotHome });

@@ -763,6 +763,8 @@ export interface ResetSessionOptions {
   mode: "compact" | "fresh";
   customInstructions?: string;
   carryForward?: boolean;
+  /** Runs inside hold release after runtime-turn recovery, if the session is still idle. */
+  afterHold?: () => void;
 }
 
 export type ResetSessionResult =
@@ -942,7 +944,7 @@ function routeAnnexSessions(local: SessionManager, service: AnnexService) {
     "readMessagesFromDisk", "waitForSessionWatchdogIdle", "warmSession", "isSessionWarm", "isSessionCreatingOrDeleting",
     "reloadSession", "prepareTurnContext", "resetTurnContext", "getSessionPlaybook", "setSessionPlaybook",
     "readPreviousRunReport", "isSessionBusy", "isSessionSettling", "waitWhileSessionSettles", "isRunAwaitingPrompt",
-    "hasRunInFlight", "getSessionRunState", "getSessionHold", "subscribeSessionHold", "isSessionStalled",
+    "hasRunInFlight", "getSessionRunState", "getSessionHold", "getSessionHoldStartedAt", "subscribeSessionHold", "isSessionStalled",
     "applyCustomAutopilot", "getSessionAgentMode", "getBackgroundAgentsSummary", "getRuntimeWake",
     "getSessionContinuationState", "listSessionAgents", "cancelSessionAgent", "dismissSessionAgent",
     "getPendingUserInputCount", "unloadIdleSession", "setSessionModel", "getSessionModelState",
@@ -5664,8 +5666,20 @@ export class SessionManager {
     const releaseHold = () => {
       if (settled) return;
       settled = true;
-      this.endSessionHold(sessionId);
-      this.sessionRunner.followRuntimeTurn(sessionId);
+      this.endSessionHold(sessionId, () => {
+        try {
+          this.sessionRunner.followRuntimeTurn(sessionId);
+        } catch (error) {
+          console.warn(`[sdk] [${sessionId.slice(0, 8)}] Follow runtime turn after hold failed:`, error instanceof Error ? error.message : error);
+        }
+        if (opts.afterHold && !this.isSessionBusy(sessionId)) {
+          try {
+            opts.afterHold();
+          } catch (error) {
+            console.warn(`[sdk] [${sessionId.slice(0, 8)}] Post-hold callback failed:`, error instanceof Error ? error.message : error);
+          }
+        }
+      });
       this.flushPendingSessionEviction(sessionId);
     };
 
@@ -7242,6 +7256,10 @@ export class SessionManager {
     return this.sessionHolds.get(sessionId);
   }
 
+  getSessionHoldStartedAt(sessionId: string): string | undefined {
+    return this.sessionHolds.getStartedAt(sessionId);
+  }
+
   subscribeSessionHold(sessionId: string, listener: () => void): () => void {
     return this.sessionHolds.subscribe(sessionId, listener);
   }
@@ -7259,16 +7277,19 @@ export class SessionManager {
   /** `resume` runs first, so a stream waiting on the hold finds the holder's turn, not an end. */
   private endSessionHold(sessionId: string, resume?: () => void): void {
     const ended = this.sessionHolds.end(sessionId);
-    resume?.();
-    if (ended) {
-      this.sessionHolds.notify(sessionId);
-      this.notifySessionReleased(sessionId);
-      this.deps.globalBus.emit({
-        type: "session:hold",
-        sessionId,
-        hold: null,
-        runState: this.getSessionRunState(sessionId),
-      });
+    try {
+      resume?.();
+    } finally {
+      if (ended) {
+        this.sessionHolds.notify(sessionId);
+        this.notifySessionReleased(sessionId);
+        this.deps.globalBus.emit({
+          type: "session:hold",
+          sessionId,
+          hold: null,
+          runState: this.getSessionRunState(sessionId),
+        });
+      }
     }
   }
 

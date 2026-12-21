@@ -279,8 +279,12 @@ export function createAppContext(options: CreateAppContextOptions): CreatedAppCo
     isSessionBusy: (sessionId) => sessionManager.isSessionBusy(sessionId),
     getSessionHold: (sessionId) => sessionManager.getSessionHold(sessionId) ?? null,
     hasActiveSubagents: (sessionId) => sessionManager.getBackgroundAgentsSummary(sessionId).running > 0,
-    startIdleCompact: async (sessionId, customInstructions) => {
-      const result = await sessionManager.resetSession(sessionId, { mode: "compact", customInstructions });
+    startIdleCompact: async (sessionId, customInstructions, afterHold) => {
+      const result = await sessionManager.resetSession(sessionId, {
+        mode: "compact",
+        customInstructions,
+        ...(afterHold ? { afterHold } : {}),
+      });
       return { compacted: result.mode === "compact" };
     },
     recordSpan: (name, duration, sessionId, metadata) =>

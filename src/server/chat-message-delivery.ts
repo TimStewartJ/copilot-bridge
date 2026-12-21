@@ -277,9 +277,15 @@ export async function sendChatMessage(
           // A caller that does not wait for delivery must not wait for the reset either.
           void (async () => {
             try {
-              await contextHygiene.maybeCompactBeforeColdWake(sessionId, coldWakeSource);
-              if (manager.isSessionBusy(sessionId)) await steer();
-              else start();
+              let started = false;
+              await contextHygiene.maybeCompactBeforeColdWake(sessionId, coldWakeSource, () => {
+                start();
+                started = true;
+              });
+              if (!started) {
+                if (manager.isSessionBusy(sessionId)) await steer();
+                else start();
+              }
             } catch (error) {
               if (!queueAfterFailure(error, true)) {
                 console.warn("[chat] Could not deliver message after cold-wake compaction:", error);

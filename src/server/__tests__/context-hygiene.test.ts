@@ -68,7 +68,9 @@ function controllerFixture(overrides: Partial<{
     truncationCount: 0,
     shutdownCount: 0,
   };
-  const startIdleCompact = vi.fn<(sessionId: string) => Promise<{ compacted: boolean; reason?: string }>>()
+  const startIdleCompact = vi.fn<
+    (sessionId: string, customInstructions?: string, afterHold?: () => void) => Promise<{ compacted: boolean; reason?: string }>
+  >()
     .mockResolvedValue({ compacted: true });
   const recordSpan = vi.fn();
   const getInsights = vi.fn(() => ({ breakdown: null, lastCompaction: null, cacheExpiresAt: state.cacheExpiresAt }));
@@ -396,7 +398,7 @@ describe("chat message cold wakes", () => {
     const options = { sender: { kind: "user" }, waitForDelivery: false, clientMessageId: "message-example", keepUndelivered: true } as const;
     try {
       await expect(sendChatMessage(ctx, SESSION_ID, "Check status", options)).resolves.toEqual({ delivery: "started" });
-      expect(startIdleCompact).toHaveBeenCalledExactlyOnceWith(SESSION_ID);
+      expect(startIdleCompact).toHaveBeenCalledExactlyOnceWith(SESSION_ID, undefined, expect.any(Function));
       await expect(sendChatMessage(ctx, SESSION_ID, "Check status", options)).resolves.toEqual({ delivery: "started" });
       await expect(sendChatMessage(ctx, SESSION_ID, "Other prompt", options)).rejects.toBeInstanceOf(ChatMessageIdConflictError);
       expect(start).not.toHaveBeenCalled();
@@ -410,6 +412,19 @@ describe("chat message cold wakes", () => {
     expect(recordSpan).toHaveBeenCalledWith("session.context_hygiene.compact", 0, SESSION_ID, {
       trigger: "cold_wake", reason: "automated_chat", preTokens: SMART_COMPACT_MIN_TOKENS, outcome: "compacted",
     });
+  });
+
+  it("starts the follow-up turn once when cold-wake compaction invokes its afterHold handoff", async () => {
+    const { ctx, startIdleCompact, start } = chatFixture();
+    const started = new Promise<void>((resolve) => start.mockImplementation(() => resolve()));
+    startIdleCompact.mockImplementationOnce(async (_sid, _instructions, afterHold) => {
+      afterHold?.();
+      return { compacted: true };
+    });
+    await expect(sendChatMessage(ctx, SESSION_ID, "Check status", { sender: { kind: "user" } }))
+      .resolves.toEqual({ delivery: "started" });
+    await started;
+    expect(start).toHaveBeenCalledTimes(1);
   });
 
   it("queues an automated message if its start after compaction fails", async () => {

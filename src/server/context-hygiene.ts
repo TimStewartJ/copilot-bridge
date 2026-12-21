@@ -25,7 +25,11 @@ export interface ContextHygieneDependencies {
   isSessionBusy: (sessionId: string) => boolean;
   getSessionHold: (sessionId: string) => string | null;
   hasActiveSubagents?: (sessionId: string) => boolean;
-  startIdleCompact: (sessionId: string, customInstructions?: string) => Promise<{ compacted: boolean; reason?: string }>;
+  startIdleCompact: (
+    sessionId: string,
+    customInstructions?: string,
+    afterHold?: () => void,
+  ) => Promise<{ compacted: boolean; reason?: string }>;
   recordSpan?: (name: string, durationMs: number, sessionId: string, metadata: Record<string, unknown>) => void;
   now?: () => number;
 }
@@ -81,9 +85,13 @@ export class ContextHygieneController {
   }
 
   /** A failed or unsupported reset never prevents the caller from delivering the wake. */
-  async maybeCompactBeforeColdWake(sessionId: string, source: ColdWakeSource): Promise<boolean> {
+  async maybeCompactBeforeColdWake(
+    sessionId: string,
+    source: ColdWakeSource,
+    afterHold?: () => void,
+  ): Promise<boolean> {
     const candidate = this.getColdWakeCandidate(sessionId);
-    return candidate ? this.compact(sessionId, candidate, { trigger: "cold_wake", reason: source }) : false;
+    return candidate ? this.compact(sessionId, candidate, { trigger: "cold_wake", reason: source }, afterHold) : false;
   }
 
   private getColdWakeCandidate(sessionId: string): IdleCompactCandidate | null {
@@ -125,6 +133,7 @@ export class ContextHygieneController {
     sessionId: string,
     { tokensUsed, nowMs }: IdleCompactCandidate,
     trigger: CompactTrigger,
+    afterHold?: () => void,
   ): Promise<boolean> {
     const attempt: CompactAttempt = {
       lastAttemptAt: nowMs,
@@ -135,7 +144,9 @@ export class ContextHygieneController {
     this.inFlight.add(sessionId);
     let compacted = false;
     try {
-      const result = await this.deps.startIdleCompact(sessionId);
+      const result = afterHold
+        ? await this.deps.startIdleCompact(sessionId, undefined, afterHold)
+        : await this.deps.startIdleCompact(sessionId);
       if (!result.compacted) throw new Error(result.reason ?? "Compaction did not complete.");
       compacted = true;
     } catch (error) {

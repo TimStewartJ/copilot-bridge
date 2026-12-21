@@ -19,29 +19,35 @@ export const SESSION_HOLD_INTENT: Record<SessionHoldReason, string> = {
 
 /** Tracks which sessions are held and who is watching for a hold to start or end. */
 export class SessionHolds {
-  private readonly reasons = new Map<string, SessionHoldReason>();
+  private readonly entries = new Map<string, { reason: SessionHoldReason; startedAt: string }>();
   private readonly listeners = new Map<string, Set<() => void>>();
 
   has(sessionId: string): boolean {
-    return this.reasons.has(sessionId);
+    return this.entries.has(sessionId);
   }
 
   get(sessionId: string): SessionHoldReason | undefined {
-    return this.reasons.get(sessionId);
+    return this.entries.get(sessionId)?.reason;
+  }
+
+  getStartedAt(sessionId: string): string | undefined {
+    return this.entries.get(sessionId)?.startedAt;
   }
 
   sessionIds(): IterableIterator<string> {
-    return this.reasons.keys();
+    return this.entries.keys();
   }
 
   start(sessionId: string, reason: SessionHoldReason): void {
-    this.reasons.set(sessionId, reason);
+    const existing = this.entries.get(sessionId);
+    const startedAt = existing?.reason === reason ? existing.startedAt : new Date().toISOString();
+    this.entries.set(sessionId, { reason, startedAt });
     this.notify(sessionId);
   }
 
   /** Ends the hold; false if it was not held. Callers notify once follow-up work has started. */
   end(sessionId: string): boolean {
-    return this.reasons.delete(sessionId);
+    return this.entries.delete(sessionId);
   }
 
   subscribe(sessionId: string, listener: () => void): () => void {

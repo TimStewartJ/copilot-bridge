@@ -203,7 +203,9 @@ export function createSessionList(ctx: AppContext, deps: SessionListDeps): Sessi
         triggerName: meta?.scheduleName,
         // Only rows built with details say whether the trigger that started them still runs.
         ...("workspace" in row ? { triggerActive: meta?.scheduleId ? isTriggerActive(meta.scheduleId) : undefined } : {}),
-        intentText: ctx.eventBusRegistry.getBus(row.sessionId)?.getIntentText()
+        intentText: (ctx.eventBusRegistry.getBus(row.sessionId)?.isCompacting()
+          ? SESSION_HOLD_INTENT["context-compact"]
+          : ctx.eventBusRegistry.getBus(row.sessionId)?.getIntentText())
           || (status.hold ? SESSION_HOLD_INTENT[status.hold] : null),
       }];
     });

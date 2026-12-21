@@ -188,6 +188,9 @@ export interface BusSnapshot {
   liveContextBoundaries: LiveContextBoundary[];
   /** Completion card for this run, if one was produced. */
   liveCompletion?: LiveCompletion;
+  /** True while main-agent runtime compaction is in flight during this run. */
+  compacting?: boolean;
+  compactionStartedAt?: string;
   intentText: string;
   turnId?: string;
   turnInstanceId?: string;
@@ -467,6 +470,9 @@ export class SessionEventBus {
   private liveVisuals: LiveVisual[] = [];
   private liveContextBoundaries: LiveContextBoundary[] = [];
   private liveCompletion?: LiveCompletion;
+  private activeCompactionAttempts = new Set<string>();
+  private unkeyedCompactions = 0;
+  private compactionStartedAt?: string;
   private intentText = "";
   private providerRetry?: ProviderRetryState;
   private runNotice?: RunNotice;
@@ -504,6 +510,19 @@ export class SessionEventBus {
 
   getIntentText(): string {
     return this.intentText;
+  }
+
+  isCompacting(): boolean {
+    return this.activeCompactionAttempts.size > 0 || this.unkeyedCompactions > 0;
+  }
+
+  /** Clears abandoned compaction attempts when a run replaces its underlying session feed. */
+  clearCompaction(): void {
+    if (!this.isCompacting() && !this.compactionStartedAt) return;
+    this.activeCompactionAttempts.clear();
+    this.unkeyedCompactions = 0;
+    this.compactionStartedAt = undefined;
+    if (!this._complete) this.broadcast({ type: "compaction_state", compacting: false });
   }
 
   getRunMode(): SendMode | undefined {
@@ -881,6 +900,38 @@ export class SessionEventBus {
       this.broadcast({ type: "main_idle" });
       return;
     }
+    if (event.type === "compaction_start") {
+      if (this._complete) return;
+      const attemptId = typeof event.attemptId === "string" && event.attemptId ? event.attemptId : undefined;
+      if (!this.isCompacting()) {
+        this.compactionStartedAt = optionalTimestamp(event) ?? new Date().toISOString();
+      }
+      if (attemptId) this.activeCompactionAttempts.add(attemptId);
+      else this.unkeyedCompactions += 1;
+      this.broadcast({
+        type: "compaction_state",
+        compacting: true,
+        ...(this.compactionStartedAt ? { compactionStartedAt: this.compactionStartedAt } : {}),
+      });
+      return;
+    }
+    if (event.type === "compaction_complete") {
+      if (this._complete) return;
+      const attemptId = typeof event.attemptId === "string" && event.attemptId ? event.attemptId : undefined;
+      if (attemptId) {
+        this.activeCompactionAttempts.delete(attemptId);
+      } else if (this.unkeyedCompactions > 0) {
+        this.unkeyedCompactions -= 1;
+      }
+      const compacting = this.isCompacting();
+      if (!compacting) this.compactionStartedAt = undefined;
+      this.broadcast({
+        type: "compaction_state",
+        compacting,
+        ...(compacting && this.compactionStartedAt ? { compactionStartedAt: this.compactionStartedAt } : {}),
+      });
+      return;
+    }
     const owningAgent = this.getOwningAgent(event);
     if (event.type === "thinking") {
       const turnId = getStreamTurnId(event) ?? `turn-${randomUUID()}`;
@@ -1155,6 +1206,9 @@ export class SessionEventBus {
       this.cancelAgentChangeRecheck();
       this.streamingContent = "";
       this.intentText = "";
+      this.activeCompactionAttempts.clear();
+      this.unkeyedCompactions = 0;
+      this.compactionStartedAt = undefined;
       this.providerRetry = undefined;
       // Thinking that never reached an assistant message has no disk copy and ends with the run.
       this.liveReasoning = keepCommittedReasoning(this.liveReasoning);
@@ -1232,6 +1286,12 @@ export class SessionEventBus {
       liveVisuals: this.liveVisuals.map((visual) => ({ ...visual })),
       liveContextBoundaries: this.liveContextBoundaries.map((boundary) => ({ ...boundary })),
       ...(this.liveCompletion ? { liveCompletion: { ...this.liveCompletion } } : {}),
+      ...(this.isCompacting() && !this._complete
+        ? {
+            compacting: true,
+            ...(this.compactionStartedAt ? { compactionStartedAt: this.compactionStartedAt } : {}),
+          }
+        : {}),
       intentText: this.intentText,
       mcpServers: [...this.mcpServers],
       contextSummary: this.contextSummary,
@@ -1305,6 +1365,9 @@ export class SessionEventBus {
     this.liveAssistantSegments = [];
     this.liveContextBoundaries = [];
     this.lastAssistantSegment = undefined;
+    this.activeCompactionAttempts.clear();
+    this.unkeyedCompactions = 0;
+    this.compactionStartedAt = undefined;
   }
 
   private resetLiveTurnState(): void {

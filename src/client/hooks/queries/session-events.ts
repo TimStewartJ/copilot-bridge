@@ -103,13 +103,17 @@ export function projectSessionEvent(
     case "session:hold":
       if (event.hold) {
         patch({ runState: "busy", intentText: event.intent ?? null, voiceIntent: false });
+        if (event.hold === "context-compact" || event.hold === "context-handoff" || event.hold === "image-compaction") {
+          effects.onBusy(sessionId);
+        }
         if (isHelmSession) refetch(helmStateQueryKey);
         refetch(queryKeys.dashboard);
       } else {
         const nextRunState = event.runState ?? "idle";
         patch({
           runState: nextRunState,
-          ...(nextRunState === "idle" ? { intentText: null, voiceIntent: false } : {}),
+          intentText: null,
+          voiceIntent: false,
         });
         if (isHelmSession) refetch(helmStateQueryKey);
         refetch(activeSessionsKey, queryKeys.dashboard);

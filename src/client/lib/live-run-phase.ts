@@ -1,10 +1,12 @@
 import { isAutopilot, type SendMode } from "../../shared/send-mode.js";
+import type { SessionHoldReason } from "../api";
 
 export type LiveRunPhase =
   | "idle"
   | "creating"
   | "submitting"
   | "reconnecting"
+  | "compacting"
   | "thinking"
   | "working"
   | "responding";
@@ -19,6 +21,9 @@ export interface LiveRunPhaseInput {
   activeTrackCount: number;
   intentText: string;
   hadVisibleOutput: boolean;
+  compacting?: boolean;
+  hold?: SessionHoldReason | null;
+  pendingCompactSend?: boolean;
 }
 
 export interface LiveRunHeaderState {
@@ -38,6 +43,16 @@ export function deriveLiveRunHeaderState(input: LiveRunPhaseInput): LiveRunHeade
       title: "Starting a new chat session",
       detail: "We're creating the session before the assistant can begin responding.",
       tone: "creating",
+    };
+  }
+
+  if (input.pendingCompactSend && !input.isStreaming) {
+    return {
+      phase: "compacting",
+      label: "Compacting context",
+      title: "Compacting context",
+      detail: "Compacting context before sending your message.",
+      tone: "thinking",
     };
   }
 
@@ -81,6 +96,36 @@ export function deriveLiveRunHeaderState(input: LiveRunPhaseInput): LiveRunHeade
         : autopilot
           ? "Copilot is streaming visible text and may continue into the next step."
           : "The assistant is streaming visible text.",
+      tone: "thinking",
+    };
+  }
+
+  if (input.hold === "context-compact" || input.compacting) {
+    return {
+      phase: "compacting",
+      label: "Compacting context",
+      title: "Compacting context",
+      detail: "Summarizing earlier conversation before continuing.",
+      tone: "thinking",
+    };
+  }
+
+  if (input.hold === "context-handoff") {
+    return {
+      phase: "compacting",
+      label: "Summarizing for new chat",
+      title: "Summarizing for new chat",
+      detail: "Summarizing this conversation for the new chat.",
+      tone: "thinking",
+    };
+  }
+
+  if (input.hold === "image-compaction") {
+    return {
+      phase: "compacting",
+      label: "Summarizing images",
+      title: "Summarizing images in this chat",
+      detail: "Compacting earlier images before continuing.",
       tone: "thinking",
     };
   }

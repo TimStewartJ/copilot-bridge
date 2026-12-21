@@ -3082,6 +3082,7 @@ export function createApiRouter(
         const sendHold = () => {
           const reason = ctx.sessionManager.getSessionHold(sessionId);
           if (!reason) return false;
+          const holdStartedAt = ctx.sessionManager.getSessionHoldStartedAt?.(sessionId);
           sendEvent({
             type: "snapshot",
             runId: `hold:${sessionId}`,
@@ -3098,6 +3099,7 @@ export function createApiRouter(
             pendingElicitations: [],
             pendingShellAuths: [],
             hold: reason,
+            ...(holdStartedAt ? { holdStartedAt } : {}),
           });
           return true;
         };

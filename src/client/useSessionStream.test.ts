@@ -1044,6 +1044,40 @@ describe("useSessionStream ephemeral state", () => {
     });
   });
 
+  it("tracks compaction_state events, holdStartedAt, and snapshot hydration through completion", async () => {
+    await withHarness(async ({ getState, getSource, act }) => {
+      await act(async () => getState().reconnect("session-1"));
+      const source = getSource();
+
+      await emitAndWait(act, source, snapshot({
+        hold: "context-compact",
+        holdStartedAt: "2026-12-21T16:00:00.000Z",
+        intentText: "Compacting context",
+      }), () => getState().hold === "context-compact");
+      expect(getState().holdStartedAt).toBe("2026-12-21T16:00:00.000Z");
+
+      await emitAndWait(act, source, snapshot({
+        compacting: true,
+        compactionStartedAt: "2026-12-21T16:01:00.000Z",
+      }), () => getState().compacting);
+      expect(getState().hold).toBeNull();
+      expect(getState().holdStartedAt).toBeUndefined();
+      expect(getState().compactionStartedAt).toBe("2026-12-21T16:01:00.000Z");
+
+      await emitAndWait(act, source, { type: "compaction_state", compacting: false }, () => !getState().compacting);
+      expect(getState().compactionStartedAt).toBeUndefined();
+
+      await emitAndWait(act, source, {
+        type: "compaction_state",
+        compacting: true,
+        compactionStartedAt: "2026-12-21T16:02:00.000Z",
+      }, () => getState().compacting);
+      await emitAndWait(act, source, { type: "done", content: "Done" }, () => getState().streamStatus === "idle");
+      expect(getState().compacting).toBe(false);
+      expect(getState().compactionStartedAt).toBeUndefined();
+    });
+  });
+
   it("restores in-flight thinking from a reconnect snapshot and drops it if the run is cut short", async () => {
     await withHarness(async ({ getState, getSource, act }) => {
       await act(async () => getState().reconnect("session-1"));

@@ -155,8 +155,12 @@ export interface StreamState {
   runNotice: RunNotice | null;
   providerRetry?: ProviderRetryState;
   intentText: string;
+  /** True while main-agent runtime compaction is in flight during the active run. */
+  compacting: boolean;
+  compactionStartedAt?: string;
   /** Active non-run session hold reason when the stream is attached to a held session. */
   hold: SessionHoldReason | null;
+  holdStartedAt?: string;
   streamStatus: StreamStatus;
   isStreaming: boolean;
   hadVisibleOutput: boolean;
@@ -200,6 +204,7 @@ function createState(status: StreamStatus, partial: Partial<StreamState> = {}): 
     elicitationCancellation: null,
     runNotice: null,
     intentText: "",
+    compacting: false,
     hold: null,
     hadVisibleOutput: false,
     contextSummary: null,
@@ -773,6 +778,10 @@ export function useSessionStream(
         ? current.pendingUserMessages
         : keepUndeliveredMessages(current.pendingUserMessages),
       streamingContent: pendingOrigin === "reconnect" ? current.streamingContent : "",
+      hold: pendingOrigin === "reconnect" ? current.hold : null,
+      holdStartedAt: pendingOrigin === "reconnect" ? current.holdStartedAt : undefined,
+      compacting: pendingOrigin === "reconnect" ? current.compacting : false,
+      compactionStartedAt: pendingOrigin === "reconnect" ? current.compactionStartedAt : undefined,
       pendingOrigin,
       runMode: runMode ?? current.runMode,
       customAutopilot: current.customAutopilot,
@@ -879,7 +888,14 @@ export function useSessionStream(
               : normalizePendingElicitationRequests(event.pendingElicitations),
             pendingShellAuths: complete ? [] : normalizePendingShellAuthRequests(event.pendingShellAuths),
             intentText: complete ? "" : optionalString(event.intentText) ?? "",
+            compacting: !complete && event.compacting === true,
+            compactionStartedAt: !complete && event.compacting === true
+              ? optionalString(event.compactionStartedAt)
+              : undefined,
             hold: complete ? null : normalizeSessionHold(event.hold),
+            holdStartedAt: !complete && normalizeSessionHold(event.hold)
+              ? optionalString(event.holdStartedAt)
+              : undefined,
             contextSummary: contextSummary ?? current.contextSummary,
             elicitationCancellation: current.elicitationCancellation,
             runNotice: normalizeRunNotice(event.runNotice) ?? (complete ? null : current.runNotice),
@@ -1080,6 +1096,22 @@ export function useSessionStream(
       }
       if (eventType === "intent") {
         setStreamState((current) => ({ ...current, intentText: optionalString(event.intent) ?? "" }));
+        return;
+      }
+      if (eventType === "compaction_state") {
+        const compacting = event.compacting === true;
+        const compactionStartedAt = compacting ? optionalString(event.compactionStartedAt) : undefined;
+        setStreamState((current) => ({
+          ...current,
+          compacting,
+          compactionStartedAt: compacting ? (compactionStartedAt ?? current.compactionStartedAt) : undefined,
+          ...(compacting ? {
+            isStreaming: true,
+            streamStatus: current.streamStatus === "idle" || current.streamStatus === "sending"
+              ? "thinking"
+              : current.streamStatus,
+          } : {}),
+        }));
         return;
       }
       if (eventType === "delta") {

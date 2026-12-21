@@ -1150,6 +1150,100 @@ describe("ChatView cached resume loading state", () => {
         await cleanup();
       }
     });
+
+    it("shows live compaction status without Stop for hold-only compaction, runtime compaction, and pending Compact & send", async () => {
+      const findLiveStatus = (container: unknown, label: string) =>
+        findAllByTag(container, "DIV").find((candidate) => candidate.getAttribute?.("data-live-status") === label);
+
+      // 1. Hold-backed compaction without a SessionResetJob (cold-wake / phase-boundary).
+      const holdView = await renderChatView({
+        withResetJobs: true,
+        fetchMessagesFastResult: {
+          messages: [{ id: "u-1", type: "message", role: "user", content: "Follow-up", sourceEventId: "ev-u1" }],
+          runState: "busy",
+          total: 1,
+          warm: true,
+        },
+        streamOverrides: {
+          isStreaming: true,
+          streamStatus: "thinking",
+          hold: "context-compact",
+          holdStartedAt: new Date(Date.now() - 12_000).toISOString(),
+          intentText: "Compacting context",
+        },
+      });
+      try {
+        const status = findLiveStatus(holdView.dom.container, "Compacting context");
+        expect(status).toBeDefined();
+        expect(status?.textContent).toContain("Compacting context");
+        expect(status?.textContent).toMatch(/\d+s/);
+        expect(chatInputMock.mock.calls.at(-1)?.[0]).toMatchObject({ onAbort: undefined, disabled: true });
+      } finally {
+        await holdView.cleanup();
+      }
+
+      // 2. Runtime compaction after a finished tool block shows one clear compaction line.
+      const runtimeView = await renderChatView({
+        withResetJobs: true,
+        fetchMessagesFastResult: {
+          messages: [
+            { id: "u-1", type: "message", role: "user", content: "Run check", sourceEventId: "ev-u1" },
+            {
+              id: "t-1",
+              type: "tool",
+              toolCall: {
+                toolCallId: "tc-1",
+                name: "view",
+                args: { path: "example.ts" },
+                startedAt: "2026-12-21T16:00:00.000Z",
+                completedAt: "2026-12-21T16:00:01.000Z",
+                success: true,
+              },
+            },
+          ],
+          runState: "busy",
+          total: 2,
+          warm: true,
+        },
+        streamOverrides: {
+          isStreaming: true,
+          streamStatus: "thinking",
+          hadVisibleOutput: true,
+          compacting: true,
+          compactionStartedAt: new Date(Date.now() - 5_000).toISOString(),
+        },
+      });
+      try {
+        const status = findLiveStatus(runtimeView.dom.container, "Compacting context");
+        expect(status).toBeDefined();
+        expect(status?.textContent).toMatch(/\d+s/);
+        expect(runtimeView.dom.container.textContent).not.toContain("Working");
+      } finally {
+        await runtimeView.cleanup();
+      }
+
+      // 3. Clicking Compact & send shows Compacting context before POST /reset returns.
+      const accepted = createDeferred<StartSessionResetResponse>();
+      startSessionResetMock.mockReset().mockReturnValueOnce(accepted.promise);
+      const compactSendView = await renderChatView({
+        draft: { text: "Send after compact" },
+        withResetJobs: true,
+        fetchMessagesFastResult: {
+          messages: [{ id: "u-0", type: "message", role: "user", content: "Earlier", sourceEventId: "ev-u0" }],
+          runState: "idle",
+          total: 1,
+          warm: true,
+        },
+        fetchSessionContextResult: idleContext,
+        streamOverrides: { isStreaming: false },
+      });
+      try {
+        await compactSendView.act(async () => clickButton(findButtonByText(compactSendView.dom.container, "Compact & send")));
+        expect(findLiveStatus(compactSendView.dom.container, "Compacting context")).toBeDefined();
+      } finally {
+        await compactSendView.cleanup();
+      }
+    });
   });
 
   it("uses MCP stream events to refresh the endpoint instead of overwriting it with pending placeholders", async () => {

@@ -19,6 +19,7 @@ import { isToolAccompanyingProgress } from "../shared/progress-update.js";
 import type { EventBusRegistry, SessionEventBus } from "./event-bus.js";
 import { createFusionProgress, FUSION_PROGRESS_EVENT_TYPES } from "./fusion-progress.js";
 import type { GlobalBus } from "./global-bus.js";
+import { SESSION_HOLD_INTENT } from "./session-holds.js";
 import type { SessionMetaStore } from "./session-meta-store.js";
 import type { TelemetryStore } from "./telemetry-store.js";
 import type { SessionContextStore } from "./session-context-store.js";
@@ -2928,8 +2929,43 @@ export class SessionRunner {
           });
           break;
         }
+        case "session.compaction_start": {
+          if (isChildAgentEvent(event)) break;
+          const attemptId = typeof data?.compactionAttemptId === "string" && data.compactionAttemptId
+            ? data.compactionAttemptId
+            : undefined;
+          bus.emit({
+            type: "compaction_start",
+            ...(attemptId ? { attemptId } : {}),
+            timestamp: event.timestamp ?? new Date().toISOString(),
+          });
+          if (context.origin === "live") {
+            this.deps.globalBus.emit({
+              type: "session:intent",
+              sessionId,
+              intent: SESSION_HOLD_INTENT["context-compact"],
+            });
+          }
+          break;
+        }
         case "session.compaction_complete": {
-          if (isChildAgentEvent(event) || data?.success !== true) break;
+          if (isChildAgentEvent(event)) break;
+          const attemptId = typeof data?.compactionAttemptId === "string" && data.compactionAttemptId
+            ? data.compactionAttemptId
+            : undefined;
+          bus.emit({
+            type: "compaction_complete",
+            ...(attemptId ? { attemptId } : {}),
+            timestamp: event.timestamp,
+          });
+          if (context.origin === "live") {
+            this.deps.globalBus.emit({
+              type: "session:intent",
+              sessionId,
+              intent: bus.isCompacting() ? SESSION_HOLD_INTENT["context-compact"] : bus.getIntentText(),
+            });
+          }
+          if (data?.success !== true) break;
           const messagesCleared = typeof data?.messagesRemoved === "number" ? data.messagesRemoved : undefined;
           const tokensRemoved = typeof data?.tokensRemoved === "number" ? data.tokensRemoved : undefined;
           bus.emit({
@@ -3116,6 +3152,10 @@ export class SessionRunner {
         acceptingSessionEvents = false;
         unsub?.();
         unsub = undefined;
+        if (bus.isCompacting()) {
+          bus.clearCompaction();
+          this.deps.globalBus.emit({ type: "session:intent", sessionId, intent: bus.getIntentText() });
+        }
         await abandonSession(session!);
         session = await resumeSession();
         rememberAttentionMode(session);

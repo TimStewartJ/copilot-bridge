@@ -125,6 +125,7 @@ import { ChatRunActiveProvider } from "./chat/chat-run-context";
 import { TranscriptAgentsProvider, type TranscriptAgentsContextValue } from "./chat/transcript-agents-context";
 import CoordinationBlock from "./chat/CoordinationBlock";
 import LiveStatusLine from "./chat/LiveStatusLine";
+import { useElapsedLabel } from "../hooks/useElapsedLabel";
 import { useNow } from "../hooks/useNow";
 import AutopilotRunLine from "./chat/AutopilotRunLine";
 import { DS, cx } from "../design/tokens";
@@ -852,7 +853,10 @@ export default function ChatView({
     liveReasoning = [],
     pendingUserMessages = [],
     intentText,
+    compacting = false,
+    compactionStartedAt,
     hold: streamHold = null,
+    holdStartedAt,
     liveTools = [],
     liveVisuals = [],
     liveCompletion,
@@ -895,6 +899,27 @@ export default function ChatView({
   const activeResetJob = sessionResetJob && !isSessionResetJobTerminal(sessionResetJob.status) ? sessionResetJob : null;
   const activeResetMode = activeResetJob?.mode
     ?? (streamHold === "context-compact" ? "compact" : streamHold === "context-handoff" ? "fresh" : null);
+  const compactingLocally = compactSendHere && !activeResetJob;
+  const isCompacting = compacting
+    || streamHold === "context-compact"
+    || streamHold === "context-handoff"
+    || streamHold === "image-compaction"
+    || compactingLocally;
+  const [fallbackCompactionStartedAt, setFallbackCompactionStartedAt] = useState<string | null>(null);
+  const serverCompactionStartedAt = compacting ? compactionStartedAt : (streamHold ? holdStartedAt : undefined);
+  useEffect(() => {
+    if (!isCompacting) {
+      setFallbackCompactionStartedAt(null);
+      return;
+    }
+    if (!serverCompactionStartedAt) {
+      setFallbackCompactionStartedAt((current) => current ?? new Date().toISOString());
+    }
+  }, [isCompacting, serverCompactionStartedAt]);
+  const compactionElapsed = useElapsedLabel(
+    serverCompactionStartedAt ?? fallbackCompactionStartedAt ?? undefined,
+    isCompacting && !activeResetJob,
+  );
   useEffect(() => {
     retryingRunRef.current = false;
     setRetryingRun(false);
@@ -2412,7 +2437,9 @@ export default function ChatView({
     const trailing = renderBlocks[renderBlocks.length - 1];
     return trailing?.type === "activity" ? trailing.key : null;
   }, [renderBlocks]);
-  const liveActivityKey = isStreaming && !hasStreamingText ? trailingActivityKey : null;
+  const liveActivityKey = isStreaming && !hasStreamingText && !(isCompacting && activeRootNodes.length === 0)
+    ? trailingActivityKey
+    : null;
   liveActivityKeyRef.current = liveActivityKey;
   const runHeaderState = useMemo(() => deriveLiveRunHeaderState({
     creating,
@@ -2424,12 +2451,28 @@ export default function ChatView({
     activeTrackCount: activeRootNodes.length,
     intentText,
     hadVisibleOutput,
-  }), [creating, isStreaming, streamStatus, pendingOrigin, runMode, streamingContent, activeRootNodes.length, intentText, hadVisibleOutput]);
+    compacting,
+    hold: streamHold,
+    pendingCompactSend: compactingLocally,
+  }), [
+    creating,
+    isStreaming,
+    streamStatus,
+    pendingOrigin,
+    runMode,
+    streamingContent,
+    activeRootNodes.length,
+    intentText,
+    hadVisibleOutput,
+    compacting,
+    streamHold,
+    compactingLocally,
+  ]);
   // Name reconnecting only when slow, or the status blinks Reconnecting on its way to Thinking.
   const reconnectIsSlow = useSustained(runHeaderState?.phase === "reconnecting", RECONNECT_LABEL_DELAY_MS);
   /** Mid-run gaps after output are usually ms, so wait for a real pause before showing it. */
-  const statusLineWanted = Boolean(runHeaderState) && !hasStreamingText && !liveActivityKey;
-  const midRunPause = statusLineWanted && hadVisibleOutput;
+  const statusLineWanted = Boolean(runHeaderState) && !hasStreamingText && (!liveActivityKey || isCompacting);
+  const midRunPause = statusLineWanted && hadVisibleOutput && !isCompacting;
   const midRunPauseSustained = useSustained(midRunPause, MID_RUN_STATUS_DELAY_MS);
   const showStatusLine = statusLineWanted && (!midRunPause || midRunPauseSustained);
   const trailingBlock = renderBlocks[renderBlocks.length - 1];
@@ -2624,23 +2667,27 @@ export default function ChatView({
           />
         </div>,
       );
-    } else if (showStatusLine && runHeaderState && !activeResetMode) {
+    } else if (showStatusLine && runHeaderState && !activeResetJob) {
       const attaching = runHeaderState.phase === "reconnecting" && !reconnectIsSlow;
+      const compactingPhase = runHeaderState.phase === "compacting";
+      const showAutopilot = !attaching && !streamHold && !compactingLocally && isAutopilot(runMode);
       parts.push(
         <div key="run-header" className={CHAT_RAIL_CLASS}>
-          {waitingOnAgents ? (
+          {waitingOnAgents && !compactingPhase ? (
             <LiveStatusLine
               label={waitingOnAgents.label}
               detail={waitingOnAgents.detail}
               description="The main agent is waiting for these agents to report back."
-              autopilot={isAutopilot(runMode)}
+              autopilot={showAutopilot}
             />
           ) : (
             <LiveStatusLine
               label={attaching ? "Thinking" : runHeaderState.label}
-              detail={intentText || undefined}
+              detail={compactingPhase ? undefined : (intentText || undefined)}
+              elapsed={compactingPhase ? (compactionElapsed ?? undefined) : undefined}
+              working={compactingPhase}
               description={attaching ? undefined : `${runHeaderState.title}. ${runHeaderState.detail}`}
-              autopilot={!attaching && isAutopilot(runMode)}
+              autopilot={showAutopilot}
             />
           )}
         </div>,
@@ -2731,7 +2778,10 @@ export default function ChatView({
     providerRetryLabel,
     showStatusLine,
     waitingOnAgents,
-    activeResetMode,
+    activeResetJob,
+    compactingLocally,
+    compactionElapsed,
+    streamHold,
   ]);
 
   const isDraft = !sessionId && !!onCreateAndSend;
@@ -3550,7 +3600,7 @@ export default function ChatView({
             {returnToSearch && <Button variant="ghost" onClick={() => navigate(returnToSearch)}>Back to results</Button>}
           </div>
         </div>
-      ) : displayEntries.length === 0 && !runNotice && !isStreaming && !creating && !hasPendingInteractions ? (
+      ) : displayEntries.length === 0 && !runNotice && !isStreaming && !creating && !compactingLocally && !hasPendingInteractions ? (
         showHandoffCard && pendingHandoffSummary ? (
           <div className="flex flex-1 flex-col overflow-y-auto px-3 py-4">
             <div className={`${CHAT_RAIL_CLASS} w-full space-y-4`}>
@@ -3716,7 +3766,7 @@ export default function ChatView({
       )}
       {!historicalMode && <ChatInput
         onSend={handleSend}
-        onAbort={isStreaming && !activeResetMode ? handleStop : undefined}
+        onAbort={isStreaming && !activeResetMode && !streamHold ? handleStop : undefined}
         composerKey={composerKey}
         sessionId={sessionId}
         isDraft={isDraft}

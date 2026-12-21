@@ -687,6 +687,45 @@ describe("event-bus", () => {
       ]);
     });
 
+    it("tracks overlapping runtime compaction attempts on the server and clears on terminal", () => {
+      const bus = getOrCreateBus("test-compaction-state");
+      const received: StreamEvent[] = [];
+      bus.subscribe((event) => received.push(event));
+
+      bus.emit({ type: "compaction_start", attemptId: "a-1", timestamp: "2026-12-21T10:00:00.000Z" });
+      bus.emit({ type: "compaction_start", attemptId: "a-2", timestamp: "2026-12-21T10:00:05.000Z" });
+      expect(bus.isCompacting()).toBe(true);
+      expect(bus.getSnapshot()).toMatchObject({ compacting: true, compactionStartedAt: "2026-12-21T10:00:00.000Z" });
+
+      // Turn start does not drop an in-flight compaction; finishing one attempt keeps it active.
+      bus.emit({ type: "thinking", turnId: "turn-1" });
+      bus.emit({ type: "compaction_complete", attemptId: "unknown" });
+      bus.emit({ type: "compaction_complete" });
+      expect(bus.isCompacting()).toBe(true);
+      bus.emit({ type: "compaction_complete", attemptId: "a-1" });
+      expect(bus.isCompacting()).toBe(true);
+      expect(received.at(-1)).toMatchObject({
+        type: "compaction_state",
+        compacting: true,
+        compactionStartedAt: "2026-12-21T10:00:00.000Z",
+      });
+
+      bus.emit({ type: "compaction_complete", attemptId: "a-2" });
+      expect(bus.isCompacting()).toBe(false);
+      expect(bus.getSnapshot().compacting).toBeUndefined();
+      expect(received.at(-1)).toEqual({ type: "compaction_state", compacting: false });
+
+      // Stale-feed clear and terminal run events drop unfinished compaction attempts.
+      bus.emit({ type: "compaction_start", timestamp: "2026-12-21T10:01:00.000Z" });
+      bus.clearCompaction();
+      expect(bus.isCompacting()).toBe(false);
+      bus.emit({ type: "compaction_start", timestamp: "2026-12-21T10:02:00.000Z" });
+      expect(bus.isCompacting()).toBe(true);
+      bus.emit({ type: "aborted", content: "" });
+      expect(bus.isCompacting()).toBe(false);
+      expect(bus.getSnapshot().compacting).toBeUndefined();
+    });
+
     it("emits a bridge-native run notice only when disk history cannot represent the outcome", () => {
       const cases = [
         {
