@@ -2542,12 +2542,13 @@ export class SessionManager {
     backend: AgentBackend,
     sessionId: string,
     resumeConfig: AgentSessionConfig,
+    recreate?: { model: string; onRecreate: () => void },
   ): Promise<AgentSession> {
     try {
       return await backend.resumeSession(sessionId, resumeConfig);
     } catch (error) {
       if (isAnnexSession(sessionId)) throw error;
-      const recreateConfig = await this.configToRecreateUnsavedSession(sessionId, error);
+      const recreateConfig = await this.configToRecreateUnsavedSession(sessionId, error, recreate?.model);
       if (!recreateConfig) throw error;
       const startedAt = Date.now();
       console.warn(`[sdk] [${sessionId.slice(0, 8)}] The runtime never saved this chat; creating its session again`);
@@ -2556,13 +2557,18 @@ export class SessionManager {
         try { await session.disconnect?.(); } catch { /* best-effort */ }
         throw error;
       }
+      recreate?.onRecreate();
       this.recordSpan("session.recreateUnsaved", Date.now() - startedAt, sessionId);
       return session;
     }
   }
 
   /** The create config for a chat that can be made again (see `resumeRuntimeSession`). */
-  private async configToRecreateUnsavedSession(sessionId: string, error: unknown): Promise<BuiltSessionConfig | undefined> {
+  private async configToRecreateUnsavedSession(
+    sessionId: string,
+    error: unknown,
+    model?: string,
+  ): Promise<BuiltSessionConfig | undefined> {
     const message = error instanceof Error ? error.message : String(error);
     // agent-text-audit: error (agent runtime and file system errors)
     if (!/\bSession not found\b/i.test(message) || !this.isSessionStatePathSegment(sessionId)) return undefined;
@@ -2579,7 +2585,10 @@ export class SessionManager {
     try {
       launch = readSessionLaunchContext(directory);
     } catch { /* made again without its launch details */ }
-    const persisted = this.readPersistedSessionModelState(sessionId);
+    // A model switch makes it on the target model: the stored one may be retired.
+    const persisted: PersistedSessionModelState = model
+      ? { model }
+      : this.readPersistedSessionModelState(sessionId);
     const modelMetadata = this.modelMetadata;
     return this.buildSessionConfig({
       sessionId,
@@ -7569,6 +7578,7 @@ export class SessionManager {
     try {
       const modelMetadata = await this.loadModelMetadataForRuntime(client);
       let session = this.sessionObjects.get(sessionId);
+      let recreated = false;
       if (!session) {
         const versionBefore = this.getConfigVersion(sessionId);
         const linkedTask = this.findLinkedTask(sessionId);
@@ -7580,13 +7590,19 @@ export class SessionManager {
         });
         const resumeLease = await this.beginSessionResume(sessionId, resumeConfig);
         if (!resumeLease) throw new Error("Model switch resume cancelled before admission");
+        // A stale expected model cancels the switch below, so the chat must not move first.
+        const recreateOnTarget = !options.expectedModel
+          || this.readPersistedSessionModelState(sessionId).model === options.expectedModel;
         try {
           this.assertRuntimeOwner(owner);
           session = await this.resumeAgentSessionWithTimeout(
             client,
             sessionId,
             this.resumeRuntimeSession(client, sessionId, options.expectedModel
-              ? { ...resumeConfig, preserveModelOnResume: true } : resumeConfig),
+              ? { ...resumeConfig, preserveModelOnResume: true } : resumeConfig, recreateOnTarget ? {
+              model,
+              onRecreate: () => { recreated = true; },
+            } : undefined),
             "resumeSession timed out after 60s",
             "model-switch",
           );
@@ -7598,16 +7614,21 @@ export class SessionManager {
 
       const persistedState = this.readPersistedSessionModelState(sessionId);
       let currentBeforeSwitch: Awaited<ReturnType<AgentSession["getCurrentModel"]>>;
-      try {
-        currentBeforeSwitch = await session.getCurrentModel();
-      } catch { /* fall back to persisted state when the live RPC is unavailable */ }
+      // A recreated chat already runs the target model; what it was switched from is stored.
+      if (!recreated) {
+        try {
+          currentBeforeSwitch = await session.getCurrentModel();
+        } catch { /* fall back to persisted state when the live RPC is unavailable */ }
+      }
       const hasAuthoritativeCurrentModel = Boolean(currentBeforeSwitch?.modelId);
       const fallbackState = hasAuthoritativeCurrentModel
         ? undefined
-        : {
-            ...persistedState,
-            ...(await deriveModelStateFromEventsFileAsync(this.getSessionEventsPath(sessionId))),
-          };
+        : recreated
+          ? persistedState
+          : {
+              ...persistedState,
+              ...(await deriveModelStateFromEventsFileAsync(this.getSessionEventsPath(sessionId))),
+            };
       const selectedModelMetadata = modelMetadata?.find((candidate) => candidate.id === model);
       const usesDynamicSelection = modelUsesDynamicSelection(selectedModelMetadata);
       // Routed models' efforts are their own tiers: effort carries over only between like models.

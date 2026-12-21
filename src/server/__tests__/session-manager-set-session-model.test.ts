@@ -485,6 +485,62 @@ describe("SessionManager.setSessionModel", () => {
     expect(setModel).toHaveBeenNthCalledWith(2, "claude-opus-4.7", { reasoningEffort: "high" });
   });
 
+  it("switches a chat the runtime never saved by making it on the target, not its stored model", async () => {
+    const copilotHome = makeTestDir("model-switch-unsaved");
+    const manager = createManager(copilotHome);
+    const dir = join(copilotHome, "session-state", "session-1");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "bridge-launch-context.json"), "{}");
+    writeFileSync(join(dir, "bridge-model-state.json"), JSON.stringify({
+      model: "retired-model", reasoningEffort: "high", contextTier: "long_context",
+    }));
+    const session = createMockSession("gpt-5.5");
+    (session as any).sessionId = "session-1";
+    const createSession = vi.fn().mockResolvedValue(session);
+    manager.backend = {
+      resumeSession: vi.fn().mockRejectedValue(new Error("Session not found: session-1")),
+      createSession,
+    };
+    manager.modelMetadata = [GPT_55_TIERED_MODEL];
+
+    const result = await manager.setSessionModel("session-1", "gpt-5.5", undefined, "long_context", {
+      expectedModel: "retired-model",
+    });
+
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(createSession.mock.calls[0][0]).toMatchObject({ sessionId: "session-1", model: "gpt-5.5" });
+    expect(session.setModel).toHaveBeenCalledWith("gpt-5.5", { reasoningEffort: "high", contextTier: "long_context" });
+    expect(result).toMatchObject({ status: "applied", model: "gpt-5.5", contextTier: "long_context" });
+    expect(readPersistedSessionModelState(dir)).toMatchObject({
+      model: "gpt-5.5", reasoningEffort: "high", contextTier: "long_context",
+    });
+  });
+
+  it("leaves a never-saved chat on its stored model when the switch expected another one", async () => {
+    const copilotHome = makeTestDir("model-switch-unsaved-stale");
+    const manager = createManager(copilotHome);
+    const dir = join(copilotHome, "session-state", "session-1");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "bridge-launch-context.json"), "{}");
+    writeFileSync(join(dir, "bridge-model-state.json"), JSON.stringify({ model: "other-model" }));
+    const session = createMockSession("other-model");
+    (session as any).sessionId = "session-1";
+    const createSession = vi.fn().mockResolvedValue(session);
+    manager.backend = {
+      resumeSession: vi.fn().mockRejectedValue(new Error("Session not found: session-1")),
+      createSession,
+    };
+
+    const result = await manager.setSessionModel("session-1", "gpt-5.5", undefined, undefined, {
+      expectedModel: "retired-model",
+    });
+
+    expect(result).toMatchObject({ status: "cancelled", sourceChanged: true });
+    expect(createSession.mock.calls[0]?.[0]?.model).not.toBe("gpt-5.5");
+    expect(session.setModel).not.toHaveBeenCalled();
+    expect(readPersistedSessionModelState(dir).model).toBe("other-model");
+  });
+
   it("rejects busy sessions", async () => {
     const manager = createManager();
     manager.backend = { resumeSession: vi.fn() };
