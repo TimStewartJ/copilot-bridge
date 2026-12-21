@@ -479,7 +479,8 @@ Review the count and choose **Move**. You can close the dialog while it runs; re
 
 The count covers non-archived chats outside archived tasks by default. Turn on **Include archived chats and tasks**
 to count and move archived chats and chats in archived tasks too. They stay archived. The choice applies to this move and its retries.
-Neither scope includes hidden chats such as Helm conversations or temporary worker sessions.
+Both scopes include Helm conversations; an archived Helm conversation counts as archived. Neither includes
+temporary worker sessions or the runs that write Helm's brief.
 The model for new chats, trigger-started chats, trigger workers and sub-agents is a setting of its own and does not
 change.
 

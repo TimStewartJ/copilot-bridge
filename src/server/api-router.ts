@@ -2432,16 +2432,24 @@ export function createApiRouter(
 
   // ── Moving chats from one model to another ─────────────────────────
 
+  const isArchivedForModelMove = (sessionId: string): boolean => {
+    if (ctx.sessionMetaStore.isArchived(sessionId)) return true;
+    const links = ctx.taskStore.listTaskLinksBySession([sessionId]).get(sessionId);
+    return Boolean(links?.length && links.every((task) => task.status === "archived"));
+  };
   const sessionModelMover = createSessionModelMover({
-    // The same chats the session list shows, newest first, excluding archived tasks by default.
+    // The chat list's chats plus Helm conversations, newest first; archived tasks out by default.
     listSessions: async (includeArchived) => {
-      const rows = await sessionList.read(includeArchived);
+      const [rows, helmConversations] = await Promise.all([
+        sessionList.read(includeArchived),
+        ctx.helm?.listConversationTitles((sessionId) => includeArchived || !isArchivedForModelMove(sessionId)) ?? [],
+      ]);
       const archivedTaskIds = includeArchived
         ? undefined
         : new Set(ctx.taskStore.listTasksWithoutSessions()
           .filter((task) => task.status === "archived")
           .map((task) => task.id));
-      return rows
+      const chats = rows
         .filter((session) => {
           if (!archivedTaskIds) return true;
           const linked = session.linkedTaskIds;
@@ -2450,13 +2458,20 @@ export function createApiRouter(
         .map((session) => ({
           sessionId: session.sessionId,
           ...(typeof session.summary === "string" && session.summary ? { title: session.summary } : {}),
+          activityAt: Date.parse(session.lastActivityAt ?? session.modifiedTime ?? session.startTime ?? ""),
         }));
+      const listed = new Set(chats.map((chat) => chat.sessionId));
+      const helm = helmConversations
+        .filter(({ sessionId }) => !listed.has(sessionId))
+        .map(({ sessionId, title, lastActiveAt }) => ({
+          sessionId, ...(title ? { title } : {}), activityAt: Date.parse(lastActiveAt),
+        }));
+      const time = (activityAt: number) => (Number.isFinite(activityAt) ? activityAt : Number.NEGATIVE_INFINITY);
+      return [...chats, ...helm]
+        .sort((left, right) => time(right.activityAt) - time(left.activityAt) || 0)
+        .map(({ sessionId, title }) => ({ sessionId, ...(title ? { title } : {}) }));
     },
-    isSessionArchived: (sessionId) => {
-      if (ctx.sessionMetaStore.isArchived(sessionId)) return true;
-      const links = ctx.taskStore.listTaskLinksBySession([sessionId]).get(sessionId);
-      return Boolean(links?.length && links.every((task) => task.status === "archived"));
-    },
+    isSessionArchived: isArchivedForModelMove,
     getSessionModelState: (sessionId) => ctx.sessionManager.getSessionModelState(sessionId),
     isSessionBusy: (sessionId) => ctx.sessionManager.isSessionBusy(sessionId),
     isSessionLoaded: (sessionId) => ctx.sessionManager.isSessionWarm(sessionId),

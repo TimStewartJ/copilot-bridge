@@ -165,6 +165,36 @@ describe("session model move routes", () => {
     });
   });
 
+  it("includes Helm conversations, newest first, and leaves archived ones to includeArchived", async () => {
+    const helmNew = "55555555-5555-4555-8555-555555555555";
+    const helmArchived = "66666666-6666-4666-8666-666666666666";
+    const { app, ctx, models, setSessionModel } = createMoveApp({
+      listSessionsFromDisk: async () => [
+        { sessionId: SESSIONS.first, summary: "Chat first", modifiedTime: "2026-01-03T00:00:00.000Z" },
+        { sessionId: SESSIONS.second, summary: "Chat second", modifiedTime: "2026-01-01T00:00:00.000Z" },
+      ],
+    });
+    // An untitled Helm chat with no turns yet: hidden from the chat list but already on a model.
+    ctx.helmStore!.create(helmNew, "2026-01-02T00:00:00.000Z");
+    ctx.helmStore!.create(helmArchived, "2026-01-04T00:00:00.000Z");
+    ctx.sessionMetaStore.setArchived(helmArchived, true);
+    models.set(helmNew, OLD);
+    models.set(helmArchived, OLD);
+
+    const plan = await request(app).post("/api/session-model-move").send({ fromModel: OLD, toModel: NEW, dryRun: true }).expect(200);
+    expect(plan.body.sessions.map((session: { sessionId: string }) => session.sessionId))
+      .toEqual([SESSIONS.first, helmNew, SESSIONS.second]);
+
+    await request(app).post("/api/session-model-move").send({ fromModel: OLD, toModel: NEW }).expect(202);
+    expect(await waitForMoveToFinish(app)).toMatchObject({ counts: { moved: 3 } });
+    expect(models.get(helmNew)).toBe(NEW);
+    expect(models.get(helmArchived)).toBe(OLD);
+
+    await request(app).post("/api/session-model-move").send({ fromModel: OLD, toModel: NEW, includeArchived: true }).expect(202);
+    expect(await waitForMoveToFinish(app)).toMatchObject({ counts: { moved: 1 } });
+    expect(setSessionModel.mock.calls.at(-1)?.[0]).toBe(helmArchived);
+  });
+
   it("refuses a second move while one runs, and stops the running one on cancel", async () => {
     let releaseFirst!: () => void;
     const firstSwitch = new Promise<void>((resolve) => { releaseFirst = resolve; });

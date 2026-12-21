@@ -363,6 +363,18 @@ export class HelmService implements HelmToolRuntime {
     return this.watched.get(helmSessionId)?.has(sessionId) === true;
   }
 
+  /** Helm conversations that pass `include`, newest first, with the title Helm shows. */
+  async listConversationTitles(
+    include: (sessionId: string) => boolean = () => true,
+  ): Promise<Array<{ sessionId: string; title: string | null; lastActiveAt: string }>> {
+    const records = this.store.list().filter((record) => include(record.sessionId));
+    return mapWithConcurrency(records, 8, async (record) => ({
+      sessionId: record.sessionId,
+      title: await this.resolveTitle(record.sessionId, !record.isOpen) ?? record.card?.title.slice(0, 160) ?? null,
+      lastActiveAt: record.lastActiveAt,
+    }));
+  }
+
   /** The session's own name, read once and then kept current by title events. */
   private async resolveTitle(sessionId: string, archived: boolean): Promise<string | null> {
     const cached = this.titles.get(sessionId);
