@@ -585,24 +585,7 @@ class CopilotAgentSession implements AgentSession {
     if (typeof setMode !== "function") {
       throw new Error("Session mode switching is not available in this Copilot SDK build");
     }
-    const update = this.session?.rpc?.options?.update;
-    if (typeof update !== "function") {
-      throw new Error("Session tool filtering is not available in this Copilot SDK build");
-    }
-    const mode = opts.mode;
-    const raw = this.modeTail.then(async () => {
-      const result: unknown = await setMode.call(this.session.rpc.mode, { mode: mode as SdkSendMode });
-      // CLI 1.0.95 retains Autopilot tools and their instructions after leaving that mode.
-      const excludedTools = mode === "autopilot"
-        ? [...this.excludedTools]
-        : [...new Set([...this.excludedTools, "task_complete"])];
-      const updated: unknown = await update.call(this.session.rpc.options, { tools: { excludedTools } });
-      if (!isRecord(updated) || updated.success !== true) {
-        throw new Error("Copilot runtime did not apply session mode tool filtering");
-      }
-      return result;
-    });
-    // A caller timing out must not let its late update overwrite a newer mode's tools.
+    const raw = this.modeTail.then(() => setMode.call(this.session.rpc.mode, { mode: opts.mode as SdkSendMode }));
     this.modeTail = raw.then(() => undefined, () => undefined);
     return this.rpc("session.setSendMode", () => raw);
   }

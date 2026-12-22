@@ -21,7 +21,7 @@ import { stopCopilotRuntime } from "./copilot-native-runtime.js";
 type Wire = "completions" | "anthropic";
 const MODELS: Record<Wire, string> = { completions: "fake-vision", anthropic: "claude-fake-vision" };
 const MODEL = MODELS.completions;
-const IMAGE_SIDE = 300; // 270 KB of noise, about 360 KB as base64
+const IMAGE_SIDE = 270; // About 290 KB as base64: larger PNGs become JPEGs before they are sent.
 
 function pngChunk(type: string, data: Buffer): Buffer {
   const length = Buffer.alloc(4);

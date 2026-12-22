@@ -3259,6 +3259,8 @@ export class SessionManager {
       },
       callbacks: {
         nextPersistentContext: (id, toolId) => this.sessionRunner.nextPersistentContext(id, toolId),
+        imageHint: (id, added) => this.imageBudget.imageHint(id, added),
+        getAgentMode: (id) => this.sessionRunner.getSessionAgentMode(id),
         resolveEffectiveSessionCwd: (cwdOpts) => this.deps.remote ? undefined : this.resolveEffectiveSessionCwd(cwdOpts),
         getCopilotHome: () => this.getCopilotHome(),
         isNeutralWorkspaceCwd: (cwd) => this.workspaceController.isNeutralWorkspaceCwd(cwd),

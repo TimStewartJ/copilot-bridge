@@ -1,6 +1,7 @@
 import { decideComparisonTwinTool, isComparisonTwinSessionId } from "./comparison-twin.js";
 import { userNameLine } from "../shared/user-name.js";
 import type { SessionHooks } from "@microsoft/copilot-sdk";
+import { createToolResultHook, isRootHook, type ToolResultHookCallbacks } from "./tool-result-hook.js";
 import type { AgentPermissionPolicy } from "./agent-backend/index.js";
 import type { ShellAuthHandler } from "./shell-auth-requests.js";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
@@ -162,8 +163,7 @@ export interface SessionConfigBuilderDeps {
   skillPacks?: { activeRoots(taskTagNames?: readonly string[]): SkillPackRoot[] };
 }
 
-export interface SessionConfigBuilderCallbacks {
-  nextPersistentContext?(sessionId: string, toolCallId?: string): string | undefined;
+export interface SessionConfigBuilderCallbacks extends ToolResultHookCallbacks {
   resolveEffectiveSessionCwd(opts: { sessionId?: string; task?: Pick<Task, "cwd"> | null }): string | undefined;
   getCopilotHome(): string;
   /** True for the Bridge's own scratch folder, which is not a project the user works in. */
@@ -421,27 +421,20 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
     }
   }
   cfg.hooks = { ...cfg.hooks, onSubagentStart: subagentOrigin };
+  cfg.hooks.onPostToolUse = createToolResultHook(callbacks, cfg.hooks.onPostToolUse);
   const nextContext = callbacks.nextPersistentContext;
   if (nextContext) {
-    const previous = cfg.hooks;
-    const context = (input: { sessionId: string; agentId?: string; parentAgentId?: string; toolCallId?: string }, owner: string) =>
-      !input.agentId && !input.parentAgentId && input.sessionId === owner ? nextContext(owner, input.toolCallId) : undefined;
+    const previousFailure = cfg.hooks.onPostToolUseFailure;
     cfg.hooks = {
-      ...previous,
-      onPostToolUse: async (input, invocation) => {
-        await previous.onPostToolUse?.(input, invocation);
-        if (input.toolName === "task_complete" || !input.toolCallId) return;
-        const additionalContext = context(input, invocation.sessionId);
-        if (additionalContext) return { additionalContext };
-      },
+      ...cfg.hooks,
       onPostToolUseFailure: async (input, invocation) => {
-        await previous.onPostToolUseFailure?.(input, invocation);
-        if (!input.toolCallId) return;
-        const additionalContext = context(input, invocation.sessionId);
+        await previousFailure?.(input, invocation);
+        if (!input.toolCallId || !isRootHook(input, invocation.sessionId)) return;
+        const additionalContext = nextContext(invocation.sessionId, input.toolCallId);
         if (additionalContext) return { additionalContext };
       },
       onUserPromptTransformed: (input, invocation) => {
-        const update = context(input, invocation.sessionId);
+        const update = isRootHook(input, invocation.sessionId) ? nextContext(invocation.sessionId) : undefined;
         if (update) return { modifiedTransformedPrompt: `${update}\n\n${input.transformedPrompt}` };
       },
     };

@@ -12,7 +12,7 @@ import { isRecord } from "../shared/is-record.js";
 /** Vertex 400s Claude requests over ~30 MB; compact early. Remove once Copilot returns 413. */
 
 type ImageBudgetRecord =
-  | { kind: "images"; id?: string; bytes: number }
+  | { kind: "images"; id?: string; bytes: number; count: number }
   | { kind: "compaction-start"; id?: string }
   | { kind: "compaction-end"; id?: string; success: boolean }
   | { kind: "context-cleared"; id?: string }
@@ -21,15 +21,30 @@ type ImageBudgetRecord =
 export interface ImageBudgetState {
   /** Base64 characters of image data in the conversation, which is what each request carries. */
   bytes: number;
+  /** Model-facing images; other binary resources still contribute to bytes. */
+  count: number;
   compactionsInFlight: number;
   bytesAtCompactionStart?: number;
+  countAtCompactionStart?: number;
   model?: string;
 }
 
-const EMPTY_STATE: ImageBudgetState = Object.freeze({ bytes: 0, compactionsInFlight: 0 });
+const EMPTY_STATE: ImageBudgetState = Object.freeze({ bytes: 0, count: 0, compactionsInFlight: 0 });
 
 export const IMAGE_BUDGET_COMPACTION_INSTRUCTIONS =
   "Images viewed so far will be removed from the conversation. For each image that still matters, keep its file path or source and what it showed or what was concluded from it, so it can be viewed again if needed.";
+
+/** Gentle advice about the runtime's image limit, separate from the byte-based pause. */
+export function imageCountHint(count: number): string {
+  return [
+    "<bridge_notice>",
+    `This chat now holds about ${count} images; above 50, the runtime drops the oldest ones ` +
+      "and has to reprocess the whole conversation, which is slow and expensive.",
+    "For further batches of images, you can launch a sub-agent with the absolute file paths " +
+      "and ask for its findings; still view an image here when you need to judge it yourself.",
+    "</bridge_notice>",
+  ].join("\n");
+}
 
 export const IMAGE_PAUSE_CONTINUE_PROMPT = [
   "<bridge_notice>",
@@ -53,6 +68,8 @@ const MAX_CONSECUTIVE_FAILURES = 2;
 const SETTLE_TIMEOUT_MS = 30_000;
 /** How long a pause waits for the runtime's own compaction (the compaction RPC's bound). */
 const COMPACTION_TIMEOUT_MS = 10 * 60_000;
+const FIRST_IMAGE_HINT = 40;
+const IMAGE_HINT_INTERVAL = 25;
 
 /** Sub-agents keep their own conversation; their events carry an agent id or parent tool call. */
 function isMainAgentEvent(event: unknown): boolean {
@@ -72,6 +89,19 @@ function base64Bytes(items: unknown, onlyBlobs = false): number {
   return bytes;
 }
 
+function imageCount(items: unknown, attachments = false): number {
+  if (!Array.isArray(items)) return 0;
+  let count = 0;
+  for (const item of items) {
+    if (!isRecord(item)) continue;
+    const image = attachments
+      ? item.type === "blob" && typeof item.mimeType === "string" && item.mimeType.trim().toLowerCase().startsWith("image/")
+      : item.type === "image";
+    if (image && base64Bytes([item]) > 0) count++;
+  }
+  return count;
+}
+
 type BudgetEventData = {
   result?: { binaryResultsForLlm?: unknown };
   attachments?: unknown;
@@ -85,14 +115,17 @@ function toRecord(event: unknown): ImageBudgetRecord | undefined {
   const { type, id: rawId, data } = event as { type?: unknown; id?: unknown; data?: BudgetEventData };
   const id = typeof rawId === "string" ? rawId : undefined;
   const text = (value: unknown) => (typeof value === "string" && value ? value : undefined);
-  let bytes = 0;
   switch (type) {
-    case "tool.execution_complete":
-      bytes = base64Bytes(data?.result?.binaryResultsForLlm);
-      return bytes > 0 ? { kind: "images", id, bytes } : undefined;
-    case "user.message":
-      bytes = base64Bytes(data?.attachments, true);
-      return bytes > 0 ? { kind: "images", id, bytes } : undefined;
+    case "tool.execution_complete": {
+      const items = data?.result?.binaryResultsForLlm;
+      const bytes = base64Bytes(items);
+      return bytes > 0 ? { kind: "images", id, bytes, count: imageCount(items) } : undefined;
+    }
+    case "user.message": {
+      const items = data?.attachments;
+      const bytes = base64Bytes(items, true);
+      return bytes > 0 ? { kind: "images", id, bytes, count: imageCount(items, true) } : undefined;
+    }
     case "session.compaction_start":
       return { kind: "compaction-start", id };
     case "session.compaction_complete":
@@ -116,27 +149,31 @@ function toRecord(event: unknown): ImageBudgetRecord | undefined {
 function applyRecord(state: ImageBudgetState, record: ImageBudgetRecord): ImageBudgetState {
   switch (record.kind) {
     case "images":
-      return { ...state, bytes: state.bytes + record.bytes };
+      return { ...state, bytes: state.bytes + record.bytes, count: state.count + record.count };
     case "compaction-start":
       return {
         ...state,
         compactionsInFlight: state.compactionsInFlight + 1,
         // With overlapping compactions only the first one's starting point is known to be removed.
         bytesAtCompactionStart: state.compactionsInFlight === 0 ? state.bytes : state.bytesAtCompactionStart,
+        countAtCompactionStart: state.compactionsInFlight === 0 ? state.count : state.countAtCompactionStart,
       };
     case "compaction-end": {
       const compactionsInFlight = Math.max(0, state.compactionsInFlight - 1);
-      const removed = record.success ? state.bytesAtCompactionStart ?? 0 : 0;
+      const removedBytes = record.success ? state.bytesAtCompactionStart ?? 0 : 0;
+      const removedCount = record.success ? state.countAtCompactionStart ?? 0 : 0;
       const keepStart = !record.success && compactionsInFlight > 0;
       return {
         ...state,
         compactionsInFlight,
-        bytes: Math.max(0, state.bytes - removed),
+        bytes: Math.max(0, state.bytes - removedBytes),
+        count: Math.max(0, state.count - removedCount),
         bytesAtCompactionStart: keepStart ? state.bytesAtCompactionStart : undefined,
+        countAtCompactionStart: keepStart ? state.countAtCompactionStart : undefined,
       };
     }
     case "context-cleared":
-      return { ...state, bytes: 0, bytesAtCompactionStart: undefined };
+      return { ...state, bytes: 0, count: 0, bytesAtCompactionStart: undefined, countAtCompactionStart: undefined };
     case "model":
       return { ...state, model: record.model };
   }
@@ -165,7 +202,7 @@ export async function readImageBudgetFromEvents(eventsPath: string): Promise<{ s
     if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
   }
   // A compaction that started before the runtime last stopped never finished.
-  return { state: { ...state, compactionsInFlight: 0, bytesAtCompactionStart: undefined }, eventIds };
+  return { state: { ...state, compactionsInFlight: 0, bytesAtCompactionStart: undefined, countAtCompactionStart: undefined }, eventIds };
 }
 
 /** The parts of a live session the budget uses. */
@@ -210,6 +247,15 @@ interface Entry {
   runningTools: Set<string>;
   pausing: boolean;
   modelLookupStarted: boolean;
+  /** Images counted by tool hooks, which run before the events that `state` is built from. */
+  projectedImages: number;
+  lastHint: number;
+}
+
+/** The latest count at or below `count` that is worth a hint: 40, 65, 90 and so on. */
+function hintThreshold(count: number): number {
+  if (count < FIRST_IMAGE_HINT) return 0;
+  return count - ((count - FIRST_IMAGE_HINT) % IMAGE_HINT_INTERVAL);
 }
 
 export class ImageBudgetController {
@@ -245,6 +291,17 @@ export class ImageBudgetController {
     return this.pauses.has(sessionId);
   }
 
+  /** Advice for a tool result that adds images, once each time their count passes a threshold. */
+  imageHint(sessionId: string, addedImages: number): string | undefined {
+    const entry = this.entries.get(sessionId);
+    if (!entry || entry.loading || addedImages <= 0) return undefined;
+    entry.projectedImages = Math.max(entry.projectedImages, entry.state.count) + addedImages;
+    const threshold = hintThreshold(entry.projectedImages);
+    if (threshold <= entry.lastHint) return undefined;
+    entry.lastHint = threshold;
+    return imageCountHint(entry.projectedImages);
+  }
+
   /** The user stopped the chat: a pause in progress must not continue the turn. */
   cancelPause(sessionId: string): boolean {
     const pause = this.pauses.get(sessionId);
@@ -261,7 +318,7 @@ export class ImageBudgetController {
       if (record) entry.queued.push(record);
       return;
     }
-    if (record) entry.state = applyRecord(entry.state, record);
+    if (record) this.apply(entry, record);
     if (boundary) this.maybePause(sessionId, entry, "tool-boundary");
     else if (record?.kind === "model" || record?.kind === "images") this.maybePause(sessionId, entry, "idle");
   }
@@ -270,6 +327,14 @@ export class ImageBudgetController {
   sessionIdle(sessionId: string): void {
     const entry = this.entries.get(sessionId);
     if (entry && entry.runningTools.size === 0) this.maybePause(sessionId, entry, "idle");
+  }
+
+  private apply(entry: Entry, record: ImageBudgetRecord): void {
+    const before = entry.state.count;
+    entry.state = applyRecord(entry.state, record);
+    if (entry.state.count >= before) return;
+    entry.projectedImages = entry.state.count;
+    entry.lastHint = hintThreshold(entry.state.count);
   }
 
   /** True when a main-agent tool finished and none is still running: the turn can stop here. */
@@ -287,6 +352,7 @@ export class ImageBudgetController {
   private load(sessionId: string, session: ImageBudgetSession): void {
     const entry: Entry = {
       session, state: EMPTY_STATE, loading: true, queued: [], runningTools: new Set(), pausing: false, modelLookupStarted: false,
+      projectedImages: 0, lastHint: 0,
     };
     this.entries.set(sessionId, entry);
     const finish = (replay: { state: ImageBudgetState; eventIds: Set<string> }) => {
@@ -297,6 +363,8 @@ export class ImageBudgetController {
         if (!record.id || !replay.eventIds.has(record.id)) entry.state = applyRecord(entry.state, record);
       }
       entry.queued = [];
+      // A reopened chat already has the hints it was given before.
+      entry.lastHint = hintThreshold(entry.state.count);
       entry.loading = false;
       if (entry.runningTools.size === 0) this.maybePause(sessionId, entry, "idle");
     };

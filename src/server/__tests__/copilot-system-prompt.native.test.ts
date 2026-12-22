@@ -10,6 +10,9 @@ import { CopilotBackend } from "../agent-backend/copilot-backend.js";
 import type { AgentSessionConfig } from "../agent-backend/types.js";
 import { fixtureClientOptions, fixtureProvider } from "./copilot-fixture-options.js";
 import { buildSessionConfig } from "../session-config-builder.js";
+import { transformEventsToMessages } from "../event-transform.js";
+import { COMPLETION_OUTSIDE_AUTOPILOT } from "../tool-result-hook.js";
+import type { AgentMode } from "../../shared/send-mode.js";
 import { createSettingsStore } from "../settings-store.js";
 import { DEFAULT_IDENTITY, rewriteRuntimeWorkGuidance } from "../session-instructions.js";
 import { BASE_METHOD_ROLE } from "../base-method.js";
@@ -30,10 +33,11 @@ function systemPromptOf(request: Record<string, unknown> | undefined): string {
     : "";
 }
 
-async function fixture(signal: AbortSignal, completeAutopilot = false) {
+async function fixture(signal: AbortSignal, offerCompletion = false) {
   const home = makeTestDir("copilot-system-prompt");
   const cwd = join(home, "workspace");
   const requests: Record<string, unknown>[] = [];
+  const sending: { mode?: AgentMode } = {};
   const server = createServer((request, response) => {
     let body = "";
     request.setEncoding("utf8");
@@ -46,10 +50,14 @@ async function fixture(signal: AbortSignal, completeAutopilot = false) {
       const input: unknown = JSON.parse(body);
       if (!isRecord(input)) { response.writeHead(400).end(); return; }
       requests.push(input);
-      const toolCalls = completeAutopilot && lastUserMessageOf(input).includes("Finish the Autopilot fixture.")
+      const messages = Array.isArray(input.messages) ? input.messages : [];
+      const last = messages.at(-1);
+      const prompt = lastUserMessageOf(input);
+      const toolCalls = offerCompletion && (!isRecord(last) || last.role !== "tool")
+        && (prompt.includes("Finish the Autopilot fixture.") || prompt.includes("Try completion outside Autopilot."))
         ? [{
           index: 0, id: `fixture-${requests.length}`, type: "function",
-          function: { name: "task_complete", arguments: JSON.stringify({ summary: "Autopilot fixture finished." }) },
+          function: { name: "task_complete", arguments: JSON.stringify({ summary: "Fixture completion." }) },
         }]
         : undefined;
       const message = {
@@ -117,7 +125,10 @@ async function fixture(signal: AbortSignal, completeAutopilot = false) {
     const bridgeConfig = buildSessionConfig({
       deps: { config: { sessionMcpServers: {} }, clientEnv: { BRIDGE_COPILOT_GITHUB_TOKEN: "" }, settingsStore },
       options: { forResume },
-      callbacks: { resolveEffectiveSessionCwd: () => cwd, getCopilotHome: () => home, isNeutralWorkspaceCwd: () => !projectFolder },
+      callbacks: {
+        resolveEffectiveSessionCwd: () => cwd, getCopilotHome: () => home,
+        isNeutralWorkspaceCwd: () => !projectFolder, getAgentMode: () => sending.mode,
+      },
     });
     // Keep every prompt-shaping field; drop only what needs network access or real tools.
     delete bridgeConfig.githubMcpToolConfig;
@@ -129,7 +140,7 @@ async function fixture(signal: AbortSignal, completeAutopilot = false) {
       ...fixtureProvider({ type: "openai", baseUrl: `http://127.0.0.1:${address.port}/v1`, wireApi: "completions" }, model),
     };
   };
-  return { backend, configFor, requests, cleanup, home };
+  return { backend, configFor, requests, cleanup, home, sending };
 }
 
 function lastUserMessageOf(request: Record<string, unknown> | undefined, question?: string): string {
@@ -274,61 +285,114 @@ describe("native Bridge system prompt", () => {
     } finally { await cleanup(); }
   });
 
-  it("refreshes completion tools and instructions across Autopilot switches and cold resume", async ({ signal }) => {
-    const { backend, configFor, requests, cleanup, home } = await fixture(signal, true);
+  it("keeps completion tools and instructions stable after the first Autopilot send and cold resume", async ({ signal }) => {
+    const { backend, configFor, requests, cleanup, home, sending } = await fixture(signal, true);
     const config = {
       ...configFor("gpt-6-astra"),
-      availableTools: ["view", "task_complete"],
+      availableTools: ["view", "glob", "task_complete"],
       excludedTools: ["report_intent", "view"],
     };
     let completions = 0;
+    const completionResults = new Map<string, boolean>();
+    let completionTools: string | undefined;
+    const assertTools = (request: Record<string, unknown> | undefined, exposed: boolean) => {
+      const tools = request?.tools;
+      const names = Array.isArray(tools) ? tools.flatMap((tool) =>
+        isRecord(tool) && isRecord(tool.function) && typeof tool.function.name === "string" ? [tool.function.name] : [],
+      ) : [];
+      expect(names).toContain("glob");
+      expect(names).not.toContain("view");
+      if (exposed) {
+        completionTools ??= JSON.stringify(tools);
+        expect(JSON.stringify(tools), "serialized tools after Autopilot").toBe(completionTools);
+        expect(Array.isArray(tools)).toBe(true);
+      }
+      expect(names.includes("task_complete"), "task_complete exposure").toBe(exposed);
+      expect(systemPromptOf(request).includes("<task_complete>")).toBe(exposed);
+    };
     try {
       let session = await backend.createSession(config);
+      const sessionId = session.sessionId;
       const observe = () => session.on((event) => {
         if (event.type === "session.task_complete") completions++;
-      });
-      let unsubscribe = observe();
-      for (const [index, mode] of (["interactive", "autopilot", "interactive", "autopilot", "interactive"] as const).entries()) {
-        await session.setSendMode({ mode });
-        const before = requests.length;
-        await session.sendAndWait({
-          prompt: mode === "autopilot" ? "Finish the Autopilot fixture." : "Return the interactive fixture response.",
-        }, null);
-        expect(requests).toHaveLength(before + 1);
-        const request = requests.at(-1);
-        const toolNames = Array.isArray(request?.tools) ? request.tools.flatMap((tool) =>
-          isRecord(tool) && isRecord(tool.function) && typeof tool.function.name === "string" ? [tool.function.name] : [],
-        ) : [];
-        expect(toolNames.includes("task_complete")).toBe(mode === "autopilot");
-        expect(toolNames).not.toContain("view");
-        expect(systemPromptOf(request).includes("<task_complete>")).toBe(mode === "autopilot");
-        expect(lastUserMessageOf(request)).toContain("fixture");
-        if (index === 3) {
-          unsubscribe();
-          await session.release();
-          session = await backend.resumeSession(session.sessionId, { ...config, model: undefined });
-          unsubscribe = observe();
+        if (event.type === "tool.execution_complete" && isRecord(event.data) && typeof event.data.toolCallId === "string") {
+          completionResults.set(event.data.toolCallId, event.data.success === true);
         }
-      }
+      });
+      const setMode = async (mode: AgentMode) => {
+        sending.mode = mode;
+        await session.setSendMode({ mode });
+      };
+      let unsubscribe = observe();
+      const turn = async (prompt: string, exposed: boolean, expectedRequests = 1) => {
+        const before = requests.length;
+        await session.sendAndWait({ prompt }, null);
+        const sent = requests.slice(before);
+        expect(sent).toHaveLength(expectedRequests);
+        for (const request of sent) {
+          assertTools(request, exposed);
+          expect(lastUserMessageOf(request, "fixture")).toContain("fixture");
+        }
+        return sent;
+      };
+      await setMode("interactive");
+      await turn("Return the interactive fixture response.", false);
+      await setMode("autopilot");
+      await turn("Finish the Autopilot fixture.", true);
+      expect(completions).toBe(1);
+
+      await setMode("interactive");
+      const outside = await turn("Try completion outside Autopilot.", true, 2);
+      const followup = outside.at(-1);
+      const messages = Array.isArray(followup?.messages) ? followup.messages : [];
+      const result = messages.slice().reverse().find((message: unknown): message is Record<string, unknown> =>
+        isRecord(message) && message.role === "tool");
+      expect(result).toMatchObject({ role: "tool", tool_call_id: expect.any(String) });
+      expect(completionResults.get(String(result?.tool_call_id))).toBe(false);
+      expect(JSON.stringify(result?.content)).toContain(COMPLETION_OUTSIDE_AUTOPILOT);
+      expect(completions).toBe(1);
+
+      await setMode("autopilot");
+      await turn("Finish the Autopilot fixture.", true);
+      expect(completions).toBe(2);
       unsubscribe();
       await session.release();
-      expect(completions).toBe(2);
+      session = await backend.resumeSession(sessionId, { ...config, model: undefined });
+      unsubscribe = observe();
+      await turn("Finish the Autopilot fixture.", true);
+      expect(completions).toBe(3);
+      await setMode("interactive");
+      await turn("Return the interactive fixture response.", true);
+      expect(completions).toBe(3);
+      unsubscribe();
+      await session.release();
 
-      const eventsFile = await findFile(home, "events.jsonl");
-      expect(eventsFile).toBeDefined();
-      const events = (await readFile(eventsFile!, "utf8")).split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
+      const eventsFile = join(home, "session-state", sessionId, "events.jsonl");
+      const events = (await readFile(eventsFile, "utf8")).split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
+      expect(transformEventsToMessages(events).filter((entry) => entry.type === "completion")).toHaveLength(completions);
       const prompts = events.filter((event) => event.type === "system.message");
       for (const event of prompts) expect(event.data.content.match(/delegate independent pieces with task/g)).toHaveLength(1);
-      expect(prompts.some((event) => event.data.content.includes("<task_complete>"))).toBe(true);
-      expect(prompts.at(-1)?.data.content).not.toContain("<task_complete>");
+      expect(prompts[0]?.data.content).not.toContain("<task_complete>");
+      expect(prompts.slice(1).length).toBeGreaterThan(0);
+      for (const event of prompts.slice(1)) expect(event.data.content).toContain("<task_complete>");
       expect(events.filter((event) => event.type === "user.message" && !event.agentId)
         .map((event) => event.data.content)).toEqual([
         "Return the interactive fixture response.",
         "Finish the Autopilot fixture.",
-        "Return the interactive fixture response.",
+        "Try completion outside Autopilot.",
+        "Finish the Autopilot fixture.",
         "Finish the Autopilot fixture.",
         "Return the interactive fixture response.",
       ]);
+
+      const never = await backend.createSession(config);
+      await never.sendAndWait({ prompt: "Return the interactive fixture response." }, null);
+      assertTools(requests.at(-1), false);
+      await never.release();
+      const neverResumed = await backend.resumeSession(never.sessionId, { ...config, model: undefined });
+      await neverResumed.sendAndWait({ prompt: "Return the interactive fixture response." }, null);
+      assertTools(requests.at(-1), false);
+      await neverResumed.release();
     } finally { await cleanup(); }
   });
 

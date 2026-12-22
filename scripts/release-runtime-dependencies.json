@@ -9,6 +9,7 @@
   "multer",
   "node-cron",
   "opus-decoder",
+  "sharp",
   "vscode-jsonrpc",
   "ws",
   "yaml"

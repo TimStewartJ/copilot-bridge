@@ -722,11 +722,10 @@ When an Autopilot run records a playbook report, its finish card shows the repor
 recorded no matching report, the card says so. Direct requests and runs whose boundaries are
 unclear in the loaded history keep their usual finish card. This does not change when Autopilot stops.
 
-Before sending a turn, the Copilot adapter refreshes tool exclusions for its mode:
-`task_complete` is hidden outside Autopilot, and Autopilot restores the configured
-exclusions. Other tool filters are preserved. This also refreshes the tool's system
-instructions, avoiding a rejected completion attempt and a second answer after leaving
-Autopilot. The workaround dates from CLI 1.0.95; remove it once a native mode-switch test passes without the explicit filter refresh.
+The CLI keeps `task_complete` listed once a chat has used Autopilot, including after a cold resume.
+The Bridge leaves the tool list alone, because changing it discards the chat's prompt cache.
+Outside Autopilot, a call to `task_complete` is answered with a note that tells the agent whether
+to finish (`src/server/tool-result-hook.ts`).
 
 ### Persistent Autopilot
 

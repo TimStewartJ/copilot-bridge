@@ -5,6 +5,7 @@ import {
   IMAGE_BUDGET_COMPACTION_INSTRUCTIONS,
   IMAGE_PAUSE_CONTINUE_PROMPT,
   ImageBudgetController,
+  imageCountHint,
   readImageBudgetFromEvents,
   type FinishOutcome,
   type ImageBudgetHost,
@@ -15,12 +16,13 @@ import { makeTestDir } from "./helpers.js";
 
 const MB = 1_000_000;
 
-function images(id: string, mb: number, extra: Record<string, unknown> = {}) {
+function images(id: string, mb: number, extra: Record<string, unknown> = {}, count = 1) {
   return {
     type: "tool.execution_complete", id, ...extra,
-    data: { toolCallId: id, result: { binaryResultsForLlm: [{ type: "image", data: "A".repeat(mb * MB) }] } },
+    data: { toolCallId: id, result: { binaryResultsForLlm: Array.from({ length: count }, () => ({ type: "image", data: "A".repeat(mb * MB) })) } },
   };
 }
+const imageBatch = (id: string, count: number, extra: Record<string, unknown> = {}) => images(id, 1 / MB, extra, count);
 const start = (id: string, extra: Record<string, unknown> = {}) => ({ type: "tool.execution_start", ...extra, data: { toolCallId: id } });
 const event = (type: string, data: Record<string, unknown> = {}) => ({ type, data });
 
@@ -106,14 +108,22 @@ describe("readImageBudgetFromEvents", () => {
       persisted("e5", 300),
       { id: "e6", ...event("session.compaction_complete", { success: true }) },
       persisted("e7", 3 * MB, { agentId: "sub" }),
-      { type: "user.message", id: "e8", data: { attachments: [{ type: "blob", byteLength: 3 }, { type: "file" }] } },
+      { type: "user.message", id: "e8", data: { attachments: [
+        { type: "blob", mimeType: "image/png", byteLength: 3 },
+        { type: "blob", mimeType: "text/plain", byteLength: 3 },
+        { type: "file" },
+      ] } },
       { id: "e10", ...event("session.compaction_start") },
     ];
     writeFileSync(eventsPath, `${lines.map((line) => JSON.stringify(line)).join("\r\n")}\r\n{broken`);
     const replay = await readImageBudgetFromEvents(eventsPath);
-    expect(replay.state).toEqual({ bytes: 404, compactionsInFlight: 0, bytesAtCompactionStart: undefined, model: "claude-opus-5.5" });
+    expect(replay.state).toEqual({
+      bytes: 408, count: 2, compactionsInFlight: 0, bytesAtCompactionStart: undefined,
+      countAtCompactionStart: undefined, model: "claude-opus-5.5",
+    });
     expect(replay.eventIds.has("e7")).toBe(false);
-    expect((await readImageBudgetFromEvents(join(makeTestDir("image-budget-missing"), "events.jsonl"))).state.bytes).toBe(0);
+    expect((await readImageBudgetFromEvents(join(makeTestDir("image-budget-missing"), "events.jsonl"))).state)
+      .toMatchObject({ bytes: 0, count: 0 });
   });
 
   it("resets tracked image bytes on main-agent context_cleared during replay and ignores sub-agent clears", async () => {
@@ -130,13 +140,33 @@ describe("readImageBudgetFromEvents", () => {
     ];
     writeFileSync(eventsPath, lines.map((line) => JSON.stringify(line)).join("\n"));
     const replay = await readImageBudgetFromEvents(eventsPath);
-    expect(replay.state).toEqual({ bytes: 400, compactionsInFlight: 0, bytesAtCompactionStart: undefined, model: "claude-opus-5.5" });
+    expect(replay.state).toEqual({
+      bytes: 400, count: 1, compactionsInFlight: 0, bytesAtCompactionStart: undefined,
+      countAtCompactionStart: undefined, model: "claude-opus-5.5",
+    });
     expect(replay.eventIds.has("e4")).toBe(true);
     expect(replay.eventIds.has("e6")).toBe(false);
   });
 });
 
 describe("ImageBudgetController", () => {
+  it("hints once per threshold across parallel results, and again after compaction", async () => {
+    const { controller, session, ready } = setUp();
+    await ready();
+    controller.observe("s1", session, imageBatch("history", 35));
+    controller.observe("s1", session, imageBatch("sub", 50, { agentId: "sub" }));
+    // Parallel hooks all run before the first of their events.
+    expect([3, 2, 1].map((added) => controller.imageHint("s1", added))).toEqual([undefined, imageCountHint(40), undefined]);
+    for (const [id, added] of [["b", 2], ["a", 3], ["c", 1]] as const) controller.observe("s1", session, imageBatch(id, added));
+    expect(controller.imageHint("s1", 23)).toBeUndefined();
+    expect(controller.imageHint("s1", 1)).toBe(imageCountHint(65));
+
+    controller.observe("s1", session, event("session.compaction_start"));
+    controller.observe("s1", session, event("session.compaction_complete", { success: true }));
+    expect(controller.imageHint("s1", 39)).toBeUndefined();
+    expect(controller.imageHint("s1", 1)).toBe(imageCountHint(40));
+  });
+
   it("pauses a Claude turn at the tool boundary that reaches 20 MB: stop, compact, wait for the late idle, continue", async () => {
     const { controller, session, steps, finishes, view, ready } = setUp();
     await ready();
