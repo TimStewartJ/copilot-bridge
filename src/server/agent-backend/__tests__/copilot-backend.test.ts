@@ -1,9 +1,10 @@
 // Copilot adapter delegation and native permission readiness.
 
+import type { SessionHooks } from "@microsoft/copilot-sdk";
 import { describe, expect, it, vi } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { CopilotBackend } from "../copilot-backend.js";
+import { CopilotBackend, REVIEW_DRAW_NOTE } from "../copilot-backend.js";
 import { resolveReviewPool } from "../../../shared/subagent-settings.js";
 import { AGENT_RPC_TIMEOUTS_MS } from "../rpc-timeouts.js";
 import { makeTestDir } from "../../__tests__/helpers.js";
@@ -218,30 +219,60 @@ describe("CopilotBackend wrap fidelity", () => {
   it("draws at launch against the current caller without changing explicit picks or follow-ups", async () => {
     const updateSubagentSettings = vi.fn(async () => ({}));
     const session = createFakeSession({ tools: { updateSubagentSettings } });
-    let emit: (event: any) => void = () => undefined;
-    session.on.mockImplementation((handler: (event: any) => void) => { emit = handler; return () => undefined; });
-    const guard = vi.fn();
+    let emit: (event: unknown) => void = () => undefined;
+    session.on.mockImplementation((handler) => { emit = handler; return () => undefined; });
+    const guard = vi.fn<NonNullable<SessionHooks["onPreToolUse"]>>();
+    const priorPost = { additionalContext: "Prior context.", suppressOutput: true };
+    const priorFailure = { additionalContext: "Failure context." };
     const logger = { warn: vi.fn(), error: vi.fn(), info: vi.fn() };
-    const createSession = vi.fn(async (_config: { hooks: { onPreToolUse: typeof guard } }) => session);
+    const createSession = vi.fn(async (_config: { hooks: SessionHooks }) => session);
     const backend = new CopilotBackend({ ...createFakeClient(session), createSession } as any, { logger });
-    await backend.createSession({ model: "claude-opus-5.5", subagents: subagentPlan, hooks: { onPreToolUse: guard } });
-    const hook = createSession.mock.calls[0][0].hooks.onPreToolUse;
-    const launch = { toolName: "task", toolArgs: { agent_type: "rubber-duck", name: "check" } };
+    await backend.createSession({
+      model: "claude-opus-5.5",
+      subagents: subagentPlan,
+      hooks: { onPreToolUse: guard, onPostToolUse: () => priorPost, onPostToolUseFailure: () => priorFailure },
+    });
+    const { onPreToolUse, onPostToolUse, onPostToolUseFailure } = createSession.mock.calls[0][0].hooks;
+    if (!onPreToolUse || !onPostToolUse || !onPostToolUseFailure) throw new Error("Missing tool hooks");
+    const invocation = { sessionId: session.sessionId };
+    const hook = (input: Parameters<typeof onPreToolUse>[0]) => onPreToolUse(input, invocation);
+    const post = (input: Parameters<typeof onPostToolUse>[0]) => onPostToolUse(input, invocation);
+    const launch = {
+      ...invocation, timestamp: new Date(0), workingDirectory: "",
+      toolName: "task", toolArgs: { agent_type: "rubber-duck", name: "check" },
+    };
+    const drawn = { ...launch, toolCallId: "drawn" };
+    const toolResult = { textResultForLlm: "Started reviewer.", resultType: "success" as const };
     emit({ type: "session.model_change", agentId: "sub-1", data: { newModel: "gpt-6-luna" } });
-    expect(await hook(launch)).toEqual({ modifiedArgs: { ...launch.toolArgs, model: "gpt-6.1-sol", reasoning_effort: "max", context_tier: "default" } });
-    expect((await hook({ ...launch, agentId: "sub-1" })).modifiedArgs.model).toBe("claude-opus-5.5");
+    expect(await hook(drawn)).toEqual({ modifiedArgs: { ...launch.toolArgs, model: "gpt-6.1-sol", reasoning_effort: "max", context_tier: "default" } });
+    expect(await post({ ...drawn, sessionId: "other-session", toolResult })).toBe(priorPost);
+    expect(await post({ ...drawn, toolResult })).toEqual({
+      ...priorPost, additionalContext: `${priorPost.additionalContext}\n\n${REVIEW_DRAW_NOTE}`,
+    });
+    expect(await post({ ...drawn, toolResult })).toBe(priorPost);
+
+    expect(await hook({ ...launch, agentId: "sub-1" })).toMatchObject({ modifiedArgs: { model: "claude-opus-5.5" } });
     emit({ type: "assistant.usage", agentId: "sub-1", data: { model: "gpt-6-luna", responseModel: "claude-opus-5.5" } });
     emit({ type: "assistant.message", agentId: "sub-1", data: { model: "gpt-6-luna" } });
-    expect((await hook({ ...launch, agentId: "sub-1" })).modifiedArgs.model).toBe("gpt-6.1-sol");
+    expect(await hook({ ...launch, agentId: "sub-1" })).toMatchObject({ modifiedArgs: { model: "gpt-6.1-sol" } });
+    expect(await post({ ...launch, agentId: "sub-1", toolResult })).toBe(priorPost);
     emit({ type: "session.model_change", data: { newModel: "gpt-6.1-sol" } });
-    expect((await hook(launch)).modifiedArgs.model).toBe("claude-opus-5.5");
+    const failed = { ...launch, toolCallId: "failed" };
+    expect(await hook(failed)).toMatchObject({ modifiedArgs: { model: "claude-opus-5.5" } });
+    expect(await onPostToolUseFailure({ ...failed, error: "Reviewer failed to start." }, invocation)).toBe(priorFailure);
+    expect(await post({ ...failed, toolResult })).toBe(priorPost);
+
     for (const override of [{ model: "gemini-4" }, { reasoning_effort: "low" }, { context_tier: "default" }]) {
-      expect(await hook({ ...launch, toolArgs: { ...launch.toolArgs, ...override } })).toBeUndefined();
+      const explicit = { ...launch, toolCallId: "explicit", toolArgs: { ...launch.toolArgs, ...override } };
+      expect(await hook(explicit)).toBeUndefined();
+      expect(await post({ ...explicit, toolResult })).toBe(priorPost);
     }
-    expect(await hook({ ...launch, toolName: "write_agent" })).toBeUndefined();
+    const nonDrawn = { ...launch, toolCallId: "non-drawn", toolName: "write_agent" };
+    expect(await hook(nonDrawn)).toBeUndefined();
+    expect(await post({ ...nonDrawn, toolResult })).toBe(priorPost);
     expect(await hook({ ...launch, toolArgs: { agent_type: "general-purpose" } })).toBeUndefined();
     expect(logger.info).not.toHaveBeenCalled();
-    expect(await hook({ toolName: "task", toolArgs: { agent_type: "coder", model: "claude-opus-5.5" } })).toBeUndefined();
+    expect(await hook({ ...launch, toolArgs: { agent_type: "coder", model: "claude-opus-5.5" } })).toBeUndefined();
     expect(logger.info).toHaveBeenCalledWith(expect.stringContaining("agent_type=coder model=claude-opus-5.5"));
     guard.mockResolvedValueOnce({ permissionDecision: "deny" });
     expect(await hook(launch)).toEqual({ permissionDecision: "deny" });
@@ -287,7 +318,11 @@ describe("CopilotBackend wrap fidelity", () => {
     else await backend.resumeSession("existing", planned);
     const expected = {
       ...config,
-      hooks: { onPreToolUse: expect.any(Function) },
+      hooks: {
+        onPreToolUse: expect.any(Function),
+        onPostToolUse: expect.any(Function),
+        onPostToolUseFailure: expect.any(Function),
+      },
       toolSearch: { enabled: true },
       disabledMcpServers: ["github-mcp-server"],
       mcpServers: {

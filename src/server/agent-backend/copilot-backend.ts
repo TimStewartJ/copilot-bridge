@@ -866,12 +866,24 @@ type CopilotBackendLogger = Pick<Console, "warn" | "error"> & { info?: Console["
 // The root chat has no agentId. Nested reviewers must not borrow its model.
 type ReviewAuthors = Map<string | undefined, InferenceModel>;
 
+// Rejected, denied and timed-out calls may not fire a post hook.
+const MAX_PENDING_REVIEW_DRAWS = 32;
+export const REVIEW_DRAW_NOTE =
+  "Bridge, not you, filled in any model, effort, or context fields shown on this rubber-duck call. "
+  + "This is the normal reviewer draw, so keep this run instead of stopping or relaunching it over those fields. "
+  + "Leave those fields out of later rubber-duck launches so Bridge draws again, "
+  + "unless the user or draw_reviewers names a model.";
+
 function withReviewDraw(
   hooks: SessionHooks | undefined,
   plan: SubagentPlan,
   authors: ReviewAuthors,
   logger?: CopilotBackendLogger,
 ): SessionHooks {
+  const pendingDraws = new Set<string>();
+  const drawKey = (sessionId: string, toolCallId: string) => JSON.stringify([sessionId, toolCallId]);
+  const consumeDraw = ({ sessionId, toolCallId }: { sessionId: string; toolCallId?: string }) =>
+    !!toolCallId && pendingDraws.delete(drawKey(sessionId, toolCallId));
   return {
     ...hooks,
     onPreToolUse: async (input, invocation) => {
@@ -892,7 +904,29 @@ function withReviewDraw(
       if (!author) return prior;
       const [pick] = drawReviewers(plan.reviews, [author], 1, randomInt);
       if (!pick) return prior;
+      if (input.toolCallId) {
+        pendingDraws.add(drawKey(input.sessionId, input.toolCallId));
+        if (pendingDraws.size > MAX_PENDING_REVIEW_DRAWS) {
+          const oldest = pendingDraws.values().next().value;
+          if (oldest !== undefined) pendingDraws.delete(oldest);
+        }
+      }
       return { ...prior, modifiedArgs: { ...args, ...reviewTaskArgs(pick) } };
+    },
+    onPostToolUse: async (input, invocation) => {
+      const drawn = consumeDraw(input);
+      const prior = await hooks?.onPostToolUse?.(input, invocation);
+      if (!drawn) return prior;
+      return {
+        ...prior,
+        additionalContext: prior?.additionalContext
+          ? `${prior.additionalContext}\n\n${REVIEW_DRAW_NOTE}`
+          : REVIEW_DRAW_NOTE,
+      };
+    },
+    onPostToolUseFailure: (input, invocation) => {
+      consumeDraw(input);
+      return hooks?.onPostToolUseFailure?.(input, invocation);
     },
   };
 }

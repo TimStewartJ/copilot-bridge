@@ -8,7 +8,7 @@ import { buildBridgeCustomAgents, FAST_WORKER_SUBAGENT } from "../../shared/brid
 import { buildSubagentPlan } from "../../shared/subagent-settings.js";
 import { formatModelRolesBlock } from "../skill-catalog.js";
 import { subagentOrigin } from "../session-config-builder.js";
-import { CopilotBackend } from "../agent-backend/copilot-backend.js";
+import { CopilotBackend, REVIEW_DRAW_NOTE } from "../agent-backend/copilot-backend.js";
 import type { AgentSession } from "../agent-backend/types.js";
 import { fixtureClientOptions, fixtureProvider } from "./copilot-fixture-options.js";
 import { makeTestDir, registerTestAppCleanup } from "./helpers.js";
@@ -223,7 +223,7 @@ describe("native tool loading policy", () => {
   });
 });
 
-it("dispatches the drawn reviewer rather than the SDK's default", async ({ signal }) => {
+it.for(["sync", "background"] as const)("dispatches the drawn reviewer rather than the SDK's default (%s)", async (mode, { signal }) => {
   const { backend, config, scripted, requests, cleanup } = await fixture(signal);
   try {
     const id = "gemini-4-neon";
@@ -233,9 +233,15 @@ it("dispatches the drawn reviewer rather than the SDK's default", async ({ signa
       subagents: buildSubagentPlan({}, [{ id: config.model }, { id, supportedReasoningEfforts: ["high"] }]),
     });
     scripted.push(toolCall("call_review", "task", {
-      agent_type: "rubber-duck", description: "Check the fixture", name: "critic", mode: "sync", prompt: FIXTURE_AGENT_PROMPT,
+      agent_type: "rubber-duck", description: "Check the fixture", name: "critic", mode, prompt: FIXTURE_AGENT_PROMPT,
     }));
     await session.sendAndWait({ prompt: "Review the fixture." }, null);
+    const [, nextParent] = requests.filter((request) => request.model === config.model);
+    const messages = nextParent?.messages;
+    const reviewResult = Array.isArray(messages) && messages.find((message: unknown) =>
+      isRecord(message) && message.role === "tool" && message.tool_call_id === "call_review",
+    );
+    expect(reviewResult).toMatchObject({ content: expect.stringContaining(REVIEW_DRAW_NOTE) });
     const events = await sdkSession(session).getEvents();
     expect(events.find((event) => event.type === "subagent.configured")?.data).toMatchObject({ reasoningEffort: "high", contextTier: "default" });
     expect(events.find((event) => event.type === "subagent.completed")?.data).toMatchObject({ firstDispatchedModel: id, explicitModelOverride: id });
