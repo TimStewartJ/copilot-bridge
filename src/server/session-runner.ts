@@ -1670,6 +1670,9 @@ export class SessionRunner {
     let staleCacheRecoveryPromise: Promise<void> | undefined;
     let retryStaleCachedSession: ((reason: unknown, source: "event" | "send") => Promise<void>) | undefined;
     let turnHadSideEffects = false;
+    let streamingMessageId: string | undefined;
+    /** The cut-off reply a retry replaces: its kept text is streamed again under a new id. */
+    let abandonedMessageId: string | undefined;
     let originalPromptRecorded = false;
     let providerRetryCount = 0;
     let sendSettled = Promise.resolve();
@@ -2147,6 +2150,9 @@ export class SessionRunner {
         : undefined);
       if (!this.runtimeStampsAgentTurns && showsAgentTurnsAreStamped(event)) this.runtimeStampsAgentTurns = true;
       recordedTerminalCompletion = bus.observeTranscriptCompletion(event) ?? recordedTerminalCompletion;
+      // The runtime sends this event, but the SDK's event types leave it out.
+      const eventName: string = eventType;
+      if (eventName === "assistant.turn_retry" && !agentId && !parentCall) abandonedMessageId = streamingMessageId;
       switch (eventType) {
         case "user_input.requested": {
           turnHadSideEffects = true;
@@ -2377,9 +2383,13 @@ export class SessionRunner {
           if (parentCall || agentId) break;
           if (data?.deltaContent) {
             turnHadSideEffects = true;
+            const restart = abandonedMessageId !== undefined && data.messageId !== abandonedMessageId;
+            if (restart) abandonedMessageId = undefined;
+            streamingMessageId = data.messageId;
             bus.emit({
               type: "delta",
               content: data.deltaContent,
+              ...(restart ? { restart: true } : {}),
               ...(getSdkEventId(event) ? { sourceEventId: getSdkEventId(event) } : {}),
             });
           }

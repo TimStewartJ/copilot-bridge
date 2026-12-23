@@ -1118,7 +1118,7 @@ export function useSessionStream(
         const content = optionalString(event.content) ?? "";
         setStreamState((current) => ({
           ...current,
-          streamingContent: current.streamingContent + content,
+          streamingContent: event.restart === true ? content : current.streamingContent + content,
           // Visible text means the model has finished thinking for now.
           liveReasoning: closeOpenReasoning(current.liveReasoning),
           streamStatus: "streaming",

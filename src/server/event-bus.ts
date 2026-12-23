@@ -80,6 +80,8 @@ export type {
 export interface StreamEvent {
   type: string;
   content?: string;
+  /** On a delta: this text replaces what has streamed, because the reply started over. */
+  restart?: boolean;
   name?: string;
   message?: string;
   intent?: string;
@@ -973,7 +975,7 @@ export class SessionEventBus {
         }
         break;
       case "delta":
-        this.streamingContent += event.content ?? "";
+        this.streamingContent = (event.restart ? "" : this.streamingContent) + (event.content ?? "");
         // Visible text means the model has finished thinking for now.
         this.liveReasoning = closeOpenReasoning(this.liveReasoning, optionalTimestamp(event));
         break;

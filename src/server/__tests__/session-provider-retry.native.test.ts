@@ -39,16 +39,19 @@ afterAll(async () => {
   if (runtime) await stopCopilotRuntime(runtime.backend, runtime.home);
 });
 
+type FixtureStatus = 200 | 400 | "missing_finish_reason" | "cut_stream";
+
 /** `completeTasks`: the fake model calls task_complete whenever it has the tool. */
 async function fixture(
   signal: AbortSignal,
-  responseStatus: (index: number) => 200 | 400 | "missing_finish_reason" = (index) => index === 0 ? 400 : 200,
+  responseStatus: (index: number) => FixtureStatus = (index) => index === 0 ? 400 : 200,
   completeTasks = false,
   stepsBeforeCompletion = 0,
 ) {
   if (!runtime) throw new Error("CLI runtime did not start");
   const { home, backend } = runtime;
-  const requests: Array<{ at: number; body: string; status: 200 | 400 | "missing_finish_reason" }> = [];
+  let cutStream = () => {};
+  const requests: Array<{ at: number; body: string; status: FixtureStatus }> = [];
   const server = createServer((request, response) => {
     let body = "";
     request.setEncoding("utf8");
@@ -68,11 +71,17 @@ async function fixture(
         return;
       }
       response.setHeader("Content-Type", "text/event-stream");
-      if (status === "missing_finish_reason") {
-        response.end(`data: ${JSON.stringify({
+      if (status === "missing_finish_reason" || status === "cut_stream") {
+        const partial = `data: ${JSON.stringify({
           id: `fixture-${requests.length}`, object: "chat.completion.chunk", created: 0, model: input.model,
           choices: [{ index: 0, delta: { role: "assistant", content: "Abandoned partial." }, finish_reason: null }],
-        })}\n\ndata: [DONE]\n\n`);
+        })}\n\n`;
+        if (status === "cut_stream") {
+          cutStream = () => response.destroy();
+          response.write(partial);
+        } else {
+          response.end(`${partial}data: [DONE]\n\n`);
+        }
         return;
       }
       const tools = Array.isArray(input.tools) ? input.tools : [];
@@ -172,7 +181,7 @@ async function fixture(
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   });
   signal.throwIfAborted();
-  return { runner, session, sessionId, runStateController, bus, requests, telemetryStore, cleanup, home, db };
+  return { runner, session, sessionId, runStateController, bus, requests, telemetryStore, cleanup, home, db, cutStream: () => cutStream() };
 }
 
 describe("native provider retry", () => {
@@ -323,6 +332,21 @@ describe("native provider retry", () => {
       expect(f.requests[2].body).toContain(PROVIDER_RETRY_PROMPT);
       expect(f.telemetryStore.querySpans({ name: "session.provider.error", sessionId: f.sessionId })[0]?.metadata)
         .toMatchObject({ category: "incomplete_stream", incompleteStreamReason: "missing_finish_reason" });
+    } finally { unsubscribe(); await f.cleanup(); }
+  });
+
+  it("replaces a cut-off reply with the runtime's retry instead of streaming after it", async ({ signal }) => {
+    const f = await fixture(signal, (index) => index === 0 ? "cut_stream" : 200);
+    const shown: string[] = [];
+    const unsubscribe = f.bus.subscribe((event) => {
+      if (event.type !== "delta") return;
+      shown.push(f.bus.getSnapshot().streamingContent);
+      if (shown.length === 1) f.cutStream();
+    });
+    try {
+      await f.runner.startWorkRun(f.sessionId, "Return the fixture answer.").completion;
+      expect(shown).toEqual(["Abandoned partial.", "Recovered response."]);
+      expect(f.requests.map((r) => r.status)).toEqual(["cut_stream", 200]);
     } finally { unsubscribe(); await f.cleanup(); }
   });
 

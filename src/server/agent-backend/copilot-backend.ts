@@ -479,22 +479,22 @@ class CopilotAgentSession implements AgentSession {
   }
 
   async switchAccount(target: Pick<CopilotAccount, "host" | "login">): Promise<void> {
-    const accounts = this.session?.rpc?.accounts;
+    const sessionAccount = this.session?.rpc?.account;
     const accountInventory = this.accountClient.rpc?.account;
-    if (typeof accountInventory?.list !== "function" || typeof accounts?.getActive !== "function"
-      || typeof accounts.setActive !== "function") {
+    if (typeof accountInventory?.list !== "function" || typeof sessionAccount?.getActive !== "function"
+      || typeof sessionAccount.setActive !== "function") {
       throw new Error("Account switching is not available in this Copilot SDK build");
     }
     // The quota selectionId and the session's accountId are different opaque identifiers.
     const key = accountKey(target.host, target.login);
     const [inventory, active] = await this.rpc("session.listAccounts", () => Promise.all([
-      accountInventory.list(), accounts.getActive(),
+      accountInventory.list(), sessionAccount.getActive(),
     ]));
     const [account, duplicate] = inventory.filter((entry) =>
       (entry.kind === "gitHub" || entry.kind === "gitHubEnterpriseCloud") && accountKey(entry.host, entry.login) === key);
     if (!account || duplicate) throw new Error("Copilot cannot switch to that account. Sign in again.");
     if (account.accountId === active?.accountId) return;
-    await this.rpc("session.switchAccount", () => accounts.setActive({ accountId: account.accountId }));
+    await this.rpc("session.switchAccount", () => sessionAccount.setActive({ accountId: account.accountId }));
   }
 
   async setReasoningEffort(reasoningEffort: string): Promise<void> {

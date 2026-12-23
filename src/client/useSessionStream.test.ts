@@ -526,6 +526,8 @@ describe("useSessionStream ephemeral state", () => {
         () => getState().providerRetry?.phase === "retrying");
       await emitAndWait(act, source, { type: "delta", content: "stale before turn" },
         () => getState().streamingContent === "stale before turn");
+      await emitAndWait(act, source, { type: "delta", content: "kept text", restart: true },
+        () => getState().streamingContent === "kept text");
       await emitAndWait(act, source, { type: "thinking", turnId: "retry-turn" },
         () => getState().providerRetry === undefined && getState().streamingContent === "");
       await emitAndWait(act, source, { type: "provider_retry", providerRetry: waiting }, () => Boolean(getState().providerRetry));
