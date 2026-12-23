@@ -227,7 +227,6 @@ function optionalBoolean(value: unknown): boolean | undefined {
 const SESSION_HOLD_REASONS = new Set<SessionHoldReason>([
   "model-switching",
   "history-undo",
-  "image-compaction",
   "fork-source",
   "context-compact",
   "context-handoff",

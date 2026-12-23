@@ -254,7 +254,7 @@ describe("Session manager routes", () => {
 
   it("GET /api/sessions/:id/stream follows a hold instead of reporting the session finished", async () => {
     const { app, ctx } = createTestApp();
-    let hold: "image-compaction" | undefined = "image-compaction";
+    let hold: "context-compact" | undefined = "context-compact";
     ctx.sessionManager.getSessionHold = vi.fn(() => hold) as any;
     ctx.sessionManager.subscribeSessionHold = vi.fn((_sessionId: string, listener: () => void) => {
       setImmediate(() => {
@@ -274,8 +274,8 @@ describe("Session manager routes", () => {
     expect(snapshots).toEqual([
       expect.objectContaining({
         complete: false,
-        hold: "image-compaction",
-        intentText: "Summarizing the images in this chat",
+        hold: "context-compact",
+        intentText: "Compacting context",
       }),
       expect.objectContaining({ complete: true }),
     ]);
@@ -283,7 +283,7 @@ describe("Session manager routes", () => {
 
   it("GET /api/sessions/:id/stream continues into the turn that starts when a hold ends", async () => {
     const { app, ctx } = createTestApp();
-    let hold: "image-compaction" | undefined = "image-compaction";
+    let hold: "context-compact" | undefined = "context-compact";
     ctx.sessionManager.getSessionHold = vi.fn(() => hold) as any;
     ctx.sessionManager.subscribeSessionHold = vi.fn((sessionId: string, listener: () => void) => {
       setImmediate(() => {
@@ -307,7 +307,7 @@ describe("Session manager routes", () => {
       ["snapshot", false],
       ["done", undefined],
     ]);
-    expect(events[0].hold).toBe("image-compaction");
+    expect(events[0].hold).toBe("context-compact");
     expect(events[1].hold).toBeUndefined();
   });
 

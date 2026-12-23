@@ -7,7 +7,7 @@ describe("SessionHolds", () => {
     const listener = vi.fn();
     const unsubscribe = holds.subscribe("s", listener);
 
-    holds.start("s", "image-compaction");
+    holds.start("s", "context-compact");
     holds.notify("other");
     holds.notify("s");
     expect(listener).toHaveBeenCalledTimes(2);

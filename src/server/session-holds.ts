@@ -2,14 +2,12 @@
 export type SessionHoldReason =
   | "model-switching"
   | "history-undo"
-  | "image-compaction"
   | "fork-source"
   | "context-compact"
   | "context-handoff";
 
 /** What a session's live view shows while it is held. */
 export const SESSION_HOLD_INTENT: Record<SessionHoldReason, string> = {
-  "image-compaction": "Summarizing the images in this chat",
   "model-switching": "Switching model",
   "history-undo": "Undoing chat history",
   "fork-source": "Forking chat history",

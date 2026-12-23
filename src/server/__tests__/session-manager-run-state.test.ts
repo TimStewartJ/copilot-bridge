@@ -1925,7 +1925,7 @@ describe("SessionManager run state", () => {
     const { manager, eventBusRegistry } = createManager();
     const { session, getHandler, getReleaseSend } = makeSession();
     manager.backend = { resumeSession: vi.fn().mockResolvedValue(session) };
-    manager.sessionHolds.start("session-1", "image-compaction");
+    manager.sessionHolds.start("session-1", "context-compact");
 
     const seen: Array<{ held: unknown; runComplete: boolean | undefined }> = [];
     const unsubscribe = manager.subscribeSessionHold("session-1", () => {

@@ -205,7 +205,7 @@ import {
   type StartWorkOptions,
   type SteerSessionOptions,
 } from "./session-runner.js";
-import { ImageBudgetController } from "./image-budget.js";
+import { ImageHintTracker } from "./image-hints.js";
 import { SESSION_HOLD_INTENT, SessionHolds, type SessionHoldReason } from "./session-holds.js";
 import { SessionAgentRegistry } from "./session-agent-registry.js";
 import { settleTranscriptAgents } from "./transcript-agent-settle.js";
@@ -1101,7 +1101,7 @@ export class SessionManager {
   private readonly sessionNameAutogenerator: SessionNameAutogenerator<AgentSession>;
   private readonly triggerWorker: DisposableTriggerWorker;
   private readonly sessionRunner: SessionRunner;
-  private readonly imageBudget: ImageBudgetController;
+  private readonly imageHints: ImageHintTracker;
   readonly sessionRuns: Map<string, SessionRunRecord>;
 
   private warmSessionPromises = new Map<string, Promise<void>>();
@@ -1220,10 +1220,7 @@ export class SessionManager {
       onRunIdle: (sessionId, at) => {
         this.touchSessionTree(sessionId, at);
         // The run state clears after the runtime's idle event.
-        setImmediate(() => {
-          this.imageBudget.sessionIdle(sessionId);
-          this.deps.onSessionIdle?.(sessionId);
-        });
+        setImmediate(() => this.deps.onSessionIdle?.(sessionId));
       },
       promptDeliveryAbortedMessage: PROMPT_DELIVERY_ABORTED_MESSAGE,
       promptDeliveryShutdownMessage: PROMPT_DELIVERY_SHUTDOWN_MESSAGE,
@@ -1313,7 +1310,7 @@ export class SessionManager {
         this.deps.recordCopilotUsage?.(sessionId, result),
       logger: console,
     });
-    this.imageBudget = this.createImageBudget();
+    this.imageHints = new ImageHintTracker((sessionId) => this.getSessionEventsPath(sessionId));
     this.sessionRunner = new SessionRunner({
       getBackend: () => this.backend,
       getBackendUnavailableReason: () => this.getBackendUnavailableReason(),
@@ -1348,7 +1345,7 @@ export class SessionManager {
       prepareTurnContext: (sessionId) => this.prepareTurnContext(sessionId),
       dispatchPeerMessage: (target, dispatch, claim) => this.dispatchPeerMessage(target, dispatch, claim),
       resetTurnContext: (sessionId) => this.resetTurnContext(sessionId),
-      imageBudget: this.imageBudget,
+      imageHints: this.imageHints,
       persistAndRouteAttachments: (sessionId, attachments) => this.persistAndRouteAttachments(sessionId, attachments),
       persistSessionAttachments: (sessionId, attachments) => persistSessionAttachments(sessionId, attachments, {
         copilotHome: this.deps.remote?.uploads ?? this.deps.copilotHome,
@@ -3259,7 +3256,7 @@ export class SessionManager {
       },
       callbacks: {
         nextPersistentContext: (id, toolId) => this.sessionRunner.nextPersistentContext(id, toolId),
-        imageHint: (id, added) => this.imageBudget.imageHint(id, added),
+        imageHint: (id, added) => this.imageHints.imageHint(id, added),
         getAgentMode: (id) => this.sessionRunner.getSessionAgentMode(id),
         resolveEffectiveSessionCwd: (cwdOpts) => this.deps.remote ? undefined : this.resolveEffectiveSessionCwd(cwdOpts),
         getCopilotHome: () => this.getCopilotHome(),
@@ -5948,7 +5945,7 @@ export class SessionManager {
 
       // Whatever the outcome, the removed turns may have carried the last bridge_context block.
       this.resetTurnContext(sessionId);
-      this.imageBudget.reload(sessionId);
+      void this.imageHints.reload(sessionId);
       const eventsRemoved = truncateResult?.eventsRemoved;
       if (typeof eventsRemoved !== "number") {
         throw new SessionHistoryUndoError(
@@ -6201,14 +6198,11 @@ export class SessionManager {
   async abortSession(
     sessionId: string,
     deadline: Deadline = createDeadline(ABORT_REQUEST_TIMEOUT_MS),
-    options: { forImageBudget?: boolean } = {},
   ): Promise<boolean> {
-    if (!this.shuttingDown && !options.forImageBudget) this.deps.deferredPromptStore?.cancelPendingPeers(sessionId);
-    // Anyone else's stop means an image-budget pause must not continue the turn.
-    const cancelledPause = !options.forImageBudget && this.imageBudget.cancelPause(sessionId);
+    if (!this.shuttingDown) this.deps.deferredPromptStore?.cancelPendingPeers(sessionId);
     this.sessionRunner.cancelCustomAutopilot(sessionId);
     if (this.sessionRunner.cancelProviderRetry(sessionId)) return true;
-    if (!this.runStateController.hasSessionRun(sessionId)) return cancelledPause;
+    if (!this.runStateController.hasSessionRun(sessionId)) return false;
 
     const runController = this.activeRunControllers.get(sessionId);
     const bus = this.deps.eventBusRegistry.getBus(sessionId);
@@ -6456,8 +6450,7 @@ export class SessionManager {
       let retained: string | undefined;
       return sender.sendPeerMessage(target, message, () => {
         if (this.getBackend() !== backend || this.sessionObjects.get(senderId) !== sender
-          || this.deletingSessions.has(senderId) || this.deletingSessions.has(target.sessionId)
-          || this.imageBudget.isPausing(target.sessionId)) throw new Error("Peer session is no longer ready");
+          || this.deletingSessions.has(senderId) || this.deletingSessions.has(target.sessionId)) throw new Error("Peer session is no longer ready");
         claimSend();
         retained = store.beginPeerSend(target.sessionId, dispatch, `${this.peerRuntimePrefix}:${this.backendGeneration}`);
       }).catch((error: unknown) => {
@@ -6484,10 +6477,6 @@ export class SessionManager {
     clientMessageId?: string,
     options: SteerSessionOptions = {},
   ): Promise<void> {
-    // A message steered into the turn being paused would be lost with it.
-    if (this.imageBudget.isPausing(sessionId)) {
-      throw new Error("Bridge is summarizing the images in this chat. Send your message again in a minute.");
-    }
     // Only the questions open when the message was sent.
     const sender = options.peer?.sender ?? options.sender;
     const open = sender ? this.busPendingInteractionIndex(sessionId) : undefined;
@@ -6744,7 +6733,6 @@ export class SessionManager {
     }
     try {
       this.deletingSessions.add(sessionId);
-      this.imageBudget.forget(sessionId);
       const pendingCreation = this.pendingSessionCreations.get(sessionId);
       if (pendingCreation) {
         await pendingCreation.catch(() => undefined);
@@ -6978,55 +6966,6 @@ export class SessionManager {
         this.deliveredProfileContext.set(sessionId, generation);
       },
     };
-  }
-
-  /** The image budget's pause runs through these, so it cannot race other work on the session. */
-  private createImageBudget(): ImageBudgetController {
-    return new ImageBudgetController({
-      getSettings: () => this.deps.settingsStore?.getSettings().imageBudget,
-      getEventsPath: (sessionId) => this.getSessionEventsPath(sessionId),
-      hold: (sessionId) => {
-        if (this.shuttingDown || this.deletingSessions.has(sessionId) || this.isSessionResuming(sessionId)) return false;
-        if (this.sessionHolds.has(sessionId)) return false;
-        this.startSessionHold(sessionId, "image-compaction");
-        return true;
-      },
-      runningTurn: (sessionId) => {
-        if (!this.runStateController.hasSessionRun(sessionId)) return "none";
-        if (this.runStateController.getSessionRunAttentionMode(sessionId) === "quiet") return "keep";
-        try {
-          return this.deps.resolveSessionProfile?.(sessionId) ? "keep" : "stoppable";
-        } catch {
-          return "keep";
-        }
-      },
-      stopTurn: async (sessionId) => {
-        const run = this.activeRunControllers.get(sessionId);
-        await this.abortSession(sessionId, undefined, { forImageBudget: true });
-        if (run) await settleByDeadline(() => run.completion, createDeadline(30_000));
-      },
-      finish: (sessionId, session, { stopped, continuation, attention }) => {
-        if (stopped) this.sessionRunner.discardHeldTurn(sessionId);
-        let needsAttention = attention === true;
-        this.endSessionHold(sessionId, () => {
-          if (continuation && this.sessionObjects.get(sessionId) === session && !this.shuttingDown) {
-            try {
-              const mode = this.sessionRunner.getSessionAgentMode(sessionId);
-              this.startWork(sessionId, continuation.prompt, undefined, { promptSource: "system", ...(mode ? { mode } : {}) });
-            } catch (error) {
-              console.warn(`[image-budget] [${sessionId.slice(0, 8)}] Could not continue the paused turn:`, error instanceof Error ? error.message : error);
-              needsAttention = true;
-            }
-          } else if (continuation) {
-            needsAttention = true;
-          }
-        });
-        if (needsAttention) this.markSessionAttention(sessionId);
-        this.sessionRunner.followRuntimeTurn(sessionId);
-        this.flushPendingSessionEviction(sessionId);
-      },
-      recordSpan: (name, duration, sessionId, metadata) => this.recordSpan(name, duration, sessionId, metadata),
-    });
   }
 
   private skillPacksForTask(task?: Pick<Task, "id" | "groupId"> | null): SkillPackRoot[] {
@@ -7725,8 +7664,6 @@ export class SessionManager {
       };
     } finally {
       this.endSessionHold(sessionId);
-      // A switch to a model with an image ceiling may leave the conversation over it.
-      setImmediate(() => this.imageBudget.sessionIdle(sessionId));
       this.sessionRunner.followRuntimeTurn(sessionId);
       this.flushPendingSessionEviction(sessionId);
       this.scheduleCacheOperation(

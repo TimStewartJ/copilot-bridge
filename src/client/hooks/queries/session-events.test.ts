@@ -264,7 +264,7 @@ describe("session event projection", () => {
 
   it("wakes open chats on compaction/reset holds only, not model switches or undo holds", () => {
     const { queryClient, project, effects, activeKey } = fixture();
-    for (const hold of ["context-compact", "context-handoff", "image-compaction"] as const) {
+    for (const hold of ["context-compact", "context-handoff"] as const) {
       effects.onBusy.mockClear();
       project({ type: "session:hold", sessionId: "one", hold, intent: "Compacting" });
       expect(effects.onBusy).toHaveBeenCalledExactlyOnceWith("one");

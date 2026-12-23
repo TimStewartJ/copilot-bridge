@@ -33,11 +33,6 @@ import {
 } from "../shared/skill-packs.js";
 import { isAbsolute } from "node:path";
 import {
-  IMAGE_BUDGET_MAX_CEILING_MB,
-  IMAGE_BUDGET_MODEL_PATTERN,
-  type ImageBudgetSettings,
-} from "../shared/image-budget.js";
-import {
   SMART_COMPACT_MAX_ALLOWED_TOKENS,
   SMART_COMPACT_MIN_ALLOWED_TOKENS,
   type ContextHygieneSettings,
@@ -164,8 +159,6 @@ export interface AppSettings {
   helm?: HelmSettings;
   /** Chat mic speech model and dictation review; read and written via /api/voice/chat-mic. */
   chatMic?: ChatMicSettings;
-  /** Early compaction for models whose provider rejects large requests; unset uses the defaults. */
-  imageBudget?: ImageBudgetSettings;
   /** Checks staging_deploy runs before it merges; unset runs none. */
   deployGuards?: DeployGuardSettings;
 }
@@ -376,25 +369,6 @@ function normalizeImageGenerationSettings(value: unknown): ImageGenerationSettin
 /** Whether chats get the runtime's image tool: on unless the setting turns it off. */
 export function isImageGenerationEnabled(settings: Pick<AppSettings, "imageGeneration"> | undefined): boolean {
   return settings?.imageGeneration?.enabled !== false;
-}
-
-function normalizeImageBudgetSettings(value: unknown): ImageBudgetSettings | undefined {
-  if (value === undefined || value === null) return undefined;
-  if (!isRecord(value)) validationError("imageBudget must be an object");
-  const result: ImageBudgetSettings = {};
-  if (value.ceilingsMb !== undefined && value.ceilingsMb !== null) {
-    if (!isRecord(value.ceilingsMb)) validationError("imageBudget.ceilingsMb must be an object");
-    const ceilings: Record<string, number> = {};
-    for (const [pattern, mb] of Object.entries(value.ceilingsMb)) {
-      if (!IMAGE_BUDGET_MODEL_PATTERN.test(pattern)) validationError(`imageBudget.ceilingsMb has an invalid model pattern: ${pattern}`);
-      if (typeof mb !== "number" || !Number.isFinite(mb) || mb <= 0 || mb > IMAGE_BUDGET_MAX_CEILING_MB) {
-        validationError(`imageBudget.ceilingsMb.${pattern} must be a number of MB above 0 and at most ${IMAGE_BUDGET_MAX_CEILING_MB}`);
-      }
-      ceilings[pattern] = mb;
-    }
-    result.ceilingsMb = ceilings;
-  }
-  return Object.keys(result).length > 0 ? result : undefined;
 }
 
 function normalizeDeployGuards(value: unknown): DeployGuardSettings | undefined {
@@ -958,7 +932,6 @@ function normalizeAppSettings(base: AppSettings, value: unknown): AppSettings {
   if ("contextHygiene" in value) normalized.contextHygiene = normalizeContextHygieneSettings(value.contextHygiene);
   if ("helm" in value) normalized.helm = normalizeHelmSettings(value.helm);
   if ("chatMic" in value) normalized.chatMic = normalizeChatMicSettings(value.chatMic);
-  if ("imageBudget" in value) normalized.imageBudget = normalizeImageBudgetSettings(value.imageBudget);
   if ("deployGuards" in value) normalized.deployGuards = normalizeDeployGuards(value.deployGuards);
   // A write sends the whole role map; a missing role is Automatic.
   if ("modelRoles" in value) normalized.modelRoles = normalizeModelRoles(value.modelRoles) ?? {};
@@ -1007,9 +980,6 @@ export function createSettingsStore(db: DatabaseSync) {
     }
     if (isRecord(updates) && "experimental" in updates) {
       validationError("Experimental settings were removed; drop experimental from the request.");
-    }
-    if (isRecord(updates) && isRecord(updates.imageBudget) && "enabled" in updates.imageBudget) {
-      validationError("imageBudget.enabled was removed; image budgeting is always on, so drop it.");
     }
     const current = getSettings();
     return { current, next: normalizeAppSettings(current, updates) };

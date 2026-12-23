@@ -103,7 +103,7 @@ export function projectSessionEvent(
     case "session:hold":
       if (event.hold) {
         patch({ runState: "busy", intentText: event.intent ?? null, voiceIntent: false });
-        if (event.hold === "context-compact" || event.hold === "context-handoff" || event.hold === "image-compaction") {
+        if (event.hold === "context-compact" || event.hold === "context-handoff") {
           effects.onBusy(sessionId);
         }
         if (isHelmSession) refetch(helmStateQueryKey);

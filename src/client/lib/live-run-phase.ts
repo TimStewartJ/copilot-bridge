@@ -120,16 +120,6 @@ export function deriveLiveRunHeaderState(input: LiveRunPhaseInput): LiveRunHeade
     };
   }
 
-  if (input.hold === "image-compaction") {
-    return {
-      phase: "compacting",
-      label: "Summarizing images",
-      title: "Summarizing images in this chat",
-      detail: "Compacting earlier images before continuing.",
-      tone: "thinking",
-    };
-  }
-
   if (input.activeTrackCount > 0) {
     return {
       phase: "working",

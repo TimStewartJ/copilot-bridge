@@ -12,7 +12,6 @@ import type {
 import type { BestModels } from "../shared/best-models.js";
 import type { ChatGradesFilters, ChatGradesRunStatus, ChatGradesView } from "../shared/chat-grades.js";
 import { createTelemetryBatcher } from "./telemetry-batcher";
-import type { ImageBudgetSettings } from "../shared/image-budget.js";
 import { isValidImageDimensions, type ImageDimensions } from "../shared/image-dimensions.js";
 import { seedImageDimensions } from "./lib/image-dimensions";
 import { WEB_CLIENT_HEADER, WEB_CLIENT_HEADER_VALUE } from "../shared/web-client.js";
@@ -2872,7 +2871,6 @@ export interface AppSettings {
   /** Automatic idle compaction preferences; they do not change the model's window. */
   contextHygiene?: ContextHygieneSettings;
   helm?: HelmSettings;
-  imageBudget?: ImageBudgetSettings;
   /** Checks staging_deploy runs before it merges; unset runs none. */
   deployGuards?: DeployGuardSettings;
 }

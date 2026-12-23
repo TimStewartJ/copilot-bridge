@@ -9,14 +9,14 @@ import { CopilotBackend } from "../agent-backend/copilot-backend.js";
 import { BridgeToolsMcpServer } from "../agent-tools-mcp/server.js";
 import { defineSessionBridgeTool } from "../agent-tools-mcp/adapter.js";
 import { transformEventsToMessages } from "../event-transform.js";
-import { readImageBudgetFromEvents } from "../image-budget.js";
+import { readImageCountFromEvents } from "../image-hints.js";
 import { isRecord } from "../../shared/is-record.js";
 import { fixtureClientOptions, fixtureProvider } from "./copilot-fixture-options.js";
 import { makeTestDir, registerTestAppCleanup } from "./helpers.js";
 import { stopCopilotRuntime } from "./copilot-native-runtime.js";
 
 const MODEL = "gpt-5-mini";
-// Minimal valid 1x1 PNG so image-budget counts an attached image before context clear.
+// Minimal valid 1x1 PNG, so one image is counted before the context is cleared.
 const TINY_PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
 function messageText(content: unknown): string {
@@ -266,8 +266,8 @@ describe("native session context switch, fork-to-task, and clearContext", () => 
       await vi.waitFor(() => expect(fixture.manager.isSessionBusy(created.sessionId)).toBe(false));
 
       const eventsPath = join(fixture.home, "session-state", created.sessionId, "events.jsonl");
-      const budgetBefore = await readImageBudgetFromEvents(eventsPath);
-      expect(budgetBefore.state.bytes).toBeGreaterThan(0);
+      const imagesBefore = await readImageCountFromEvents(eventsPath);
+      expect(imagesBefore.state.count).toBe(1);
 
       const streamEvents: Array<{ type: string; [key: string]: unknown }> = [];
       const busPromise = fixture.manager.startWorkAndWaitForDelivery(
@@ -319,9 +319,9 @@ describe("native session context switch, fork-to-task, and clearContext", () => 
         entry.type === "message" && entry.content?.includes("Fresh window response complete."),
       )).toBe(true);
 
-      // Image budget resets to zero and context store records the clear event.
-      const budgetAfter = await readImageBudgetFromEvents(eventsPath);
-      expect(budgetAfter.state.bytes).toBe(0);
+      // The image count resets to zero and context store records the clear event.
+      const imagesAfter = await readImageCountFromEvents(eventsPath);
+      expect(imagesAfter.state.count).toBe(0);
       const contextEvents = fixture.ctx.sessionContextStore!.getSessionContext(created.sessionId).events;
       expect(contextEvents.some((event) => event.type === "context_cleared")).toBe(true);
     } finally {

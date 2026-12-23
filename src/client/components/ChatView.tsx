@@ -903,7 +903,6 @@ export default function ChatView({
   const isCompacting = compacting
     || streamHold === "context-compact"
     || streamHold === "context-handoff"
-    || streamHold === "image-compaction"
     || compactingLocally;
   const [fallbackCompactionStartedAt, setFallbackCompactionStartedAt] = useState<string | null>(null);
   const serverCompactionStartedAt = compacting ? compactionStartedAt : (streamHold ? holdStartedAt : undefined);
