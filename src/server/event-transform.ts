@@ -938,6 +938,10 @@ export function advanceTranscriptCursor(cursor: TranscriptCursor, event: unknown
 export interface TransformEventsToMessagesOptions {
   /** Cursor in effect before the first event, when `events` is a suffix of the log. */
   initialCursor?: TranscriptCursor;
+  /** Usage details from the whole log, as a suffix may hold only part of its first turn. */
+  turnDetails?: ReadonlyMap<string, ChatTurnDetails>;
+  /** {@link AgentEventOwners} entries from the whole log, for agents launched before the suffix. */
+  agentOwners?: Iterable<readonly [string, string]>;
 }
 
 /** Pass 1 indexes tool completion results; pass 2 emits entries in event order. */
@@ -949,10 +953,10 @@ export function transformEventsToMessages(
   const entries: TransformedEntry[] = [];
   let idx = 0;
   const cursor = cloneTranscriptCursor(options.initialCursor ?? createTranscriptCursor());
-  const turnDetailsByMessageId = transcriptTurnDetails(events);
+  const turnDetailsByMessageId = options.turnDetails ?? transcriptTurnDetails(events);
   // Pass 1 tracks the same launches as the cursor, as of each event it indexes.
   const correlatingSubAgentToolCallIds = new Set<string>(cursor.activeSubAgentToolCallIds);
-  const agentOwners = new AgentEventOwners();
+  const agentOwners = new AgentEventOwners(options.agentOwners);
 
   // Pass 1: Index tool completions and sub-agent metadata for enrichment
   const toolCompletes = new Map<string, ToolCompletionRecord>();

@@ -2,7 +2,7 @@ import type { DatabaseSync } from "./db.js";
 import type { EventLogStatsCacheEntry, EventLogStatsPersistence } from "./session-disk-reader.js";
 
 /** Bump when the fold shape or folding rules change, so stale rows are ignored, not misread. */
-export const EVENT_LOG_STATS_FOLD_SCHEMA_VERSION = 8;
+export const EVENT_LOG_STATS_FOLD_SCHEMA_VERSION = 9;
 
 /** Persists the stats fold so a restart resumes from the saved offset instead of rescanning. */
 export function createEventLogStatsFoldStore(db: DatabaseSync): EventLogStatsPersistence {

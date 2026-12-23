@@ -1,10 +1,16 @@
 import { isRecord } from "../shared/is-record.js";
 import { isCustomContinuationMessage } from "./custom-autopilot.js";
 import type { ChatTurnDetails, ChatTurnModelUsage } from "../shared/chat-turn-details.js";
-import { fusionPhasesFromEvents } from "./fusion-turn-details.js";
+import {
+  cloneFusionPhaseFoldState,
+  createFusionPhaseFoldState,
+  fusionPhases,
+  observeFusionEvent,
+  type FusionPhaseFoldState,
+} from "./fusion-turn-details.js";
 import { getSdkEventId, isSdkAgentUserMessage } from "./sdk-event-identity.js";
 
-export interface TranscriptTurnBoundary {
+interface TranscriptTurnBoundary {
   startedAt: number;
   finalMessageId?: string;
   finalModel?: string;
@@ -12,48 +18,143 @@ export interface TranscriptTurnBoundary {
   endedAt?: number;
 }
 
-/** Details keyed to the final assistant event for each user-visible turn. */
-export function transcriptTurnDetails(events: readonly unknown[]): Map<string, ChatTurnDetails> {
-  const result = new Map<string, ChatTurnDetails>();
-  let turn: TranscriptTurnBoundary | undefined;
-  let turnEvents: unknown[] = [];
-
-  const finish = () => {
-    if (!turn?.finalMessageId) return;
-    const finishedAt = turn.endedAt ?? turn.finalMessageAt;
-    const durationMs = finishedAt !== undefined && finishedAt >= turn.startedAt
-      ? finishedAt - turn.startedAt
-      : undefined;
-    const models = modelUsage(turnEvents);
-    if (models.length === 0) return;
-    if (turn.finalModel && !models.some((entry) => entry.model === turn!.finalModel)) {
-      models.push({ model: turn.finalModel, requests: 0, meteredRequests: 0, meteredAiCredits: 0 });
-    }
-    const phases = fusionPhasesFromEvents(turnEvents);
-    result.set(turn.finalMessageId, {
-      sourceMessageId: turn.finalMessageId,
-      ...(durationMs === undefined ? {} : { durationMs }),
-      ...(turn.finalModel ? { finalModel: turn.finalModel } : {}),
-      models,
-      ...(phases ? { phases } : {}),
-    });
-  };
-
-  for (const raw of events) {
-    const next = advanceTranscriptTurnBoundary(turn, raw);
-    if (isRecord(raw) && raw.type === "user.message" && next !== turn) {
-      finish();
-      turnEvents = [];
-    }
-    turn = next;
-    if (turn) turnEvents.push(raw);
-  }
-  finish();
-  return result;
+/** Serializable, so a grown log resumes from its last offset instead of rereading a long turn. */
+export interface TranscriptTurnDetailsState {
+  turn?: TranscriptTurnBoundary;
+  /** Offset of the open turn's final message so far. */
+  finalMessageOffset: number;
+  models: ChatTurnModelUsage[];
+  /** Requests already counted in the open turn; the log can record one twice. */
+  requestIds: string[];
+  fusion: FusionPhaseFoldState;
+  finished: Array<{ offset: number; details: ChatTurnDetails }>;
 }
 
-/** Shared by full transforms and the disk reader's lightweight byte-window checkpoints. */
-export function advanceTranscriptTurnBoundary(
+export function createTranscriptTurnDetailsState(): TranscriptTurnDetailsState {
+  return { finalMessageOffset: 0, models: [], requestIds: [], fusion: createFusionPhaseFoldState(), finished: [] };
+}
+
+export function cloneTranscriptTurnDetailsState(state: TranscriptTurnDetailsState): TranscriptTurnDetailsState {
+  return {
+    ...state,
+    models: state.models.map((row) => ({ ...row })),
+    requestIds: [...state.requestIds],
+    fusion: cloneFusionPhaseFoldState(state.fusion),
+    finished: [...state.finished],
+  };
+}
+
+/** Details for each user-visible turn, folded one event at a time. */
+export class TranscriptTurnDetailsFold {
+  private readonly seen: Set<string>;
+
+  constructor(private readonly state: TranscriptTurnDetailsState = createTranscriptTurnDetailsState()) {
+    this.seen = new Set(state.requestIds);
+  }
+
+  observe(event: unknown, offset = 0): void {
+    const { state } = this;
+    const next = advanceTranscriptTurnBoundary(state.turn, event);
+    if (isRecord(event) && event.type === "user.message" && next !== state.turn) {
+      const details = openTurnDetails(state);
+      if (details) state.finished.push({ offset: state.finalMessageOffset, details });
+      state.models = [];
+      state.requestIds = [];
+      state.fusion = createFusionPhaseFoldState();
+      this.seen.clear();
+    }
+    if (next?.finalMessageId !== state.turn?.finalMessageId) state.finalMessageOffset = offset;
+    state.turn = next;
+    if (!next) return;
+    this.observeUsage(event);
+    observeFusionEvent(state.fusion, event);
+  }
+
+  /** Details keyed to the final assistant event for each turn. */
+  byMessageId(): Map<string, ChatTurnDetails> {
+    const result = new Map(this.state.finished.map(({ details }) => [details.sourceMessageId, details]));
+    const open = openTurnDetails(this.state);
+    if (open) result.set(open.sourceMessageId, open);
+    return result;
+  }
+
+  private observeUsage(raw: unknown): void {
+    if (!isRecord(raw) || raw.type !== "session.usage_record") return;
+    const data = isRecord(raw.data) ? raw.data : {};
+    const usage = isRecord(data.usage) ? data.usage : data;
+    const model = typeof usage.model === "string" && usage.model.trim()
+      ? usage.model.trim()
+      : typeof usage.responseModel === "string" && usage.responseModel.trim()
+        ? usage.responseModel.trim()
+        : undefined;
+    if (!model) return;
+
+    const copilotUsage = isRecord(usage.copilotUsage) ? usage.copilotUsage : undefined;
+    const accounting = isRecord(usage.accounting) ? usage.accounting : undefined;
+    const requestId = typeof accounting?.usageId === "string"
+      ? accounting.usageId
+      : typeof usage.apiCallId === "string"
+        ? usage.apiCallId
+        : getSdkEventId(raw);
+    if (requestId) {
+      if (this.seen.has(requestId)) return;
+      this.seen.add(requestId);
+      this.state.requestIds.push(requestId);
+    }
+
+    let row = this.state.models.find((entry) => entry.model === model);
+    if (!row) {
+      row = {
+        model,
+        ...(typeof usage.modelDisplayName === "string" && usage.modelDisplayName.trim()
+          ? { displayName: usage.modelDisplayName.trim() }
+          : {}),
+        requests: 0,
+        meteredRequests: 0,
+        meteredAiCredits: 0,
+      };
+      this.state.models.push(row);
+    }
+    row.requests += 1;
+    const nanoAiu = copilotUsage?.totalNanoAiu ?? usage.totalNanoAiu;
+    if (typeof nanoAiu === "number" && Number.isFinite(nanoAiu) && nanoAiu >= 0) {
+      row.meteredRequests += 1;
+      row.meteredAiCredits += nanoAiu / 1_000_000_000;
+    }
+  }
+}
+
+export function transcriptTurnDetails(events: readonly unknown[]): Map<string, ChatTurnDetails> {
+  const fold = new TranscriptTurnDetailsFold();
+  for (const event of events) fold.observe(event);
+  return fold.byMessageId();
+}
+
+function openTurnDetails({ turn, models: used, fusion }: TranscriptTurnDetailsState): ChatTurnDetails | undefined {
+  if (!turn?.finalMessageId || used.length === 0) return undefined;
+  const finishedAt = turn.endedAt ?? turn.finalMessageAt;
+  const durationMs = finishedAt !== undefined && finishedAt >= turn.startedAt
+    ? finishedAt - turn.startedAt
+    : undefined;
+  const models = used.map((row) => ({ ...row })).sort((left, right) => (
+    right.meteredAiCredits - left.meteredAiCredits
+    || right.requests - left.requests
+    || left.model.localeCompare(right.model)
+  ));
+  if (turn.finalModel && !models.some((entry) => entry.model === turn.finalModel)) {
+    models.push({ model: turn.finalModel, requests: 0, meteredRequests: 0, meteredAiCredits: 0 });
+  }
+  const phases = fusionPhases(fusion);
+  return {
+    sourceMessageId: turn.finalMessageId,
+    ...(durationMs === undefined ? {} : { durationMs }),
+    ...(turn.finalModel ? { finalModel: turn.finalModel } : {}),
+    models,
+    ...(phases ? { phases } : {}),
+  };
+}
+
+function advanceTranscriptTurnBoundary(
   turn: TranscriptTurnBoundary | undefined,
   raw: unknown,
 ): TranscriptTurnBoundary | undefined {
@@ -89,54 +190,6 @@ export function advanceTranscriptTurnBoundary(
     return { ...turn, endedAt: parseTime(raw.timestamp) ?? turn.endedAt };
   }
   return turn;
-}
-
-function modelUsage(events: readonly unknown[]): ChatTurnModelUsage[] {
-  const byModel = new Map<string, ChatTurnModelUsage>();
-  const seen = new Set<string>();
-  for (const raw of events) {
-    if (!isRecord(raw) || raw.type !== "session.usage_record") continue;
-    const data = isRecord(raw.data) ? raw.data : {};
-    const usage = isRecord(data.usage) ? data.usage : data;
-    const model = typeof usage.model === "string" && usage.model.trim()
-      ? usage.model.trim()
-      : typeof usage.responseModel === "string" && usage.responseModel.trim()
-        ? usage.responseModel.trim()
-        : undefined;
-    if (!model) continue;
-
-    const copilotUsage = isRecord(usage.copilotUsage) ? usage.copilotUsage : undefined;
-    const accounting = isRecord(usage.accounting) ? usage.accounting : undefined;
-    const requestId = typeof accounting?.usageId === "string"
-      ? accounting.usageId
-      : typeof usage.apiCallId === "string"
-        ? usage.apiCallId
-        : getSdkEventId(raw);
-    if (requestId && seen.has(requestId)) continue;
-    if (requestId) seen.add(requestId);
-
-    const row = byModel.get(model) ?? {
-      model,
-      ...(typeof usage.modelDisplayName === "string" && usage.modelDisplayName.trim()
-        ? { displayName: usage.modelDisplayName.trim() }
-        : {}),
-      requests: 0,
-      meteredRequests: 0,
-      meteredAiCredits: 0,
-    };
-    row.requests += 1;
-    const nanoAiu = copilotUsage?.totalNanoAiu ?? usage.totalNanoAiu;
-    if (typeof nanoAiu === "number" && Number.isFinite(nanoAiu) && nanoAiu >= 0) {
-      row.meteredRequests += 1;
-      row.meteredAiCredits += nanoAiu / 1_000_000_000;
-    }
-    byModel.set(model, row);
-  }
-  return [...byModel.values()].sort((left, right) => (
-    right.meteredAiCredits - left.meteredAiCredits
-    || right.requests - left.requests
-    || left.model.localeCompare(right.model)
-  ));
 }
 
 function isTurnEnd(event: Record<string, unknown>): boolean {

@@ -17,7 +17,7 @@ import { createEventLogStatsFoldStore } from "../server/event-log-stats-fold-sto
 import { runAndCountEventLoopYields } from "../server/__tests__/event-loop-test-utils.js";
 import { createTestBus, makeTestDir, setupTestDb } from "../server/__tests__/helpers.js";
 
-/** Holds scans of chosen byte ranges open; a held scan keeps its scan slot taken. */
+/** Holds cold scans up to chosen offsets open; a held scan keeps its scan slot taken. */
 const scanHold = vi.hoisted(() => ({
   current: undefined as undefined | { heldEnds: ReadonlySet<number>; onHold: () => void; release: Promise<void> },
 }));
@@ -28,7 +28,7 @@ vi.mock("../server/jsonl-lines.js", async (importOriginal) => {
     scanJsonlRecords: async (...args: Parameters<typeof actual.scanJsonlRecords>) => {
       const hold = scanHold.current;
       const end = args[2]?.end;
-      if (hold && end !== undefined && hold.heldEnds.has(end)) {
+      if (hold && args[2]?.start === 0 && end !== undefined && hold.heldEnds.has(end)) {
         hold.onHold();
         await hold.release;
       }
@@ -190,13 +190,45 @@ describe("readMessagesFromDisk latest-page path", () => {
       models: [{ model: "model-a", requests: 2, meteredAiCredits: 3 }],
     });
     expect((await readMessagesFromDisk(deps, sessionId, { limit: 1 })).messages).toEqual(latest.messages);
-    const readSpan = spans.filter((span) => span.name === "session.readFromDisk").at(-1);
-    if (lines === 48) {
-      expect(readSpan?.metadata?.mode).toBe("tail");
-      expect(readSpan?.metadata?.readFullFile).toBe(false);
-    } else {
-      expect(readSpan?.metadata).toMatchObject({ mode: "full", fallbackReason: "turn-details-boundary" });
-    }
+    expect(spans.filter((span) => span.name === "session.readFromDisk").at(-1)?.metadata)
+      .toMatchObject({ mode: "tail", readFullFile: false });
+  });
+
+  it("reads only the page when its entries are spread over many megabytes and the log is growing", async () => {
+    const copilotHome = makeTestDir("session-disk-reader-sparse-page");
+    const sessionId = "sparse-page";
+    const turn = (index: number, lines: number) => [
+      { id: `u${index}`, type: "user.message", timestamp: "2026-04-30T10:00:00.000Z", data: { content: `ask ${index}` } },
+      { id: `t${index}`, type: "assistant.turn_start", data: { turnId: `turn-${index}` } },
+      ...tracePadding({ lines }),
+      { id: `r${index}`, type: "session.usage_record", data: { usage: { model: "model-a", totalNanoAiu: 1_000_000_000 } } },
+      { id: `m${index}`, type: "assistant.message", timestamp: "2026-04-30T10:00:09.000Z", data: { content: `answer ${index}` } },
+      { id: `e${index}`, type: "assistant.turn_end", timestamp: "2026-04-30T10:00:10.000Z", data: { turnId: `turn-${index}` } },
+    ];
+    writeSessionFiles(copilotHome, sessionId, {
+      events: [
+        ...Array.from({ length: 200 }, (_, index) => turn(index, 1)).flat(),
+        ...Array.from({ length: 10 }, (_, index) => turn(200 + index, 40)).flat(),
+      ],
+    });
+    const { deps, spans } = createDeps(copilotHome);
+    const whole = await readMessagesFromDisk(deps, sessionId);
+    const eventsPath = join(copilotHome, "session-state", sessionId, "events.jsonl");
+    const recordSpan = deps.recordSpan;
+    deps.recordSpan = (name, ...rest) => {
+      recordSpan(name, ...rest);
+      if (name === "session.readFromDisk.tailRead") appendFileSync(eventsPath, `${JSON.stringify(turn(300, 0)[0])}\n`);
+    };
+
+    const latest = await readMessagesFromDisk(deps, sessionId, { limit: 20 });
+
+    expect(latest).toEqual({ ...whole, messages: whole.messages.slice(-20), hasMore: true });
+    const read = spans.filter((span) => span.name === "session.readFromDisk").at(-1)?.metadata;
+    expect(read).toMatchObject({ mode: "tail", readFullFile: false });
+    expect(read?.bytesRead as number).toBeGreaterThan(8 * 1024 * 1024);
+    expect(read?.bytesRead as number).toBeLessThan((read?.fileSize as number) * 0.9);
+    // The next read picks up what was appended during this one.
+    expect((await readMessagesFromDisk(deps, sessionId, { limit: 1 })).messages).toMatchObject([{ sourceEventId: "u300" }]);
   });
 
   it("uses a bounded tail transform for giant histories while preserving response shape", async () => {
@@ -259,11 +291,10 @@ describe("readMessagesFromDisk latest-page path", () => {
       // Padding pushes everything above out of the tail window.
       ...Array.from({ length: 6_000 }, (_, index) => event(`pad-${index}`, "internal.trace", { payload: "x".repeat(200) })),
       ...Array.from({ length: 40 }, (_, index) => [
-        event(`sts${index}`, "tool.execution_start", { toolCallId: `sub-call-${index}`, toolName: "view", arguments: { path: "a" }, parentToolCallId: "call-1" }, { agentId: "agent-1" }),
+        event(`sts${index}`, "tool.execution_start", { toolCallId: `sub-call-${index}`, toolName: "view", arguments: { path: "a" } }, { agentId: "agent-1" }),
         event(`stc${index}`, "tool.execution_complete", { toolCallId: `sub-call-${index}`, success: true, result: { content: "ok" } }, { agentId: "agent-1" }),
       ]).flat(),
       event("se", "assistant.turn_end", {}, { agentId: "agent-1" }),
-      event("sc", "subagent.completed", { toolCallId: "call-1" }, { agentId: "agent-1" }),
       event("c1", "tool.execution_complete", { toolCallId: "call-1", success: true, result: { content: "done" } }),
       event("m1", "assistant.message", { content: "Reply", reasoningText: "Thinking" }),
       event("e1", "assistant.turn_end", { turnId: "turn-1" }),
@@ -288,7 +319,9 @@ describe("readMessagesFromDisk latest-page path", () => {
     const reply = latest.messages.find((entry) => entry.sourceEventId === "m1");
     expect(reply).toMatchObject({ undoEventId: "u1", forkBoundaryEventId: "chk" });
     // Started above the window: the sub-agent's turn and the pending completion carry into it.
-    expect(latest.messages.find((entry) => entry.sourceEventId === "sts39")).toMatchObject({ turnId: "subagent-turn-1" });
+    expect(latest.messages.find((entry) => entry.sourceEventId === "sts39")).toMatchObject({
+      turnId: "subagent-turn-1", toolCall: { parentToolCallId: "call-1" },
+    });
     expect(latest.messages.find((entry) => entry.type === "completion")).toMatchObject({ content: "Finished", turnId: "turn-1" });
   });
 
@@ -348,10 +381,9 @@ describe("readMessagesFromDisk latest-page path", () => {
     expect(await latestTurnId()).toBe("turn-63");
   });
 
-  it("reads the whole log when the cursor for the tail window has been pruned", async () => {
+  it("reads the whole log only for a page longer than the kept checkpoints reach", async () => {
     const copilotHome = makeTestDir("session-disk-reader-cursor-pruned");
     const sessionId = "cursor-pruned";
-    // Thousands of tiny turns overflow the checkpoint backstop within one tail window.
     const lines = Array.from({ length: 4_000 }, (_, index) => [
       JSON.stringify({ type: "user.message", id: `u${index}`, data: { content: `q${index}` } }),
       JSON.stringify({ type: "assistant.turn_start", id: `t${index}`, data: {} }),
@@ -364,14 +396,14 @@ describe("readMessagesFromDisk latest-page path", () => {
     const { deps, spans } = createDeps(copilotHome);
 
     const whole = await readMessagesFromDisk(deps, sessionId);
-    await readMessagesFromDisk(deps, sessionId, { limit: 50 });
-    spans.length = 0;
-    const cached = await readMessagesFromDisk(deps, sessionId, { limit: 50 });
-
-    expect(spans.find((span) => span.name === "session.readFromDisk.stats")?.metadata).toMatchObject({ cacheResult: "hit" });
-    expect(spans.find((span) => span.name === "session.readFromDisk.tailFallback")?.metadata)
-      .toMatchObject({ reason: "cursor-unavailable" });
-    expect(cached).toEqual({ ...whole, messages: whole.messages.slice(-50), hasMore: true });
+    await readMessagesFromDisk(deps, sessionId, { limit: 1 });
+    for (const [limit, mode] of [[200, "tail"], [1_500, "tail"], [5_000, "full"]] as const) {
+      spans.length = 0;
+      const page = await readMessagesFromDisk(deps, sessionId, { limit });
+      expect(spans.find((span) => span.name === "session.readFromDisk.stats")?.metadata).toMatchObject({ cacheResult: "hit" });
+      expect(spans.find((span) => span.name === "session.readFromDisk")?.metadata).toMatchObject({ mode });
+      expect(page).toEqual({ ...whole, messages: whole.messages.slice(-limit), hasMore: true });
+    }
   });
 
   it("assembles multi-chunk records without repeatedly copying or searching their prefixes", async () => {
@@ -1128,6 +1160,33 @@ describe("readMessagesFromDisk latest-page path", () => {
       .toMatchObject({ reason: "file-size-changed" });
     expect(spans.find((span) => span.name === "session.readFromDisk")?.metadata)
       .toMatchObject({ mode: "full", fallbackReason: "file-size-changed" });
+    }
+
+    // falls back to a full read when a large log is rewritten longer while it is being scanned
+    {
+    const copilotHome = makeTestDir("session-disk-reader-rewrite-race");
+    const sessionId = "rewrite-race";
+    const log = (content: string, lines: number) => [
+      ...tracePadding({ lines }),
+      { type: "user.message", timestamp: "2026-04-30T10:00:00.000Z", data: { content } },
+    ];
+    writeSessionFiles(copilotHome, sessionId, { events: log("before", 48) });
+    const eventsPath = join(copilotHome, "session-state", sessionId, "events.jsonl");
+    const { deps, spans } = createDeps(copilotHome);
+    scanHold.current = {
+      heldEnds: new Set([statSync(eventsPath).size]),
+      onHold: () => writeSessionFiles(copilotHome, sessionId, { events: log("after", 60) }),
+      release: Promise.resolve(),
+    };
+
+    try {
+      const result = await readMessagesFromDisk(deps, sessionId, { limit: 1 });
+      expect(result.messages).toMatchObject([{ content: "after" }]);
+      expect(spans.find((span) => span.name === "session.readFromDisk")?.metadata)
+        .toMatchObject({ mode: "full", fallbackReason: "file-size-changed" });
+    } finally {
+      scanHold.current = undefined;
+    }
     }
   });
 

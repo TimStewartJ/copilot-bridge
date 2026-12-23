@@ -44,22 +44,34 @@ import {
   type TranscriptAgentFoldState,
 } from "./transcript-agent-fold.js";
 import type { TranscriptAgent } from "../shared/transcript-agents.js";
-import { advanceTranscriptTurnBoundary, type TranscriptTurnBoundary } from "./transcript-turn-details.js";
+import {
+  TranscriptTurnDetailsFold,
+  cloneTranscriptTurnDetailsState,
+  createTranscriptTurnDetailsState,
+  type TranscriptTurnDetailsState,
+} from "./transcript-turn-details.js";
+import type { ChatTurnDetails } from "../shared/chat-turn-details.js";
 import { isRecord } from "../shared/is-record.js";
 import type { PeerDelivery } from "../shared/coordination.js";
 import { readCoordination } from "./peer-message.js";
 
-const RECENT_MESSAGES_INITIAL_TAIL_BYTES = 256 * 1024;
+/** Logs up to this size are read whole; larger ones are read from a checkpoint near the end. */
 const RECENT_MESSAGES_SINGLE_READ_MAX_BYTES = 1024 * 1024;
-const RECENT_MESSAGES_MAX_TAIL_BYTES = 8 * 1024 * 1024;
 const EVENT_LOG_STATS_SCAN_CHUNK_BYTES = 256 * 1024;
 /** Small on purpose: folds carry turn checkpoints and few sessions are read at once. */
 const EVENT_LOG_STATS_CACHE_MAX_ENTRIES = 32;
-const EVENT_LOG_STATS_CACHE_VERSION = 9;
+const EVENT_LOG_STATS_CACHE_VERSION = 10;
 /** Bytes hashed at the head and at the resume point to detect event-log rewrites. */
 const EVENT_LOG_FINGERPRINT_BYTES = 4 * 1024;
-/** Backstop bound on retained cursor checkpoints when the log has very short turns. */
-const EVENT_LOG_TURN_CHECKPOINT_MAX = 2048;
+/** A checkpoint follows this many entries or bytes, whichever is first: what a page over-reads. */
+const EVENT_LOG_CHECKPOINT_ENTRY_SPACING = 10;
+const EVENT_LOG_CHECKPOINT_BYTE_SPACING = 1024 * 1024;
+/** Pages up to this many entries start at a checkpoint: Helm reads and chats scrolled far back. */
+const EVENT_LOG_CHECKPOINT_ENTRY_REACH = 2_000;
+/** Checkpoints further back than this are thinned, so the saved index stays small. */
+const EVENT_LOG_CHECKPOINT_DENSE_ENTRIES = 250;
+/** How much further back a page may start than it would without thinning. */
+const EVENT_LOG_CHECKPOINT_THIN_RATIO = 1.25;
 const SESSION_LIST_READ_CONCURRENCY = 32;
 
 /** Every event the transcript reads names its type, so any other line can be skipped unparsed. */
@@ -122,30 +134,17 @@ interface EventLogStats {
   malformedCandidateCount: number;
   totalEntries: number;
   lastVisibleActivityAt?: string;
-  /** Transcript cursor in effect just before the requested offset; undefined once pruned. */
-  cursor?: TranscriptCursor;
-  turnStartOffset?: number;
-  hasUsageRecords: boolean;
   coverage: SessionHistoryCoverage;
   agents: TranscriptAgent[];
 }
 
-interface TailCandidateEvents {
-  events: unknown[];
-  bytesRead: number;
-  fileSize: number;
-  mtimeMs: number;
+/** What reading a log from `startOffset` to its end needs from everything before it. */
+interface PageCheckpoint {
+  /** Offset of the first line the page reads. */
   startOffset: number;
-  readFullFile: boolean;
-  malformedCandidateCount: number;
-  fullContentBuffer?: Buffer;
-}
-
-interface CursorCheckpoint {
-  /** Byte offset of the line whose effect produced `cursor`. */
-  offset: number;
   cursor: TranscriptCursor;
-  turnStartOffset?: number;
+  /** Transcript entries before `startOffset`. */
+  entriesBefore: number;
 }
 
 /** Serializable fold state, apart from the scanner so a grown log resumes from its last offset. */
@@ -163,12 +162,9 @@ interface EventLogStatsScannerState {
   /** Counts every turn start, as `getSessionHistoryCoverage` numbers turns without an id. */
   turnIndex: number;
   cursor: TranscriptCursor;
-  turnBoundary?: TranscriptTurnBoundary;
-  turnStartOffset?: number;
-  hasUsageRecords: boolean;
-  /** Collapsed state for every checkpoint older than the largest possible tail window. */
-  baseCheckpoint: CursorCheckpoint;
-  checkpoints: CursorCheckpoint[];
+  turnDetails: TranscriptTurnDetailsState;
+  /** Oldest first and never empty: places a page can start, back to the oldest page served. */
+  checkpoints: PageCheckpoint[];
   activity: VisibleActivityTrackerState;
   agents: TranscriptAgentFoldState;
   /** What the cursor's {@link AgentEventOwners} has learnt, so a resumed scan files turns alike. */
@@ -348,72 +344,28 @@ function reindexEntries(entries: TransformedEntry[], startIndex: number): Transf
   }));
 }
 
-async function readTailCandidateEvents(
-  eventsPath: string,
-  sessionId: string,
-  limit: number,
-  minimumBytes = 0,
-): Promise<TailCandidateEvents> {
-  const fileStat = await stat(eventsPath);
-  const fileSize = fileStat.size;
-  if (fileSize === 0) {
-    return {
-      events: [],
-      bytesRead: 0,
-      fileSize,
-      mtimeMs: fileStat.mtimeMs,
-      startOffset: 0,
-      readFullFile: true,
-      malformedCandidateCount: 0,
-      fullContentBuffer: Buffer.alloc(0),
-    };
-  }
-
-  let bytesToRead = fileSize <= RECENT_MESSAGES_SINGLE_READ_MAX_BYTES
-    ? fileSize
-    : Math.min(fileSize, Math.max(minimumBytes, RECENT_MESSAGES_INITIAL_TAIL_BYTES));
-  const maxTailBytes = Math.min(fileSize, RECENT_MESSAGES_MAX_TAIL_BYTES);
-  let latest: TailCandidateEvents | undefined;
-  const file = await open(eventsPath, "r");
-
-  try {
-    while (true) {
-      const position = Math.max(0, fileSize - bytesToRead);
-      const buffer = Buffer.alloc(bytesToRead);
-      const { bytesRead } = await file.read(buffer, 0, bytesToRead, position);
-      let contentBuffer = buffer.subarray(0, bytesRead);
-      let startOffset = position;
-      if (position > 0) {
-        const firstNewline = contentBuffer.indexOf(0x0a);
-        if (firstNewline >= 0) {
-          contentBuffer = contentBuffer.subarray(firstNewline + 1);
-          startOffset = position + firstNewline + 1;
-        } else {
-          contentBuffer = Buffer.alloc(0);
-          startOffset = position + bytesRead;
-        }
-      }
-      const parsed = parseTailEvents(contentBuffer.toString("utf-8"));
-      latest = {
-        events: parsed.events,
-        bytesRead,
-        fileSize,
-        mtimeMs: fileStat.mtimeMs,
-        startOffset,
-        readFullFile: position === 0,
-        malformedCandidateCount: parsed.malformedCandidateCount,
-        ...(position === 0 ? { fullContentBuffer: contentBuffer } : {}),
-      };
-
-      const transformedCount = transformEventsToMessages(parsed.events, sessionId).length;
-      if (position === 0 || transformedCount >= limit || bytesToRead >= maxTailBytes) {
-        return latest;
-      }
-      bytesToRead = Math.min(maxTailBytes, bytesToRead * 2);
+/** Parses from a checkpoint to `endOffset`, yielding often since a page can span many megabytes. */
+async function readEventsFrom(eventsPath: string, startOffset: number, endOffset: number): Promise<unknown[]> {
+  const events: unknown[] = [];
+  const addRecord = (record: Buffer): void => {
+    const line = withoutCarriageReturn(record).toString("utf-8").trim();
+    if (!line) return;
+    try {
+      events.push(projectTranscriptEvent(JSON.parse(line)));
+    } catch {
+      // The stats fold counts malformed lines.
     }
+  };
+  const file = await open(eventsPath, "r");
+  try {
+    const { trailing } = await scanJsonlRecords(file, addRecord, {
+      start: startOffset, end: endOffset, chunkBytes: EVENT_LOG_STATS_SCAN_CHUNK_BYTES,
+    });
+    if (trailing) addRecord(trailing.record);
   } finally {
     await file.close();
   }
+  return events;
 }
 
 function createEventLogStatsScannerState(agentTurnsStamped = false): EventLogStatsScannerState {
@@ -427,9 +379,8 @@ function createEventLogStatsScannerState(agentTurnsStamped = false): EventLogSta
     visibleVisualToolCalls: [],
     turnIndex: 0,
     cursor,
-    hasUsageRecords: false,
-    baseCheckpoint: { offset: -1, cursor: cloneTranscriptCursor(cursor) },
-    checkpoints: [],
+    turnDetails: createTranscriptTurnDetailsState(),
+    checkpoints: [{ startOffset: 0, cursor: cloneTranscriptCursor(cursor), entriesBefore: 0 }],
     activity: {
       openVisibleToolCallIds: [],
       quietTurn: false,
@@ -447,8 +398,8 @@ function cloneEventLogStatsScannerState(
     openVisibleToolCallIds: [...state.openVisibleToolCallIds],
     visibleVisualToolCalls: state.visibleVisualToolCalls.map(([id, name]) => [id, name]),
     cursor: cloneTranscriptCursor(state.cursor),
-    baseCheckpoint: { ...state.baseCheckpoint, cursor: cloneTranscriptCursor(state.baseCheckpoint.cursor) },
-    checkpoints: state.checkpoints.map((checkpoint) => ({ ...checkpoint, cursor: cloneTranscriptCursor(checkpoint.cursor) })),
+    turnDetails: cloneTranscriptTurnDetailsState(state.turnDetails),
+    checkpoints: [...state.checkpoints],
     activity: {
       ...state.activity,
       openVisibleToolCallIds: [...state.activity.openVisibleToolCallIds],
@@ -466,8 +417,24 @@ function createEventLogStatsScanner(sessionId: string, initialState?: EventLogSt
   const visibleActivityTracker = createVisibleActivityTracker(sessionId, state.activity);
   const agentFold = new TranscriptAgentFold(state.agents);
   const agentOwners = new AgentEventOwners(state.agentOwners);
+  const turnDetails = new TranscriptTurnDetailsFold(state.turnDetails);
 
   const processLine = (lineBuffer: Buffer, lineStartOffset: number): void => {
+    foldLine(lineBuffer, lineStartOffset);
+    const startOffset = lineStartOffset + lineBuffer.length + 1;
+    const last = state.checkpoints.at(-1)!;
+    if (
+      state.totalEntries - last.entriesBefore < EVENT_LOG_CHECKPOINT_ENTRY_SPACING
+      && startOffset - last.startOffset < EVENT_LOG_CHECKPOINT_BYTE_SPACING
+    ) return;
+    state.checkpoints.push({
+      startOffset,
+      cursor: cloneTranscriptCursor(state.cursor),
+      entriesBefore: state.totalEntries,
+    });
+  };
+
+  const foldLine = (lineBuffer: Buffer, lineStartOffset: number): void => {
     const line = withoutCarriageReturn(lineBuffer).toString("utf-8").trim();
     if (!line) return;
     state.eventCount += 1;
@@ -494,20 +461,9 @@ function createEventLogStatsScanner(sessionId: string, initialState?: EventLogSt
       state.latestTurnId = getSdkTurnId(event) ?? `turn-${state.turnIndex}`;
     }
     if (isTurnTerminalEvent(event) && eventId) state.latestTerminalEventId = eventId;
-    const turnBoundary = advanceTranscriptTurnBoundary(state.turnBoundary, event);
-    if (type === "user.message" && turnBoundary !== state.turnBoundary) {
-      state.turnStartOffset = turnBoundary ? lineStartOffset : undefined;
-    }
-    state.turnBoundary = turnBoundary;
-    if (type === "session.usage_record") state.hasUsageRecords = true;
+    turnDetails.observe(event, lineStartOffset);
     const pending = state.cursor.pendingTerminalCompletion;
-    if (advanceTranscriptCursor(state.cursor, event, agentOwners)) {
-      state.checkpoints.push({
-        offset: lineStartOffset,
-        cursor: cloneTranscriptCursor(state.cursor),
-        turnStartOffset: state.turnStartOffset,
-      });
-    }
+    advanceTranscriptCursor(state.cursor, event, agentOwners);
     // Thinking is an entry of its own, ahead of the message entry the same event may also yield.
     if (getVisibleReasoningText(event)) state.totalEntries += 1;
     // An autopilot continuation is shown as a marker but is not visible activity.
@@ -571,51 +527,35 @@ function createEventLogStatsScanner(sessionId: string, initialState?: EventLogSt
   return { processLine, syncState };
 }
 
-/** Future cursors are >= scannedBytes - RECENT_MESSAGES_MAX_TAIL_BYTES, so older ones collapse. */
-function pruneCursorCheckpoints(state: EventLogStatsScannerState, scannedBytes: number): void {
-  const minUsefulOffset = scannedBytes - RECENT_MESSAGES_MAX_TAIL_BYTES;
-  let collapseCount = 0;
-  while (
-    collapseCount < state.checkpoints.length
-    && state.checkpoints[collapseCount]!.offset < minUsefulOffset
-  ) {
-    collapseCount += 1;
-  }
-  // Backstop for logs with very short turns, where the tail window alone bounds nothing useful.
-  const overflow = state.checkpoints.length - collapseCount - EVENT_LOG_TURN_CHECKPOINT_MAX;
-  if (overflow > 0) collapseCount += overflow;
-  if (collapseCount === 0) return;
-  state.baseCheckpoint = state.checkpoints[collapseCount - 1]!;
-  state.checkpoints = state.checkpoints.slice(collapseCount);
-}
-
-/** Last checkpoint before `cursorOffset`; undefined if the backstop merged it into a later base. */
-function resolveTranscriptCheckpoint(
-  state: EventLogStatsScannerState,
-  cursorOffset: number,
-): CursorCheckpoint | undefined {
-  if (state.baseCheckpoint.offset >= cursorOffset) return undefined;
-  let selected = state.baseCheckpoint;
-  let low = 0;
-  let high = state.checkpoints.length - 1;
-  while (low <= high) {
-    const mid = (low + high) >> 1;
-    const checkpoint = state.checkpoints[mid]!;
-    if (checkpoint.offset < cursorOffset) {
-      selected = checkpoint;
-      low = mid + 1;
-    } else {
-      high = mid - 1;
+/** Drops what only pages longer than the reach would need, and thins what longer pages use. */
+function pruneCheckpoints(state: EventLogStatsScannerState, scannedBytes: number): void {
+  const oldest = Math.max(0, findPageCheckpoint(state, EVENT_LOG_CHECKPOINT_ENTRY_REACH));
+  const kept: PageCheckpoint[] = [];
+  for (let index = oldest; index < state.checkpoints.length; index += 1) {
+    const older = kept.at(-1);
+    const newer = state.checkpoints[index + 1];
+    if (older && newer) {
+      const entriesAfterNewer = state.totalEntries - newer.entriesBefore;
+      const redundant = entriesAfterNewer >= EVENT_LOG_CHECKPOINT_DENSE_ENTRIES
+        && state.totalEntries - older.entriesBefore <= entriesAfterNewer * EVENT_LOG_CHECKPOINT_THIN_RATIO
+        && scannedBytes - older.startOffset <= (scannedBytes - newer.startOffset) * EVENT_LOG_CHECKPOINT_THIN_RATIO;
+      if (redundant) continue;
     }
+    kept.push(state.checkpoints[index]!);
   }
-  return { ...selected, cursor: cloneTranscriptCursor(selected.cursor) };
+  state.checkpoints = kept;
+  const { startOffset } = state.checkpoints[0]!;
+  state.turnDetails.finished = state.turnDetails.finished.filter((turn) => turn.offset >= startOffset);
 }
 
-function buildEventLogStats(
-  state: EventLogStatsScannerState,
-  cursorOffset: number,
-): EventLogStats {
-  const checkpoint = resolveTranscriptCheckpoint(state, cursorOffset);
+/** Latest checkpoint with `entries` after it; -1 if the page starts before them all. */
+function findPageCheckpoint(state: EventLogStatsScannerState, entries: number): number {
+  let index = state.checkpoints.length - 1;
+  while (index >= 0 && state.totalEntries - state.checkpoints[index]!.entriesBefore < entries) index -= 1;
+  return index < 0 && state.checkpoints[0]!.startOffset === 0 ? 0 : index;
+}
+
+function buildEventLogStats(state: EventLogStatsScannerState): EventLogStats {
   return {
     eventCount: state.eventCount,
     candidateEventCount: state.candidateEventCount,
@@ -624,8 +564,6 @@ function buildEventLogStats(
     ...(state.activity.lastVisibleActivityAt
       ? { lastVisibleActivityAt: state.activity.lastVisibleActivityAt }
       : {}),
-    ...(checkpoint ? { cursor: checkpoint.cursor, turnStartOffset: checkpoint.turnStartOffset } : {}),
-    hasUsageRecords: state.hasUsageRecords,
     coverage: {
       ...(state.latestEventId ? { latestEventId: state.latestEventId } : {}),
       ...(state.latestTurnId ? { latestTurnId: state.latestTurnId } : {}),
@@ -638,7 +576,6 @@ function buildEventLogStats(
 function scanEventLogStatsFromBuffer(
   contentBuffer: Buffer,
   sessionId: string,
-  cursorOffset: number,
 ): EventLogStats {
   const scanner = createEventLogStatsScanner(sessionId);
   let lineStart = 0;
@@ -654,7 +591,7 @@ function scanEventLogStatsFromBuffer(
     scanner.processLine(contentBuffer.subarray(lineStart), lineStart);
   }
 
-  return buildEventLogStats(scanner.syncState(), cursorOffset);
+  return buildEventLogStats(scanner.syncState());
 }
 
 /** Samples head, middle and end of the scanned region: appends keep them, rewrites change one. */
@@ -678,12 +615,26 @@ async function readScannedRegionFingerprint(
   return hash.digest("hex");
 }
 
+interface EventLogStatsScan {
+  state: EventLogStatsScannerState;
+  resumedFrom: number;
+  scannedBytes: number;
+  waitedMs: number;
+  /** The scanned region as it was before the scan. */
+  regionFingerprint: string;
+  fileId: string;
+}
+
+function getFileId(fileStat: { dev: number; ino: number }): string {
+  return `${fileStat.dev}:${fileStat.ino}`;
+}
+
 /** Resumes the cached fold if the log only grew; fingerprints catch rewrites (compaction, undo). */
 async function scanEventLogStats(
   eventsPath: string,
   sessionId: string,
   upToBytes: number,
-): Promise<{ state: EventLogStatsScannerState; resumedFrom: number; scannedBytes: number; waitedMs: number }> {
+): Promise<EventLogStatsScan> {
   const cached = getCachedEventLogStatsEntry(eventsPath, sessionId);
   const generation = eventLogStatsCacheGeneration;
   const file = await open(eventsPath, "r");
@@ -691,7 +642,9 @@ async function scanEventLogStats(
   let waitedMs = 0;
   try {
     const fileStat = await file.stat();
-    const fileId = `${fileStat.dev}:${fileStat.ino}`;
+    const fileId = getFileId(fileStat);
+    // Taken before folding: one taken after could match a log rewritten while it was being read.
+    const regionFingerprint = await readScannedRegionFingerprint(file, upToBytes);
     let startOffset = 0;
     let state: EventLogStatsScannerState | undefined;
     if (
@@ -735,13 +688,14 @@ async function scanEventLogStats(
     }
     const { scannedBytes } = folded;
 
-    pruneCursorCheckpoints(folded.complete, scannedBytes);
-    if (scannedBytes > 0 && eventLogStatsCacheGeneration === generation) {
-      const fingerprint = await readScannedRegionFingerprint(file, scannedBytes);
+    pruneCheckpoints(folded.complete, scannedBytes);
+    const fingerprint = await readScannedRegionFingerprint(file, scannedBytes);
+    const stable = await readScannedRegionFingerprint(file, upToBytes) === regionFingerprint;
+    if (stable && scannedBytes > 0 && eventLogStatsCacheGeneration === generation) {
       const current = getCachedEventLogStatsEntry(eventsPath, sessionId);
       // Concurrent readers must never move the cache backwards.
       const isNewer = !current || current.fileId !== fileId || current.scannedBytes <= scannedBytes;
-      if (eventLogStatsCacheGeneration === generation && isNewer) {
+      if (isNewer) {
         setCachedEventLogStatsEntry({
           eventsPath,
           sessionId,
@@ -753,9 +707,20 @@ async function scanEventLogStats(
       }
     }
 
-    return { state: folded.state, resumedFrom: startOffset, scannedBytes, waitedMs };
+    return { state: folded.state, resumedFrom: startOffset, scannedBytes, waitedMs, regionFingerprint, fileId };
   } finally {
     releaseSlot?.();
+    await file.close();
+  }
+}
+
+/** True when the log still begins with what the scan covered, so only appends followed. */
+async function onlyAppendedSince(eventsPath: string, scan: EventLogStatsScan, upToBytes: number): Promise<boolean> {
+  const file = await open(eventsPath, "r");
+  try {
+    return getFileId(await file.stat()) === scan.fileId
+      && await readScannedRegionFingerprint(file, upToBytes) === scan.regionFingerprint;
+  } finally {
     await file.close();
   }
 }
@@ -1003,7 +968,105 @@ export async function listSessionsFromDisk(
   return sessions;
 }
 
-/** Reads history from events.jsonl; the latest page uses a bounded tail read. */
+interface LatestPage {
+  stats: EventLogStats;
+  events: unknown[];
+  messages: TransformedEntry[];
+  startOffset: number;
+  bytesRead: number;
+  /** Set when the page came from a checkpoint; says which bytes it is true for. */
+  scan?: EventLogStatsScan;
+}
+
+async function readWholeLogPage(
+  deps: SessionDiskReaderDeps,
+  sessionId: string,
+  eventsPath: string,
+  fileSize: number,
+): Promise<LatestPage> {
+  const tRead = Date.now();
+  const buffer = Buffer.alloc(fileSize);
+  const file = await open(eventsPath, "r");
+  let bytesRead: number;
+  try {
+    ({ bytesRead } = await file.read(buffer, 0, fileSize, 0));
+  } finally {
+    await file.close();
+  }
+  const content = buffer.subarray(0, bytesRead);
+  const { events, malformedCandidateCount } = parseTailEvents(content.toString("utf-8"));
+  deps.recordSpan("session.readFromDisk.tailRead", Date.now() - tRead, sessionId, {
+    bytesRead,
+    fileSize,
+    startOffset: 0,
+    readFullFile: true,
+    tailEventCount: events.length,
+    malformedCandidateCount,
+  });
+  const tStats = Date.now();
+  const stats = scanEventLogStatsFromBuffer(content, sessionId);
+  const messages = transformEventsToMessages(events, sessionId);
+  deps.recordSpan("session.readFromDisk.stats", Date.now() - tStats, sessionId, {
+    cacheResult: "derived",
+    eventCount: stats.eventCount,
+    candidateEventCount: stats.candidateEventCount,
+    malformedCandidateCount: stats.malformedCandidateCount,
+    totalMessages: stats.totalEntries,
+  });
+  return { stats, events, messages, startOffset: 0, bytesRead };
+}
+
+/** Reads only from the checkpoint the page starts at; undefined if it starts before them all. */
+async function readCheckpointPage(
+  deps: SessionDiskReaderDeps,
+  sessionId: string,
+  eventsPath: string,
+  fileSize: number,
+  limit: number,
+): Promise<LatestPage | undefined> {
+  const tStats = Date.now();
+  const scan = await scanEventLogStats(eventsPath, sessionId, fileSize);
+  const stats = buildEventLogStats(scan.state);
+  deps.recordSpan("session.readFromDisk.stats", Date.now() - tStats, sessionId, {
+    cacheResult: scan.resumedFrom > 0
+      ? (scan.scannedBytes > scan.resumedFrom ? "resumed" : "hit")
+      : "miss",
+    resumedFromOffset: scan.resumedFrom,
+    scannedBytes: scan.scannedBytes - scan.resumedFrom,
+    scanQueueWaitMs: scan.waitedMs,
+    eventCount: stats.eventCount,
+    candidateEventCount: stats.candidateEventCount,
+    malformedCandidateCount: stats.malformedCandidateCount,
+    totalMessages: stats.totalEntries,
+  });
+
+  const turnDetails = new TranscriptTurnDetailsFold(scan.state.turnDetails).byMessageId();
+  let index = findPageCheckpoint(scan.state, limit);
+  while (index >= 0) {
+    const { startOffset, cursor } = scan.state.checkpoints[index]!;
+    const tRead = Date.now();
+    const events = await readEventsFrom(eventsPath, startOffset, fileSize);
+    const messages = transformEventsToMessages(events, sessionId, {
+      initialCursor: cursor, turnDetails, agentOwners: scan.state.agentOwners,
+    });
+    const bytesRead = fileSize - startOffset;
+    deps.recordSpan("session.readFromDisk.tailRead", Date.now() - tRead, sessionId, {
+      bytesRead,
+      fileSize,
+      startOffset,
+      readFullFile: startOffset === 0,
+      tailEventCount: events.length,
+    });
+    if (startOffset === 0 || messages.length >= Math.min(limit, stats.totalEntries)) {
+      return { stats, events, messages, startOffset, bytesRead, scan };
+    }
+    // A card counted where its tool finished shows where the tool began, so it can fall short.
+    index = index === 0 ? -1 : index >> 1;
+  }
+  return undefined;
+}
+
+/** Reads history from events.jsonl; the latest page of a large log reads only its own part. */
 export async function readMessagesFromDisk(
   deps: SessionDiskReaderDeps,
   sessionId: string,
@@ -1020,140 +1083,40 @@ export async function readMessagesFromDisk(
     return readMessagesFromDiskFull(deps, sessionId, eventsPath, t0, opts);
   }
 
-  const tailPromise = (async () => {
-    const tTail = Date.now();
-    const tail = await readTailCandidateEvents(eventsPath, sessionId, latestLimit);
-    deps.recordSpan("session.readFromDisk.tailRead", Date.now() - tTail, sessionId, {
-      bytesRead: tail.bytesRead,
-      fileSize: tail.fileSize,
-      mtimeMs: tail.mtimeMs,
-      startOffset: tail.startOffset,
-      readFullFile: tail.readFullFile,
-      tailEventCount: tail.events.length,
-      malformedCandidateCount: tail.malformedCandidateCount,
-    });
-    return tail;
-  })();
-  let tail: TailCandidateEvents;
+  let page: LatestPage | undefined;
+  let fileSize: number;
+  let fallbackReason: string | undefined;
   try {
-    tail = await tailPromise;
-  } catch (err) {
-    if (isFileNotFoundError(err)) return emptyReadResult();
-    throw err;
-  }
-
-  const initialFileSize = tail.fileSize;
-  const initialMtimeMs = tail.mtimeMs;
-  let stats: EventLogStats;
-  let derivedTailMessages: TransformedEntry[] | undefined;
-  try {
-    if (tail.readFullFile && tail.fullContentBuffer) {
-      const tStats = Date.now();
-      stats = scanEventLogStatsFromBuffer(tail.fullContentBuffer, sessionId, tail.startOffset);
-      derivedTailMessages = transformEventsToMessages(tail.events, sessionId, { initialCursor: stats.cursor });
-      deps.recordSpan("session.readFromDisk.stats", Date.now() - tStats, sessionId, {
-        cacheResult: "derived",
-        eventCount: stats.eventCount,
-        candidateEventCount: stats.candidateEventCount,
-        malformedCandidateCount: stats.malformedCandidateCount,
-        totalMessages: stats.totalEntries,
-        initialTurnIndex: stats.cursor?.turnIndex,
-        hasActiveTurn: stats.cursor?.activeTurnId !== undefined,
-      });
+    const before = await stat(eventsPath);
+    fileSize = before.size;
+    page = fileSize <= RECENT_MESSAGES_SINGLE_READ_MAX_BYTES
+      ? await readWholeLogPage(deps, sessionId, eventsPath, fileSize)
+      : await readCheckpointPage(deps, sessionId, eventsPath, fileSize, latestLimit);
+    if (!page) {
+      fallbackReason = "page-before-checkpoints";
     } else {
-      const tStats = Date.now();
-      const scan = await scanEventLogStats(eventsPath, sessionId, tail.fileSize);
-      stats = buildEventLogStats(scan.state, tail.startOffset);
-      if (stats.hasUsageRecords && stats.turnStartOffset !== undefined && stats.turnStartOffset < tail.startOffset) {
-        // Include the prompt that owns the first partial turn, not just its latest follow-up.
-        const minimumBytes = tail.fileSize - Math.max(0, stats.turnStartOffset - 1);
-        if (minimumBytes > RECENT_MESSAGES_MAX_TAIL_BYTES) {
-          deps.recordSpan("session.readFromDisk.tailFallback", Date.now() - t0, sessionId, {
-            reason: "turn-details-boundary",
-          });
-          return readMessagesFromDiskFull(deps, sessionId, eventsPath, t0, opts, {
-            fallbackReason: "turn-details-boundary",
-          });
-        }
-        tail = await readTailCandidateEvents(eventsPath, sessionId, latestLimit, minimumBytes);
-        stats = buildEventLogStats(scan.state, tail.startOffset);
-      }
-      const statsMs = Date.now() - tStats;
-      deps.recordSpan("session.readFromDisk.stats", statsMs, sessionId, {
-        cacheResult: scan.resumedFrom > 0
-          ? (scan.scannedBytes > scan.resumedFrom ? "resumed" : "hit")
-          : "miss",
-        resumedFromOffset: scan.resumedFrom,
-        scannedBytes: scan.scannedBytes - scan.resumedFrom,
-        scanQueueWaitMs: scan.waitedMs,
-        eventCount: stats.eventCount,
-        candidateEventCount: stats.candidateEventCount,
-        malformedCandidateCount: stats.malformedCandidateCount,
-        totalMessages: stats.totalEntries,
-        initialTurnIndex: stats.cursor?.turnIndex,
-        hasActiveTurn: stats.cursor?.activeTurnId !== undefined,
-      });
+      const after = await stat(eventsPath);
+      const appended = after.size > fileSize && page.scan !== undefined
+        && await onlyAppendedSince(eventsPath, page.scan, fileSize);
+      if (after.size !== fileSize && !appended) fallbackReason = "file-size-changed";
+      else if (after.mtimeMs !== before.mtimeMs && !appended) fallbackReason = "file-mtime-changed";
     }
   } catch (err) {
     if (isFileNotFoundError(err)) return emptyReadResult();
     throw err;
   }
-
-  let currentFileStat: Awaited<ReturnType<typeof stat>>;
-  try {
-    currentFileStat = await stat(eventsPath);
-  } catch (err) {
-    if (isFileNotFoundError(err)) return emptyReadResult();
-    throw err;
-  }
-  if (currentFileStat.size !== initialFileSize || currentFileStat.mtimeMs !== initialMtimeMs) {
-    const fallbackReason = currentFileStat.size !== initialFileSize ? "file-size-changed" : "file-mtime-changed";
+  if (!page || fallbackReason) {
     deps.recordSpan("session.readFromDisk.tailFallback", Date.now() - t0, sessionId, {
       reason: fallbackReason,
-      initialFileSize,
-      currentFileSize: currentFileStat.size,
-      initialMtimeMs,
-      currentMtimeMs: currentFileStat.mtimeMs,
+      fileSize,
     });
-    return readMessagesFromDiskFull(deps, sessionId, eventsPath, t0, opts, {
-      fallbackReason,
-    });
+    return readMessagesFromDiskFull(deps, sessionId, eventsPath, t0, opts, { fallbackReason });
   }
 
-  if (!stats.cursor) {
-    // The saved cursor for this window start was collapsed; guessing would mislabel turns.
-    deps.recordSpan("session.readFromDisk.tailFallback", Date.now() - t0, sessionId, {
-      reason: "cursor-unavailable",
-      startOffset: tail.startOffset,
-      fileSize: tail.fileSize,
-    });
-    return readMessagesFromDiskFull(deps, sessionId, eventsPath, t0, opts, {
-      fallbackReason: "cursor-unavailable",
-    });
-  }
-
-  const tTransform = Date.now();
-  const tailMessages = derivedTailMessages
-    ?? transformEventsToMessages(tail.events, sessionId, { initialCursor: stats.cursor });
-  const transformMs = derivedTailMessages ? 0 : Date.now() - tTransform;
-
-  if (!tail.readFullFile && tailMessages.length < Math.min(latestLimit, stats.totalEntries)) {
-    deps.recordSpan("session.readFromDisk.tailFallback", Date.now() - t0, sessionId, {
-      reason: "tail-insufficient",
-      tailMessageCount: tailMessages.length,
-      totalMessages: stats.totalEntries,
-      bytesRead: tail.bytesRead,
-      fileSize: tail.fileSize,
-    });
-    return readMessagesFromDiskFull(deps, sessionId, eventsPath, t0, opts, {
-      fallbackReason: "tail-insufficient",
-      tailMessageCount: tailMessages.length,
-    });
-  }
-
+  const { stats, events, messages: pageMessages } = page;
   deps.persistLastVisibleActivityAt(sessionId, stats.lastVisibleActivityAt);
-  const total = Math.max(stats.totalEntries, tailMessages.length);
-  const sliced = tailMessages.slice(Math.max(0, tailMessages.length - latestLimit));
+  const total = Math.max(stats.totalEntries, pageMessages.length);
+  const sliced = pageMessages.slice(Math.max(0, pageMessages.length - latestLimit));
   const start = Math.max(0, total - sliced.length);
   const messages = reindexEntries(sliced, start);
 
@@ -1161,14 +1124,13 @@ export async function readMessagesFromDisk(
     mode: "tail",
     eventCount: stats.eventCount,
     candidateEventCount: stats.candidateEventCount,
-    tailEventCount: tail.events.length,
-    malformedCandidateCount: stats.malformedCandidateCount + (tail.readFullFile ? 0 : tail.malformedCandidateCount),
+    tailEventCount: events.length,
+    malformedCandidateCount: stats.malformedCandidateCount,
     messageCount: messages.length,
     totalMessages: total,
-    transformMs,
-    bytesRead: tail.bytesRead,
-    fileSize: tail.fileSize,
-    readFullFile: tail.readFullFile,
+    bytesRead: page.bytesRead,
+    fileSize,
+    readFullFile: page.startOffset === 0,
   });
 
   return {
@@ -1176,7 +1138,7 @@ export async function readMessagesFromDisk(
     total,
     hasMore: start > 0,
     lastVisibleActivityAt: stats.lastVisibleActivityAt,
-    coverage: withLatestEventId(stats.coverage, tail.events),
+    coverage: withLatestEventId(stats.coverage, events),
     agents: stats.agents,
   };
 }

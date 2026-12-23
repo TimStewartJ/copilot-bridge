@@ -3,57 +3,70 @@ import type { ChatTurnPhase } from "../shared/chat-turn-details.js";
 
 const MAX_REPLACED_ANSWER_CHARS = 12_000;
 
+export interface FusionPhaseFoldState {
+  resolvedIds: string[];
+  finalPhaseIds: string[];
+  phases: Array<{ phaseId: string; phase: ChatTurnPhase; draft?: string }>;
+}
+
+export function createFusionPhaseFoldState(): FusionPhaseFoldState {
+  return { resolvedIds: [], finalPhaseIds: [], phases: [] };
+}
+
+export function cloneFusionPhaseFoldState(state: FusionPhaseFoldState): FusionPhaseFoldState {
+  return { resolvedIds: [...state.resolvedIds], finalPhaseIds: [...state.finalPhaseIds], phases: [...state.phases] };
+}
+
 /** Optional translation of runtime routing events into details the transcript can render. */
-export function fusionPhasesFromEvents(events: readonly unknown[]): ChatTurnPhase[] | undefined {
-  const resolvedIds = new Set<string>();
-  const finalPhaseIds = new Set<string>();
-  const phaseEvents: Array<{ phaseId: string; data: Record<string, unknown> }> = [];
-
-  for (const raw of events) {
-    if (!isRecord(raw) || !isRecord(raw.data)) continue;
-    if (typeof raw.agentId === "string" && raw.agentId) continue;
-    const data = raw.data;
-    if (raw.type === "session.fusion_resolved" && typeof data.fusionId === "string") {
-      resolvedIds.add(data.fusionId);
-      continue;
-    }
-    if (raw.type === "session.fusion_completed" && typeof data.finalSourcePhaseId === "string") {
-      finalPhaseIds.add(data.finalSourcePhaseId);
-      continue;
-    }
-    if (raw.type !== "assistant.fusion_phase_completed") continue;
-    if (
-      typeof data.fusionId !== "string"
-      || (resolvedIds.size > 0 && !resolvedIds.has(data.fusionId))
-      || typeof data.phaseId !== "string"
-    ) continue;
-    phaseEvents.push({ phaseId: data.phaseId, data });
+export function observeFusionEvent(state: FusionPhaseFoldState, raw: unknown): void {
+  if (!isRecord(raw) || !isRecord(raw.data)) return;
+  if (typeof raw.agentId === "string" && raw.agentId) return;
+  const data = raw.data;
+  if (raw.type === "session.fusion_resolved" && typeof data.fusionId === "string") {
+    if (!state.resolvedIds.includes(data.fusionId)) state.resolvedIds.push(data.fusionId);
+    return;
   }
+  if (raw.type === "session.fusion_completed" && typeof data.finalSourcePhaseId === "string") {
+    if (!state.finalPhaseIds.includes(data.finalSourcePhaseId)) state.finalPhaseIds.push(data.finalSourcePhaseId);
+    return;
+  }
+  if (raw.type !== "assistant.fusion_phase_completed") return;
+  if (
+    typeof data.fusionId !== "string"
+    || (state.resolvedIds.length > 0 && !state.resolvedIds.includes(data.fusionId))
+    || typeof data.phaseId !== "string"
+    || typeof data.model !== "string"
+    || typeof data.phaseKind !== "string"
+  ) return;
 
-  const phases = phaseEvents.flatMap(({ phaseId, data }) => {
-    if (typeof data.model !== "string" || typeof data.phaseKind !== "string") return [];
-    const phase: ChatTurnPhase = {
+  const content = typeof data.content === "string" ? data.content : undefined;
+  const note = content !== undefined && isReviewPhase(data.phaseKind) ? reviewRationale(content) : undefined;
+  const draft = content !== undefined && isDraftPhase(data.phaseKind)
+    ? content.length > MAX_REPLACED_ANSWER_CHARS ? `${content.slice(0, MAX_REPLACED_ANSWER_CHARS)}…` : content
+    : undefined;
+  state.phases.push({
+    phaseId: data.phaseId,
+    phase: {
       model: data.model,
       label: phaseLabel(data.phaseKind),
-      final: finalPhaseIds.has(phaseId),
+      final: false,
       ...(typeof data.durationMs === "number" && Number.isFinite(data.durationMs) && data.durationMs >= 0
         ? { durationMs: data.durationMs }
         : {}),
       ...(typeof data.verdict === "string" && data.verdict ? { outcome: data.verdict } : {}),
-    };
-    if (isReviewPhase(data.phaseKind) && typeof data.content === "string") {
-      const rationale = reviewRationale(data.content);
-      if (rationale) phase.note = rationale;
-    } else if (!phase.final && isDraftPhase(data.phaseKind) && typeof data.content === "string") {
-      phase.replacedAnswer = data.content.length > MAX_REPLACED_ANSWER_CHARS
-        ? `${data.content.slice(0, MAX_REPLACED_ANSWER_CHARS)}…`
-        : data.content;
-    }
-    return [phase];
+      ...(note ? { note } : {}),
+    },
+    ...(draft === undefined ? {} : { draft }),
   });
+}
 
-  if (!phases.length) return undefined;
-  return phases;
+/** Which phase was final is only known once the turn's last routing event has been seen. */
+export function fusionPhases(state: FusionPhaseFoldState): ChatTurnPhase[] | undefined {
+  if (!state.phases.length) return undefined;
+  return state.phases.map(({ phaseId, phase, draft }) => {
+    const final = state.finalPhaseIds.includes(phaseId);
+    return { ...phase, final, ...(!final && draft !== undefined ? { replacedAnswer: draft } : {}) };
+  });
 }
 
 function phaseLabel(kind: string): string {
