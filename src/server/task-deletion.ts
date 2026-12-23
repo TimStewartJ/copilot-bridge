@@ -15,6 +15,7 @@ export function isTaskUntouched(ctx: AppContext, task: Task): boolean {
     && (ctx.triggerStore?.list({ taskId: task.id, includeInactive: true }).length ?? 0) === 0
     && ctx.checklistStore.listChecklistItems(task.id).length === 0
     && (ctx.taskHistoryStore?.countEntries(task.id) ?? 0) === 0
+    && (ctx.taskHistoryStore?.listArchives(task.id).length ?? 0) === 0
     && (ctx.tagStore?.getEntityTags("task", task.id).length ?? 0) === 0;
 }
 

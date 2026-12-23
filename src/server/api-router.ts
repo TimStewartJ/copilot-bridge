@@ -3781,6 +3781,31 @@ export function createApiRouter(
     res.json({ ok: true });
   });
 
+  router.post("/tasks/:id/history/reset", (req, res) => {
+    const task = ctx.taskStore.getTask(req.params.id);
+    if (!task) return res.status(404).json({ error: "Task not found" });
+    if (!ctx.taskHistoryStore) return res.status(503).json({ error: "Task history is not available" });
+    const archive = ctx.taskHistoryStore.resetHistory(task.id);
+    if (archive) ctx.globalBus.emit({ type: "task:changed", taskId: task.id });
+    res.json({ archive });
+  });
+
+  router.get("/tasks/:id/history/archives", (req, res) => {
+    const task = ctx.taskStore.getTask(req.params.id);
+    if (!task) return res.status(404).json({ error: "Task not found" });
+    if (!ctx.taskHistoryStore) return res.status(503).json({ error: "Task history is not available" });
+    res.json({ archives: ctx.taskHistoryStore.listArchives(task.id) });
+  });
+
+  router.get("/tasks/:id/history/archives/:archiveId", (req, res) => {
+    const task = ctx.taskStore.getTask(req.params.id);
+    if (!task) return res.status(404).json({ error: "Task not found" });
+    if (!ctx.taskHistoryStore) return res.status(503).json({ error: "Task history is not available" });
+    const entries = ctx.taskHistoryStore.listArchivedEntries(task.id, req.params.archiveId);
+    if (entries.length === 0) return res.status(404).json({ error: "History archive not found" });
+    res.json({ entries });
+  });
+
   router.get("/tasks/:id/completion-reports", (req, res) => {
     const task = ctx.taskStore.getTask(req.params.id);
     if (!task) return res.status(404).json({ error: "Task not found" });

@@ -420,6 +420,22 @@ function initSchema(db: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_task_history_entries_task ON task_history_entries(taskId, id);
 
+    -- Entries a history reset moved out; kept apart so no reader of the live table can show them.
+    CREATE TABLE IF NOT EXISTS task_history_archived_entries (
+      id INTEGER PRIMARY KEY,
+      archiveId TEXT NOT NULL,
+      archivedAt TEXT NOT NULL,
+      taskId TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+      at TEXT NOT NULL,
+      source TEXT NOT NULL,
+      sessionId TEXT,
+      scheduleId TEXT,
+      scheduleName TEXT,
+      text TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_task_history_archived_entries_task
+      ON task_history_archived_entries(taskId, archiveId, id);
+
     -- Task ↔ Work Item links
     CREATE TABLE IF NOT EXISTS task_work_items (
       taskId TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,

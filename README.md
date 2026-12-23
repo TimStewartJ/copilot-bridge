@@ -469,6 +469,22 @@ and watch state. Without an ID each call is a new send. Invalid input returns `4
 chat `404`, and a conflict or refusal `409`. If `code` is `unconfirmed`, the send may have
 succeeded; inspect the recipient before retrying, and never retry with a new ID.
 
+### Resetting a task's history
+
+`POST /api/tasks/:id/history/reset` (no body) gives a long-running task an empty history. It moves
+every entry into an archive in one step, so the task panel, `task_history_list` and the context
+new messages carry start fresh. The response is `{ "archive": { "id", "archivedAt",
+"entryCount", "firstEntryAt", "lastEntryAt" } }`, or `{ "archive": null }` when there was nothing to
+move. Repeating the call is safe, and each reset with entries makes its own archive.
+
+There is no agent tool for this, and nothing tells agents that an archive exists. To look back:
+
+- `GET /api/tasks/:id/history/archives` lists the task's archives, newest first.
+- `GET /api/tasks/:id/history/archives/:archiveId` returns every entry in one, newest first.
+
+A reset does not touch the task's chats, notes, checklist or completion reports, so old chats
+still hold what was said in them. Archives stay in the Bridge database and are deleted with the task.
+
 ### Moving chats to another model
 
 Open **Settings > Models > Move chats**, or search Settings for **Move chats**. Select one or more source

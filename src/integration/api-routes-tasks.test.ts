@@ -113,6 +113,28 @@ describe("Task routes", () => {
     expect(ctx.taskHistoryStore!.countEntries(task.id)).toBe(1);
   });
 
+  it("resets task history into an archive that the history route no longer shows", async () => {
+    const task = ctx.taskStore.createTask("Long-running");
+    const other = ctx.taskStore.createTask("Other");
+    ctx.taskHistoryStore!.addEntry(task.id, "Old finding", { source: "agent", sessionId: "run-1" });
+    const emit = vi.spyOn(ctx.globalBus, "emit");
+
+    const reset = await request(app).post(`/api/tasks/${task.id}/history/reset`).expect(200);
+    expect(reset.body.archive).toMatchObject({ entryCount: 1 });
+    expect(emit).toHaveBeenCalledWith({ type: "task:changed", taskId: task.id });
+    expect((await request(app).get(`/api/tasks/${task.id}/history`)).body).toEqual({ entries: [], total: 0 });
+
+    const archives = `/api/tasks/${task.id}/history/archives`;
+    expect((await request(app).get(archives)).body.archives).toEqual([reset.body.archive]);
+    expect((await request(app).get(`${archives}/${reset.body.archive.id}`)).body.entries)
+      .toEqual([expect.objectContaining({ text: "Old finding", sessionId: "run-1" })]);
+
+    expect((await request(app).post(`/api/tasks/${task.id}/history/reset`)).body).toEqual({ archive: null });
+    expect((await request(app).get(`/api/tasks/${other.id}/history/archives/${reset.body.archive.id}`)).status).toBe(404);
+    expect((await request(app).post("/api/tasks/missing-task/history/reset")).status).toBe(404);
+    expect((await request(app).get("/api/tasks/missing-task/history/archives")).status).toBe(404);
+  });
+
   it("PATCH saves task instructions and rebuilds the task's chats only when they change", async () => {
     const task = ctx.taskStore.createTask("Instructions task");
     const invalidate = vi.spyOn(ctx.sessionManager, "invalidateTaskSessionConfig");

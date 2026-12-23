@@ -76,6 +76,46 @@ describe("task history store", () => {
     expect(entries.find((entry) => entry.text === "Run found two units")).toMatchObject({ scheduleId: "s-1", scheduleName: "Daily search" });
     expect(entries.find((entry) => entry.text === "Already owned")).toMatchObject({ scheduleId: "s-0", scheduleName: "Old" });
     expect(entries.find((entry) => entry.text === "Other run")).not.toHaveProperty("scheduleId");
+
+    const archive = history.resetHistory(task.id)!;
+    expect(history.attributeToSchedule("run-2", "s-2", "Weekly search")).toBe(1);
+    expect(history.listArchivedEntries(task.id, archive.id).find((entry) => entry.text === "Other run"))
+      .toMatchObject({ scheduleId: "s-2", scheduleName: "Weekly search" });
   });
 
+  it("reset moves only the task's entries into a new archive each time", () => {
+    const { history, task, taskStore } = setup();
+    const other = taskStore.createTask("Other");
+    const kept = history.addEntry(other.id, "Other task's entry", { source: "user" });
+    history.addEntry(task.id, "Toured", { source: "user" }, "2026-01-01T10:00:00.000Z");
+    history.addEntry(task.id, "Signed", { source: "agent", sessionId: "run-1", scheduleId: "s-1", scheduleName: "Daily" }, "2026-02-01T10:00:00.000Z");
+    const before = history.listEntries(task.id);
+
+    const first = history.resetHistory(task.id, "2026-03-01T10:00:00.000Z")!;
+    expect(first).toMatchObject({
+      archivedAt: "2026-03-01T10:00:00.000Z", entryCount: 2,
+      firstEntryAt: "2026-01-01T10:00:00.000Z", lastEntryAt: "2026-02-01T10:00:00.000Z",
+    });
+    expect(history.listEntries(task.id)).toEqual([]);
+    expect(history.listEntries(other.id)).toEqual([kept]);
+    expect(history.listArchivedEntries(task.id, first.id)).toEqual(before);
+    expect(history.resetHistory(task.id)).toBeNull();
+
+    // A reused id would collide with an archived one on the next reset.
+    history.addEntry(task.id, "Moved in", { source: "user" });
+    const second = history.resetHistory(task.id)!;
+    expect(history.listArchives(task.id)).toEqual([second, first]);
+
+    taskStore.deleteTask(task.id);
+    expect(history.listArchives(task.id)).toEqual([]);
+  });
+
+  it("keeps the history when a reset fails halfway", () => {
+    const { db, history, task } = setup();
+    const entry = history.addEntry(task.id, "Keep me", { source: "user" });
+    db.exec("CREATE TRIGGER fail_delete BEFORE DELETE ON task_history_entries BEGIN SELECT RAISE(ABORT, 'disk'); END;");
+    expect(() => history.resetHistory(task.id)).toThrow("disk");
+    expect(history.listEntries(task.id)).toEqual([entry]);
+    expect(history.listArchives(task.id)).toEqual([]);
+  });
 });

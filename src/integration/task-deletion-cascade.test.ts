@@ -122,6 +122,10 @@ describe("task deletion session disposition", () => {
       ["has a history entry", (taskId) => {
         ctx.taskHistoryStore!.addEntry(taskId, "Decided to wait", { source: "user" });
       }],
+      ["has only archived history", (taskId) => {
+        ctx.taskHistoryStore!.addEntry(taskId, "Decided to wait", { source: "user" });
+        ctx.taskHistoryStore!.resetHistory(taskId);
+      }],
       ["has a tag", (taskId) => {
         ctx.tagStore!.setEntityTags("task", taskId, [ctx.tagStore!.createTag("release").id]);
       }],
