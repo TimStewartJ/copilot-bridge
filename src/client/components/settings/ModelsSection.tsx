@@ -22,6 +22,7 @@ import {
   defaultRoleTier,
   isFamilyChoice,
   isTierChoice,
+  MODEL_ROLE_GROUPS,
   MODEL_ROLE_INFO,
   MODEL_TIER_INFO,
   type ModelRole,
@@ -56,19 +57,6 @@ import { SettingsSection } from "./SettingsSection";
 import { settingsSectionAnchor } from "./settings-layout";
 
 const ROLES_KEY = ["models", "roles"] as const;
-
-/** The roles, in the order and groups the page shows them. */
-const ROLE_GROUPS: ReadonlyArray<{ label: string; roles: readonly ModelRole[] }> = [
-  { label: "Chats", roles: ["chat", "handsFree"] },
-  { label: "Bridge automation", roles: ["helm", "background", "helper"] },
-  { label: "Sub-agents", roles: ["subagents", "workers", "coder", "visual", "writer", "reviewers"] },
-];
-
-/** New chats and Trigger workers keep their own model in older settings; empty means this. */
-const EMPTY_CUSTOM_LABEL: Partial<Record<ModelRole, string>> = {
-  chat: "Copilot's default",
-  background: "Cheapest available",
-};
 
 interface ModelChoice {
   model: string;
@@ -259,7 +247,7 @@ export function ModelsSection({ draft, setDraft, moveAction, advancedOpen = fals
   const allTiersSet = MODEL_PRESET_SLOTS.every((slot) => presets[slot]?.model);
   const recommended = () => {
     const nextRoles: ModelRoles = {};
-    for (const group of ROLE_GROUPS) {
+    for (const group of MODEL_ROLE_GROUPS) {
       for (const role of group.roles) {
         const tier = MODEL_ROLE_INFO[role].recommended;
         if (tier) nextRoles[role] = { tier };
@@ -299,7 +287,7 @@ export function ModelsSection({ draft, setDraft, moveAction, advancedOpen = fals
           <Button size="sm" variant="ghost" disabled={!allTiersSet} title={allTiersSet ? undefined : "Set all three tiers first"} onClick={recommended}>Use recommended</Button>
         </div>
         <div className="space-y-5">
-          {ROLE_GROUPS.map((group) => <section key={group.label} aria-labelledby={`role-group-${group.label}`}>
+          {MODEL_ROLE_GROUPS.map((group) => <section key={group.label} aria-labelledby={`role-group-${group.label}`}>
             <h4 id={`role-group-${group.label}`} className="mb-1 text-xs font-medium text-text-secondary">{group.label}</h4>
             <SettingList>
               {group.roles.map((role) => <RoleRow key={role} role={role} draft={draft} view={resolved.get(role)} models={models} available={available}
@@ -583,7 +571,7 @@ function RoleRow({ role, draft, view, models, available, bestFamilies, onRole, o
   const supportsFamily = role !== "chat" && role !== "background";
   const selectedFamily = value === "family" ? familyChoice(draft, role) : undefined;
   const custom = value === "custom" ? customChoice(draft, role) : undefined;
-  const emptyLabel = EMPTY_CUSTOM_LABEL[role];
+  const emptyLabel = MODEL_ROLE_INFO[role].emptyLabel;
   const options = [
     ...MODEL_PRESET_SLOTS.map((slot) => ({ value: slot as RoleValue, label: MODEL_TIER_INFO[slot].label, disabled: !presets[slot]?.model, title: presets[slot]?.model ? undefined : "Set this tier first" })),
     ...(supportsFamily ? [{ value: "family" as RoleValue, label: "Family", disabled: bestFamilies.length === 0, title: bestFamilies.length > 0 ? "Best model from a chosen family" : "No model families available" }] : []),

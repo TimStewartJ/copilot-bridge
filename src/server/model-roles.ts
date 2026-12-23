@@ -1,6 +1,6 @@
 import type { AppSettings } from "./settings-store.js";
-import { modelMakerLabel, resolveBestModels, type BestModelCatalogEntry } from "../shared/best-models.js";
-import { defaultRoleTier, isFamilyChoice, isTierChoice, MODEL_ROLE_INFO, MODEL_TIER_INFO, type ModelRole, type ModelRolesView, type ResolvedModelRole } from "../shared/model-roles.js";
+import { canBeBestModel, modelMaker, modelMakerLabel, resolveBestModels, type BestModelCatalogEntry } from "../shared/best-models.js";
+import { defaultRoleTier, isFamilyChoice, isTierChoice, MODEL_ROLE_GROUPS, MODEL_ROLE_INFO, MODEL_TIER_INFO, type ModelRole, type ModelRolesView, type ModelSettingsCatalog, type ResolvedModelRole } from "../shared/model-roles.js";
 import { MODEL_PRESET_SLOTS, type ModelPresetSlot } from "../shared/model-presets.js";
 import type { CopilotContextTier } from "../shared/copilot-context.js";
 import { REASONING_EFFORT_LEVELS, resolveSupportedReasoningEffort } from "../shared/reasoning-effort.js";
@@ -141,7 +141,33 @@ export function describeModelRoles(settings: AppSettings, models: readonly RoleM
     const preset = settings.modelPresets?.[slot];
     if (preset) tiers[slot] = { ...preset };
   }
-  return { tiers, roles: roles.map((role) => resolveModelRole(settings, role, models)) };
+  return { tiers, roles: roles.map((role) => resolveModelRole(settings, role, models)), catalog: describeModelCatalog(models) };
+}
+
+export function describeModelCatalog(models: readonly RoleModelInfo[] | undefined): ModelSettingsCatalog {
+  const families = new Map<string, string[]>();
+  for (const model of models ?? []) {
+    if (!canBeBestModel(model)) continue;
+    const maker = modelMaker(model.id);
+    families.set(maker, [...(families.get(maker) ?? []), model.id]);
+  }
+  return {
+    tiers: MODEL_PRESET_SLOTS.map((id) => ({ id, label: MODEL_TIER_INFO[id].label })),
+    roles: MODEL_ROLE_GROUPS.flatMap((group) => group.roles.map((id) => {
+      const info = MODEL_ROLE_INFO[id];
+      const tier = defaultRoleTier(id);
+      return {
+        id,
+        label: info.label,
+        description: [info.description, info.effortNote].filter(Boolean).join(" "),
+        group: group.label,
+        defaultLabel: info.emptyLabel ?? (tier ? `Default (${MODEL_TIER_INFO[tier].label})` : "Same as chat"),
+        accepts: info.ownModelPath ? ["tier", "model"] : ["tier", "family", "model"],
+        ...(info.ownModelPath ? { ownModelPath: info.ownModelPath } : {}),
+      };
+    })),
+    families: [...families].map(([id, ids]) => ({ id, label: modelMakerLabel(id), models: ids })),
+  };
 }
 
 function lowerFirst(text: string): string {

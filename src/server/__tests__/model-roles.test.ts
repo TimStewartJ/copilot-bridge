@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { setupTestDb } from "./helpers.js";
 import { createSettingsStore } from "../settings-store.js";
-import { resolveModelRole } from "../model-roles.js";
+import { MODEL_ROLES } from "../../shared/model-roles.js";
+import { describeModelCatalog, resolveModelRole } from "../model-roles.js";
 import { buildSubagentPlan, drawReviewers, eligibleReviewers, reviewTaskArgs } from "../../shared/subagent-settings.js";
 
 const PRESETS = {
@@ -333,3 +334,24 @@ describe("sub-agent plan", () => {
   });
 });
 
+
+describe("describeModelCatalog", () => {
+  it("lists every role once, so clients need no copy of the list", () => {
+    const { roles } = describeModelCatalog(undefined);
+    expect(roles.map((role) => role.id).sort()).toEqual([...MODEL_ROLES].sort());
+  });
+
+  it("says where New chats and Trigger workers keep their own model, and that they take no family", () => {
+    const roles = new Map(describeModelCatalog(undefined).roles.map((role) => [role.id, role]));
+    expect(roles.get("chat")).toMatchObject({ ownModelPath: [], accepts: ["tier", "model"] });
+    expect(roles.get("background")).toMatchObject({ ownModelPath: ["deferWorker"], accepts: ["tier", "model"] });
+    expect(roles.get("visual")).toMatchObject({ accepts: ["tier", "family", "model"], defaultLabel: "Same as chat" });
+  });
+
+  it("groups models by family without routers or disabled models", () => {
+    const { families } = describeModelCatalog([
+      { id: "gpt-6" }, { id: "o3" }, { id: "auto", selectionMode: "dynamic" }, { id: "claude-1", policy: { state: "disabled" } },
+    ]);
+    expect(families).toEqual([{ id: "gpt", label: "GPT", models: ["gpt-6", "o3"] }]);
+  });
+});

@@ -40,6 +40,10 @@ export interface ModelRoleInfo {
   recommended?: ModelPresetSlot;
   /** How this role's reasoning effort is decided when it uses a tier. */
   effortNote?: string;
+  /** Where the role's own model is kept when that is not modelRoles, as a path in the settings. */
+  ownModelPath?: readonly string[];
+  /** What a role with an ownModelPath runs on when no model is set there. */
+  emptyLabel?: string;
 }
 
 export const MODEL_ROLE_INFO: Record<ModelRole, ModelRoleInfo> = {
@@ -47,6 +51,8 @@ export const MODEL_ROLE_INFO: Record<ModelRole, ModelRoleInfo> = {
     label: "New chats",
     description: "Includes Helm conversations and chats started by agents or triggers.",
     automatic: "The Copilot default model",
+    ownModelPath: [],
+    emptyLabel: "Copilot's default",
     recommended: "preset2",
   },
   helm: {
@@ -66,6 +72,8 @@ export const MODEL_ROLE_INFO: Record<ModelRole, ModelRoleInfo> = {
     label: "Trigger workers",
     description: "Workers that triggers start to check on a chat.",
     automatic: "The cheapest model, at low effort",
+    ownModelPath: ["deferWorker"],
+    emptyLabel: "Cheapest available",
     recommended: "preset1",
   },
   subagents: {
@@ -112,6 +120,13 @@ export const MODEL_ROLE_INFO: Record<ModelRole, ModelRoleInfo> = {
     effortNote: "Always the lowest effort the model allows.",
   },
 };
+
+/** The roles, in the order and groups Settings › Models shows them. */
+export const MODEL_ROLE_GROUPS: ReadonlyArray<{ label: string; roles: readonly ModelRole[] }> = [
+  { label: "Chats", roles: ["chat", "handsFree"] },
+  { label: "Bridge automation", roles: ["helm", "background", "helper"] },
+  { label: "Sub-agents", roles: ["subagents", "workers", "coder", "visual", "writer", "reviewers"] },
+];
 
 export interface ModelTierInfo {
   label: string;
@@ -169,7 +184,23 @@ export interface ResolvedModelRole {
   warning?: string;
 }
 
+/** What this Bridge's model settings hold, for clients without a copy of these lists. */
+export interface ModelSettingsCatalog {
+  tiers: Array<{ id: ModelPresetSlot; label: string }>;
+  roles: Array<{
+    id: ModelRole;
+    label: string;
+    description: string;
+    group: string;
+    defaultLabel: string;
+    accepts: Array<"tier" | "family" | "model">;
+    ownModelPath?: readonly string[];
+  }>;
+  families: Array<{ id: string; label: string; models: string[] }>;
+}
+
 export interface ModelRolesView {
   tiers: Partial<Record<ModelPresetSlot, ModelRoleCustom>>;
   roles: ResolvedModelRole[];
+  catalog: ModelSettingsCatalog;
 }
