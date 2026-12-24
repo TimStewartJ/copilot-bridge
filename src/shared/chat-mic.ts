@@ -5,7 +5,7 @@ export type SpeechModelId = (typeof SPEECH_MODEL_IDS)[number];
 export const DEFAULT_SPEECH_MODEL_ID: SpeechModelId = "parakeet-unified-en";
 
 export interface ChatMicSettings {
-  /** Which recognizer the chat mic and hands-free use. Unset is the default model. */
+  /** Which recognizer the chat mic uses. Unset is the default model. */
   speechModel?: SpeechModelId;
   /** Keep the recordings of held dictations for the job's full 30 days instead of 2. */
   keepHeldRecordings?: boolean;

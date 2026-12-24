@@ -253,6 +253,7 @@ describe("staging tools", () => {
       expect("reasoningEffort" in settings).toBe(false);
       expect(settings.theme).toBe("dark");
       expect(settings.customInstructions).toBe("keep me");
+      expect(settings.modelRoles).toEqual({ coder: { family: "claude" } });
     } finally {
       stagingDb.close();
     }

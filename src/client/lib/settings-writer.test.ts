@@ -215,13 +215,13 @@ describe("settings writer", () => {
     const env = setup();
     env.holdResponses();
     env.writer.update((current) => ({ ...current, theme: "light" }));
-    const result = env.writer.patch({ helm: { typedReasoningEffort: "high" } });
+    const result = env.writer.patch({ imageGeneration: { enabled: true } });
     expect(env.patches).toHaveLength(1);
     env.respond();
     await flush();
-    expect(env.patches[1]).toEqual({ helm: { typedReasoningEffort: "high" } });
+    expect(env.patches[1]).toEqual({ imageGeneration: { enabled: true } });
     env.respond();
-    await expect(result).resolves.toMatchObject({ theme: "light", helm: { typedReasoningEffort: "high" } });
+    await expect(result).resolves.toMatchObject({ theme: "light", imageGeneration: { enabled: true } });
   });
 
   it("settles each queued patch() of the same key by its own write", async () => {
@@ -229,9 +229,9 @@ describe("settings writer", () => {
     env.holdResponses();
     let firstDone = false;
     let secondDone = false;
-    const first = env.writer.patch({ helm: { typedReasoningEffort: "low" } }).then(() => { firstDone = true; });
+    const first = env.writer.patch({ imageGeneration: { enabled: false } }).then(() => { firstDone = true; });
     await flush();
-    const second = env.writer.patch({ helm: { typedReasoningEffort: "high" } }).then(
+    const second = env.writer.patch({ imageGeneration: { enabled: true } }).then(
       () => { secondDone = true; },
       (error: unknown) => { secondDone = true; throw error; },
     );

@@ -1,5 +1,5 @@
 import type { MobileRouteKind } from "./mobile-route-meta";
-import { getExplicitDashboardTabFromPathname } from "./dashboard-routes";
+import { WORK_MAP_PATH } from "./dashboard-routes";
 
 export const APP_TITLE = "Copilot Bridge";
 
@@ -9,7 +9,7 @@ const MAX_SEGMENT_LENGTH = 64;
 export interface DocumentTitleInput {
   /** Route kind derived from the current pathname. */
   route: MobileRouteKind;
-  /** Current pathname, used to distinguish dashboard sub-tabs. */
+  /** Current pathname, used to tell the work map from Home. */
   pathname?: string;
   /** True while the route points at an unsent draft session. */
   isDraft?: boolean;
@@ -46,20 +46,13 @@ export function humanizeDocPath(docPath: string | null | undefined): string | nu
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-function getDashboardSegment(pathname: string | undefined): string {
-  const tab = pathname ? getExplicitDashboardTabFromPathname(pathname) : null;
-  if (tab === "focus") return "Home";
-  if (tab === "work-map") return "Work map";
-  return "Home";
-}
-
 function getSegments(input: DocumentTitleInput): (string | null | undefined)[] {
   const { route, taskTitle, sessionLabel, isDraft } = input;
   const chatSegment = isDraft ? "New chat" : cleanSegment(sessionLabel) ?? "Chat";
 
   switch (route) {
     case "dashboard":
-      return [getDashboardSegment(input.pathname)];
+      return [input.pathname === WORK_MAP_PATH ? "Work map" : "Home"];
     case "task-list":
       return ["Tasks"];
     case "chat-list":

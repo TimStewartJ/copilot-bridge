@@ -28,25 +28,20 @@ function writeSkill(skillsRoot: string, id: string, frontmatter: Record<string, 
 describe("skills-registry", () => {
   let copilotHome: string;
   let repoRoot: string;
-  let packRoot: string;
 
   beforeEach(() => {
     copilotHome = join(makeTestDir("skills-home"), ".copilot");
     repoRoot = makeTestDir("skills-repo");
-    packRoot = makeTestDir("skills-pack");
     mkdirSync(join(copilotHome, "skills"), { recursive: true });
     mkdirSync(join(repoRoot, "skills"), { recursive: true });
-    mkdirSync(join(packRoot, "skills"), { recursive: true });
   });
 
-  const options = () => ({ copilotHome, repoRoot, packs: [{ id: "team", name: "Team pack", root: packRoot }] });
+  const options = () => ({ copilotHome, repoRoot });
 
   it("lists effective skills in name order with their source and validated workflow metadata", async () => {
     writeSkill(join(copilotHome, "skills"), "zeta", { name: "Zeta", description: "z skill" });
     writeSkill(join(repoRoot, "skills"), "browser", { name: "Alpha Browser", description: "b skill" });
-    writeSkill(join(packRoot, "skills"), "middle", { name: "Middle", description: "m skill" });
     writeSkill(join(copilotHome, "skills"), "dup", { name: "Home Dup" });
-    writeSkill(join(packRoot, "skills"), "dup", { name: "Pack Dup" });
     writeSkill(join(repoRoot, "skills"), "dup", { name: "Bundled Dup" });
 
     const dir = join(copilotHome, "skills", "fixer");
@@ -69,9 +64,8 @@ describe("skills-registry", () => {
     ].join("\n"));
 
     const skills = await scanSkills(options());
-    expect(skills.map((s) => s.id)).toEqual(["browser", "fixer", "dup", "middle", "zeta"]);
-    expect(skills.find((s) => s.id === "dup")).toMatchObject({ name: "Home Dup", source: "home", editable: true, overrides: ["pack", "bundled"] });
-    expect(skills.find((s) => s.id === "middle")).toMatchObject({ source: "pack", packId: "team", packName: "Team pack", editable: false });
+    expect(skills.map((s) => s.id)).toEqual(["browser", "fixer", "dup", "zeta"]);
+    expect(skills.find((s) => s.id === "dup")).toMatchObject({ name: "Home Dup", source: "home", editable: true, overrides: ["bundled"] });
     expect(skills.find((s) => s.id === "browser")).toMatchObject({ source: "bundled", editable: false });
     expect(skills.find((s) => s.id === "fixer")).toMatchObject({
       kind: "playbook", family: "code", label: "Fixer", evidence: ["reproduced", "fixed"], comparePrevious: true,
@@ -188,18 +182,5 @@ describe("skill routes", () => {
     expect(existsSync(join(homeSkills(), "my-skill"))).toBe(false);
     expect((await request(app).delete("/api/skills/nope")).status).toBe(404);
     expect((await request(app).delete("/api/skills/bad%20name")).status).toBe(400);
-  });
-
-  it("lists configured skill packs and refuses to sync an unknown one", async () => {
-    const folder = makeTestDir("route-pack");
-    writeSkill(join(folder, "skills"), "packed", { name: "packed", description: "p" });
-    await request(app).patch("/api/settings").send({
-      skillPacks: [{ id: "local", name: "Local pack", source: { kind: "folder", path: folder } }],
-    }).expect(200);
-    const listed = await request(app).get("/api/skill-packs");
-    expect(listed.body.packs).toEqual([{ id: "local", name: "Local pack", source: { kind: "folder", path: folder } }]);
-    expect(listed.body.statuses[0]).toMatchObject({ id: "local", state: "ready", skillCount: 1 });
-    expect((await request(app).post("/api/skill-packs/missing/sync")).status).toBe(404);
-    expect((await request(app).post("/api/skill-packs/local/sync")).body.status).toMatchObject({ state: "ready" });
   });
 });

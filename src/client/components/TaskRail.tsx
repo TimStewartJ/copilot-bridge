@@ -994,7 +994,7 @@ export default function TaskRail({
         </button>
       </div>
 
-      {/* Helm: orchestration chat with a hands-free mode */}
+      {/* Helm: orchestration chat */}
       {onOpenHelm && (
         <div className="px-2 pb-1">
           <button

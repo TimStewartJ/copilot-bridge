@@ -55,8 +55,6 @@ import {
 } from "./useDrafts";
 import { useStatusStream } from "./useStatusStream";
 import { getComposerKeyFromPathname, getDraftComposerKey, HELM_DRAFT_COMPOSER_KEY } from "./lib/composer-key";
-import type { TaskStarter } from "../shared/task-starters.js";
-import { TaskStarterChips } from "./components/task-sections/TaskStarterChips";
 import { looksUntouched } from "./lib/untouched-task";
 import { getRememberedDashboardPath, isDashboardRoutePath } from "./lib/dashboard-routes";
 import { haptic } from "./lib/haptics";
@@ -66,7 +64,6 @@ import { getSessionPath, getTaskChatPath, getTaskDraftSessionPath } from "./lib/
 import { getQuickChatSessions } from "./lib/quick-chat-sessions";
 import { addActiveSessionToTask, findTaskForSession, isSessionLinkedToTask } from "./lib/task-session-links";
 import { buildOptimisticSessionModelState } from "./lib/session-model";
-import { isModelHidden, useModelComparisonQuery } from "./hooks/queries/useModelComparison";
 import { createCoalescedInvalidator } from "./lib/coalesced-invalidation";
 import { createDeferredTaskChangeInvalidator } from "./lib/task-change-invalidation";
 
@@ -87,7 +84,6 @@ import {
 } from "./lib/new-session-launch";
 import type { ModelPresetSelection } from "./lib/model-presets";
 import { getModelPresetSlotLabel, type ModelPresetSlot } from "../shared/model-presets.js";
-import type { ModelAbTestArmChoice } from "../shared/model-ab-test.js";
 import { modelUsesDynamicSelection, type CopilotContextTier } from "../shared/copilot-context.js";
 import { useTasksQuery } from "./hooks/queries/useTasks";
 import { usePlaybooksQuery } from "./hooks/queries/usePlaybooks";
@@ -122,7 +118,7 @@ import { AnnexLocation } from "./components/settings/Annex";
 import { isAnnexSession } from "../shared/annex";
 import SessionModelDialog from "./components/SessionModelDialog";
 import Dashboard from "./components/Dashboard";
-import FocusDashboardRedirect from "./components/FocusDashboardRedirect";
+import WorkMapPage from "./components/WorkMapPage";
 import SettingsView from "./components/SettingsView";
 import DocsView from "./components/docs/DocsView";
 import SearchView from "./components/SearchView";
@@ -138,9 +134,6 @@ import { AttachedHelmCard } from "./helm/AskHelm";
 import { helmPaneIds, refreshHelmPins, useHelmPins } from "./helm/helm-pins";
 import { calendarRootKey } from "./calendar/calendar-api";
 import { helmBriefKey, helmBriefStatusKey, markHelmBriefSeen, useHelmBriefStatusQuery, useLoadedHelmBriefRunId } from "./helm/thinker-api";
-import { HandsFreeProvider, useHandsFree } from "./voice/HandsFreeProvider";
-import { HandsFreePill } from "./voice/HandsFreeDock";
-import { useChatHandsFree } from "./voice/useChatHandsFree";
 import { BridgeReferenceContext } from "./components/BridgeReference";
 import { useSearchBackground } from "./hooks/useSearchBackground";
 import SessionList from "./components/SessionList";
@@ -164,10 +157,6 @@ import { useToast } from "./useToast";
 import { DEFAULT_SEND_MODE, type SendMode } from "../shared/send-mode.js";
 
 
-interface StartPromptSessionOptions {
-  navigateOnError?: boolean;
-}
-
 function isTaskCompleted(task: Pick<Task, "completedAt">): boolean {
   return Boolean(task.completedAt);
 }
@@ -178,24 +167,14 @@ function getSuccessfulBatchSessionIds(sessionIds: string[], errors: Record<strin
 }
 
 export default function App() {
-  return (
-    <HandsFreeProvider>
-      <AppShell />
-    </HandsFreeProvider>
-  );
-}
-
-function AppShell() {
   const navigate = useNavigate();
   const { location, navigationType, open: searchOpen, close: closeSearch } = useSearchBackground();
   const isHelmRoute = location.pathname === "/helm";
-  const handsFree = useHandsFree();
   const isMobile = useIsMobile();
   const helmPageWide = useMediaQuery(HELM_PAGE_WIDE_QUERY);
   const homeSearch = new URLSearchParams(location.search);
-  const isHelmBriefRoute = (location.pathname === "/" || location.pathname === "/dashboard/home")
-    && homeSearch.get("view") !== "classic" && !homeSearch.has("section");
-  // Wide Home shows the Helm conversation beside the brief, so no hands-free dock there either.
+  const isHelmBriefRoute = location.pathname === "/" || location.pathname === "/dashboard/home";
+  // Wide Home shows the Helm conversation beside the brief.
   const helmTalkVisible = isHelmRoute || (isHelmBriefRoute && helmPageWide);
   const helmScreen = useHelmScreen();
   const helmStateQuery = useHelmStateQuery();
@@ -611,10 +590,6 @@ function AppShell() {
         refetch(queryKeys.triggersRoot, ["task"], TASK_OVERVIEW_KEY, calendarRootKey);
         break;
       case "task:changed":
-        if (event.reason === "starters") {
-          if (event.taskId) refetch(queryKeys.taskStarters(event.taskId));
-          break;
-        }
         taskChangeInvalidator.handleTaskChange(event.taskId);
         // Revisits and checklist deadlines are calendar dates.
         refetch(calendarRootKey);
@@ -985,17 +960,6 @@ function AppShell() {
     navigate("/settings");
   };
 
-  // The chat hands-free is on shows its dock; everywhere else gets the pill.
-  const handsFreeSessionId = handsFree.sessionId;
-  // Helm shows some of its open conversations, which may not include the one hands-free is on.
-  const handsFreeChatVisible = handsFreeSessionId === null
-    ? helmTalkVisible
-    : (helmTalkVisible && helmScreen.visibleIds.includes(handsFreeSessionId)) || activeSessionId === handsFreeSessionId;
-  const handleOpenHandsFreeChat = useCallback(() => {
-    // A Helm conversation's own address resumes it in Helm.
-    navigate(handsFreeSessionId ? `/sessions/${handsFreeSessionId}` : "/helm");
-  }, [handsFreeSessionId, navigate]);
-
   const handleOpenHelm = useCallback(() => {
     navigate("/helm");
   }, [navigate]);
@@ -1079,28 +1043,6 @@ function AppShell() {
     navigate(getTaskDraftSessionPath(taskId));
   };
 
-  /** Opens a new chat on the task with a suggested prompt in the composer. False when it didn't. */
-  const handleStartSuggestedChat = (taskId: string, starter: TaskStarter): boolean => {
-    const draftKey = getDraftComposerKey(taskId);
-    if (getDraftSession(draftKey)) {
-      window.alert("A voice message is starting this chat. Try again shortly.");
-      return false;
-    }
-    const unsent = readDraft(draftKey);
-    const hasUnsent = Boolean(unsent?.text.trim() || unsent?.attachments?.length);
-    if (hasUnsent && (unsent?.text.trim() !== starter.prompt || unsent?.attachments?.length)
-      && !window.confirm("Replace the unsent message in this task's new chat?")) {
-      return false;
-    }
-    setDraftImmediate(draftKey, starter.prompt);
-    if (starter.playbook) {
-      const playbook = starter.playbook;
-      setDraftLaunchOptions(draftKey, (launch) => ({ ...launch, playbook }));
-    }
-    navigate(getTaskDraftSessionPath(taskId));
-    return true;
-  };
-
   const handleNewQuickChat = () => {
     navigate(`/sessions/new`);
   };
@@ -1157,29 +1099,6 @@ function AppShell() {
       return sessionId;
     }
   }, [addPendingPromptSession, queryClient]);
-
-  const handleStartPromptSession = useCallback(async (
-    prompt: string,
-    taskId?: string,
-    options?: StartPromptSessionOptions,
-  ) => {
-    const newSessionId = await materializeSession(taskId);
-    // Send before navigating so the destination reconnect sees an active stream.
-    await sendMaterializedFirstPrompt({
-      sessionId: newSessionId,
-      prompt,
-      onRejected: async () => {
-        await cleanupRejectedFirstSendSession(newSessionId, taskId);
-        if (options?.navigateOnError === false) {
-          return;
-        }
-
-        restoreDraft(getDraftComposerKey(taskId), { text: prompt });
-        navigate(taskId ? getTaskDraftSessionPath(taskId) : "/sessions/new");
-      },
-    });
-    return newSessionId;
-  }, [cleanupRejectedFirstSendSession, materializeSession, navigate, restoreDraft]);
 
   // Helm's route names no chat, so recording recovery is told whose composer is on screen.
   const voiceComposerKey = helmTalkVisible
@@ -2145,7 +2064,6 @@ function AppShell() {
                   activeSessionId={activeSessionId}
                   onSelectSession={handleSelectSession}
                   onNewSession={handleNewSession}
-                  onStartSuggestedChat={handleStartSuggestedChat}
                   onUpdateTask={handleUpdateTask}
                   onTasksChanged={invalidateTasks}
                   isUnread={isUnread}
@@ -2203,58 +2121,27 @@ function AppShell() {
               element={
                 <Dashboard
                   onSelectTask={handleSelectTask}
-                  onCreateTaskForWorkItems={handleCreateTaskForWorkItems}
                   onSelectSession={navigateToSession}
-                  onStartPromptSession={handleStartPromptSession}
-                  tasks={tasks}
-                  taskGroups={taskGroups}
                   helmTalk={helmTalk}
                 />
               }
-            />
-            <Route
-              path="dashboard"
-              element={<FocusDashboardRedirect />}
             />
             <Route
               path="dashboard/home"
               element={
                 <Dashboard
                   onSelectTask={handleSelectTask}
-                  onCreateTaskForWorkItems={handleCreateTaskForWorkItems}
                   onSelectSession={navigateToSession}
-                  onStartPromptSession={handleStartPromptSession}
-                  tasks={tasks}
-                  taskGroups={taskGroups}
                   helmTalk={helmTalk}
                   scrollRestoration={mobileDashboardScrollRestoration}
                 />
               }
             />
-            <Route path="dashboard/focus" element={<FocusDashboardRedirect />} />
-            <Route path="dashboard/archive" element={<FocusDashboardRedirect />} />
-            <Route
-              path="dashboard/checklist"
-              element={<FocusDashboardRedirect />}
-            />
-            <Route
-              path="dashboard/feed"
-              element={<FocusDashboardRedirect />}
-            />
             <Route
               path="dashboard/work-map"
-              element={
-                <Dashboard
-                  onSelectTask={handleSelectTask}
-                  onCreateTaskForWorkItems={handleCreateTaskForWorkItems}
-                  onSelectSession={navigateToSession}
-                  onStartPromptSession={handleStartPromptSession}
-                  tasks={tasks}
-                  taskGroups={taskGroups}
-                  scrollRestoration={mobileDashboardScrollRestoration}
-                />
-              }
+              element={<WorkMapPage onSelectTask={handleSelectTask} onCreateTaskForWorkItems={handleCreateTaskForWorkItems} />}
             />
+            <Route path="dashboard/*" element={<Navigate to="/dashboard/home" replace />} />
             <Route
               path="chats"
               element={
@@ -2274,7 +2161,6 @@ function AppShell() {
                     activeSessionId={activeSessionId}
                     onSelectSession={handleSelectSession}
                     onNewSession={handleNewSession}
-                    onStartSuggestedChat={handleStartSuggestedChat}
                     onUpdateTask={handleUpdateTask}
                     onTasksChanged={invalidateTasks}
                     isUnread={isUnread}
@@ -2319,7 +2205,6 @@ function AppShell() {
               path="tasks/:taskId/sessions/:sessionId"
               element={
                 <SessionRoute
-                  onStartSuggestedChat={handleStartSuggestedChat}
                   tasks={tasks}
                   sessions={sessions}
                   onSessionHistoryChanged={bumpSessionHistorySignal}
@@ -2404,7 +2289,6 @@ function AppShell() {
               element={
                 <SessionRoute
                   helm={activeHelm}
-                  onStartSuggestedChat={handleStartSuggestedChat}
                   tasks={tasks}
                   sessions={sessions}
                   onSessionHistoryChanged={bumpSessionHistorySignal}
@@ -2448,11 +2332,7 @@ function AppShell() {
               element={
                 <Dashboard
                   onSelectTask={handleSelectTask}
-                  onCreateTaskForWorkItems={handleCreateTaskForWorkItems}
                   onSelectSession={navigateToSession}
-                  onStartPromptSession={handleStartPromptSession}
-                  tasks={tasks}
-                  taskGroups={taskGroups}
                   helmTalk={helmTalk}
                 />
               }
@@ -2466,7 +2346,6 @@ function AppShell() {
               }
             />
             {/* Old voice-mode links and home-screen shortcuts now open Helm. */}
-            <Route path="voice" element={<Navigate to="/helm" replace />} />
           </Routes>
           </div>
           {homeBehind && <div className="absolute inset-0 isolate flex min-h-0 flex-col overflow-hidden">
@@ -2509,16 +2388,6 @@ function AppShell() {
       activeSessionId={activeSessionId}
       onClose={closeSearch}
     />}
-    {handsFree.active && !handsFreeChatVisible && !searchOpen && (
-      <HandsFreePill
-        controller={handsFree}
-        onOpen={handleOpenHandsFreeChat}
-        onEnd={() => void handsFree.stop()}
-        bottomOffset={showBottomNav
-          ? "calc(4.25rem + env(safe-area-inset-bottom))"
-          : "max(0.75rem, env(safe-area-inset-bottom))"}
-      />
-    )}
     </BridgeReferenceContext.Provider>
     </SessionResetJobsProvider>
   );
@@ -2766,7 +2635,6 @@ function SessionRoute({
   defaultReasoningEffort,
   defaultContextTier,
   launchDefaultsLoading,
-  onStartSuggestedChat,
 }: {
   helm?: HelmConversation;
   tasks: Task[];
@@ -2806,7 +2674,6 @@ function SessionRoute({
   defaultReasoningEffort?: string;
   defaultContextTier?: CopilotContextTier;
   launchDefaultsLoading: boolean;
-  onStartSuggestedChat?: (taskId: string, starter: TaskStarter) => boolean;
 }) {
   const { sessionId: rawSessionId, taskId } = useParams<{ sessionId: string; taskId: string }>();
   const location = useLocation();
@@ -2832,10 +2699,8 @@ function SessionRoute({
   const sessionId = isDraftRoute ? validMappedDraftSessionId : (rawSessionId ?? null);
   const composerKey = sessionId ?? draftRouteKey;
   const isDraft = sessionId === null;
-  const chatHandsFree = useChatHandsFree(sessionId);
   const modelsQuery = useModelsQuery({ enabled: isDraft || Boolean(sessionId) });
   const sessionModelQuery = useSessionModelQuery(sessionId);
-  const modelHidden = isModelHidden(useModelComparisonQuery(sessionId).data);
   const sessionReloadToken = sessionId ? sessionReloadSignals[sessionId] ?? 0 : 0;
   const busySignal = sessionId ? sessionBusySignals[sessionId] ?? 0 : 0;
   const historySignal = sessionId ? sessionHistorySignals[sessionId] ?? 0 : 0;
@@ -2892,14 +2757,6 @@ function SessionRoute({
   const selectedPresetSlot = draftLaunch?.presetSlot ?? rememberedLaunchSelection?.slot;
   const activePresetSlot = selectedPresetSlot
     ?? modelPresetMemory.findSlotForModel(launchState.modelKey, launchState.availableModels);
-  // During a model A/B test, a chat with no picked model lets the server choose the arm.
-  const abTestLaunch = isDraft && !draftLaunch?.worker && modelPresetMemory.abTest && !draftLaunch?.model && !draftLaunch?.presetSlot
-    && !draftLaunch?.reasoningEffort && !draftLaunch?.contextTier
-    ? modelPresetMemory.abTest
-    : undefined;
-  const armName = (arm: ModelAbTestArmChoice) => ("tier" in arm
-    ? getModelPresetSlotLabel(arm.tier)
-    : launchState.availableModels.find((model) => model.id === arm.model)?.name ?? arm.model);
   const rememberModelPreset = modelPresetMemory.remember;
   const playbooksQuery = usePlaybooksQuery({ enabled: isDraft });
   // Only an explicit choice is sent; else the agent picks a playbook or the task's pin applies.
@@ -2908,11 +2765,10 @@ function SessionRoute({
   const launchCreateOptions = useMemo(
     () => ({
       ...(worker ? { worker } : {}),
-      ...(abTestLaunch ? {} : buildNewSessionCreateOptions(launchState)),
+      ...buildNewSessionCreateOptions(launchState),
       ...(launchPlaybookForCreate ? { playbook: launchPlaybookForCreate } : {}),
     }),
     [
-      abTestLaunch,
       worker,
       launchState.modelForCreate,
       launchState.selectedContextTier,
@@ -3136,13 +2992,11 @@ function SessionRoute({
     clientMessageId?: string,
     onSessionCreated?: (sessionId: string) => void,
   ) => {
-    const createOptions = typeof mode === "object" ? { ...launchCreateOptions, compare: false as const } : launchCreateOptions;
     const sentDraft = readDraft(composerKey);
     const sentLaunchMode = launchMode;
-    const newSessionId = await materializeSession(taskId, createOptions);
+    const newSessionId = await materializeSession(taskId, launchCreateOptions);
     onSessionCreated?.(newSessionId);
-    // A test arm is the server's pick; the chat shows its model once the server has chosen.
-    const optimisticModelState = abTestLaunch ? undefined : buildOptimisticSessionModelState(createOptions, defaultModelId);
+    const optimisticModelState = buildOptimisticSessionModelState(launchCreateOptions, defaultModelId);
     if (optimisticModelState) {
       queryClient.setQueryData(queryKeys.sessionModel(newSessionId), optimisticModelState);
     }
@@ -3192,7 +3046,6 @@ function SessionRoute({
       });
     }
   }, [
-    abTestLaunch,
     cleanupFailedFirstSendSession,
     composerKey,
     defaultModelId,
@@ -3237,11 +3090,10 @@ function SessionRoute({
       models={launchState.availableModels}
       modelsLoading={modelsQuery.isLoading || launchDefaultsLoading}
       modelsError={modelsQuery.error instanceof Error ? modelsQuery.error.message : undefined}
-      defaultModelId={abTestLaunch ? undefined : defaultModelId}
+      defaultModelId={defaultModelId}
       presets={presets}
-      selectedModelId={abTestLaunch ? "" : launchState.modelKey}
-      selectedPresetSlot={abTestLaunch ? undefined : activePresetSlot}
-      abTestArms={abTestLaunch ? [armName(abTestLaunch.a), armName(abTestLaunch.b)] : undefined}
+      selectedModelId={launchState.modelKey}
+      selectedPresetSlot={activePresetSlot}
       reasoningEffortOptions={launchState.reasoningEffortOptions}
       selectedReasoningEffort={launchState.selectedReasoningEffort}
       contextOptions={launchState.contextOptions}
@@ -3257,10 +3109,7 @@ function SessionRoute({
       onPlaybookChange={handleLaunchPlaybookChange}
       onModeChange={setLaunchMode}
       onModelSelectionCommitted={requestComposerFocus}
-      tierChange={abTestLaunch ? undefined : launchTierChange}
-      suggestions={taskId && onStartSuggestedChat
-        ? <TaskStarterChips taskId={taskId} onStart={(starter) => onStartSuggestedChat(taskId, starter)} />
-        : undefined}
+      tierChange={launchTierChange}
     />
   ) : undefined;
 
@@ -3299,7 +3148,6 @@ function SessionRoute({
             editDisabledReason={busy
               ? "This session is busy"
               : undefined}
-            modelHidden={modelHidden}
           />
         ) : undefined}
         contextLens={sessionId ? (
@@ -3353,9 +3201,6 @@ function SessionRoute({
           ? "Loading model defaults…"
           : (sessionId !== null && inFlightFirstSendSessions.has(sessionId) ? "Starting chat…" : undefined)}
         composerFocusRequest={composerFocusRequest}
-        composerAccessory={chatHandsFree.accessory}
-        composerTool={chatHandsFree.composerTool ?? undefined}
-        hideVoiceInput={chatHandsFree.micInUse}
       />
     </>
   );

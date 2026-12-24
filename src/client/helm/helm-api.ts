@@ -16,7 +16,6 @@ export interface HelmConversation {
   busy: boolean;
   triggerActive?: boolean;
   replying: boolean;
-  handsFree: boolean;
   /** Visible activity time of Helm's latest finished reply; null before any reply. */
   lastReplyAt: string | null;
   /** Shown side by side in Helm. */
@@ -28,7 +27,6 @@ export interface HelmConversation {
 }
 
 export interface HelmState {
-  settingsSchemaVersion?: 1;
   /** The phone app's single conversation; the web shows `open`. */
   current: HelmConversation | null;
   /** Conversations open side by side, oldest first. */

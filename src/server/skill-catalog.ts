@@ -1,11 +1,6 @@
 // Cached skill catalog; synchronous session setup reads the last background scan.
 
-import {
-  resolveEffectiveSkills,
-  scanSkillSources,
-  type SkillPackRoot,
-  type SkillSummary,
-} from "./skills-registry.js";
+import { scanSkills, type SkillSummary } from "./skills-registry.js";
 import { SKILL_ROLES, SKILL_ROLE_DESCRIPTIONS } from "../shared/workflow-vocabulary.js";
 
 export const SKILL_CATALOG_REFRESH_MS = 5 * 60_000;
@@ -20,13 +15,10 @@ export const BUNDLED_PLAYBOOK_IDS = [
 export interface SkillCatalogOptions {
   getCopilotHome(): string;
   repoRoot?: string;
-  /** Every enabled pack, whatever its tags: the catalog lists them all. */
-  listPackRoots?(): readonly SkillPackRoot[];
   onRefreshed?(skills: readonly SkillSummary[]): void;
 }
 
 export function createSkillCatalog(options: SkillCatalogOptions) {
-  let sources: SkillSummary[] = [];
   let snapshot: SkillSummary[] = [];
   let scannedAt: string | undefined;
   let inflight: Promise<SkillSummary[]> | undefined;
@@ -34,12 +26,10 @@ export function createSkillCatalog(options: SkillCatalogOptions) {
   let timer: ReturnType<typeof setInterval> | undefined;
 
   async function scan(): Promise<SkillSummary[]> {
-    sources = await scanSkillSources({
+    snapshot = await scanSkills({
       copilotHome: options.getCopilotHome(),
       ...(options.repoRoot ? { repoRoot: options.repoRoot } : {}),
-      packs: options.listPackRoots?.() ?? [],
     });
-    snapshot = resolveEffectiveSkills(sources);
     scannedAt = new Date().toISOString();
     options.onRefreshed?.(snapshot);
     return snapshot;
@@ -75,13 +65,8 @@ export function createSkillCatalog(options: SkillCatalogOptions) {
     timer = undefined;
   }
 
-  /** With pack IDs, resolve the skills a chat actually loads rather than the global list. */
-  function current(activePackIds?: ReadonlySet<string>): readonly SkillSummary[] {
-    return activePackIds ? resolveEffectiveSkills(sources, activePackIds) : snapshot;
-  }
-
-  function packSkillsDir(packId: string): string | undefined {
-    return sources.find((skill) => skill.packId === packId)?.skillsDir;
+  function current(): readonly SkillSummary[] {
+    return snapshot;
   }
 
   function playbooks(): SkillSummary[] {
@@ -98,7 +83,6 @@ export function createSkillCatalog(options: SkillCatalogOptions) {
     start,
     stop,
     current,
-    packSkillsDir,
     playbooks,
     findPlaybook,
     get scannedAt() { return scannedAt; },

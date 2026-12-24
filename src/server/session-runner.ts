@@ -342,7 +342,7 @@ export interface StartWorkOptions {
   completionAttention?: boolean | CompletionAttentionOptions;
   mode?: SendMode;
   clientMessageId?: string;
-  /** Shown instead of `prompt`, so model-only framing (voice context) isn't shown as the user's. */
+  /** Shown instead of `prompt`, so model-only framing isn't shown as the user's. */
   displayPrompt?: string;
   /** "system": app-made, not shown as the user's; `automation-*`: shown, but no human authority. */
   promptSource?: "system" | `automation-${string}`;
@@ -654,7 +654,7 @@ export class SessionRunner {
   }
 
   /** A Persistent switch takes effect only when the CLI acknowledges the new context. */
-  applyCustomAutopilot(sessionId: string, runId: string, mode: CustomAutopilot): number | Promise<number> {
+  applyCustomAutopilot(sessionId: string, runId: string, mode: CustomAutopilot): void | Promise<void> {
     const run = this.currentCustomRun(sessionId);
     const bus = this.deps.eventBusRegistry.getBus(sessionId);
     if (!run || run.cancelled || !bus || bus.complete || bus.getTerminalState().runId !== runId) {
@@ -669,10 +669,9 @@ export class SessionRunner {
       this.deps.globalBus.emit({ type: "session:mode", sessionId, agentMode: mode });
       bus.setCustomAutopilotProgress(run.progress());
       this.recordSpan("session.custom_autopilot.apply", 0, sessionId, run.describe());
-      return run.startedAtMs ?? Date.now();
     };
     if (mode.kind !== "persistent") return commit();
-    if (run.persistent) return run.startedAtMs ?? Date.now();
+    if (run.persistent) return;
     const controller = this.deps.activeRunControllers.get(sessionId);
     if (!controller || run.startedAtMs === undefined || !run.requestId) {
       throw new CustomAutopilotApplyError("Wait for the current request to start, then try again.");

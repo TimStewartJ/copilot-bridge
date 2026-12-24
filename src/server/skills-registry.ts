@@ -1,4 +1,4 @@
-// Home skills override packs override bundled; only home is editable. Async fs only.
+// Home skills override bundled; only home is editable. Async fs only.
 
 import matter from "gray-matter";
 import { lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -17,15 +17,7 @@ import {
   type SkillRole,
 } from "../shared/workflow-vocabulary.js";
 
-export type SkillSource = "home" | "pack" | "bundled";
-
-/** A skill pack's folder as the catalog sees it. */
-export interface SkillPackRoot {
-  id: string;
-  name: string;
-  /** The pack's checkout or folder; skills live in its `skills` folder when it has one. */
-  root: string;
-}
+export type SkillSource = "home" | "bundled";
 
 export interface SkillWorkflowMetadata {
   kind?: SkillKind;
@@ -51,8 +43,6 @@ export interface SkillSummary extends SkillWorkflowMetadata {
   description: string;
   allowedTools: string[];
   source: SkillSource;
-  packId?: string;
-  packName?: string;
   /** The folder that holds this skill's directory. */
   skillsDir: string;
   lastModified: string | null;
@@ -78,7 +68,6 @@ export interface SkillsRegistryOptions {
   copilotHome: string;
   /** Override the repo root used to locate bundled skills (primarily for tests). */
   repoRoot?: string;
-  packs?: readonly SkillPackRoot[];
 }
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -100,17 +89,6 @@ export function getBundledSkillsDir(repoRoot?: string): string {
 
 export function getHomeSkillsDir(copilotHome: string): string {
   return join(copilotHome, "skills");
-}
-
-/** A pack keeps its skills in a `skills` folder when it has one, otherwise at its root. */
-export async function resolvePackSkillsDir(root: string): Promise<string> {
-  const nested = join(root, "skills");
-  try {
-    if ((await stat(nested)).isDirectory()) return nested;
-  } catch {
-    // No nested folder: the root holds the skills.
-  }
-  return root;
 }
 
 function parseAllowedTools(value: unknown): string[] {
@@ -182,7 +160,6 @@ function toSummary(
   source: SkillSource,
   skillsDir: string,
   file: RawSkillFile,
-  pack?: SkillPackRoot,
 ): SkillSummary {
   const { data } = parseSkillFrontmatter(file.raw);
   const name = typeof data.name === "string" && data.name.trim() ? data.name.trim() : id;
@@ -193,7 +170,6 @@ function toSummary(
     description,
     allowedTools: parseAllowedTools(data["allowed-tools"]),
     source,
-    ...(pack ? { packId: pack.id, packName: pack.name } : {}),
     skillsDir,
     lastModified: file.lastModified,
     editable: source === "home",
@@ -216,44 +192,31 @@ async function listSkillIdsInDir(skillsDir: string): Promise<string[]> {
 interface SkillLocation {
   dir: string;
   source: SkillSource;
-  pack?: SkillPackRoot;
 }
 
-/** Skill folders in precedence order: home, then packs in their configured order, then bundled. */
-async function skillLocations(options: SkillsRegistryOptions): Promise<SkillLocation[]> {
-  const packs = await Promise.all((options.packs ?? []).map(async (pack) => ({
-    dir: await resolvePackSkillsDir(pack.root),
-    source: "pack" as const,
-    pack,
-  })));
+/** Skill folders in precedence order: home, then bundled. */
+function skillLocations(options: SkillsRegistryOptions): SkillLocation[] {
   return [
     { dir: getHomeSkillsDir(options.copilotHome), source: "home" },
-    ...packs,
     { dir: getBundledSkillsDir(options.repoRoot), source: "bundled" },
   ];
 }
 
-/** The skill folders sessions load, in the order the catalog gives them precedence. */
-export async function listSkillDirectories(options: SkillsRegistryOptions): Promise<string[]> {
-  return (await skillLocations(options)).map((location) => location.dir);
-}
-
-/** Scan every source in precedence order without discarding shadowed entries. */
-export async function scanSkillSources(options: SkillsRegistryOptions): Promise<SkillSummary[]> {
-  const locations = await skillLocations(options);
+/** Every source in precedence order, shadowed entries included. */
+async function scanSkillSources(options: SkillsRegistryOptions): Promise<SkillSummary[]> {
+  const locations = skillLocations(options);
   const found = await Promise.all(locations.map(async (location) => {
     const ids = await listSkillIdsInDir(location.dir);
     const files = await Promise.all(ids.map(async (id) => ({ id, file: await readSkillFile(join(location.dir, id)) })));
-    return files.flatMap(({ id, file }) => file ? [toSummary(id, location.source, location.dir, file, location.pack)] : []);
+    return files.flatMap(({ id, file }) => file ? [toSummary(id, location.source, location.dir, file)] : []);
   }));
   return found.flat();
 }
 
-/** Resolve home, pack and bundled precedence only after removing inactive sources. */
-export function resolveEffectiveSkills(skills: readonly SkillSummary[], activePackIds?: ReadonlySet<string>): SkillSummary[] {
+/** One skill per id: home hides bundled. */
+function resolveEffectiveSkills(skills: readonly SkillSummary[]): SkillSummary[] {
   const byId = new Map<string, SkillSummary>();
   for (const skill of skills) {
-    if (activePackIds && skill.source === "pack" && (!skill.packId || !activePackIds.has(skill.packId))) continue;
     const winner = byId.get(skill.id);
     if (winner) {
       if (!winner.overrides.includes(skill.source)) winner.overrides.push(skill.source);
@@ -264,20 +227,20 @@ export function resolveEffectiveSkills(skills: readonly SkillSummary[], activePa
   return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
 }
 
-/** Global installed list for settings and routes that do not have a chat's active packs. */
+/** The installed skills, one per id. */
 export async function scanSkills(options: SkillsRegistryOptions): Promise<SkillSummary[]> {
   return resolveEffectiveSkills(await scanSkillSources(options));
 }
 
-/** Read one skill (home, then packs, then bundled) including its markdown body. */
+/** Read one skill (home, then bundled) including its markdown body. */
 export async function readSkill(options: SkillsRegistryOptions, id: string): Promise<SkillDetail | null> {
   if (!isValidSkillId(id)) return null;
-  const locations = await skillLocations(options);
+  const locations = skillLocations(options);
   for (const [index, location] of locations.entries()) {
     const file = await readSkillFile(join(location.dir, id));
     if (!file) continue;
     const { body } = parseSkillFrontmatter(file.raw);
-    const summary = toSummary(id, location.source, location.dir, file, location.pack);
+    const summary = toSummary(id, location.source, location.dir, file);
     for (const lower of locations.slice(index + 1)) {
       const hidden = await stat(join(lower.dir, id, "SKILL.md")).then((info) => info.isFile(), () => false);
       if (hidden && !summary.overrides.includes(lower.source)) summary.overrides.push(lower.source);
@@ -353,7 +316,7 @@ export async function customizeSkill(options: SkillsRegistryOptions, id: string)
   return skill ? { status: "written", skill } : { status: "not-found" };
 }
 
-/** Deletes a home skill directory; bundled and pack skills are never deletable. */
+/** Deletes a home skill directory; bundled skills are never deletable. */
 export async function deleteHomeSkill(options: { copilotHome: string; id: string }): Promise<DeleteSkillResult> {
   const target = homeSkillDir(options.copilotHome, options.id);
   if (!target) return "invalid";

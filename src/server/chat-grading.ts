@@ -12,7 +12,6 @@ import { isAgentOwnedEvent } from "./agent-event-ownership.js";
 import { isCustomContinuationMessage } from "./custom-autopilot.js";
 import { isRecord } from "../shared/is-record.js";
 import { isUnlistedSessionId } from "./unlisted-sessions.js";
-import { isComparisonTwinSessionId } from "./comparison-twin.js";
 import { isCanonicalSessionId } from "./outbound-attachments.js";
 import type {
   ChatGradeSkipReason,
@@ -214,8 +213,7 @@ export async function selectChatsForGrading(input: {
   const models = new Set(input.filters.models ?? []);
   const ids = input.filters.sessionIds ? new Set(input.filters.sessionIds) : undefined;
   const candidates = input.active.filter(({ sessionId, model }) =>
-    // A/B twins are graded so both arms of a pair can be compared.
-    (!isUnlistedSessionId(sessionId) || isComparisonTwinSessionId(sessionId))
+    !isUnlistedSessionId(sessionId)
     && (input.filters.includeScheduled || !input.scheduled.has(sessionId))
     && (models.size === 0 || models.has(model))
     && (!ids || ids.has(sessionId)));
@@ -577,8 +575,6 @@ export interface ChatGradesServiceDeps {
   chatTitles: (sessionIds: readonly string[]) => Promise<ReadonlyMap<string, string>>;
   /** Each chat's playbook and linked task, when it has them. */
   chatContext: (sessionIds: readonly string[]) => ReadonlyMap<string, Pick<ChatGradesUnitChat, "playbook" | "taskId" | "taskTitle">>;
-  /** For an A/B test's second chat, the user's chat it was paired with. */
-  twinSourceOf: (sessionId: string) => string | undefined;
   readEvents: (sessionId: string, maxBytes: number) => Promise<ChatEventsRead>;
 }
 
@@ -593,19 +589,9 @@ export function createChatGradesService(deps: ChatGradesServiceDeps) {
     });
   }
 
-  /** A twin takes its user chat's title and context, so the two arms read as one request. */
   async function describe(sessionIds: readonly string[]) {
-    const twinOf = new Map(sessionIds.flatMap((sessionId) => {
-      const source = isComparisonTwinSessionId(sessionId) ? deps.twinSourceOf(sessionId) : undefined;
-      return source ? [[sessionId, source] as const] : [];
-    }));
-    const lookup = [...new Set([...sessionIds, ...twinOf.values()])];
-    const [titles, context] = [await deps.chatTitles(lookup), deps.chatContext(lookup)];
-    return new Map(sessionIds.map((sessionId) => {
-      const source = twinOf.get(sessionId);
-      const owner = source ?? sessionId;
-      return [sessionId, { title: titles.get(owner) ?? "", context: context.get(owner), ...(source ? { twinOf: source } : {}) }];
-    }));
+    const [titles, context] = [await deps.chatTitles(sessionIds), deps.chatContext(sessionIds)];
+    return new Map(sessionIds.map((sessionId) => [sessionId, { title: titles.get(sessionId) ?? "", context: context.get(sessionId) }]));
   }
 
   /** Graded chats' units with their Bridge context; excerpts need named chats. */
@@ -626,7 +612,6 @@ export function createChatGradesService(deps: ChatGradesServiceDeps) {
         date: chat.date,
         scheduled: scheduled.has(chat.sessionId),
         ...about?.context,
-        ...(about?.twinOf ? { twinOf: about.twinOf } : {}),
       };
     });
     const all = buildChatGradeUnits(grades);

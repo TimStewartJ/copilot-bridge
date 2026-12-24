@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "react-router-dom";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, RotateCw } from "lucide-react";
-import { fetchModelAbTestReport, fetchModelRoles, rejudgeModelAbTest, refreshModels, type AppSettings, type ModelInfo } from "../../api";
+import { fetchModelRoles, refreshModels, type AppSettings, type ModelInfo } from "../../api";
 import { settingsWriter } from "../../hooks/queries/useSettings";
 import { useModelsQuery } from "../../hooks/queries/useModels";
 import { useModelClientInfoQuery } from "../../hooks/queries/useModelClientInfo";
@@ -31,17 +30,6 @@ import {
   type ResolvedModelRole,
 } from "../../../shared/model-roles.js";
 import {
-  DEFAULT_MODEL_AB_TEST_ARMS,
-  MODEL_AB_TEST_ARMS,
-  MODEL_COMPARISON_JUDGE_COUNT,
-  type ModelAbTestArm,
-  type ModelAbTestArmChoice,
-  type ModelAbTestRecentPair,
-  type ModelAbTestReport,
-  type ModelAbTestSettings,
-} from "../../../shared/model-ab-test.js";
-import { COPILOT_AI_CREDIT_USD } from "../../../shared/copilot-pricing.js";
-import {
   canBeBestModel,
   modelMaker,
   modelMakerLabel,
@@ -49,9 +37,7 @@ import {
   type BestModels,
   type ResolvedBestModel,
 } from "../../../shared/best-models.js";
-import { formatDuration } from "../../lib/tool-presentation";
-import { formatUsageCount, formatUsageUsd } from "../../lib/usage-presentation";
-import { Button, ChoiceButton, Details, Field, FieldList, FormRow, MetaLine, Notice, SegmentedControl, SettingList, SettingRow, Switch } from "../../design/primitives";
+import { Button, ChoiceButton, Details, FormRow, Notice, SegmentedControl, SettingList, SettingRow } from "../../design/primitives";
 import { DS, cx } from "../../design/tokens";
 import { SettingsSection } from "./SettingsSection";
 import { settingsSectionAnchor } from "./settings-layout";
@@ -170,8 +156,6 @@ export function ModelsSection({ draft, setDraft, moveAction, advancedOpen = fals
   setDraft: (draft: AppSettings) => void;
   advancedOpen?: boolean;
 }) {
-  // Read once: following the live value would fold the panel shut under the switch just turned off.
-  const [compareOnAtOpen] = useState(() => draft.modelAbTest?.enabled === true);
   const { data: models } = useModelsQuery();
   const available = useMemo(() => (models ?? []).filter((model) => model.policy?.state !== "disabled"), [models]);
   const bestFamilies = useMemo(() => resolveBestModels(available, draft.bestModels), [available, draft.bestModels]);
@@ -300,11 +284,9 @@ export function ModelsSection({ draft, setDraft, moveAction, advancedOpen = fals
       </div>
 
       <div id={settingsSectionAnchor("models-advanced")} className="scroll-mt-4">
-        <Details label="Advanced" detail={draft.modelAbTest?.enabled ? "Compare models is on" : undefined}
-          open={advancedOpen || compareOnAtOpen || undefined}>
+        <Details label="Advanced" open={advancedOpen || undefined}>
           <div className="space-y-6 pt-3">
             <BestModelsBlock draft={draft} setDraft={setDraft} models={models} />
-            <ModelAbTestBlock draft={draft} setDraft={setDraft} models={models} />
             <ModelListFooter />
           </div>
         </Details>
@@ -313,7 +295,7 @@ export function ModelsSection({ draft, setDraft, moveAction, advancedOpen = fals
   </SettingsSection>;
 }
 
-/** Family choices shared by second opinions, review panels and model comparison judges. */
+/** Family choices shared by second opinions and review panels. */
 function BestModelsBlock({ draft, setDraft, models }: {
   draft: AppSettings;
   setDraft: (draft: AppSettings) => void;
@@ -362,198 +344,6 @@ function BestModelsBlock({ draft, setDraft, models }: {
   );
 }
 
-// copy-ok: says which chats the test doubles, a scope and cost the reader cannot see
-const AB_TEST_SCOPE = "Chats you start also run on the other arm; two judges compare the first replies.";
-
-type ArmValue = ModelPresetSlot | "custom";
-
-function armLabel(choice: ModelAbTestArmChoice, models: readonly ModelInfo[] | undefined): string {
-  return isTierChoice(choice) ? MODEL_TIER_INFO[choice.tier].label : modelName(models, choice.model);
-}
-
-/** Runs each chat the user starts on both arms, so the two are compared on the same request. */
-function ModelAbTestBlock({ draft, setDraft, models }: {
-  draft: AppSettings;
-  setDraft: (draft: AppSettings) => void;
-  models: readonly ModelInfo[] | undefined;
-}) {
-  const presets = draft.modelPresets ?? {};
-  const available = (models ?? []).filter((model) => model.policy?.state !== "disabled");
-  const test: ModelAbTestSettings = draft.modelAbTest ?? { enabled: false, ...DEFAULT_MODEL_AB_TEST_ARMS };
-  const pins = test.judges ?? [];
-  const queryClient = useQueryClient();
-  const report = useQuery({
-    queryKey: queryKeys.modelAbTest(test.startedAt ?? null, JSON.stringify([pins, draft.bestModels ?? {}])),
-    // Waits for a pin change to save, so the judges shown are the ones that would judge.
-    queryFn: async ({ signal }) => { await settingsWriter.whenIdle(); return fetchModelAbTestReport(signal); },
-    refetchInterval: (query) => (query.state.data?.rejudge?.running ? 5_000 : false),
-  });
-  const rejudging = report.data?.rejudge?.running ?? false;
-  useEffect(() => {
-    if (!rejudging) void queryClient.invalidateQueries({ queryKey: ["model-comparison"] });
-  }, [rejudging, queryClient]);
-  const rejudge = useMutation({
-    mutationFn: async () => { await settingsWriter.whenIdle(); return rejudgeModelAbTest(); },
-    onSuccess: () => { void report.refetch(); },
-  });
-  const [judgeMode, setJudgeMode] = useState<"auto" | "custom">(pins.length > 0 ? "custom" : "auto");
-  const setPin = (index: number, id: string) => {
-    const next = [...pins];
-    next[index] = id;
-    save({ judges: [...new Set(next.filter(Boolean))] });
-  };
-  // A router picks a model per request, so it never judges.
-  const judgeOptions = available.filter((model) => !modelUsesDynamicSelection(model));
-  const judgeNames = (report.data?.judges ?? []).map((judge) => modelName(models, judge.model)).join(", ");
-  const save = (next: Partial<ModelAbTestSettings>) => setDraft({ ...draft, modelAbTest: { ...test, ...next } });
-  const runs = (choice: ModelAbTestArmChoice) => (isTierChoice(choice) ? presets[choice.tier]?.model : choice.model);
-  const ready = Boolean(runs(test.a) && runs(test.b));
-  const setArm = (arm: ModelAbTestArm, value: ArmValue) => {
-    const current = test[arm];
-    if (value !== "custom") return save({ [arm]: { tier: value } });
-    if (!isTierChoice(current)) return;
-    const from = presets[current.tier];
-    save({ [arm]: from?.model ? { ...from } : { model: available[0]?.id ?? "" } });
-  };
-  const armOptions = MODEL_PRESET_SLOTS.map((slot) => ({
-    value: slot as ArmValue,
-    label: MODEL_TIER_INFO[slot].label,
-    disabled: !presets[slot]?.model,
-    title: presets[slot]?.model ? undefined : "Set this tier first",
-  })).concat([{ value: "custom", label: "Custom", disabled: false, title: "Any model, so a new one can be tried" }]);
-  return (
-    <div>
-      <h3 className={cx(DS.text.sectionLabel, "mb-1")}>Compare models</h3>
-      <SettingList>
-        <SettingRow label="Side by side" htmlFor="model-ab-test" hint={AB_TEST_SCOPE}
-          control={<Switch id="model-ab-test" checked={test.enabled} disabled={!test.enabled && !ready}
-            onChange={(event) => save({ enabled: event.target.checked })} />} />
-        {MODEL_AB_TEST_ARMS.map((arm) => {
-          const choice = test[arm];
-          return (
-            <div key={arm} className="py-3 first:pt-1 last:pb-0">
-              <SettingRow label={arm.toUpperCase()} labelId={`model-ab-test-${arm}`}
-                control={<SegmentedControl<ArmValue> ariaLabel={`Arm ${arm.toUpperCase()}`} options={armOptions}
-                  value={isTierChoice(choice) ? choice.tier : "custom"} disabled={test.enabled} onChange={(value) => setArm(arm, value)} />} />
-              {!isTierChoice(choice) && (
-                <div className={cx(DS.surface.inset, "mt-2 p-3", test.enabled && "pointer-events-none opacity-60")}>
-                  <ModelChoiceFields idPrefix={`model-ab-test-${arm}`} name={`Arm ${arm.toUpperCase()}`} models={available}
-                    value={choice} onChange={(next) => save({ [arm]: next })} />
-                </div>
-              )}
-            </div>
-          );
-        })}
-        <div className="py-3 last:pb-0">
-          <SettingRow label="Judges" labelId="model-ab-test-judges" hint={judgeNames || undefined}
-            control={<SegmentedControl<"auto" | "custom"> ariaLabel="Judges" value={judgeMode}
-              options={[{ value: "auto", label: "Automatic" }, { value: "custom", label: "Custom" }]}
-              onChange={(mode) => { setJudgeMode(mode); if (mode === "auto") save({ judges: [] }); }} />} />
-          {judgeMode === "custom" && (
-            <div className={cx(DS.surface.inset, "mt-2 space-y-2 p-3")}>
-              {Array.from({ length: MODEL_COMPARISON_JUDGE_COUNT }, (_, index) => (
-                <FormRow key={index} label={`Judge ${index + 1}`} htmlFor={`model-ab-test-judge-${index}`}>
-                  <LaunchModelSelect id={`model-ab-test-judge-${index}`} ariaLabel={`Judge ${index + 1} model`} models={judgeOptions}
-                    value={pins[index] ?? ""} placeholderLabel="Automatic" placeholderDisabled={false}
-                    unlistedModelId={pins[index] && !judgeOptions.some((model) => model.id === pins[index]) ? pins[index] : undefined}
-                    onChange={(id) => setPin(index, id)} />
-                </FormRow>
-              ))}
-            </div>
-          )}
-        </div>
-      </SettingList>
-      {report.data?.startedAt && report.data.startedAt === test.startedAt && (
-        <ModelAbTestResults report={report.data} running={test.enabled} models={models}
-          onRejudge={() => rejudge.mutate()} rejudgePending={rejudge.isPending} />
-      )}
-      {rejudge.error && <p role="alert" className="mt-2 text-xs text-error">{rejudge.error instanceof Error ? rejudge.error.message : String(rejudge.error)}</p>}
-      {report.error && <p role="alert" className="mt-2 text-xs text-error">{report.error instanceof Error ? report.error.message : String(report.error)}</p>}
-    </div>
-  );
-}
-
-function pairOutcome(pair: ModelAbTestRecentPair): string {
-  if (pair.winner) {
-    const who = pair.decidedBy === "user" ? "you" : "judges";
-    if (pair.winner === "split") return "Judges split";
-    return pair.winner === "tie" ? `Tie (${who})` : `${pair.winner.toUpperCase()} won (${who})`;
-  }
-  if (pair.status === "failed" || pair.status === "incomplete") return "Not compared";
-  return "Running";
-}
-
-function ModelAbTestResults({ report, running, models, onRejudge, rejudgePending }: {
-  report: ModelAbTestReport;
-  running: boolean;
-  models: readonly ModelInfo[] | undefined;
-  onRejudge: () => void;
-  rejudgePending: boolean;
-}) {
-  const progress = report.rejudge;
-  return (
-    <div className="mt-3">
-      <MetaLine items={[
-        `Started ${timeAgo(report.startedAt ?? undefined)}`,
-        !running && "Stopped",
-        formatUsageCount(report.pairs, "pair"),
-        report.pending > 0 && `${report.pending} running`,
-        report.unusable > 0 && `${report.unusable} not compared`,
-      ]} />
-      <FieldList className="mt-1">
-        {report.arms.map((arm) => (
-          <Field key={arm.arm} label={`${arm.arm.toUpperCase()} · ${armLabel(arm.choice, models)}`} stacked>
-            <MetaLine items={[
-              describeChoice(arm.setup, models),
-              arm.decided > 0 && `Won ${arm.wins} of ${arm.decided}`,
-              arm.ties > 0 && formatUsageCount(arm.ties, "tie"),
-              arm.splits > 0 && formatUsageCount(arm.splits, "split"),
-              arm.userWins > 0 && `${arm.userWins} by your vote`,
-              arm.medianDurationMs !== undefined && `${formatDuration(arm.medianDurationMs, { wholeSeconds: true })} per reply`,
-              arm.medianAiCredits !== undefined && `${formatUsageUsd(arm.medianAiCredits * COPILOT_AI_CREDIT_USD)} per reply`,
-            ]} />
-          </Field>
-        ))}
-      </FieldList>
-      {report.agreement.length > 0 && (
-        <MetaLine className="mt-1" items={report.agreement.map((entry) => `${modelName(models, entry.model)} agreed with you ${entry.agreed} of ${entry.votes}`)} />
-      )}
-      <div className="mt-2 flex flex-wrap items-center gap-2">
-        <Button size="sm" variant="secondary" icon={<RotateCw size={14} />} disabled={rejudgePending || progress?.running || report.pairs === 0}
-          onClick={onRejudge}>
-          Re-judge all
-        </Button>
-        {progress && (
-          <MetaLine items={[
-            progress.running ? `Re-judging ${progress.done + progress.skipped} of ${progress.total}` : `Re-judged ${progress.done} of ${progress.total}`,
-            progress.skipped > 0 && `${progress.skipped} kept as they were`,
-          ]} />
-        )}
-      </div>
-      {report.recent.length > 0 && (
-        <Details label="Recent pairs" className="mt-2">
-          <ul className={DS.surface.divided}>
-            {report.recent.map((pair) => (
-              <li key={pair.id} className="flex min-w-0 items-center gap-2">
-                <Link to={`/sessions/${pair.mainSessionId}`} className={cx(DS.row.base, DS.row.interactive, "flex-1")}>
-                  <span className={cx(DS.row.detail, "text-text-primary")}>{pair.reason || pair.failure || timeAgo(pair.createdAt)}</span>
-                  <span className={DS.row.trailing}>{pairOutcome(pair)}</span>
-                </Link>
-                {pair.twinSessionId && (
-                  <Link to={`/sessions/${pair.twinSessionId}`} title="Open the second chat"
-                    className={cx(DS.button.base, DS.button.size.sm, DS.button.variant.ghost, "shrink-0")}>
-                    Y
-                  </Link>
-                )}
-              </li>
-            ))}
-          </ul>
-        </Details>
-      )}
-    </div>
-  );
-}
-
 function RoleRow({ role, draft, view, models, available, bestFamilies, onRole, onFamily, onCustom }: {
   role: ModelRole;
   draft: AppSettings;
@@ -591,7 +381,7 @@ function RoleRow({ role, draft, view, models, available, bestFamilies, onRole, o
   const familyFallback = familyBest
     ? {
       model: familyBest.model,
-      reasoningEffort: role === "helper" ? undefined : role === "handsFree" ? "low" : familyBest.reasoningEffort,
+      reasoningEffort: role === "helper" ? undefined : familyBest.reasoningEffort,
       contextTier: familyBest.contextTier,
     }
     : undefined;
@@ -658,8 +448,6 @@ function ModelListFooter() {
     setError(null);
     try {
       queryClient.setQueryData(queryKeys.models, await refreshModels());
-      // Who would judge depends on the list.
-      void queryClient.invalidateQueries({ queryKey: ["model-ab-test"] });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {

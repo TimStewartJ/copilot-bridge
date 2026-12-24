@@ -250,12 +250,12 @@ describe("SessionManager with the Helm profile", () => {
       await manager.initialize();
       await manager.createSession({ expectedSessionId: helmId });
 
-      await manager.startWorkAndWaitForDelivery(helmId, "[hands-free]\nwhat's new?", undefined, { displayPrompt: "what's new?" });
+      await manager.startWorkAndWaitForDelivery(helmId, "<context/>\nwhat's new?", undefined, { displayPrompt: "what's new?" });
       await vi.waitFor(() => expect(manager.isSessionBusy(helmId)).toBe(false));
       expect(onUserPrompt).toHaveBeenCalledTimes(1);
       expect(onUserPrompt).toHaveBeenLastCalledWith(helmId);
 
-      await manager.startWorkAndWaitForDelivery(helmId, "[hands-free]\n[Bridge update to mention briefly:]\nSession finished.", undefined, { promptSource: "system" });
+      await manager.startWorkAndWaitForDelivery(helmId, "Session finished.", undefined, { promptSource: "system" });
       await vi.waitFor(() => expect(manager.isSessionBusy(helmId)).toBe(false));
       expect(onUserPrompt).toHaveBeenCalledTimes(1);
     } finally {
@@ -264,7 +264,7 @@ describe("SessionManager with the Helm profile", () => {
     }
   });
 
-  it("thinks at the typed effort by default and at the effort a spoken turn asks for, switching only when the mode changes", async () => {
+  it("thinks at the profile's effort by default and at the effort a turn asks for, switching only when it changes", async () => {
     const helmId = crypto.randomUUID();
     const { manager, backend, db } = createManager(new Set([helmId]), { defaultTurnEffort: () => "max" });
     const turn = async (prompt: string, options?: { reasoningEffort?: string }) => {
@@ -276,16 +276,16 @@ describe("SessionManager with the Helm profile", () => {
       await manager.createSession({ expectedSessionId: helmId, model: MODEL, reasoningEffort: "max" });
       const session = await backend.createSession.mock.results[0]!.value;
 
-      await turn("typed: already at max, nothing to switch");
-      await turn("typed again");
+      await turn("already at max, nothing to switch");
+      await turn("again");
       expect(session.calls).toEqual(["send", "send"]);
       // One look at the live model, then the steady state costs no RPC at all.
       expect(session.getCurrentModel).toHaveBeenCalledTimes(1);
 
-      await turn("[hands-free]\nwhat's new?", { reasoningEffort: "xhigh" });
-      await turn("[hands-free]\nand the tasks?", { reasoningEffort: "xhigh" });
-      await turn("typed once more");
-      // The switch lands before the prompt it is for, and only when the mode actually changed.
+      await turn("what's new?", { reasoningEffort: "xhigh" });
+      await turn("and the tasks?", { reasoningEffort: "xhigh" });
+      await turn("once more");
+      // The switch lands before the prompt it is for, and only when the effort actually changed.
       expect(session.calls).toEqual(["send", "send", "setReasoningEffort:xhigh", "send", "send", "setReasoningEffort:max", "send"]);
       expect(session.setReasoningEffort).toHaveBeenLastCalledWith("max");
       expect(session.setModel).not.toHaveBeenCalled();
@@ -309,7 +309,7 @@ describe("SessionManager with the Helm profile", () => {
       expect(session.calls).toEqual(["setReasoningEffort:high", "send"]);
 
       session.setReasoningEffort.mockRejectedValueOnce(new Error("effort update unavailable"));
-      await manager.startWorkAndWaitForDelivery(helmId, "[hands-free]\nhello", undefined, { reasoningEffort: "none" });
+      await manager.startWorkAndWaitForDelivery(helmId, "hello", undefined, { reasoningEffort: "none" });
       await vi.waitFor(() => expect(manager.isSessionBusy(helmId)).toBe(false));
       expect(session.calls).toEqual(["setReasoningEffort:high", "send", "send"]);
     } finally {

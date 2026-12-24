@@ -1,4 +1,4 @@
-import { useId, useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo, type ReactNode } from "react";
+import { useId, useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo } from "react";
 import { ArrowUp, Check, Square, Paperclip, Loader2, Mic, MoreHorizontal, X } from "lucide-react";
 import type { BlobAttachment, Attachment, SlashCommandInfo } from "../api";
 import { uploadFile } from "../api";
@@ -144,25 +144,13 @@ interface ChatInputProps {
   slashCommands?: SlashCommandInfo[];
   slashCommandsSupported?: boolean;
   defaultSendMode?: SendMode;
-  /** Hides the record button while something else owns the microphone (hands-free voice). */
+  /** Hides the record button while another pane has the microphone. */
   hideVoiceInput?: boolean;
-  /** A tool shown beside the record button (the chat's hands-free switch). */
-  extraTool?: ComposerTool;
   placeholder?: string;
   /** Incremented to request focus (desktop only, so touch devices do not raise the keyboard). */
   focusRequest?: number;
   /** Focus the composer when its key changes (desktop only). */
   autoFocus?: boolean;
-}
-
-/** A composer tool: a round button beside the record button, or a row in the tools menu. */
-export interface ComposerTool {
-  label: string;
-  title: string;
-  icon: ReactNode;
-  active?: boolean;
-  disabled?: boolean;
-  onSelect: () => void;
 }
 
 const COMPOSER_TOOL_BUTTON_CLASS = "flex h-12 w-10 flex-shrink-0 items-center justify-center rounded-full transition-colors";
@@ -225,7 +213,6 @@ export default function ChatInput({
   slashCommandsSupported = false,
   defaultSendMode = DEFAULT_SEND_MODE,
   hideVoiceInput = false,
-  extraTool,
   placeholder = "Type a message...",
   focusRequest = 0,
   autoFocus = true,
@@ -1390,7 +1377,7 @@ export default function ChatInput({
               className={cx(
                 "ml-1",
                 COMPOSER_TOOL_BUTTON_CLASS,
-                extraTool?.active ? "text-accent hover:text-accent-hover" : "text-text-muted hover:text-text-primary",
+                "text-text-muted hover:text-text-primary",
               )}
               title="More tools"
               aria-label="More tools"
@@ -1410,22 +1397,6 @@ export default function ChatInput({
               >
                 <Paperclip size={18} />
               </button>
-              {extraTool && (
-                <button
-                  type="button"
-                  onClick={extraTool.onSelect}
-                  disabled={extraTool.disabled}
-                  aria-pressed={extraTool.active}
-                  title={extraTool.title}
-                  aria-label={extraTool.label}
-                  className={cx(
-                    COMPOSER_TOOL_BUTTON_CLASS,
-                    extraTool.active ? "text-accent hover:text-accent-hover" : "text-text-muted hover:text-text-primary disabled:text-text-faint/60",
-                  )}
-                >
-                  {extraTool.icon}
-                </button>
-              )}
               {showVoiceButton && (
                 <button
                   onClick={toggleVoiceRecording}
@@ -1554,18 +1525,6 @@ export default function ChatInput({
                 fileInputRef.current?.click();
               }}
             />
-            {extraTool && (
-              <CtxItem
-                icon={<span className={cx("flex size-4 items-center justify-center [&>svg]:size-4", extraTool.active && "text-accent")} aria-hidden="true">{extraTool.icon}</span>}
-                label={extraTool.label}
-                title={extraTool.title}
-                disabled={extraTool.disabled}
-                onClick={() => {
-                  setToolsMenu(null);
-                  extraTool.onSelect();
-                }}
-              />
-            )}
             {showVoiceButton && (
               <CtxItem
                 icon={<Mic size={16} aria-hidden="true" />}

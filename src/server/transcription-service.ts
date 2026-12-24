@@ -1,4 +1,4 @@
-// Chat mic transcription on the local speech engine that also powers Helm's hands-free mode.
+// Chat mic transcription on the local speech engine.
 import type { VoiceClipChunk, VoiceClipTranscription } from "./voice/voice-engine-protocol.js";
 import type { VoiceInstallStatus } from "./voice/voice-installer.js";
 import type { SpeechCoverage } from "../shared/chat-mic.js";
@@ -50,7 +50,7 @@ export interface TranscriptionServiceDeps {
 
 const DEFAULT_MAX_DURATION_SECONDS = 300;
 const MIN_TIMEOUT_MS = 120_000;
-const SETUP_HINT = "Set up the speech engine in Settings → Voice, or from Helm's hands-free mode.";
+const SETUP_HINT = "Set up the speech engine in Settings → Voice.";
 
 export const TRANSCRIPTION_LABEL = "Parakeet Unified English (local)";
 

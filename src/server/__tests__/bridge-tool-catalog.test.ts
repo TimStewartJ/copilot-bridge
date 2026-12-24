@@ -16,11 +16,6 @@ import {
   getBridgeToolPolicy,
   type BridgeToolPolicy,
 } from "../bridge-tool-catalog.js";
-import {
-  COMPARISON_TWIN_OUTWARD_TOOLS,
-  COMPARISON_TWIN_USER_WAIT_TOOLS,
-  decideComparisonTwinTool,
-} from "../comparison-twin.js";
 import { applyHelmSessionProfile, HELM_LOOK_EXCLUDED_TOOLS } from "../helm/helm-session-profile.js";
 import { createHelmToolDefinitions, HELM_TOOL_NAMES } from "../helm/helm-tools.js";
 import { createHelmThinkerStore } from "../helm/thinker/store.js";
@@ -57,12 +52,10 @@ function createThinker(ctx: ReturnType<typeof createSourceManagedApp>["ctx"], db
     listArchiveCandidateIds: async () => new Set<string>(),
     markRead: () => undefined,
   };
-  const runtime = { watchSession: () => undefined };
   const thinker = new HelmThinker({
     ctx,
     store,
     facade,
-    runtime,
     readSessions: async () => [],
     emitReadStateChanged: () => undefined,
   });
@@ -75,7 +68,7 @@ describe("BRIDGE_TOOL_CATALOG completeness and invariants", () => {
     const { thinker } = createThinker(ctx, db);
     const ordinaryNames = new Set(getBridgeToolDefinitions(ctx).map((tool) => tool.name));
     const helmChatNames = new Set([
-      ...createHelmToolDefinitions(ctx, { listSessions: async () => [], listArchiveCandidateIds: async () => new Set(), markRead: () => undefined }, { watchSession: () => undefined }).map((tool) => tool.name),
+      ...createHelmToolDefinitions(ctx, { listSessions: async () => [], listArchiveCandidateIds: async () => new Set(), markRead: () => undefined }).map((tool) => tool.name),
       createHelmOpenTaskChatTool(ctx).name,
     ]);
     const thinkerOwnNames = new Set<string>(
@@ -95,7 +88,7 @@ describe("BRIDGE_TOOL_CATALOG completeness and invariants", () => {
     }
   });
 
-  it("enforces core semantic invariants across effect, idempotency, looks, twins, and sub-agents", () => {
+  it("enforces core semantic invariants across effect, idempotency, looks, and sub-agents", () => {
     expect([...HELM_LOOK_ROUTINE_WRITE_TOOL_NAMES].sort()).toEqual([...THINKER_TASK_WRITE_NAMES].sort());
     expect(CHECKOUT_STAGING_TOOL_NAMES).toEqual([
       "staging_init", "staging_preview", "staging_deploy", "staging_cleanup", "management_job_wait",
@@ -109,17 +102,15 @@ describe("BRIDGE_TOOL_CATALOG completeness and invariants", () => {
         expect(IDEMPOTENT_BRIDGE_TOOL_NAMES.has(name), `${name} idempotent`).toBe(true);
       }
       if (policy.effect === "write") {
-        expect(COMPARISON_TWIN_OUTWARD_TOOLS.has(name), `${name} twin outward`).toBe(true);
         if (policy.surfaces.includes("ordinary")) {
           expect(policy.helmLook, `${name} ordinary write not unconditionally allowed in look`).not.toBe("allow");
         }
       }
       if (policy.effect === "user-wait") {
-        expect(COMPARISON_TWIN_USER_WAIT_TOOLS.has(name), `${name} twin user-wait`).toBe(true);
         expect(policy.helmLook, `${name} user-wait excluded from look`).toBe("exclude");
       }
-      if (policy.effect === "browser-interact" || policy.browserContextGated) {
-        expect(policy.helmLook, `${name} browser-interact/gated excluded from look`).toBe("exclude");
+      if (policy.effect === "browser-interact") {
+        expect(policy.helmLook, `${name} browser-interact excluded from look`).toBe("exclude");
       }
     }
 
@@ -140,31 +131,7 @@ describe("BRIDGE_TOOL_CATALOG completeness and invariants", () => {
     }
   });
 
-  it("matches exact comparison-twin outward and Helm look exclusion snapshots", () => {
-    expect([...COMPARISON_TWIN_OUTWARD_TOOLS].sort()).toEqual([
-      "action_add", "action_remove", "action_update",
-      "answer_session_question", "archive_sessions",
-      "calendar_event_create", "calendar_event_delete", "calendar_event_update",
-      "computer_use_request_foreground",
-      "docs_db_add", "docs_db_create", "docs_db_delete", "docs_db_update",
-      "docs_delete", "docs_edit", "docs_snapshot_create", "docs_snapshot_restore", "docs_write",
-      "extensions_manage", "extensions_reload",
-      "git_worktree_release", "helm_pins", "helm_publish", "mark_sessions_read",
-      "phone_create_calendar_event", "phone_create_reminder", "phone_delete_reminder",
-      "phone_schedule_notification", "phone_update_reminder",
-      "refresh_brief", "remember",
-      "self_restart", "self_update",
-      "session_archive", "session_fork_to_task", "session_open_task_chat",
-      "session_rename", "session_reset_context", "session_set_context", "session_set_workspace",
-      "staging_cleanup", "staging_deploy", "staging_init", "staging_preview",
-      "stop_session",
-      "tag_create", "tag_delete", "tag_update",
-      "task_create", "task_group_create", "task_group_delete", "task_group_update",
-      "task_history_add", "task_link_pr", "task_link_work_item", "task_page_publish",
-      "task_unlink_pr", "task_unlink_work_item", "task_update", "task_update_momentum",
-      "trigger_cancel", "trigger_create", "trigger_delete", "trigger_run", "trigger_update",
-    ]);
-
+  it("matches the exact Helm look exclusion snapshot", () => {
     expect([...HELM_LOOK_EXCLUDED_BRIDGE_TOOL_NAMES].sort()).toEqual([
       "action_remove",
       "answer_session_question", "archive_sessions",
@@ -200,9 +167,6 @@ describe("BRIDGE_TOOL_CATALOG completeness and invariants", () => {
     ]);
     expect(DEFERRED_BRIDGE_TOOL_NAMES.has("task_link_pr")).toBe(false);
     expect(DEFERRED_BRIDGE_TOOL_NAMES.has("docs_delete")).toBe(false);
-    expect(decideComparisonTwinTool("staging_init")).toBeDefined();
-    expect(decideComparisonTwinTool("staging_preview")).toBeDefined();
-    expect(decideComparisonTwinTool("computer_use_request_foreground")).toBeDefined();
   });
 
   it("fails closed on Helm looks and never excludes Thinker's own tools in propose or routine mode", async () => {

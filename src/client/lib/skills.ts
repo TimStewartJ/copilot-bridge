@@ -22,8 +22,7 @@ export function groupSkills(skills: readonly Skill[]): SkillGroups {
   };
 }
 
-export function skillSourceLabel(skill: Pick<Skill, "source" | "packName" | "packId">): string {
-  if (skill.source === "pack") return skill.packName ?? skill.packId ?? "Pack";
+export function skillSourceLabel(skill: Pick<Skill, "source">): string {
   return skill.source === "home" ? "Home" : "Bundled";
 }
 
@@ -40,7 +39,7 @@ export function skillUsageLabel(skill: Pick<Skill, "useCount" | "lastUsedAt">): 
   return skill.lastUsedAt ? `${times} · last ${timeAgo(skill.lastUsedAt)}` : times;
 }
 
-/** A home skill that hides a bundled or pack skill of the same name. */
+/** A home skill that hides a bundled skill of the same name. */
 export function isCustomizedSkill(skill: Pick<Skill, "source" | "overrides">): boolean {
   return skill.source === "home" && skill.overrides.length > 0;
 }

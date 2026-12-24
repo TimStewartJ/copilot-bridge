@@ -28,10 +28,8 @@ import {
   type SessionWorkspaceWarningPayload,
 } from "./session-view.js";
 import { resolveSessionCreationOptions as resolveSessionCreationOptionsForContext, type SessionCreationOptions } from "./session-creation-options.js";
-import { comparisonLaunchOptions, EMPTY_MODEL_AB_TEST_REPORT, type ModelComparisonPreparation } from "./model-comparison.js";
 import { startTaskTidyChat } from "./task-tidy.js";
 import { buildTaskPagePrompt, startTaskChat } from "./task-chat-start.js";
-import { TaskStartersError, TaskStartersService } from "./task-starters.js";
 import { parseWorkspaceCwd } from "./session-formatting.js";
 import { buildTaskOverview, toOverviewSessions } from "./task-overview.js";
 import { maxIsoTime } from "../shared/session-activity.js";
@@ -150,7 +148,6 @@ import {
   ChecklistValidationError,
   normalizeChecklistItemCreate,
   normalizeChecklistItemUpdate,
-  type ChecklistItem,
 } from "./checklist-store.js";
 import {
   checkForUpdate,
@@ -349,20 +346,6 @@ function parseContextEventLimit(value: unknown): number {
   const parsed = Number(value);
   if (!Number.isFinite(parsed)) return DEFAULT_CONTEXT_EVENT_LIMIT;
   return Math.max(1, Math.min(MAX_CONTEXT_EVENT_LIMIT, Math.floor(parsed)));
-}
-
-interface DashboardChecklistItem extends ChecklistItem {
-  taskTitle: string | null;
-  taskGroupColor: string | null;
-  taskOrder: number;
-  taskStatus: string | null;
-  taskGroupId: string | null;
-  taskGroupOrder: number | null;
-}
-
-interface DashboardChecklistData {
-  openChecklistItems: DashboardChecklistItem[];
-  completedChecklistItems: DashboardChecklistItem[];
 }
 
 /** recordedAt of chats a schedule started before run times were kept (moved into trigger_runs). */
@@ -824,7 +807,7 @@ export function createApiRouter(
   }
   const {
     shutdownCoordinator,
-    voiceRuntime, voiceGateway, transcriptionService, voiceJobManager, getBridgeGitRevisions,
+    voiceRuntime, speechSetup, transcriptionService, voiceJobManager, getBridgeGitRevisions,
     sessionStorageReader, copilotQuotaReader, sessionList,
     deleteSessionWithOwnedState, resolveReadThroughActivityAt, emitReadStateChanged,
   } = services;
@@ -993,7 +976,6 @@ export function createApiRouter(
           originalFilename: req.file.originalname,
           ...(mode ? { mode } : {}),
           ...(sessionOptions && Object.keys(sessionOptions).length > 0 ? { sessionOptions } : {}),
-          compare: isWebClientRequest(req.headers),
         });
         return res.status(202).json(job);
       } catch (error) {
@@ -1109,7 +1091,7 @@ export function createApiRouter(
 
   if (ctx.helmThinker) router.use("/helm", createHelmThinkerRouter(ctx.helmThinker));
   if (ctx.helm) router.use("/helm", createHelmRouter(ctx.helm));
-  router.use("/voice", createVoiceRouter(voiceGateway));
+  router.use("/voice", createVoiceRouter(speechSetup));
 
   const MAX_EXTERNAL_USE_SESSION_IDS = 500;
 
@@ -1222,70 +1204,6 @@ export function createApiRouter(
       agentBackend: ctx.sessionManager.getBackendStatus(),
       ...(ctx.docsIndex ? { docsFts: ctx.docsIndex.getFtsHealth() } : {}),
     });
-  });
-
-  // GET /model-ab-test — the running side-by-side comparison: wins, ties and cost per arm.
-  router.get("/model-ab-test", async (_req, res) => {
-    try {
-      const report = await ctx.modelComparisons?.report() ?? EMPTY_MODEL_AB_TEST_REPORT;
-      res.json(report);
-    } catch (err) {
-      console.error("[model-comparison] Error:", err);
-      res.status(500).json({ error: err instanceof Error ? err.message : "Unable to read the model comparison." });
-    }
-  });
-
-  // POST /model-ab-test/rejudge — re-scores the running test's judged pairs with today's judges.
-  router.post("/model-ab-test/rejudge", (req, res) => {
-    if (rejectCrossSiteUiMutation(req, res, "Re-judging model comparisons")) return;
-    const progress = ctx.modelComparisons?.rejudge();
-    if (!progress) return res.status(409).json({ error: "No comparison is running." });
-    res.status(202).json({ rejudge: progress });
-  });
-
-  // POST /model-comparisons/:id/combine — hands Y's answer to X, on X's or Y's model (`keep`).
-  router.post("/model-comparisons/:id/combine", async (req, res) => {
-    if (rejectCrossSiteUiMutation(req, res, "Combining a model comparison")) return;
-    try {
-      const keep = isRecord(req.body) ? req.body.keep : undefined;
-      if (keep !== "x" && keep !== "y") return res.status(400).json({ error: "keep must be x or y" });
-      const comparison = await ctx.modelComparisons?.combine(req.params.id, keep);
-      if (!comparison) return res.status(409).json({ error: "This pair can't be combined." });
-      res.json({ comparison });
-    } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  // POST /model-comparisons/:id/dismiss — closes the pair for the user without combining.
-  router.post("/model-comparisons/:id/dismiss", (req, res) => {
-    if (rejectCrossSiteUiMutation(req, res, "Dismissing a model comparison")) return;
-    const sessionId = isRecord(req.body) ? req.body.sessionId : undefined;
-    if (typeof sessionId !== "string" || !isCanonicalSessionId(sessionId)) return res.status(400).json({ error: "Valid sessionId is required" });
-    const comparison = ctx.modelComparisons?.dismiss(req.params.id, sessionId);
-    if (!comparison) return res.status(409).json({ error: "This pair can't be dismissed." });
-    res.json({ comparison });
-  });
-
-  // GET /model-comparisons/by-session/:id — the pair a chat belongs to, as that chat sees it.
-  router.get("/model-comparisons/by-session/:id", (req, res) => {
-    if (!isCanonicalSessionId(req.params.id)) return res.status(400).json({ error: "Valid sessionId is required" });
-    res.json({ comparison: ctx.modelComparisons?.view(req.params.id) ?? null });
-  });
-
-  // POST /model-comparisons/:id/vote — the user's pick between the two chats of a pair.
-  router.post("/model-comparisons/:id/vote", (req, res) => {
-    if (rejectCrossSiteUiMutation(req, res, "Voting on a model comparison")) return;
-    const { sessionId, winner } = isRecord(req.body) ? req.body : {};
-    if (typeof sessionId !== "string" || !isCanonicalSessionId(sessionId)) {
-      return res.status(400).json({ error: "Valid sessionId is required" });
-    }
-    if (winner !== "x" && winner !== "y" && winner !== "tie") {
-      return res.status(400).json({ error: "winner must be x, y or tie" });
-    }
-    const comparison = ctx.modelComparisons?.vote(req.params.id, sessionId, winner);
-    if (!comparison) return res.status(404).json({ error: "Comparison not found" });
-    res.json({ comparison });
   });
 
   // GET /chat-grades/runs — the current or last grading run.
@@ -2205,20 +2123,6 @@ export function createApiRouter(
     return resolveSessionCreationOptionsForContext(ctx, body);
   }
 
-  /** `compare: false` on a new chat: a run comparisons can't follow, such as Custom Autopilot. */
-  function declinesComparison(body: unknown): boolean {
-    return isRecord(body) && body.compare === false;
-  }
-
-  /** A chat the user starts with no model of its own joins the running comparison, if any. */
-  async function prepareComparison(options: SessionCreationOptions | undefined): Promise<ModelComparisonPreparation | undefined> {
-    return ctx.modelComparisons?.prepareLaunch(options);
-  }
-
-  function launchPlaybook(options: SessionCreationOptions | undefined): { playbook?: string } {
-    return options?.playbook ? { playbook: options.playbook } : {};
-  }
-
   function settingsModelSnapshot(settings: AppSettings): string {
     return JSON.stringify({
       model: settings.model,
@@ -2248,11 +2152,6 @@ export function createApiRouter(
       if (!choice || isTierChoice(choice) || isFamilyChoice(choice)) continue;
       const before = current.modelRoles?.[role];
       if (JSON.stringify(before) !== JSON.stringify(choice)) add({ model: choice.model });
-    }
-    for (const arm of ["a", "b"] as const) {
-      const choice = next.modelAbTest?.[arm];
-      if (!choice || isTierChoice(choice)) continue;
-      if (JSON.stringify(current.modelAbTest?.[arm]) !== JSON.stringify(choice)) add({ model: choice.model });
     }
     for (const [maker, choice] of Object.entries(next.bestModels ?? {})) {
       if (JSON.stringify(current.bestModels?.[maker]) !== JSON.stringify(choice)) add({ model: choice.model });
@@ -2494,9 +2393,6 @@ export function createApiRouter(
 
 
   router.post("/sessions", async (req, res) => {
-    if (isRecord(req.body) && "focusLaunch" in req.body) {
-      return res.status(410).json({ error: "Focus launch records are retired. Start a normal task session instead." });
-    }
     const creationResult = await resolveSessionCreationOptions(req.body);
     if (creationResult.error) {
       return res.status(creationResult.status ?? 400).json({ error: creationResult.error });
@@ -2504,14 +2400,11 @@ export function createApiRouter(
     try {
       const webClient = isWebClientRequest(req.headers);
       if (creationResult.options?.worker && rejectCrossSiteUiMutation(req, res, "Worker chat")) return;
-      const comparison = webClient && !creationResult.options?.worker && !declinesComparison(req.body) ? await prepareComparison(creationResult.options) : undefined;
       const result = await ctx.sessionManager.createSession({
         background: true,
         ...creationResult.options,
-        ...(comparison ? comparisonLaunchOptions(comparison) : {}),
         ...(webClient ? {} : { expectedSessionId: createScratchSessionId() }),
       });
-      if (comparison) ctx.modelComparisons?.register(result.sessionId, comparison, launchPlaybook(creationResult.options));
       sessionList.invalidate("route:session:create");
       res.json(result);
     } catch (err) {
@@ -2793,7 +2686,6 @@ export function createApiRouter(
         sender: { kind: "user" },
       });
       noteUserMessage(sessionId);
-      ctx.modelComparisons?.onFirstMessage(sessionId, prompt, attachments, mode, delivery);
       res.status(202).json(chatAcceptedResponse(delivery));
     } catch (err) {
       res.status(getChatDeliveryErrorStatus(err)).json({ error: err instanceof Error ? err.message : String(err) });
@@ -2995,8 +2887,7 @@ export function createApiRouter(
     }
     if (!isCustomAutopilot(mode)) return res.status(400).json({ error: INVALID_SEND_MODE });
     try {
-      const runStartedAt = await ctx.sessionManager.applyCustomAutopilot(req.params.id, runId, mode);
-      ctx.modelComparisons?.onCustomAutopilotApplied(req.params.id, runStartedAt);
+      await ctx.sessionManager.applyCustomAutopilot(req.params.id, runId, mode);
       res.json({ runMode: mode });
     } catch (err) {
       if (err instanceof CustomAutopilotApplyError) return res.status(409).json({ error: err.message });
@@ -3930,9 +3821,6 @@ export function createApiRouter(
   router.post("/tasks/:id/session", async (req, res) => {
     const task = ctx.taskStore.getTask(req.params.id);
     if (!task) return res.status(404).json({ error: "Task not found" });
-    if (isRecord(req.body) && "focusLaunch" in req.body) {
-      return res.status(410).json({ error: "Focus launch records are retired. Start a normal task session instead." });
-    }
 
     try {
       const creationResult = await resolveSessionCreationOptions(req.body);
@@ -3941,7 +3829,6 @@ export function createApiRouter(
       }
       const scratch = !isWebClientRequest(req.headers);
       if (creationResult.options?.worker && rejectCrossSiteUiMutation(req, res, "Worker chat")) return;
-      const comparison = scratch || creationResult.options?.worker || declinesComparison(req.body) ? undefined : await prepareComparison(creationResult.options);
       const result = await ctx.sessionManager.createTaskSession(
         task.id,
         task.title,
@@ -3952,13 +3839,9 @@ export function createApiRouter(
         {
           background: req.body?.waitForCreation !== true,
           ...creationResult.options,
-          ...(comparison ? comparisonLaunchOptions(comparison) : {}),
           ...(scratch ? { expectedSessionId: createScratchSessionId() } : {}),
         },
       );
-      if (comparison) {
-        ctx.modelComparisons?.register(result.sessionId, comparison, { taskId: task.id, ...launchPlaybook(creationResult.options) });
-      }
       sessionList.invalidate("route:task-session:create");
 
       // A scratch chat starts with the task's context but stays off the task.
@@ -3997,28 +3880,6 @@ export function createApiRouter(
       if (sendSessionCapacityError(res, err)) return;
       res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }
-  });
-
-  // Suggested chats on a task: Helm's looks write them; the panel can refresh one task's set.
-  const taskStarters = ctx.taskStarters ??= new TaskStartersService(ctx);
-  function sendStartersError(res: express.Response, error: unknown): void {
-    if (error instanceof TaskStartersError) res.status(error.status).json({ error: error.message });
-    else res.status(500).json({ error: error instanceof Error ? error.message : String(error) });
-  }
-  router.get("/tasks/:id/starters", (req, res) => {
-    try { res.json(taskStarters.get(req.params.id)); } catch (error) { sendStartersError(res, error); }
-  });
-  router.post("/tasks/:id/starters/refresh", (req, res) => {
-    try {
-      void taskStarters.refresh(req.params.id, { trigger: "manual" });
-      res.status(202).json(taskStarters.get(req.params.id));
-    } catch (error) { sendStartersError(res, error); }
-  });
-  router.post("/tasks/:id/starters/:starterId/use", (req, res) => {
-    try { taskStarters.close(req.params.id, req.params.starterId, "used", requestEditActor(req.headers)); res.json({ ok: true }); } catch (error) { sendStartersError(res, error); }
-  });
-  router.delete("/tasks/:id/starters/:starterId", (req, res) => {
-    try { taskStarters.close(req.params.id, req.params.starterId, "dismissed", requestEditActor(req.headers)); res.status(204).end(); } catch (error) { sendStartersError(res, error); }
   });
 
   // ── Checklist routes ─────────────────────────────────────────────
@@ -4162,10 +4023,6 @@ export function createApiRouter(
     }
   });
 
-  router.use(["/focus", "/feed", "/dashboard/attention"], (_req, res) => {
-    res.status(410).json({ error: "The dashboard-only system is retired. Use native Tasks, conversations and checklists." });
-  });
-
   // ── Read State routes ─────────────────────────────────────────────
 
   router.get("/read-state", (_req, res) => {
@@ -4200,51 +4057,6 @@ export function createApiRouter(
     emitReadStateChanged();
     res.json({ ok: true });
   });
-
-  // ── Dashboard endpoint ───────────────────────────────────────────
-
-  const buildDashboardChecklistData = (tasks: Task[] = ctx.taskStore.listTasks()): DashboardChecklistData => {
-    if (!ctx.taskGroupStore || !ctx.checklistStore) {
-      throw new Error("Dashboard checklist stores are not configured.");
-    }
-
-    const taskById = new Map(tasks.map((task) => [task.id, task]));
-    const taskGroups = ctx.taskGroupStore.listGroups();
-    const taskGroupOrderById = new Map(taskGroups.map((group) => [group.id, group.order]));
-
-    const enrichChecklistItem = (checklistItem: ChecklistItem): DashboardChecklistItem => {
-      const task = checklistItem.taskId ? taskById.get(checklistItem.taskId) : null;
-      const taskGroupId = task?.groupId ?? null;
-      const taskGroup = taskGroupId ? ctx.taskGroupStore?.getGroup(taskGroupId) : null;
-      return {
-        ...checklistItem,
-        taskTitle: task?.title ?? (checklistItem.taskId ? "Unknown" : null),
-        taskGroupColor: taskGroup?.color ?? null,
-        taskOrder: task?.order ?? 0,
-        taskStatus: task?.status ?? null,
-        taskGroupId,
-        taskGroupOrder: taskGroupId ? taskGroupOrderById.get(taskGroupId) ?? null : null,
-      };
-    };
-
-    return {
-      openChecklistItems: ctx.checklistStore.listAllOpenChecklistItems().map(enrichChecklistItem),
-      completedChecklistItems: ctx.checklistStore.listRecentlyCompletedChecklistItems().map(enrichChecklistItem),
-    };
-  };
-
-  const sendDashboardFocus = (_req: express.Request, res: express.Response) => {
-    try {
-      const t0 = Date.now();
-      res.json(buildDashboardChecklistData());
-      ctx.telemetryStore?.recordSpan({ name: "dashboard.focus", duration: Date.now() - t0, source: "server" });
-    } catch (err) {
-      console.error("[dashboard:focus] Error:", err);
-      res.status(500).json({ error: String(err) });
-    }
-  };
-
-  router.get("/dashboard/focus", sendDashboardFocus);
 
   const workMapBuilds = createWorkMapBuilds();
   const workMapRequest = (query: express.Request["query"]) => {
@@ -4892,18 +4704,6 @@ export function createApiRouter(
       // A layout toggle must not reset provider caches or their rate-limit cooldowns.
       if ("helmBriefMode" in req.body && Object.keys(req.body).length === 1) return res.json(updated);
       clearProviderCache();
-
-      // New or changed packs are fetched in the background; removed git packs lose their checkout.
-      if (JSON.stringify(prev.skillPacks ?? []) !== JSON.stringify(updated.skillPacks ?? [])) {
-        const before = new Map((prev.skillPacks ?? []).map((pack) => [pack.id, JSON.stringify(pack.source)]));
-        const toSync = (updated.skillPacks ?? []).filter((pack) => pack.enabled !== false && before.get(pack.id) !== JSON.stringify(pack.source));
-        void (async () => {
-          for (const pack of toSync) await ctx.skillPacks?.sync(pack.id).catch(() => undefined);
-          await ctx.skillPacks?.pruneRemoved().catch(() => undefined);
-          await ctx.skillPacks?.listStatuses().catch(() => undefined);
-          await ctx.skillCatalog?.refresh().catch(() => undefined);
-        })();
-      }
 
       const computerUseChanged = JSON.stringify(prev.computerUse ?? {}) !== JSON.stringify(updated.computerUse ?? {});
       const imageGenerationChanged = isImageGenerationEnabled(prev) !== isImageGenerationEnabled(updated);

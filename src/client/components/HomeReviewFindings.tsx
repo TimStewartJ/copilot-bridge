@@ -1,7 +1,7 @@
 import type { HomeReviewFinding } from "../../shared/home";
 import { Badge, Button, Notice } from "../design/primitives";
 import { DS, cx } from "../design/tokens";
-import { useAcknowledgeReviewFinding, type useReviewFindingsQuery } from "../hooks/queries/useUnattendedRuns";
+import { useAcknowledgeReviewFinding, type useReviewFindingsQuery } from "../hooks/queries/useReviewFindings";
 import { AskHelm } from "../helm/AskHelm";
 import { reviewCard } from "../helm/helm-cards";
 import { timeAgo } from "../time";
@@ -9,7 +9,7 @@ import { EvidenceRef } from "./VerificationCard";
 
 type OpenChat = (id: string, taskId?: string) => void;
 
-function FindingRow({ item, onSelectSession, askHelm }: { item: HomeReviewFinding; onSelectSession: OpenChat; askHelm: boolean }) {
+function FindingRow({ item, onSelectSession }: { item: HomeReviewFinding; onSelectSession: OpenChat }) {
   const acknowledge = useAcknowledgeReviewFinding();
   return <article className="min-w-0 border-t border-border py-4 first:border-t-0 first:pt-1">
     <div className={cx(DS.text.meta, "flex items-center gap-2")}>
@@ -22,20 +22,20 @@ function FindingRow({ item, onSelectSession, askHelm }: { item: HomeReviewFindin
     <EvidenceRef value={item.ref} />
     <div className="mt-3 flex flex-wrap gap-2">
       <Button size="sm" onClick={() => onSelectSession(item.sessionId, item.taskId)}>Inspect run</Button>
-      {askHelm && <AskHelm card={reviewCard(item)} />}
+      <AskHelm card={reviewCard(item)} />
       <Button size="sm" variant="ghost" disabled={acknowledge.isPending} onClick={() => acknowledge.mutate(item)}>Mark handled</Button>
     </div>
     {acknowledge.error && <p role="alert" className={cx(DS.tone.danger, "mt-2 text-xs")}>{acknowledge.error.message}</p>}
   </article>;
 }
 
-export default function HomeReviewFindings({ query, onSelectSession, askHelm = false }: {
-  query: ReturnType<typeof useReviewFindingsQuery>; onSelectSession: OpenChat; askHelm?: boolean;
+export default function HomeReviewFindings({ query, onSelectSession }: {
+  query: ReturnType<typeof useReviewFindingsQuery>; onSelectSession: OpenChat;
 }) {
   return <>
     {query.isError && <Notice tone="warning" title="Review findings unavailable">
       {query.data ? "Showing saved findings. " : ""}<Button size="sm" variant="ghost" onClick={() => void query.refetch()}>Retry</Button>
     </Notice>}
-    {query.data?.map(item => <FindingRow key={`${item.reportId}/${item.evidenceIndex}`} item={item} onSelectSession={onSelectSession} askHelm={askHelm} />)}
+    {query.data?.map(item => <FindingRow key={`${item.reportId}/${item.evidenceIndex}`} item={item} onSelectSession={onSelectSession} />)}
   </>;
 }

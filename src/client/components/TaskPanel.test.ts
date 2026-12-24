@@ -62,10 +62,6 @@ vi.mock("./TaskPageSection", () => ({
   useTaskPageQuery: () => ({ isPending: false, data: null }),
 }));
 
-vi.mock("../hooks/queries/useTaskStarters", () => ({
-  useTaskStartersQuery: () => ({ isPending: false }),
-  useTaskStartersActions: () => ({}),
-}));
 const taskHistoryMock = vi.hoisted(() => vi.fn((_taskId: string, _limit?: number, _enabled?: boolean) => ({
   data: undefined as undefined | { entries: Array<{ id: number; taskId: string; at: string; source: "agent" | "user" | "system"; text: string }>; total: number },
 })));

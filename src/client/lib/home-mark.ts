@@ -3,16 +3,15 @@
 export interface HelmReplyState {
   sessionId: string;
   lastReplyAt: string | null;
-  handsFree: boolean;
 }
 
-/** An unseen Helm reply; nothing counts before read state loads or while hands-free reads it. */
+/** An unseen Helm reply; nothing counts before read state loads. */
 export function isHelmReplyUnread(
   current: HelmReplyState | null | undefined,
   readStateHydrated: boolean,
   isUnread: (sessionId: string, activityTime?: string) => boolean,
 ): boolean {
-  if (!readStateHydrated || !current?.lastReplyAt || current.handsFree) return false;
+  if (!readStateHydrated || !current?.lastReplyAt) return false;
   return isUnread(current.sessionId, current.lastReplyAt);
 }
 

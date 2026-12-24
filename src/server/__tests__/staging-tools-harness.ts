@@ -73,7 +73,7 @@ export function createProductionDataDir(): string {
     );
     INSERT INTO settings (key, value) VALUES (
       'app',
-      '{"model":"gpt-5.5","reasoningEffort":"xhigh","theme":"dark","customInstructions":"keep me"}'
+      '{"model":"gpt-5.5","reasoningEffort":"xhigh","theme":"dark","customInstructions":"keep me","modelRoles":{"handsFree":{"tier":"preset1"},"coder":{"family":"claude"}},"helm":{"voice":"af_heart","speed":1.2,"glossary":"Atlas = Atlas project"}}'
     );
 
     CREATE TABLE mcp_servers (

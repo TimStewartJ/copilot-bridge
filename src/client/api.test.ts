@@ -5,7 +5,6 @@ import {
   createTaskSession,
   fetchExternalSessionUse,
   fetchSessionFork,
-  fetchSessionReset,
   getSessionReadThroughActivityTime,
   getSessionRunState,
   isSessionActive,
@@ -108,12 +107,12 @@ describe("serializeSettingsPatch", () => {
     const wire = serializeSettingsPatch({
       theme: "dark", customInstructions: "Prefer plain prose", model: undefined, reasoningEffort: undefined, contextTier: undefined,
       lastModelPreset: undefined, responseStyle: undefined, computerUse: undefined,
-      providers: undefined, browser: undefined, identity: undefined, helm: undefined,
+      providers: undefined, browser: undefined, identity: undefined,
     });
     expect(JSON.parse(wire)).toEqual({
       theme: "dark", customInstructions: "Prefer plain prose", model: "", reasoningEffort: "", contextTier: "",
       lastModelPreset: "", responseStyle: {}, computerUse: {},
-      providers: null, browser: null, identity: null, helm: null,
+      providers: null, browser: null, identity: null,
     });
   });
 
@@ -258,14 +257,12 @@ describe("session fork client API", () => {
       .mockResolvedValueOnce({ ok: true, status: 200, statusText: "OK", json: async () => contextResp })
       .mockResolvedValueOnce({ ok: true, status: 202, statusText: "Accepted", json: async () => resetResp })
       .mockResolvedValueOnce({ ok: true, status: 202, statusText: "Accepted", json: async () => forkAccepted })
-      .mockResolvedValueOnce({ ok: true, status: 200, statusText: "OK", json: async () => ({ jobs: [resetResp.job] }) })
-      .mockResolvedValueOnce({ ok: true, status: 200, statusText: "OK", json: async () => resetResp.job }));
+      .mockResolvedValueOnce({ ok: true, status: 200, statusText: "OK", json: async () => ({ jobs: [resetResp.job] }) }));
 
     await expect(setSessionContext("session/one", { taskId: "task-2" })).resolves.toEqual(contextResp);
     await expect(startSessionReset("session/one", { mode: "fresh", carryForward: true })).resolves.toEqual(resetResp);
     await expect(startSessionFork("session/one", { targetTaskId: "task-2", pinInMultiview: true })).resolves.toEqual(forkAccepted);
     await expect(listSessionResets("session/one")).resolves.toEqual({ jobs: [resetResp.job] });
-    await expect(fetchSessionReset("reset/1")).resolves.toEqual(resetResp.job);
 
     expect(vi.mocked(fetch).mock.calls).toEqual([
       [
@@ -291,10 +288,6 @@ describe("session fork client API", () => {
       ],
       [
         "/api/session-resets?sessionId=session%2Fone",
-        expect.any(Object),
-      ],
-      [
-        "/api/session-resets/reset%2F1",
         expect.any(Object),
       ],
     ]);

@@ -1,7 +1,7 @@
 // Helm's brief on Home; nothing here acts without a click unless the user let Helm handle it.
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ArrowRight, Brain, Check, ExternalLink, RefreshCw, RotateCcw, Send, Sparkles } from "lucide-react";
+import { Brain, Check, ExternalLink, RefreshCw, RotateCcw, Send, Sparkles } from "lucide-react";
 import type { HelmAction, HelmBriefItem, HelmBriefResponse, HelmItemKind, HelmProposal, HelmRunView } from "../../shared/helm-thinker";
 import { AskHelm } from "./AskHelm";
 import { KIND_LABEL, handledCard, itemCard, learnedCard, memoryCard, onYouCard, proposalCard, watchingCard } from "./helm-cards";
@@ -15,7 +15,7 @@ import { useTaskOverviewQuery } from "../hooks/queries/useTaskOverview";
 import { useIsMobile } from "../useIsMobile";
 import HomeWeekStrip from "../calendar/HomeWeekStrip";
 import HomeReviewFindings from "../components/HomeReviewFindings";
-import { useReviewFindingsQuery } from "../hooks/queries/useUnattendedRuns";
+import { useReviewFindingsQuery } from "../hooks/queries/useReviewFindings";
 import {
   actOnItem, formatAgo, formatCredits, formatClock, formatDuration, itemFeedback, thinkNow, undoHandled, updateHelmMemory, useHelmBrief, useInvalidateHelm,
 } from "./thinker-api";
@@ -34,11 +34,9 @@ interface Props {
   scrollRestoration?: PullToRefreshScrollRestoration;
   /** "column" when the brief shares the page with the Helm conversation: one narrow column. */
   layout?: "full" | "column";
-  /** Home's link row above the brief already offers Everything (the classic Home). */
-  everythingInNav?: boolean;
 }
 
-export default function HelmHome({ onSelectTask, onSelectSession, scrollRestoration, layout = "full", everythingInNav = false }: Props) {
+export default function HelmHome({ onSelectTask, onSelectSession, scrollRestoration, layout = "full" }: Props) {
   const column = layout === "column";
   const navigate = useNavigate();
   // On a phone, What Helm knows opens from the Helm tab's menu, so the day's title keeps the line.
@@ -58,7 +56,7 @@ export default function HelmHome({ onSelectTask, onSelectSession, scrollRestorat
   async function closeTasks(taskIds: string[]) {
     const rows = (overview.data?.tasks ?? []).filter((row: TaskOverviewRow) => taskIds.includes(row.id));
     if (rows.length !== taskIds.length) throw new Error("Some of those tasks couldn't be found (they may be closed already). Open them to check.");
-    if (!await outcomes.applyAll(rows, "finished")) throw new Error("Not every task could be closed; see the note above.");
+    if (!await outcomes.finishAll(rows)) throw new Error("Not every task could be closed; see the note above.");
   }
 
   async function think() {
@@ -82,7 +80,7 @@ export default function HelmHome({ onSelectTask, onSelectSession, scrollRestorat
   const bridgeNames = run?.bridges.filter((bridge) => bridge.ok).map((bridge) => bridge.label).join(" and ");
 
   const needsCount = openItems.length + (reviews.data?.length ?? 0);
-  const reviewRows = <HomeReviewFindings query={reviews} onSelectSession={onSelectSession} askHelm />;
+  const reviewRows = <HomeReviewFindings query={reviews} onSelectSession={onSelectSession} />;
   return <div className="flex-1 min-h-0 relative"><PullToRefresh className="absolute inset-0" scrollRestoration={scrollRestoration} onRefresh={async () => { await invalidate(); }}>
     <div className={column ? "space-y-6 px-4 py-5" : cx(DS.layout.pageColumn, "max-w-6xl space-y-6")}>
       <header className="space-y-2">
@@ -93,10 +91,7 @@ export default function HelmHome({ onSelectTask, onSelectSession, scrollRestorat
               <StatusIcon kind="working" decorative />Updating brief
             </span>}
           </div>
-          {(!phone || !everythingInNav) && <div className="flex shrink-0 items-center gap-1">
-            {!phone && <Button variant="ghost" size="sm" onClick={() => navigate("/helm/memory")}><Brain size={14} />What Helm knows</Button>}
-            {!everythingInNav && <Button variant="ghost" size="sm" onClick={() => navigate("/dashboard/home?view=classic")}>Everything<ArrowRight size={14} /></Button>}
-          </div>}
+          {!phone && <Button className="shrink-0" variant="ghost" size="sm" onClick={() => navigate("/helm/memory")}><Brain size={14} />What Helm knows</Button>}
         </div>
         {phone && <HomeWeekStrip compact phone askHelm />}
         {brief && <p className="max-w-3xl text-[15px] leading-relaxed text-text-primary">{brief.summary}</p>}
@@ -125,7 +120,7 @@ export default function HelmHome({ onSelectTask, onSelectSession, scrollRestorat
       <OutcomeNotice receipt={outcomes.receipt} error={outcomes.error} pending={outcomes.pending} onUndo={() => void outcomes.undoLast()} onDismiss={outcomes.dismiss} />
       {data && (data.since.questions > 0 || data.since.replies > 0) && <div className={cx(DS.surface.inset, "flex flex-wrap items-center gap-2 px-3 py-2 text-[13px] text-text-secondary")}>
         <Sparkles size={14} className="text-accent" />Since this brief: {[data.since.questions ? `${data.since.questions} new question${data.since.questions === 1 ? "" : "s"}` : "", data.since.replies ? `${data.since.replies} new repl${data.since.replies === 1 ? "y" : "ies"}` : ""].filter(Boolean).join(" · ")}
-        <Button variant="ghost" size="sm" onClick={() => navigate("/dashboard/home?view=classic")}>See them</Button>
+        <Button variant="ghost" size="sm" onClick={() => navigate("/chats")}>See them</Button>
         {!data.running && <Button variant="ghost" size="sm" onClick={() => void think()}>Think again</Button>}
       </div>}
 
@@ -136,8 +131,7 @@ export default function HelmHome({ onSelectTask, onSelectSession, scrollRestorat
       {!data ? <EmptyHint>{query.error ? "Helm's brief is unavailable." : "Loading Helm's brief…"}</EmptyHint>
         : !brief ? <Section label="Helm hasn't written a brief yet" level="page" surface>
           {data.settings.enabled && data.settings.times.length > 0 && <p className={DS.text.prose}>Runs at {data.settings.times.join(" and ")} by itself.</p>}
-          <div className="mt-3 flex gap-2"><Button variant="primary" disabled={!!data.running || starting} onClick={() => void think()}><Brain size={15} />Think now</Button>
-            <Button variant="ghost" onClick={() => navigate("/dashboard/home?view=classic")}>Use the classic Home</Button></div>
+          <div className="mt-3 flex gap-2"><Button variant="primary" disabled={!!data.running || starting} onClick={() => void think()}><Brain size={15} />Think now</Button></div>
         </Section>
         : <div className={column ? "space-y-6" : "grid items-start gap-6 xl:grid-cols-[minmax(0,1.55fr)_minmax(300px,1fr)]"}>
           <div className="min-w-0 space-y-6">

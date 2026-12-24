@@ -2,7 +2,6 @@ import { useMemo, useState } from "react";
 import { AlertTriangle, RefreshCw, Search, Workflow } from "lucide-react";
 import type { EnrichedWorkItem, WorkMapProgress } from "../api";
 import { timeAgo } from "../time";
-import { getDashboardPanelId, getDashboardTabId } from "../lib/dashboard-routes";
 import EmptyState from "./shared/EmptyState";
 import { LoadingSkeletonRegion, Skeleton } from "./shared/Skeleton";
 import { DEFAULT_WORK_MAP_FILTERS, type WorkMapFilters } from "../work-map-filter-state";
@@ -113,12 +112,7 @@ export default function DashboardWorkMap({
 
   return (
     // Not a tab stop, or a row click focuses the panel and Shift-select rings all of it.
-    <section
-      id={getDashboardPanelId("work-map")}
-      role="tabpanel"
-      aria-labelledby={getDashboardTabId("work-map")}
-      className="space-y-4"
-    >
+    <section aria-label="Work map" className="space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
           <div className={cx(DS.text.sectionLabel, "inline-flex items-center gap-2")}>

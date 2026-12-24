@@ -1,14 +1,6 @@
-import type { TaskStartersResponse } from "../shared/task-starters.js";
 import type { TriggerDecisionResult, TriggerDecisionSpec } from "../shared/trigger-decision.js";
 import type { TriggerDeliveryStatus, TriggerDeliveryView } from "../shared/trigger-delivery.js";
 import type { ModelRoles, ModelRolesView } from "../shared/model-roles.js";
-import type {
-  ModelAbTestRejudgeProgress,
-  ModelAbTestReport,
-  ModelAbTestSettings,
-  ModelComparisonSide,
-  ModelComparisonView,
-} from "../shared/model-ab-test.js";
 import type { BestModels } from "../shared/best-models.js";
 import { createTelemetryBatcher } from "./telemetry-batcher";
 import { isValidImageDimensions, type ImageDimensions } from "../shared/image-dimensions.js";
@@ -23,7 +15,7 @@ import type {
   SessionModelUsage,
   SessionModelUsageOptions,
 } from "../shared/session-model-move.js";
-import type { HelmBriefMode, UnifiedHelmSettings } from "../shared/helm-settings.js";
+import type { HelmBriefMode } from "../shared/helm-brief-mode.js";
 import type { SpeechCoverage, VoiceReviewReason } from "../shared/chat-mic.js";
 import type { ChatTurnDetails } from "../shared/chat-turn-details.js";
 import type { Coordination } from "../shared/coordination.js";
@@ -123,9 +115,8 @@ import {
 } from "../shared/session-reset.js";
 import type { SessionHoldReason } from "../server/session-holds.js";
 import type { ExternalSessionUseSnapshot } from "../shared/external-session-use.js";
-import type { PlaybookFamily, PlaybookInfo, SessionPlaybookView, SkillKind } from "../shared/workflow-vocabulary.js";
-import type { SkillPackConfig, SkillPackStatus } from "../shared/skill-packs.js";
 import type { WorkMapData, WorkMapProgress } from "../shared/work-map.js";
+import type { PlaybookFamily, PlaybookInfo, SessionPlaybookView, SkillKind } from "../shared/workflow-vocabulary.js";
 export type { ExternalSessionUseSnapshot } from "../shared/external-session-use.js";
 export type { SessionForkJob, SessionForkJobStatus, StartSessionForkResponse } from "../shared/session-fork.js";
 export { isSessionResetJobTerminal };
@@ -1090,41 +1081,14 @@ async function apiFetch<T>(
 
 // ── Client telemetry ──────────────────────────────────────────────
 
-export function fetchHome(section: import("../shared/home").HomeSection = "overview", offset = 0, signal?: AbortSignal): Promise<import("../shared/home").HomeSnapshot> {
-  return apiFetch(`/api/home?${new URLSearchParams({ section, offset: String(offset) })}`, undefined, { signal });
-}
 export function fetchTaskOverview(signal?: AbortSignal): Promise<import("../shared/task-overview").TaskOverview> {
   return apiFetch("/api/tasks/overview", undefined, { signal });
-}
-export function fetchHomeInput(input: import("../shared/home").HomeInputSummary, signal?: AbortSignal): Promise<import("../shared/home").HomeInput> {
-  return apiFetch(`/api/home/inputs/${encodeURIComponent(input.sessionId)}/${input.kind}/${encodeURIComponent(input.requestId)}`, undefined, { signal });
 }
 export function fetchReviewFindings(signal?: AbortSignal): Promise<{ findings: import("../shared/home").HomeReviewFinding[] }> {
   return apiFetch("/api/home/review-findings", undefined, { signal });
 }
 export async function acknowledgeReviewFinding({ reportId, evidenceIndex }: import("../shared/home").HomeReviewFinding): Promise<void> {
   await apiFetch(`/api/home/review-findings/${encodeURIComponent(reportId)}/${evidenceIndex}/acknowledge`, {});
-}
-/** A chat where a trigger ran turns since the user last wrote in it. */
-export interface UnattendedRun {
-  sessionId: string;
-  turnCount: number;
-  firstAt: string;
-  lastAt: string;
-  /** "defer" for a chat trigger, "schedule" for a task trigger. */
-  origins: Array<"defer" | "schedule">;
-  taskId?: string;
-  taskTitle?: string;
-  title?: string;
-}
-export function fetchUnattendedRuns(signal?: AbortSignal): Promise<{ runs: UnattendedRun[] }> {
-  return apiFetch("/api/unattended-runs", undefined, { signal });
-}
-export async function reviewUnattendedRun(sessionId: string): Promise<void> {
-  await apiFetch(`/api/unattended-runs/${encodeURIComponent(sessionId)}/review`, {});
-}
-export function dismissUnattendedRun(sessionId: string): Promise<void> {
-  return requestDelete(`/api/unattended-runs/${encodeURIComponent(sessionId)}`);
 }
 /** Fire-and-forget: report a client-side timing span to the server */
 export async function reportTiming(
@@ -1285,8 +1249,6 @@ export const updateAnnex = (id: string, action: "approve" | "revoke") => apiFetc
 
 export interface CreateSessionOptions {
   worker?: string;
-  /** false: no model comparison for this chat (Custom Autopilot runs past its time limit). */
-  compare?: false;
   model?: string;
   reasoningEffort?: ReasoningEffort;
   contextTier?: CopilotContextTier;
@@ -1297,7 +1259,6 @@ export interface CreateSessionOptions {
 export async function createSession(options: CreateSessionOptions = {}): Promise<string> {
   const data = await apiFetch<{ sessionId: string }>("/api/sessions", {
     ...(options.worker ? { worker: options.worker } : {}),
-    ...(options.compare === false ? { compare: false } : {}),
     ...(options.model ? { model: options.model } : {}),
     ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
     ...(options.contextTier ? { contextTier: options.contextTier } : {}),
@@ -1351,18 +1312,11 @@ export type SessionModelSwitchResult =
   | { status: "confirmation_required"; model: string; confirmation: SessionModelSwitchConfirmation }
   | { status: "cancelled"; model: string; warning?: string };
 
-export type { PlaybookInfo, SessionPlaybookView, SkillPackConfig, SkillPackStatus };
+export type { PlaybookInfo, SessionPlaybookView };
 
 export async function fetchPlaybooks(): Promise<PlaybookInfo[]> {
   const data = await apiFetch<{ playbooks: PlaybookInfo[] }>("/api/playbooks");
   return data.playbooks;
-}
-
-export async function fetchSessionPlaybook(sessionId: string): Promise<SessionPlaybookView | null> {
-  const data = await apiFetch<{ playbook: SessionPlaybookView | null }>(
-    `/api/sessions/${encodeURIComponent(sessionId)}/playbook`,
-  );
-  return data.playbook;
 }
 
 /** Picks the chat's playbook ("none" for the direct path); null returns to the task's pin. */
@@ -1541,13 +1495,6 @@ export async function listSessionResets(sessionId?: string): Promise<ListSession
   return apiFetch<ListSessionResetsResponse>(`/api/session-resets${qs}`, undefined, { reportTelemetry: false });
 }
 
-/** Fetch full details for one reset job, including any generated summary text. */
-export async function fetchSessionReset(jobId: string): Promise<SessionResetJob> {
-  return apiFetch<SessionResetJob>(`/api/session-resets/${encodeURIComponent(jobId)}`, undefined, {
-    reportTelemetry: false,
-  });
-}
-
 export async function startSessionFork(
   id: string,
   opts?: ForkSessionOptions,
@@ -1609,8 +1556,8 @@ export async function undoSessionTurn(
 
 export interface ChatMessageAcceptedResponse {
   status: "accepted";
-  /** queued: sent when it can; hands-free: also answered aloud; stopped: kept as not sent. */
-  mode?: "steered" | "queued" | "command" | "hands-free" | "stopped";
+  /** queued: sent when it can; stopped: kept as not sent. */
+  mode?: "steered" | "queued" | "command" | "stopped";
 }
 
 export function applyCustomAutopilot(sessionId: string, runId: string, mode: CustomAutopilot): Promise<{ runMode: CustomAutopilot }> {
@@ -1940,23 +1887,6 @@ export async function fetchTaskGitStatus(
   return apiFetch<TaskGitStatus>(`/api/tasks/${id}/git-status${suffix}`, undefined, options);
 }
 
-export async function fetchTaskStarters(taskId: string, options?: { signal?: AbortSignal }): Promise<TaskStartersResponse> {
-  return apiFetch<TaskStartersResponse>(`/api/tasks/${encodeURIComponent(taskId)}/starters`, undefined, options);
-}
-
-/** Asks Helm for new suggested chats for this task; the response says it is refreshing. */
-export async function refreshTaskStarters(taskId: string): Promise<TaskStartersResponse> {
-  return apiFetch<TaskStartersResponse>(`/api/tasks/${encodeURIComponent(taskId)}/starters/refresh`, {});
-}
-
-export async function markTaskStarterUsed(taskId: string, starterId: string): Promise<void> {
-  await apiFetch(`/api/tasks/${encodeURIComponent(taskId)}/starters/${encodeURIComponent(starterId)}/use`, {});
-}
-
-export async function dismissTaskStarter(taskId: string, starterId: string): Promise<void> {
-  await requestDelete(`/api/tasks/${encodeURIComponent(taskId)}/starters/${encodeURIComponent(starterId)}`);
-}
-
 export async function patchTask(
   id: string,
   updates: TaskPatch,
@@ -2070,7 +2000,6 @@ export async function createTaskSession(
     {
       ...(options.waitForCreation ? { waitForCreation: true } : {}),
       ...(options.worker ? { worker: options.worker } : {}),
-      ...(options.compare === false ? { compare: false } : {}),
       ...(options.model ? { model: options.model } : {}),
       ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
       ...(options.contextTier ? { contextTier: options.contextTier } : {}),
@@ -2197,7 +2126,7 @@ export async function deleteMcpServer(id: string): Promise<void> {
 
 // ── Skill API ─────────────────────────────────────────────────────
 
-export type SkillSource = "home" | "pack" | "bundled";
+export type SkillSource = "home" | "bundled";
 
 export interface Skill {
   id: string;
@@ -2205,8 +2134,6 @@ export interface Skill {
   description: string;
   allowedTools: string[];
   source: SkillSource;
-  packId?: string;
-  packName?: string;
   skillsDir: string;
   lastModified: string | null;
   editable: boolean;
@@ -2259,7 +2186,7 @@ export async function saveSkill(id: string, raw: string): Promise<SkillDetail> {
   return data.skill;
 }
 
-/** Copies a bundled or pack skill into the home folder, where it overrides the original. */
+/** Copies a bundled skill into the home folder, where it overrides the original. */
 export async function customizeSkill(id: string): Promise<SkillDetail> {
   const data = await sendSkillJson<{ skill: SkillDetail }>(`/api/skills/${encodeURIComponent(id)}/customize`, "POST");
   return data.skill;
@@ -2267,15 +2194,6 @@ export async function customizeSkill(id: string): Promise<SkillDetail> {
 
 export async function fetchSkillHistory(id: string): Promise<SkillHistory> {
   return apiFetch<SkillHistory>(`/api/skills/${encodeURIComponent(id)}/history`);
-}
-
-export async function fetchSkillPacks(): Promise<{ packs: SkillPackConfig[]; statuses: SkillPackStatus[] }> {
-  return apiFetch<{ packs: SkillPackConfig[]; statuses: SkillPackStatus[] }>("/api/skill-packs");
-}
-
-export async function syncSkillPack(id: string): Promise<SkillPackStatus> {
-  const data = await sendSkillJson<{ status: SkillPackStatus }>(`/api/skill-packs/${encodeURIComponent(id)}/sync`, "POST");
-  return data.status;
 }
 
 export async function fetchSkills(): Promise<Skill[]> {
@@ -2490,25 +2408,7 @@ export async function markSessionUnread(sessionId: string): Promise<void> {
   await requestDelete(`/api/read-state/${sessionId}`);
 }
 
-// ── Dashboard API ─────────────────────────────────────────────────
-
-export interface DashboardChecklistItem extends ChecklistItem {
-  taskTitle: string | null;
-  taskGroupColor: string | null;
-  taskOrder: number;
-  taskStatus: string | null;
-  taskGroupId: string | null;
-  taskGroupOrder: number | null;
-}
-
-export interface DashboardChecklistData {
-  openChecklistItems: DashboardChecklistItem[];
-  completedChecklistItems: DashboardChecklistItem[];
-}
-
-export async function fetchDashboard(): Promise<DashboardChecklistData> {
-  return apiFetch<DashboardChecklistData>("/api/dashboard/focus");
-}
+// ── Work map ──────────────────────────────────────────────────────
 
 function workMapQuery(options: { forceRefresh?: boolean; includeArchived?: boolean; assignedToMe?: boolean }): string {
   const query = new URLSearchParams();
@@ -2663,8 +2563,6 @@ export interface ModelPreset {
 
 export type ModelPresets = Partial<Record<ModelPresetSlot, ModelPreset>>;
 
-export type HelmSettings = Partial<UnifiedHelmSettings>;
-
 export interface AppSettings {
   providers?: ProvidersConfig;
   mcpServers: Record<string, McpServerConfig>;
@@ -2676,8 +2574,6 @@ export interface AppSettings {
   userName?: string;
   customInstructions?: string;
   responseStyle?: ResponseStyleSettings;
-  /** Skill sets synced from git or a folder; written as a whole list. */
-  skillPacks?: SkillPackConfig[];
   model?: string;
   reasoningEffort?: ReasoningEffort;
   contextTier?: CopilotContextTier;
@@ -2685,8 +2581,6 @@ export interface AppSettings {
   lastModelPreset?: ModelPresetSlot;
   /** Tier or model per kind of work (Settings › Models); a missing role is Automatic. */
   modelRoles?: ModelRoles;
-  /** New chats start on one of two tiers at random; the server sets `startedAt`. */
-  modelAbTest?: ModelAbTestSettings;
   /** The user's best model per maker; a missing maker uses its default. */
   bestModels?: BestModels;
   browser?: BrowserSettings;
@@ -2695,7 +2589,6 @@ export interface AppSettings {
   imageGeneration?: ImageGenerationSettings;
   /** Automatic idle compaction preferences; they do not change the model's window. */
   contextHygiene?: ContextHygieneSettings;
-  helm?: HelmSettings;
   /** Checks staging_deploy runs before it merges; unset runs none. */
   deployGuards?: DeployGuardSettings;
 }
@@ -2918,7 +2811,7 @@ export async function setHibernateOnIdle(
 
 export interface TranscriptionStatus {
   available: boolean;
-  /** "speech-engine" is the local Parakeet recognizer shared with voice mode. */
+  /** "speech-engine" is the local Parakeet recognizer. */
   provider: "disabled" | "speech-engine";
   label: string;
   reason?: string;
@@ -3126,12 +3019,6 @@ export async function fetchMcpStatusSnapshot(
   );
 }
 
-export async function fetchMcpStatus(
-  sessionId: string,
-  options: { signal?: AbortSignal } = {},
-): Promise<McpServerStatus[]> {
-  return (await fetchMcpStatusSnapshot(sessionId, options)).servers;
-}
 export async function loginMcpServer(
   sessionId: string,
   serverName: string,
@@ -3215,47 +3102,6 @@ export interface ModelInfo extends CopilotModelContextMetadata {
 
 export async function fetchModelRoles(signal?: AbortSignal): Promise<ModelRolesView> {
   return apiFetch<ModelRolesView>("/api/models/roles", undefined, { signal });
-}
-
-export async function fetchModelAbTestReport(signal?: AbortSignal): Promise<ModelAbTestReport> {
-  return apiFetch<ModelAbTestReport>("/api/model-ab-test", undefined, { signal });
-}
-
-/** Re-scores the running test's judged pairs with today's judges; returns the batch's progress. */
-export async function rejudgeModelAbTest(): Promise<ModelAbTestRejudgeProgress> {
-  const { rejudge } = await apiFetch<{ rejudge: ModelAbTestRejudgeProgress }>("/api/model-ab-test/rejudge", {});
-  return rejudge;
-}
-
-/** The side-by-side comparison this chat is part of, or null. */
-export async function fetchModelComparison(sessionId: string, signal?: AbortSignal): Promise<ModelComparisonView | null> {
-  const { comparison } = await apiFetch<{ comparison: ModelComparisonView | null }>(
-    `/api/model-comparisons/by-session/${encodeURIComponent(sessionId)}`, undefined, { signal });
-  return comparison;
-}
-
-/** Hands Y's answer to X, which carries on with the model of `keep`. */
-export async function combineModelComparison(comparisonId: string, keep: ModelComparisonSide): Promise<ModelComparisonView> {
-  const { comparison } = await apiFetch<{ comparison: ModelComparisonView }>(
-    `/api/model-comparisons/${encodeURIComponent(comparisonId)}/combine`, { keep });
-  return comparison;
-}
-
-/** Closes the pair without combining, so its bar goes away; the judges' verdict stands. */
-export async function dismissModelComparison(comparisonId: string, sessionId: string): Promise<ModelComparisonView> {
-  const { comparison } = await apiFetch<{ comparison: ModelComparisonView }>(
-    `/api/model-comparisons/${encodeURIComponent(comparisonId)}/dismiss`, { sessionId });
-  return comparison;
-}
-
-export async function voteModelComparison(
-  comparisonId: string,
-  sessionId: string,
-  winner: ModelComparisonSide | "tie",
-): Promise<ModelComparisonView> {
-  const { comparison } = await apiFetch<{ comparison: ModelComparisonView }>(
-    `/api/model-comparisons/${encodeURIComponent(comparisonId)}/vote`, { sessionId, winner });
-  return comparison;
 }
 
 export async function fetchModels(): Promise<ModelInfo[]> {
@@ -3366,10 +3212,6 @@ export async function fetchHelmTriggers(signal?: AbortSignal): Promise<HelmTrigg
   return apiFetch<HelmTriggers>("/api/triggers?scope=helm", undefined, { signal });
 }
 
-export async function fetchTrigger(id: string): Promise<TriggerView> {
-  return apiFetch<TriggerView>(triggerPath(id));
-}
-
 export async function fetchTriggerRuns(id: string): Promise<{ triggerId: string; runs: TriggerWorkerRun[]; deliveries: TriggerDeliveryView[] }> {
   return apiFetch(`${triggerPath(id)}/runs`);
 }
@@ -3445,11 +3287,6 @@ export async function createChecklistItem(taskId: string, text: string, deadline
   return data.action;
 }
 
-export async function createGlobalChecklistItem(text: string, deadline?: string): Promise<ChecklistItem> {
-  const data = await apiFetch<{ action: ChecklistItem }>("/api/actions", { text, deadline });
-  return data.action;
-}
-
 export async function patchChecklistItem(
   id: string,
   updates: Partial<Pick<ChecklistItem, "text" | "done">> & { deadline?: string | null },
@@ -3469,20 +3306,6 @@ export async function patchChecklistItem(
 
 export async function deleteChecklistItem(id: string): Promise<void> {
   await requestDelete(`/api/actions/${id}`);
-}
-
-export async function reorderChecklistItems(taskId: string, checklistItemIds: string[]): Promise<ChecklistItem[]> {
-  const res = await fetch(`${API_BASE}/api/actions/reorder`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ taskId, actionIds: checklistItemIds }),
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ error: res.statusText }));
-    throw new Error(err.error || res.statusText);
-  }
-  const data = await res.json();
-  return data.actions;
 }
 
 // ── Docs API ──────────────────────────────────────────────────────
@@ -3591,10 +3414,6 @@ export async function fetchDocPage(path: string): Promise<DocPage> {
   return apiFetch<DocPage>(`/api/docs/pages/${encodeDocPath(path)}`);
 }
 
-export async function writeDocPage(path: string, content: string): Promise<{ path: string; success: boolean }> {
-  return sendDocsMutation(`/api/docs/pages/${encodeDocPath(path)}`, "PUT", { content });
-}
-
 /** Throws `DocConflictError` when `baseModified` is no longer the page's latest revision. */
 export async function saveDocPage(
   path: string,
@@ -3646,10 +3465,6 @@ export async function fetchDbEntries(
   }
   const qs = params.toString();
   return apiFetch<{ entries: DbEntry[]; total: number }>(`/api/docs/db/${encodeDocPath(folder)}${qs ? `?${qs}` : ""}`);
-}
-
-export async function reindexDocs(): Promise<{ indexed: number }> {
-  return apiFetch<{ indexed: number }>("/api/docs/reindex", {});
 }
 
 export async function resolveWikilinks(targets: string[]): Promise<Record<string, { path: string; title: string } | null>> {

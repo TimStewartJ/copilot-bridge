@@ -1,5 +1,5 @@
 // How open Helms share the screen: grid shape, which fit, their colours and their states.
-import type { HelmBriefMode } from "../../shared/helm-settings";
+import type { HelmBriefMode } from "../../shared/helm-brief-mode";
 import { IDENTITY_COLORS, type IdentityColor } from "../design/identity";
 import type { HelmConversation } from "./helm-api";
 
@@ -22,14 +22,13 @@ export function isHelmBriefVisible({ pane, wide, openCount, mode = "auto" }: {
   return pane === "brief" || openCount < HELM_BRIEF_FOLD_AT;
 }
 
-export type HelmPaneStatus = "waiting" | "listening" | "working" | "stalled" | "unread" | "watching" | "idle";
+export type HelmPaneStatus = "waiting" | "working" | "stalled" | "unread" | "watching" | "idle";
 
-export type PaneActivity = Pick<HelmConversation, "sessionId" | "lastActiveAt" | "lastReplyAt" | "waiting" | "handsFree" | "replying" | "triggerActive"> & { stalled?: boolean };
+export type PaneActivity = Pick<HelmConversation, "sessionId" | "lastActiveAt" | "lastReplyAt" | "waiting" | "replying" | "triggerActive"> & { stalled?: boolean };
 
 export function helmPaneStatus(conversation: PaneActivity, unread: boolean): HelmPaneStatus {
   if (conversation.waiting) return "waiting";
   if (conversation.stalled) return "stalled";
-  if (conversation.handsFree) return "listening";
   if (conversation.replying) return "working";
   if (unread) return "unread";
   return conversation.triggerActive ? "watching" : "idle";

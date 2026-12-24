@@ -59,7 +59,6 @@ vi.mock("../api", async (importOriginal) => {
     ...actual,
     fetchMessagesFast: (...args: unknown[]) => fetchMessagesFastMock(...args),
     searchBridge: (...args: unknown[]) => searchBridgeMock(...args),
-    fetchMcpStatus: (...args: unknown[]) => fetchMcpStatusMock(...args),
     fetchMcpStatusSnapshot: async (...args: unknown[]) => ({ servers: await fetchMcpStatusMock(...args), toolReadiness: null }),
     fetchSessionAttachments: (...args: unknown[]) => fetchSessionAttachmentsMock(...(args as [string])),
     fetchSessionContext: (...args: unknown[]) => fetchSessionContextMock(...args),

@@ -11,8 +11,7 @@ type TaskEdit =
   | { operation: "task.update"; taskId: string; fields: (keyof Task | "tags")[] }
   | { operation: "action.add" | "action.remove"; taskId: string | null; itemId: string }
   | { operation: "action.update"; taskId: string | null; itemId: string; fields: ("text" | "done" | "deadline")[] }
-  | { operation: "action.reorder" | "starters.replace"; taskId: string }
-  | { operation: "starter.used" | "starter.dismissed"; taskId: string; itemId: string };
+  | { operation: "action.reorder"; taskId: string };
 
 export type RecordTaskEdit = (actor: TaskEditActor, edit: TaskEdit) => void;
 

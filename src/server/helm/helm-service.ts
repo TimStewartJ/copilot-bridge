@@ -4,15 +4,6 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { AppContext } from "../app-context.js";
-import {
-  HELM_SETTINGS_DEFAULTS,
-  isHelmLegacySettingKey,
-  validateHelmSettingsPatch,
-  type HelmLegacySettings,
-  type HelmSettingsResponse,
-  type UnifiedHelmSettings,
-} from "../../shared/helm-settings.js";
-import { KOKORO_VOICES } from "../voice/voice-catalog.js";
 import type { BridgeToolDefinition } from "../agent-tools-mcp/server.js";
 import type { SessionConfigProfile } from "../session-manager.js";
 import { parseWorkspaceYamlSessionName } from "../session-workspace-yaml.js";
@@ -33,7 +24,6 @@ import {
   createHelmToolDefinitions,
   HELM_TOOL_NAMES,
   type HelmBridgeFacade,
-  type HelmToolRuntime,
 } from "./helm-tools.js";
 
 export interface HelmConversationView {
@@ -48,7 +38,6 @@ export interface HelmConversationView {
   triggerActive?: boolean;
   /** A turn is working, rather than waiting for input or holding the session open. */
   replying: boolean;
-  handsFree: boolean;
   /** Visible activity time of Helm's latest reply, for read state; null before any. */
   lastReplyAt: string | null;
   /** Shown side by side in Helm on the web. */
@@ -60,8 +49,6 @@ export interface HelmConversationView {
 }
 
 export interface HelmStateView {
-  /** The gateway uses persistent Helm voice settings when startup overrides are omitted. */
-  settingsSchemaVersion: 1;
   /** The phone app's conversation; the web shows `open` instead. */
   current: HelmConversationView | null;
   /** Conversations open side by side, oldest first. */
@@ -91,7 +78,7 @@ export interface HelmServiceOptions {
   now?: () => number;
 }
 
-export class HelmService implements HelmToolRuntime {
+export class HelmService {
   private readonly ctx: AppContext;
   private readonly store: HelmStore;
   private readonly facade: HelmBridgeFacade;
@@ -99,9 +86,6 @@ export class HelmService implements HelmToolRuntime {
   private readonly now: () => number;
   private tools?: BridgeToolDefinition[];
   private profile?: SessionConfigProfile;
-  /** Conversations hands-free is speaking for, with how many connections. */
-  private readonly handsFree = new Map<string, number>();
-  private readonly watched = new Map<string, Set<string>>();
   /** Session names, fed by title events; null means the session is known to be unnamed. */
   private readonly titles = new Map<string, string | null>();
   private readonly pinnedReplyAt = new Map<string, string>();
@@ -251,53 +235,11 @@ export class HelmService implements HelmToolRuntime {
     return this.store.isHelmSession(sessionId);
   }
 
-  async getSettings(): Promise<HelmSettingsResponse> {
-    const [models, modelsError] = await this.listHelmModels();
-    const { legacy, ...stored } = this.ctx.settingsStore.getSettings().helm ?? {};
-    return {
-      schemaVersion: 1,
-      settings: { ...HELM_SETTINGS_DEFAULTS, ...stored, ...legacy },
-      voices: KOKORO_VOICES.map(({ id, name }) => ({ id, name })),
-      ...(models ? { models } : { modelsError }),
-    };
-  }
-
-  /** Retired model/effort keys are kept and echoed only so the phone app's write check passes. */
-  async patchSettings(input: unknown): Promise<HelmSettingsResponse> {
-    let patch: Partial<UnifiedHelmSettings>;
-    try {
-      patch = validateHelmSettingsPatch(input);
-    } catch (error) {
-      throw new HelmError(error instanceof Error ? error.message : String(error), 400);
-    }
-    if (patch.voice !== undefined && !KOKORO_VOICES.some(({ id }) => id === patch.voice)) throw new HelmError("Unknown Helm voice", 400);
-    const stored = this.ctx.settingsStore.getSettings().helm;
-    const legacy: HelmLegacySettings = { ...stored?.legacy };
-    const current: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(patch)) {
-      if (isHelmLegacySettingKey(key)) Object.assign(legacy, { [key]: value });
-      else current[key] = value;
-    }
-    this.ctx.settingsStore.updateSettings({
-      helm: { ...stored, ...current, ...(Object.keys(legacy).length ? { legacy } : {}) },
-    });
-    return this.getSettings();
-  }
-
-  private async listHelmModels(): Promise<[{ id: string; name: string }[] | undefined, string | undefined]> {
-    try {
-      const models = await this.ctx.sessionManager.listModels();
-      return [models.filter((model) => !model.policy || model.policy.state === "enabled").map(({ id, name }) => ({ id, name: name || id })), undefined];
-    } catch {
-      return [undefined, "Model choices are temporarily unavailable. Try again later."];
-    }
-  }
-
   /** Helm's own tools; the chat already has the Bridge's ordinary tools. */
   private getTools(): BridgeToolDefinition[] {
     const own = new Set<string>(HELM_TOOL_NAMES);
     this.tools ??= [
-      ...createHelmToolDefinitions(this.ctx, this.facade, this).filter((tool) => own.has(tool.name)),
+      ...createHelmToolDefinitions(this.ctx, this.facade).filter((tool) => own.has(tool.name)),
       createHelmOpenTaskChatTool(this.ctx),
     ];
     return this.tools;
@@ -318,7 +260,6 @@ export class HelmService implements HelmToolRuntime {
             extraGuidance: buildHelmChatGuidance({
               timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
               ...(settings.model ? { defaultWorkModel: settings.model } : {}),
-              ...(settings.helm?.glossary ? { glossary: settings.helm.glossary } : {}),
             }),
           };
         },
@@ -332,35 +273,6 @@ export class HelmService implements HelmToolRuntime {
       };
     }
     return this.profile;
-  }
-
-  /** Keeps a hands-free conversation from being deleted; returns an unbind function. */
-  bindHandsFree(helmSessionId: string): () => void {
-    this.handsFree.set(helmSessionId, (this.handsFree.get(helmSessionId) ?? 0) + 1);
-    this.announce();
-    let bound = true;
-    return () => {
-      if (!bound) return;
-      bound = false;
-      const count = (this.handsFree.get(helmSessionId) ?? 1) - 1;
-      if (count > 0) this.handsFree.set(helmSessionId, count);
-      else this.handsFree.delete(helmSessionId);
-      this.announce();
-    };
-  }
-
-  watchSession(helmSessionId: string | undefined, sessionId: string): void {
-    if (!helmSessionId || helmSessionId === sessionId) return;
-    let sessions = this.watched.get(helmSessionId);
-    if (!sessions) {
-      sessions = new Set();
-      this.watched.set(helmSessionId, sessions);
-    }
-    sessions.add(sessionId);
-  }
-
-  isWatched(helmSessionId: string, sessionId: string): boolean {
-    return this.watched.get(helmSessionId)?.has(sessionId) === true;
   }
 
   /** Helm conversations that pass `include`, newest first, with the title Helm shows. */
@@ -476,7 +388,6 @@ export class HelmService implements HelmToolRuntime {
       triggerActive,
       replying: this.ctx.sessionManager.hasRunInFlight(record.sessionId) && !this.ctx.sessionManager.isSessionStalled(record.sessionId)
         && this.ctx.sessionManager.getPendingUserInputCount(record.sessionId) === 0,
-      handsFree: this.handsFree.has(record.sessionId),
       lastReplyAt: record.lastReplyAt,
       open: record.isOpen,
       waiting: this.ctx.sessionManager.getPendingUserInputCount(record.sessionId) > 0,
@@ -499,7 +410,6 @@ export class HelmService implements HelmToolRuntime {
       else this.schedulePreviewBackfill(id);
     }
     return {
-      settingsSchemaVersion: 1,
       current: current ? await this.view(current, pinnedIds) : null,
       open: await mapWithConcurrency(open, 8, (record) => this.view(record, pinnedIds)),
       pinnedReplyAt: Object.fromEntries(this.pinnedReplyAt),
@@ -578,7 +488,6 @@ export class HelmService implements HelmToolRuntime {
 
   async deleteConversation(sessionId: string): Promise<void> {
     if (!this.store.get(sessionId)) throw new HelmError("Helm conversation not found", 404);
-    if (this.handsFree.has(sessionId)) throw new HelmError("Leave hands-free before deleting this conversation", 409);
     if (this.ctx.sessionManager.isSessionBusy(sessionId)) throw new HelmError("Helm is still replying in this conversation", 409);
     this.archive(sessionId);
     try {
@@ -592,7 +501,6 @@ export class HelmService implements HelmToolRuntime {
   }
 
   private forgetConversation(sessionId: string): void {
-    this.watched.delete(sessionId);
     this.titles.delete(sessionId);
     this.backfillAttempted.delete(sessionId);
     this.pinnedBusy.delete(sessionId);

@@ -17,7 +17,7 @@ export type HelmLookPolicy = "allow" | "routine-scoped" | "exclude";
 export interface BridgeToolPolicy {
   /** Surfaces where Bridge registers or supplies this tool name. */
   readonly surfaces: readonly BridgeToolSurface[];
-  /** Side-effect class driving idempotency and comparison-twin safety. */
+  /** Side-effect class driving idempotency. */
   readonly effect: BridgeToolEffect;
   /** Whether ordinary chats load this schema eagerly or via tool search. */
   readonly loading: BridgeToolLoading;
@@ -25,8 +25,6 @@ export interface BridgeToolPolicy {
   readonly helmLook: HelmLookPolicy;
   /** Override for SDK crash-retry safety; defaults to effect === "read". */
   readonly idempotent?: boolean;
-  /** True when the tool accepts context: "public" | "authenticated". */
-  readonly browserContextGated?: boolean;
   /** Hidden when git-backed source management is unavailable (release mode). */
   readonly requiresSourceManagement?: boolean;
   /** Excluded outside a Copilot Bridge source checkout or staging worktree. */
@@ -129,10 +127,10 @@ export const BRIDGE_TOOL_CATALOG = {
   publish_visual: { surfaces: ORDINARY, effect: "local-chat", loading: "eager", helmLook: "exclude", annexParent: true },
 
   // Browser (Thinker supplies its own public-only browser_fetch; ordinary gated fetch stays out)
-  browser_fetch: { surfaces: ORDINARY_AND_LOOK, effect: "external-read", loading: "eager", helmLook: "exclude", browserContextGated: true },
+  browser_fetch: { surfaces: ORDINARY_AND_LOOK, effect: "external-read", loading: "eager", helmLook: "exclude" },
   browser_web_search: { surfaces: ORDINARY_AND_LOOK, effect: "external-read", loading: "eager", helmLook: "allow" },
-  browser_exec: { surfaces: ORDINARY, effect: "browser-interact", loading: "eager", helmLook: "exclude", browserContextGated: true },
-  browser_session_start: { surfaces: ORDINARY, effect: "browser-interact", loading: "eager", helmLook: "exclude", browserContextGated: true },
+  browser_exec: { surfaces: ORDINARY, effect: "browser-interact", loading: "eager", helmLook: "exclude" },
+  browser_session_start: { surfaces: ORDINARY, effect: "browser-interact", loading: "eager", helmLook: "exclude" },
   browser_session_exec: { surfaces: ORDINARY, effect: "browser-interact", loading: "eager", helmLook: "exclude" },
   browser_session_get_state: { surfaces: ORDINARY, effect: "read", loading: "eager", helmLook: "exclude" },
   browser_session_close: { surfaces: ORDINARY, effect: "browser-interact", loading: "eager", helmLook: "exclude" },
@@ -211,21 +209,6 @@ export const CHECKOUT_STAGING_TOOL_NAMES: readonly BridgeToolName[] = namesWhere
 /** Parent Bridge tools forwarded to remote Annex worker sessions. */
 export const ANNEX_PARENT_TOOL_NAMES: ReadonlySet<string> = new Set(
   namesWhere((policy) => policy.annexParent === true),
-);
-
-/** Bridge tools denied in comparison twins because they mutate state outside the twin chat. */
-export const OUTWARD_BRIDGE_TOOL_NAMES: readonly BridgeToolName[] = namesWhere(
-  (policy) => policy.effect === "write",
-);
-
-/** Bridge tools denied in comparison twins because they wait on human interaction. */
-export const USER_WAIT_BRIDGE_TOOL_NAMES: readonly BridgeToolName[] = namesWhere(
-  (policy) => policy.effect === "user-wait",
-);
-
-/** Browser tools denied in comparison twins only when context === "authenticated". */
-export const BROWSER_CONTEXT_BRIDGE_TOOL_NAMES: readonly BridgeToolName[] = namesWhere(
-  (policy) => policy.browserContextGated === true,
 );
 
 /** Catalog tools explicitly excluded from unattended Helm background looks. */

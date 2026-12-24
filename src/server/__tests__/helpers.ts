@@ -14,7 +14,6 @@ import { resolveRuntimePaths } from "../runtime-paths.js";
 import type { RuntimePathOverrides, RuntimePaths } from "../runtime-paths.js";
 import type { TranscriptionService } from "../transcription-service.js";
 import type { AgentSession, AgentSessionRelease } from "../agent-backend/index.js";
-import type { SkillPackRoot } from "../skills-registry.js";
 
 const TEST_RUNTIME_ENV_KEYS = [
   "BRIDGE_DATA_DIR",
@@ -372,7 +371,6 @@ export function createMockSessionManager() {
       ...(contextTier ? { contextTier } : {}),
     }),
     getSessionModelState: async () => ({ source: "unknown" as const }),
-    getSessionSkillPacks: (_sessionId: string): SkillPackRoot[] => [],
     getSessionPlaybook: (): SessionPlaybookView | undefined => ({}),
     setSessionPlaybook: async (_id: string, playbook: string | null, source: "user" | "agent"): Promise<SessionPlaybookView> =>
       (playbook ? { playbook, source } : {}),
@@ -420,11 +418,11 @@ export function createMockTranscriptionService(overrides?: Partial<Transcription
       available: false,
       provider: "disabled",
       label: "Unavailable",
-      reason: "Set up the speech engine in Settings → Voice, or from Helm's hands-free mode.",
+      reason: "Set up the speech engine in Settings → Voice.",
       maxDurationSeconds: 120,
     }),
     transcribe: async () => {
-      throw new Error("Set up the speech engine in Settings → Voice, or from Helm's hands-free mode.");
+      throw new Error("Set up the speech engine in Settings → Voice.");
     },
     ...overrides,
   };

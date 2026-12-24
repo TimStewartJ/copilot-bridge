@@ -6,7 +6,7 @@ import { createSessionToolDefinitions } from "../server/tools/session-tools.js";
 installApiRouteTestHooks();
 
 describe("Helm routes", () => {
-  it("opens a detached pinned chat with handoff provenance and tracks hands-free watch from Helm", async () => {
+  it("opens a detached pinned chat with handoff provenance from Helm", async () => {
     const targetId = "11111111-2222-4333-8444-555555555555";
     const helmId = "22222222-2222-4333-8444-555555555555";
     const sessionManager = createMockSessionManager();
@@ -30,7 +30,6 @@ describe("Helm routes", () => {
       { promptSource: "automation-handoff", displayPrompt: "Continue the proposal." },
     );
     expect(ctx.helm!.listPins()).toContain(targetId);
-    expect(ctx.helm!.isWatched(helmId, targetId)).toBe(true);
     expect(ctx.deferredPromptStore?.listDeliveriesForSession(targetId)).toEqual([]);
   });
 
@@ -179,12 +178,5 @@ describe("Helm routes", () => {
       clientMessageId: "client-1",
       keepUndelivered: true,
     });
-  });
-
-  it("starts hands-free only once the speech engine is installed", async () => {
-    const { app } = createTestApp();
-    const res = await request(app).post("/api/voice/conversations").send({ helmSessionId: "11111111-2222-4333-8444-555555555555" });
-    // The speech engine is not installed in tests, which is reported before anything else.
-    expect([404, 409]).toContain(res.status);
   });
 });

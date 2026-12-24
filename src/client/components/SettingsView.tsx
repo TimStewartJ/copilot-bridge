@@ -17,7 +17,6 @@ import {
   ProvidersSection,
   TagsSection,
   SpeechEngineSection,
-  HandsFreeSettingsSection,
   HelmSettingsSection,
   UpdatesSection,
   DeployGuardsSection,
@@ -32,7 +31,6 @@ import {
 import { McpServersSection } from "./settings/McpServersSection";
 import { ContextHygieneSection } from "./settings/ContextHygieneSection";
 import { SkillsSection } from "./settings/SkillsSection";
-import { SkillPacksSection } from "./settings/SkillPacksSection";
 import { BrowserSignInSection } from "./settings/BrowserSignInSection";
 import { CopilotQuotaCard } from "./CopilotQuotaMenu";
 import {
@@ -353,7 +351,6 @@ export default function SettingsView() {
             </CategoryPanel>
 
             <CategoryPanel category="voice" activeCategory={activeCategory}>
-              <HandsFreeSettingsSection />
               <SpeechEngineSection />
             </CategoryPanel>
 
@@ -366,7 +363,6 @@ export default function SettingsView() {
             </CategoryPanel>
 
             <CategoryPanel category="skills" activeCategory={activeCategory}>
-              <SkillPacksSection draft={draft} setDraft={setDraft} />
               <SkillsSection />
             </CategoryPanel>
 

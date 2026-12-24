@@ -1,7 +1,7 @@
 // Settings store — SQLite persistence
 
 import type { DatabaseSync } from "./db.js";
-import { validateHelmSettingsPatch, type HelmBriefMode, type HelmLegacySettings, type HelmLegacySettingKey, type UnifiedHelmSettings } from "../shared/helm-settings.js";
+import type { HelmBriefMode } from "../shared/helm-brief-mode.js";
 import { SPEECH_MODEL_IDS, type ChatMicSettings, type SpeechModelId } from "../shared/chat-mic.js";
 
 import type { ProvidersConfig } from "./providers/types.js";
@@ -14,24 +14,13 @@ import {
 import { isModelFamily, type ModelFamily } from "../shared/model-families.js";
 import {
   getModelPresetSlotForFamily,
-  getModelPresetSlotLabel,
   isModelPresetSlot,
   type ModelPresetSlot,
 } from "../shared/model-presets.js";
-import { MODEL_COMPARISON_JUDGE_COUNT, type ModelAbTestArmChoice, type ModelAbTestSettings } from "../shared/model-ab-test.js";
 import { modelMaker, type BestModels } from "../shared/best-models.js";
 import { MAX_USER_NAME_LENGTH } from "../shared/user-name.js";
 import { isRecord } from "../shared/is-record.js";
 import { isFamilyChoice, isModelRole, isTierChoice, type ModelRoleChoice, type ModelRoles } from "../shared/model-roles.js";
-import {
-  MAX_SKILL_PACKS,
-  isAcceptableGitRef,
-  isAcceptableGitUrl,
-  isValidSkillPackId,
-  type SkillPackConfig,
-  type SkillPackSource,
-} from "../shared/skill-packs.js";
-import { isAbsolute } from "node:path";
 import {
   SMART_COMPACT_MAX_ALLOWED_TOKENS,
   SMART_COMPACT_MIN_ALLOWED_TOKENS,
@@ -95,16 +84,6 @@ export interface ImageGenerationSettings {
   enabled?: boolean;
 }
 
-/** Hands-free voice settings and Helm's names list; `modelRoles.helm` is for briefs only. */
-export interface HelmSettings extends Partial<Omit<UnifiedHelmSettings, HelmLegacySettingKey>> {
-  /** Names speech mishears or Helm can't know; given to Helm and the hands-free layer. */
-  glossary?: string;
-  /** Tether's last retired model and effort settings, echoed back as written; unused. */
-  legacy?: HelmLegacySettings;
-}
-
-export const HELM_GLOSSARY_MAX_LENGTH = 2_000;
-
 export interface ModelFamilyDefault {
   model: string;
   reasoningEffort?: ReasoningEffort;
@@ -134,8 +113,6 @@ export interface AppSettings {
   userName?: string;
   customInstructions?: string;
   responseStyle?: ResponseStyleSettings;
-  /** Skill sets added from git repositories or folders (Settings › Skills). */
-  skillPacks?: SkillPackConfig[];
   model?: string;
   reasoningEffort?: ReasoningEffort;
   contextTier?: CopilotContextTier;
@@ -143,8 +120,6 @@ export interface AppSettings {
   lastModelPreset?: ModelPresetSlot;
   /** Per-role models; missing is Automatic. Tiers mirror into legacy fields old readers use. */
   modelRoles?: ModelRoles;
-  /** Starts new chats on one of two random tiers to compare them; see shared/model-ab-test.ts. */
-  modelAbTest?: ModelAbTestSettings;
   /** Best model per maker; a missing maker uses its priciest (shared/best-models.ts). */
   bestModels?: BestModels;
   /** Legacy input fields migrated into modelPresets. */
@@ -156,7 +131,6 @@ export interface AppSettings {
   imageGeneration?: ImageGenerationSettings;
   /** Automatic idle compaction preferences; they do not change the model's window. */
   contextHygiene?: ContextHygieneSettings;
-  helm?: HelmSettings;
   /** Chat mic speech model and dictation review; read and written via /api/voice/chat-mic. */
   chatMic?: ChatMicSettings;
   /** Checks staging_deploy runs before it merges; unset runs none. */
@@ -395,44 +369,6 @@ function normalizeChatMicSettings(value: unknown): ChatMicSettings | undefined {
   return Object.keys(normalized).length > 0 ? normalized : undefined;
 }
 
-function normalizeHelmSettings(value: unknown): HelmSettings | undefined {
-  if (value === undefined || value === null) return undefined;
-  if (!isRecord(value)) validationError("helm must be an object");
-  const { voice, speed, patience, bargeIn, announce, echoSafe, transport } = value;
-  let extra: Partial<UnifiedHelmSettings>;
-  try {
-    extra = validateHelmSettingsPatch(Object.fromEntries(Object.entries({ voice, speed, patience, bargeIn, announce, echoSafe, transport })
-      .filter(([, item]) => item !== undefined)));
-  } catch (error) {
-    validationError(error instanceof Error ? error.message : String(error));
-  }
-  const rawGlossary = value.glossary;
-  if (rawGlossary !== undefined && rawGlossary !== null
-    && (typeof rawGlossary !== "string" || rawGlossary.length > HELM_GLOSSARY_MAX_LENGTH)) {
-    validationError(`helm.glossary must be text of at most ${HELM_GLOSSARY_MAX_LENGTH} characters`);
-  }
-  const glossary = typeof rawGlossary === "string" ? rawGlossary.trim() || undefined : undefined;
-  // Settings saved before these were retired kept the efforts at the top level.
-  const legacySource = isRecord(value.legacy) ? value.legacy : {
-    ...(value.typedReasoningEffort !== undefined ? { typedReasoningEffort: value.typedReasoningEffort } : {}),
-    ...(value.spokenReasoningEffort !== undefined ? { spokenReasoningEffort: value.spokenReasoningEffort } : {}),
-  };
-  const legacy: HelmLegacySettings = {};
-  for (const key of ["model", "typedReasoningEffort", "spokenReasoningEffort"] as const) {
-    const raw = legacySource[key];
-    if (raw === undefined || raw === null) continue;
-    if (typeof raw !== "string" || raw.length > (key === "model" ? 200 : 32)) validationError(`helm.legacy.${key} must be text`);
-    legacy[key] = raw.trim();
-  }
-  const hasLegacy = Object.keys(legacy).length > 0;
-  if (!glossary && !hasLegacy && !Object.keys(extra).length) return undefined;
-  return {
-    ...extra,
-    ...(glossary ? { glossary } : {}),
-    ...(hasLegacy ? { legacy } : {}),
-  };
-}
-
 function normalizeModelFamilyDefault(
   value: unknown,
   family: ModelFamily,
@@ -593,6 +529,8 @@ function normalizeModelRoleChoice(value: unknown, path: string): ModelRoleChoice
   };
 }
 
+const RETIRED_MODEL_ROLE = "handsFree";
+
 function normalizeModelRoles(value: unknown): ModelRoles | undefined {
   if (value === undefined || value === null) return undefined;
   if (!isRecord(value)) validationError("modelRoles must be an object");
@@ -604,6 +542,8 @@ function normalizeModelRoles(value: unknown): ModelRoles | undefined {
       legacyVisual = normalizeModelRoleChoice(choice, "modelRoles.visualReview");
       continue;
     }
+    // Hands-free voice was removed; saved rows and older clients still name its role.
+    if (role === RETIRED_MODEL_ROLE) continue;
     if (!isModelRole(role)) validationError(`modelRoles key "${role}" is not a known role`);
     const normalized = normalizeModelRoleChoice(choice, `modelRoles.${role}`);
     // New chats and background checks keep a custom model in their older fields.
@@ -672,32 +612,6 @@ function reconcileModelRoles(base: AppSettings, normalized: AppSettings, value: 
   if (background) normalized.deferWorker = { ...background };
 }
 
-function normalizeModelAbTest(value: unknown): ModelAbTestSettings | undefined {
-  if (value === undefined || value === null) return undefined;
-  if (!isRecord(value)) validationError("modelAbTest must be an object");
-  if (typeof value.enabled !== "boolean") validationError("modelAbTest.enabled must be a boolean");
-  // Arms saved as bare tiers belong to the old random test; running both arms needs a new yes.
-  const legacy = isModelPresetSlot(value.a) || isModelPresetSlot(value.b);
-  const arm = (raw: unknown, name: "a" | "b"): ModelAbTestArmChoice => {
-    const choice = isModelPresetSlot(raw) ? { tier: raw } : normalizeModelRoleChoice(raw, `modelAbTest.${name}`);
-    if (!choice) validationError(`modelAbTest.${name} needs a tier or a model`);
-    if (isFamilyChoice(choice)) validationError(`modelAbTest.${name} takes a tier or a model, not a family`);
-    return choice;
-  };
-  const a = arm(value.a, "a");
-  const b = arm(value.b, "b");
-  if (JSON.stringify(a) === JSON.stringify(b)) validationError("modelAbTest.a and modelAbTest.b must be different");
-  const startedAt = typeof value.startedAt === "string" && Number.isFinite(Date.parse(value.startedAt))
-    ? new Date(Date.parse(value.startedAt)).toISOString()
-    : undefined;
-  const judges = normalizeJudgePins(value.judges);
-  return {
-    enabled: value.enabled && !legacy, a, b,
-    ...(startedAt && !legacy ? { startedAt } : {}),
-    ...(judges.length > 0 ? { judges } : {}),
-  };
-}
-
 function normalizeBestModels(value: unknown): BestModels {
   if (value === undefined || value === null) return {};
   if (!isRecord(value)) validationError("bestModels must be an object");
@@ -714,62 +628,14 @@ function normalizeBestModels(value: unknown): BestModels {
   return best;
 }
 
-function normalizeJudgePins(value: unknown): string[] {
-  if (value === undefined || value === null) return [];
-  if (!Array.isArray(value) || value.some((id) => typeof id !== "string")) {
-    validationError("modelAbTest.judges must be a list of model ids");
-  }
-  const ids = [...new Set((value as string[]).map((id) => id.trim()).filter(Boolean))];
-  if (ids.length > MODEL_COMPARISON_JUDGE_COUNT) validationError(`modelAbTest.judges takes at most ${MODEL_COMPARISON_JUDGE_COUNT} models`);
-  return ids;
-}
-
-function armSetupKey(settings: AppSettings, choice: ModelAbTestArmChoice): string {
-  const target = isTierChoice(choice) ? settings.modelPresets?.[choice.tier] : choice;
-  return target?.model ? `${target.model}|${target.reasoningEffort ?? ""}|${target.contextTier ?? "default"}` : "";
-}
-
-/** Server owns startedAt: an arm's model changing starts a new test; one with none ends it. */
-function reconcileModelAbTest(base: AppSettings, normalized: AppSettings, value: Record<string, unknown>): void {
-  const next = normalized.modelAbTest;
-  // Reading the stored row: keep it as saved.
-  if (!next || base === DEFAULT_SETTINGS) return;
-  const previous = base.modelAbTest;
-  const armsMoved = JSON.stringify(previous?.a) !== JSON.stringify(next.a) || JSON.stringify(previous?.b) !== JSON.stringify(next.b);
-  let enabled = next.enabled;
-  const aKey = armSetupKey(normalized, next.a);
-  const bKey = armSetupKey(normalized, next.b);
-  const asked = "modelAbTest" in value && (!previous?.enabled || armsMoved);
-  if (enabled && (!aKey || !bKey)) {
-    const empty = [next.a, next.b].find((choice) => !armSetupKey(normalized, choice));
-    if (asked) {
-      validationError(empty && isTierChoice(empty) ? `The ${getModelPresetSlotLabel(empty.tier)} tier has no model yet` : "Both arms need a model");
-    }
-    enabled = false;
-  }
-  if (enabled && aKey === bKey) {
-    if (asked) validationError("A and B run the same model and effort");
-    enabled = false;
-  }
-  const restart = enabled && (
-    !previous?.enabled || !previous.startedAt || armsMoved
-    || armSetupKey(base, next.a) !== aKey
-    || armSetupKey(base, next.b) !== bKey
-  );
-  const startedAt = restart ? new Date().toISOString() : previous?.startedAt;
-  normalized.modelAbTest = {
-    enabled, a: next.a, b: next.b,
-    ...(startedAt ? { startedAt } : {}),
-    ...(next.judges?.length ? { judges: next.judges } : {}),
-  };
-}
-
 // An Automatic Helm role with a legacy `helm.model` becomes a custom role with that model.
 function migrateHelmModel(normalized: AppSettings, value: Record<string, unknown>): void {
   const helm = isRecord(value.helm) ? value.helm : undefined;
-  const model = typeof helm?.model === "string" ? helm.model.trim() : "";
+  const text = (field: unknown, max: number) => typeof field === "string" && field.trim().length <= max ? field.trim() : "";
+  // Longer than a role accepts is dropped, or the migrated row could not be read again.
+  const model = text(helm?.model, 200);
   if (!model || normalized.modelRoles?.helm) return;
-  const effort = typeof helm?.typedReasoningEffort === "string" ? helm.typedReasoningEffort.trim() : "";
+  const effort = text(helm?.typedReasoningEffort, 32);
   normalized.modelRoles = { ...normalized.modelRoles, helm: { model, ...(effort ? { reasoningEffort: effort } : {}) } };
 }
 
@@ -829,54 +695,6 @@ function normalizeContextHygieneSettings(value: unknown): ContextHygieneSettings
   return Object.keys(normalized).length > 0 ? normalized : undefined;
 }
 
-function normalizeSkillPacks(value: unknown): SkillPackConfig[] | undefined {
-  if (value === undefined || value === null) return undefined;
-  if (!Array.isArray(value)) validationError("skillPacks must be a list");
-  if (value.length > MAX_SKILL_PACKS) validationError(`skillPacks can hold at most ${MAX_SKILL_PACKS} packs`);
-  const seen = new Set<string>();
-  const packs = value.map((entry, index): SkillPackConfig => {
-    const at = `skillPacks[${index}]`;
-    if (!isRecord(entry)) validationError(`${at} must be an object`);
-    if (!isValidSkillPackId(entry.id)) validationError(`${at}.id must be lower-case letters, digits and hyphens`);
-    if (seen.has(entry.id)) validationError(`${at}.id "${entry.id}" is used twice`);
-    seen.add(entry.id);
-    const name = typeof entry.name === "string" ? entry.name.trim() : "";
-    if (!name || name.length > 80) validationError(`${at}.name must be 1 to 80 characters`);
-    const source = entry.source;
-    if (!isRecord(source)) validationError(`${at}.source must be an object`);
-    let normalizedSource: SkillPackSource;
-    if (source.kind === "git") {
-      const url = typeof source.url === "string" ? source.url.trim() : "";
-      if (!isAcceptableGitUrl(url)) validationError(`${at}.source.url must be an https, ssh or file git URL`);
-      const ref = typeof source.ref === "string" ? source.ref.trim() : "";
-      if (ref && !isAcceptableGitRef(ref)) validationError(`${at}.source.ref is not a valid branch or tag name`);
-      normalizedSource = { kind: "git", url, ...(ref ? { ref } : {}) };
-    } else if (source.kind === "folder") {
-      const path = typeof source.path === "string" ? source.path.trim() : "";
-      if (!path || !isAbsolute(path)) validationError(`${at}.source.path must be an absolute folder path`);
-      normalizedSource = { kind: "folder", path };
-    } else {
-      validationError(`${at}.source.kind must be git or folder`);
-    }
-    if (entry.enabled !== undefined && typeof entry.enabled !== "boolean") validationError(`${at}.enabled must be true or false`);
-    let tags: string[] | undefined;
-    if (entry.tags !== undefined && entry.tags !== null) {
-      if (!Array.isArray(entry.tags) || entry.tags.some((tag) => typeof tag !== "string")) {
-        validationError(`${at}.tags must be a list of tag names`);
-      }
-      tags = [...new Set((entry.tags as string[]).map((tag) => tag.trim()).filter(Boolean))].slice(0, 20);
-    }
-    return {
-      id: entry.id,
-      name,
-      source: normalizedSource,
-      ...(entry.enabled === false ? { enabled: false } : {}),
-      ...(tags?.length ? { tags } : {}),
-    };
-  });
-  return packs.length > 0 ? packs : undefined;
-}
-
 function normalizeAppSettings(base: AppSettings, value: unknown): AppSettings {
   if (!isRecord(value)) validationError("settings must be an object");
   const normalized = structuredClone(base);
@@ -896,7 +714,6 @@ function normalizeAppSettings(base: AppSettings, value: unknown): AppSettings {
     normalized.customInstructions = normalizeOptionalString(value.customInstructions, "customInstructions");
   }
   if ("responseStyle" in value) normalized.responseStyle = normalizeResponseStyle(value.responseStyle);
-  if ("skillPacks" in value) normalized.skillPacks = normalizeSkillPacks(value.skillPacks);
   if ("model" in value) {
     normalized.model = normalizeOptionalString(value.model, "model", { trim: true, emptyAsUndefined: true });
   }
@@ -930,17 +747,15 @@ function normalizeAppSettings(base: AppSettings, value: unknown): AppSettings {
     normalized.imageGeneration = normalizeImageGenerationSettings(value.imageGeneration);
   }
   if ("contextHygiene" in value) normalized.contextHygiene = normalizeContextHygieneSettings(value.contextHygiene);
-  if ("helm" in value) normalized.helm = normalizeHelmSettings(value.helm);
   if ("chatMic" in value) normalized.chatMic = normalizeChatMicSettings(value.chatMic);
   if ("deployGuards" in value) normalized.deployGuards = normalizeDeployGuards(value.deployGuards);
   // A write sends the whole role map; a missing role is Automatic.
   if ("modelRoles" in value) normalized.modelRoles = normalizeModelRoles(value.modelRoles) ?? {};
-  if ("modelAbTest" in value) normalized.modelAbTest = normalizeModelAbTest(value.modelAbTest);
   // A write sends the whole map; a missing maker uses its default.
   if ("bestModels" in value) normalized.bestModels = normalizeBestModels(value.bestModels);
   reconcileModelRoles(base, normalized, value);
-  migrateHelmModel(normalized, value);
-  reconcileModelAbTest(base, normalized, value);
+  // Only a saved row can hold it: a client still sending the retired helm block changes nothing.
+  if (base === DEFAULT_SETTINGS) migrateHelmModel(normalized, value);
   return normalized;
 }
 

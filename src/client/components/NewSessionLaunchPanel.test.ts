@@ -90,19 +90,6 @@ describe("NewSessionLaunchPanel", () => {
     expect(onSave).toHaveBeenCalledTimes(1);
   });
 
-  it("names the comparison's two arms in place of effort and context when the test picks the models", async () => {
-    await harness!.render(createElement(NewSessionLaunchPanel, {
-      ...requiredProps(),
-      reasoningEffortOptions: [{ value: "high", label: "High" }],
-      contextOptions: [{ value: "default", label: "Standard context" }],
-      abTestArms: ["Standard", "GPT-6 Luna"],
-    }));
-    expect(harness!.dom.container.textContent).toContain("Runs on Standard and GPT-6 Luna side by side");
-    const groups = findAllByTag(harness!.dom.container, "div").map((element) => getReactProps(element)?.["aria-label"]);
-    expect(groups).not.toContain("Effort for new session");
-    expect(groups).not.toContain("Context for new session");
-  });
-
   it("marks an explicitly remembered preset live when the model inherits the Bridge default", async () => {
     await harness!.render(createElement(NewSessionLaunchPanel, {
       ...requiredProps(),

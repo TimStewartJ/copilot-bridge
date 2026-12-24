@@ -7,7 +7,6 @@ import { TaskGroupValidationError } from "./task-group-store.js";
 import { InvalidTagColorError } from "./tag-store.js";
 import { customizeSkill, deleteHomeSkill, isValidSkillId, readSkill, scanSkills, writeHomeSkill } from "./skills-registry.js";
 import { runGit } from "./git-command.js";
-import { isValidSkillPackId } from "../shared/skill-packs.js";
 import { describePlaybook, type PlaybookInfo } from "../shared/workflow-vocabulary.js";
 import { join } from "node:path";
 
@@ -140,7 +139,6 @@ export function registerCatalogRoutes(router: Router, ctx: AppContext, getCopilo
 
   const skillOptions = () => ({
     copilotHome: getCopilotHome(),
-    packs: ctx.skillPacks?.activeRoots(undefined, { ignoreTags: true }) ?? [],
   });
   const usageByName = () => new Map((ctx.skillUsageStore?.list() ?? []).map((usage) => [usage.skillName, usage]));
 
@@ -171,7 +169,6 @@ export function registerCatalogRoutes(router: Router, ctx: AppContext, getCopilo
           family: skill.family ?? "meta",
           evidence: skill.evidence,
           source: skill.source,
-          ...(skill.packName ? { packName: skill.packName } : {}),
         }));
       res.json({ playbooks });
     } catch (err) {
@@ -248,30 +245,6 @@ export function registerCatalogRoutes(router: Router, ctx: AppContext, getCopilo
       res.json({ success: true });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  router.get("/skill-packs", async (_req, res) => {
-    try {
-      res.json({
-        packs: ctx.settingsStore.getSettings().skillPacks ?? [],
-        statuses: await ctx.skillPacks?.listStatuses() ?? [],
-      });
-    } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  router.post("/skill-packs/:id/sync", async (req, res) => {
-    if (!ctx.skillPacks) return res.status(501).json({ error: "Skill packs are not available" });
-    if (!isValidSkillPackId(req.params.id)) return res.status(400).json({ error: "invalid pack id" });
-    try {
-      const status = await ctx.skillPacks.sync(req.params.id);
-      res.json({ status });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      // agent-text-audit: error (the Bridge's own error messages)
-      res.status(/not configured/i.test(message) ? 404 : 500).json({ error: message });
     }
   });
 

@@ -1,4 +1,3 @@
-import { TaskStartersService } from "./task-starters.js";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import type { AppContext } from "./app-context.js";
@@ -14,17 +13,11 @@ import { createCopilotQuotaReader, type CopilotQuotaReader } from "./copilot-quo
 import { HelmThinker } from "./helm/thinker/thinker.js";
 import { HelmService } from "./helm/helm-service.js";
 import type { HelmBridgeFacade, HelmSessionSummary } from "./helm/helm-tools.js";
-import { VoiceGateway, type VoiceGatewayHelm } from "./voice/voice-gateway.js";
+import { SpeechSetup } from "./voice/speech-setup.js";
 import { createVoiceRuntime, type VoiceRuntime } from "./voice/voice-runtime.js";
 import { resolveRuntimePaths } from "./runtime-paths.js";
 import { setSettingsGetter } from "./providers/index.js";
 import { createServerShutdownCoordinator, type ServerShutdownCoordinator } from "./shutdown-coordinator.js";
-
-const HELM_UNAVAILABLE: VoiceGatewayHelm = {
-  isHelmSession: () => false,
-  bindHandsFree: () => () => undefined,
-  isWatched: () => false,
-};
 
 export interface ApiServiceOptions {
   shutdownCoordinator?: ServerShutdownCoordinator;
@@ -35,7 +28,7 @@ export interface ApiServiceOptions {
 export interface ApiServices {
   shutdownCoordinator: ServerShutdownCoordinator;
   voiceRuntime: VoiceRuntime;
-  voiceGateway: VoiceGateway;
+  speechSetup: SpeechSetup;
   transcriptionService: TranscriptionService;
   voiceJobManager: VoiceJobManager;
   getBridgeGitRevisions: ReturnType<typeof createBridgeGitRevisionReader>;
@@ -155,14 +148,12 @@ export function createApiServices(ctx: AppContext, options: ApiServiceOptions = 
   }
   if (ctx.helm && ctx.helmThinkerStore && !ctx.helmThinker) {
     ctx.helmThinker = new HelmThinker({
-      ctx, store: ctx.helmThinkerStore, facade, runtime: ctx.helm,
+      ctx, store: ctx.helmThinkerStore, facade,
       readSessions: () => sessionList.read(),
       emitReadStateChanged,
     });
     ctx.helmThinker.start();
   }
-  ctx.taskStarters ??= new TaskStartersService(ctx, { autoRefresh: true });
-  ctx.voiceGateway ??= new VoiceGateway({ ctx, facade, helm: ctx.helm ?? HELM_UNAVAILABLE, runtime: voiceRuntime });
   setSettingsGetter(() => ctx.settingsStore.getSettings());
 
   ctx.globalBus.subscribe((event) => {
@@ -182,7 +173,7 @@ export function createApiServices(ctx: AppContext, options: ApiServiceOptions = 
 
   return {
     shutdownCoordinator,
-    voiceRuntime, voiceGateway: ctx.voiceGateway, transcriptionService, voiceJobManager, getBridgeGitRevisions,
+    voiceRuntime, speechSetup: new SpeechSetup(ctx.settingsStore, voiceRuntime), transcriptionService, voiceJobManager, getBridgeGitRevisions,
     sessionStorageReader, copilotQuotaReader, sessionList,
     deleteSessionWithOwnedState, resolveReadThroughActivityAt, emitReadStateChanged,
   };

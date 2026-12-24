@@ -244,16 +244,13 @@ describe("ChatInput voice retry", () => {
 
   it("folds the tools into one menu on a phone once there is text, but not while recording", async () => {
     mobileMatches = true;
-    const onHandsFree = vi.fn();
-    const extraTool = { label: "Hands-free", title: "Hands-free", icon: null, onSelect: onHandsFree };
-    await renderChatInput({ extraTool });
+    await renderChatInput();
     const root = getHarness().dom.container;
     expect(queryButtonByAriaLabel(root, "Attach file")).toBeDefined();
     expect(queryButtonByAriaLabel(root, "More tools")).toBeUndefined();
 
-    await renderChatInput({ extraTool, draft: { text: "hello", attachments: [] } });
+    await renderChatInput({ draft: { text: "hello", attachments: [] } });
     expect(queryButtonByAriaLabel(root, "Attach file")).toBeUndefined();
-    expect(queryButtonByAriaLabel(root, "Hands-free")).toBeUndefined();
     expect(queryButtonByAriaLabel(root, "Record voice input")).toBeUndefined();
     const more = findButtonByAriaLabel(root, "More tools");
     await getHarness().act(() => {
@@ -261,13 +258,9 @@ describe("ChatInput voice retry", () => {
     });
     expect(findButtonByText(root, "Attach file")).toBeDefined();
     expect(findButtonByText(root, "Voice message")).toBeDefined();
-    await getHarness().act(() => {
-      getReactProps(findButtonByText(root, "Hands-free"))?.onClick();
-    });
-    expect(onHandsFree).toHaveBeenCalledOnce();
 
     useVoiceInputMock.mockReturnValue(voiceInputState({ phase: "recording", isRecording: true }));
-    await renderChatInput({ extraTool, draft: { text: "hello", attachments: [] } });
+    await renderChatInput({ draft: { text: "hello", attachments: [] } });
     expect(findButtonByAriaLabel(root, "Stop recording, transcribe, and send automatically")).toBeDefined();
     expect(queryButtonByAriaLabel(root, "More tools")).toBeUndefined();
   });

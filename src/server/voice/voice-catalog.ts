@@ -1,7 +1,6 @@
-// Pinned assets, voices and defaults for the local speech engine and hands-free voice.
+// Pinned assets for the local speech engine.
 import { join } from "node:path";
 import type { RuntimePaths } from "../runtime-paths.js";
-import { HELM_SETTINGS_DEFAULTS } from "../../shared/helm-settings.js";
 import { DEFAULT_SPEECH_MODEL_ID, type SpeechModelId } from "../../shared/chat-mic.js";
 
 /** Bump when the on-disk layout or pinned asset set changes incompatibly. */
@@ -129,16 +128,6 @@ export const VOICE_MODELS: VoiceModelAsset[] = [
   },
   {
     kind: "model",
-    id: "smart-turn",
-    label: "Smart Turn v3.2 end-of-turn detector",
-    url: "https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/f766f81d3cfdf7737ac64aad813d91bbfd56bf93/smart-turn-v3.2-cpu.onnx",
-    sha256: "2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f",
-    sizeBytes: 8_679_182,
-    fileName: "smart-turn-v3.2-cpu.onnx",
-    verifyFiles: ["smart-turn-v3.2-cpu.onnx"],
-  },
-  {
-    kind: "model",
     id: "parakeet-unified-en",
     label: "Parakeet Unified English speech recognition",
     url: `https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/${UNIFIED_ENGLISH_DIR}.tar.bz2`,
@@ -152,29 +141,11 @@ export const VOICE_MODELS: VoiceModelAsset[] = [
       `${UNIFIED_ENGLISH_DIR}/tokens.txt`,
     ],
   },
-  {
-    kind: "model",
-    id: "kokoro",
-    label: "Kokoro 82M voices",
-    url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2",
-    sha256: "c5f7e2d2caf082bc1d20fb70334a61d99d20b484500aad32e7cf84c128ea3298",
-    sizeBytes: 349_906_910,
-    archive: "tar.bz2",
-    verifyFiles: [
-      "kokoro-multi-lang-v1_0/model.onnx",
-      "kokoro-multi-lang-v1_0/voices.bin",
-      "kokoro-multi-lang-v1_0/tokens.txt",
-      "kokoro-multi-lang-v1_0/lexicon-us-en.txt",
-      "kokoro-multi-lang-v1_0/espeak-ng-data/phontab",
-    ],
-  },
 ];
 
 export const VOICE_MODEL_FILES = {
   vad: "silero_vad.onnx",
-  smartTurn: "smart-turn-v3.2-cpu.onnx",
   asrDir: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
-  ttsDir: "kokoro-multi-lang-v1_0",
 } as const;
 
 /** Models installed only when someone chooses them, so they never join the required set. */
@@ -234,86 +205,11 @@ export function selectVoiceEnginePackages(target = currentVoiceTarget()): VoiceN
   return VOICE_ENGINE_PACKAGES.filter((asset) => !asset.targets || asset.targets.includes(target));
 }
 
-export interface KokoroVoice {
-  sid: number;
-  id: string;
-  name: string;
-  accent: "American" | "British";
-  gender: "female" | "male";
-  /** espeak-ng voice used for phonemization; `en` is British English in espeak-ng. */
-  lang: "en-us" | "en";
-}
-
-const KOKORO_ENGLISH_VOICES: Array<[number, string]> = [
-  [0, "af_alloy"], [1, "af_aoede"], [2, "af_bella"], [3, "af_heart"], [4, "af_jessica"], [5, "af_kore"],
-  [6, "af_nicole"], [7, "af_nova"], [8, "af_river"], [9, "af_sarah"], [10, "af_sky"], [11, "am_adam"],
-  [12, "am_echo"], [13, "am_eric"], [14, "am_fenrir"], [15, "am_liam"], [16, "am_michael"], [17, "am_onyx"],
-  [18, "am_puck"], [20, "bf_alice"], [21, "bf_emma"], [22, "bf_isabella"], [23, "bf_lily"], [24, "bm_daniel"],
-  [25, "bm_fable"], [26, "bm_george"], [27, "bm_lewis"],
-];
-
-export const KOKORO_VOICES: KokoroVoice[] = KOKORO_ENGLISH_VOICES.map(([sid, id]) => {
-  const british = id.startsWith("b");
-  const name = id.slice(3);
-  return {
-    sid,
-    id,
-    name: name.charAt(0).toUpperCase() + name.slice(1),
-    accent: british ? "British" : "American",
-    gender: id.charAt(1) === "f" ? "female" : "male",
-    lang: british ? "en" : "en-us",
-  };
-});
-
-export function resolveKokoroVoice(voiceId: string | undefined): KokoroVoice {
-  return KOKORO_VOICES.find((voice) => voice.id === voiceId)
-    ?? KOKORO_VOICES.find((voice) => voice.id === DEFAULT_VOICE_SETTINGS.voice)!;
-}
-
-export type VoiceAnnounceMode = "watched" | "all" | "off";
-
-export interface VoiceSettings {
-  voice: string;
-  speed: number;
-  /** 0 = eager (answers quickly after a pause), 1 = patient (waits longer while you think). */
-  patience: number;
-  bargeIn: boolean;
-  announce: VoiceAnnounceMode;
-}
-
-export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
-  voice: HELM_SETTINGS_DEFAULTS.voice,
-  speed: HELM_SETTINGS_DEFAULTS.speed,
-  patience: HELM_SETTINGS_DEFAULTS.patience,
-  bargeIn: HELM_SETTINGS_DEFAULTS.bargeIn,
-  announce: HELM_SETTINGS_DEFAULTS.announce,
-};
-
-export function normalizeVoiceSettings(input: unknown, previous: VoiceSettings = DEFAULT_VOICE_SETTINGS): VoiceSettings {
-  const value = input && typeof input === "object" ? input as Record<string, unknown> : {};
-  const next: VoiceSettings = { ...previous };
-  if (typeof value.voice === "string" && KOKORO_VOICES.some((voice) => voice.id === value.voice)) {
-    next.voice = value.voice;
-  }
-  if (typeof value.speed === "number" && Number.isFinite(value.speed)) {
-    next.speed = Math.min(1.4, Math.max(0.75, value.speed));
-  }
-  if (typeof value.patience === "number" && Number.isFinite(value.patience)) {
-    next.patience = Math.min(1, Math.max(0, value.patience));
-  }
-  if (typeof value.bargeIn === "boolean") next.bargeIn = value.bargeIn;
-  if (value.announce === "watched" || value.announce === "all" || value.announce === "off") {
-    next.announce = value.announce;
-  }
-  return next;
-}
-
 export interface VoicePaths {
   voiceDir: string;
   engineDir: string;
   modelsDir: string;
   downloadsDir: string;
-  logsDir: string;
 }
 
 export function resolveVoicePaths(runtimePaths: Pick<RuntimePaths, "dataDir" | "env">): VoicePaths {
@@ -324,6 +220,5 @@ export function resolveVoicePaths(runtimePaths: Pick<RuntimePaths, "dataDir" | "
     engineDir: join(voiceDir, "engine"),
     modelsDir: join(voiceDir, "models"),
     downloadsDir: join(voiceDir, "downloads"),
-    logsDir: join(voiceDir, "logs"),
   };
 }

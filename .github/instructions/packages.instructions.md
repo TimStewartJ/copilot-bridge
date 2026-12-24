@@ -5,7 +5,7 @@ description: "In-tree packages: code published to npm by itself; keep it free of
 
 # In-tree packages
 
-`src/packages/<name>/` holds code that is published to npm by itself. The Bridge imports it by relative path, so the same source is the Bridge's copy and the published one. Read `src/packages/README.md` for the layout, the commands, and how a package is released.
+`src/packages/<name>/` holds code that is published to npm by itself. The Bridge imports the ones it uses by relative path, so the same source is the Bridge's copy and the published one. Read `src/packages/README.md` for the layout, the commands, and how a package is released.
 
 - A package imports nothing from the rest of the repository: only its own files and the npm packages its `package.json` declares. Write it for a stranger's project, not for the Bridge.
 - A package with no `engines.node` in its `package.json` runs anywhere JavaScript does. Use no `node:` module and no DOM API in its source.

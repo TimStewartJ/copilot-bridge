@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { homedir } from "node:os";
 import { readdir, readFile } from "node:fs/promises";
 import type { DatabaseSync } from "node:sqlite";
-import { openDatabase, retireLegacyCoordinationState } from "./db.js";
+import { openDatabase } from "./db.js";
 import { createTaskStore } from "./task-store.js";
 import { recordTaskEdit, type RecordTaskEdit } from "./task-edit-telemetry.js";
 import { createTaskGroupStore } from "./task-group-store.js";
@@ -10,10 +10,8 @@ import { createSessionMetaStore } from "./session-meta-store.js";
 import { createSessionWorkspaceStore } from "./session-workspace-store.js";
 import { createSessionPlaybookStore } from "./session-playbook-store.js";
 import { createSkillCatalog } from "./skill-catalog.js";
-import { createSkillPackManager } from "./skill-packs.js";
 import { createSkillUsageStore } from "./skill-usage-store.js";
 import { CuaDriverInstaller } from "./cua-driver.js";
-import { createTaskStartersStore } from "./task-starters-store.js";
 import { createUnattendedRunStore } from "./unattended-run-store.js";
 import { createTaskHistoryStore } from "./task-history-store.js";
 import { createCompletionReportStore } from "./completion-report-store.js";
@@ -24,9 +22,6 @@ import { parseWorkspaceYamlSessionName } from "./session-workspace-yaml.js";
 import { createBridgeSessionStateStore } from "./bridge-session-state-store.js";
 import { createCopilotCliSessionCatalog } from "./copilot-cli-session-catalog.js";
 import { createReadStateStore } from "./read-state-store.js";
-import { createModelComparisonService, createModelComparisonStore } from "./model-comparison.js";
-import { createTwinWorkspace, removeTwinWorkspace, twinWorkspaceChanged } from "./comparison-workspace.js";
-import { sendChatMessage } from "./chat-message-delivery.js";
 import { createChatGradeStore, createChatGrader, createChatGradesService, hasChatEventsLog, readChatEventsForGrading } from "./chat-grading.js";
 import { createChecklistStore } from "./checklist-store.js";
 import { createCalendarStore } from "./calendar-store.js";
@@ -93,13 +88,6 @@ export function createAppContext(options: CreateAppContextOptions): CreatedAppCo
 
   const dataDir = runtimePaths.dataDir;
   const db = openDatabase(dataDir);
-  const retiredLegacy = retireLegacyCoordinationState(db);
-  if (retiredLegacy.retiredWatches > 0 || retiredLegacy.retiredTeamRuns > 0) {
-    console.log(
-      `[db] Retired legacy coordination rows (${retiredLegacy.retiredWatches} watch(es), `
-      + `${retiredLegacy.retiredTeamRuns} team run(s))`,
-    );
-  }
   const globalBus = createGlobalBus();
   const eventBusRegistry = createEventBusRegistry();
   const recordEdit: RecordTaskEdit = (actor, edit) => recordTaskEdit(ctx, actor, edit);
@@ -110,17 +98,9 @@ export function createAppContext(options: CreateAppContextOptions): CreatedAppCo
   const sessionWorkspaceStore = createSessionWorkspaceStore(db);
   const sessionPlaybookStore = createSessionPlaybookStore(db);
   const skillUsageStore = createSkillUsageStore(db);
-  const taskStartersStore = createTaskStartersStore(db);
   const unattendedRunStore = createUnattendedRunStore(db);
-  let skillCatalog: ReturnType<typeof createSkillCatalog> | undefined;
-  const skillPacks = createSkillPackManager({
-    dataDir,
-    getPacks: () => settingsStore.getSettings().skillPacks ?? [],
-    onChanged: () => { void skillCatalog?.refresh().catch(() => undefined); },
-  });
-  skillCatalog = createSkillCatalog({
+  const skillCatalog = createSkillCatalog({
     getCopilotHome: () => runtimePaths.copilotHome ?? join(homedir(), ".copilot"),
-    listPackRoots: () => skillPacks.activeRoots(undefined, { ignoreTags: true }),
     onRefreshed: () => globalBus.emit({ type: "skills:changed" }),
   });
   const taskHistoryStore = createTaskHistoryStore(db);
@@ -129,7 +109,6 @@ export function createAppContext(options: CreateAppContextOptions): CreatedAppCo
   const sessionTitles = createSessionTitlesStore(db);
   const bridgeSessionStateStore = createBridgeSessionStateStore(db);
   const readStateStore = createReadStateStore(db);
-  const modelComparisonStore = createModelComparisonStore(db);
   const chatGradeStore = createChatGradeStore(db);
   const checklistStore = createChecklistStore(db, globalBus, recordEdit);
   const calendarStore = createCalendarStore(db, globalBus);
@@ -198,10 +177,8 @@ export function createAppContext(options: CreateAppContextOptions): CreatedAppCo
     sessionWorkspaceStore,
     sessionPlaybookStore,
     skillCatalog,
-    skillPacks,
     skillUsageStore,
     cuaDriver: new CuaDriverInstaller({ dataDir }),
-    taskStartersStore,
     unattendedRunStore,
     taskHistoryStore,
     completionReportStore,
@@ -284,87 +261,6 @@ export function createAppContext(options: CreateAppContextOptions): CreatedAppCo
     recordSpan: (name, duration, sessionId, metadata) =>
       telemetryStore.recordSpan({ name, duration, sessionId, metadata, source: "server" }),
   });
-  ctx.modelComparisons = createModelComparisonService({
-    store: modelComparisonStore,
-    getSettings: () => settingsStore.getSettings(),
-    listModels: () => sessionManager.listModels(),
-    createTwinWorkspace: (mainSessionId, twinSessionId) => createTwinWorkspace(
-      sessionManager.getEffectiveSessionCwd(mainSessionId),
-      join(dataDir, "comparison-worktrees", twinSessionId),
-    ),
-    removeTwinWorkspace: ({ repo, worktree }) => removeTwinWorkspace(repo, worktree),
-    twinWorkspaceChanged,
-    createTwin: async ({ sessionId, taskId, playbook, setup, cwd }) => {
-      // Pinned before the chat exists, so it starts there rather than in the task's folder.
-      if (cwd) sessionWorkspaceStore.setWorkspace(sessionId, cwd);
-      const options = {
-        model: setup.model,
-        ...(setup.reasoningEffort ? { reasoningEffort: setup.reasoningEffort } : {}),
-        ...(setup.contextTier ? { contextTier: setup.contextTier } : {}),
-        ...(playbook ? { playbook } : {}),
-        expectedSessionId: sessionId,
-      };
-      const task = taskId ? taskStore.getTask(taskId) : undefined;
-      if (task) {
-        await sessionManager.createTaskSession(task.id, task.title, task.workItems, task.notes, task.cwd, undefined, options);
-      } else {
-        await sessionManager.createSession(options);
-      }
-    },
-    switchModel: async (sessionId, setup) => {
-      // A first turn is short, so compacting to fit a smaller model is safe to accept.
-      const result = await sessionManager.setSessionModel(sessionId, setup.model, setup.reasoningEffort, setup.contextTier, {
-        compactionDecision: "compact",
-      });
-      return result.status === "applied";
-    },
-    sendMessage: async (sessionId, prompt, peer) => {
-      await sendChatMessage(ctx, sessionId, prompt, { waitForDelivery: true, peer });
-    },
-    sendFirstMessage: async (sessionId, prompt, attachments, mode) => {
-      await sendChatMessage(ctx, sessionId, prompt, {
-        ...(attachments ? { attachments } : {}),
-        ...(mode ? { mode } : {}),
-        waitForDelivery: true,
-        sender: { kind: "user" },
-      });
-    },
-    readEvents: (sessionId) => readChatEventsForGrading(resolveSessionEventsPath(copilotHome, sessionId)),
-    isBusy: (sessionId) => sessionManager.getSessionRunState(sessionId) !== "idle",
-    hasPendingInput: (sessionId) => sessionManager.getPendingUserInputCount(sessionId) > 0,
-    hasQueuedWork: (sessionId) => deferredPromptStore.hasActiveForSession(sessionId)
-      || deferredPromptStore.listDeliveriesForSession(sessionId)
-        .some((prompt) => prompt.status === "pending" || prompt.status === "running")
-      || interruptedRunStore.list().some((marker) => marker.sessionId === sessionId),
-    abort: async (sessionId) => { await sessionManager.abortSession(sessionId); },
-    askJudge: async ({ model, reasoningEffort, contextTier, system, prompt, tools, builtInTools, timeoutMs }) => {
-      const helper = await sessionManager.createHelperSession({
-        clientName: "Copilot Bridge Comparison",
-        model,
-        ...(reasoningEffort ? { reasoningEffort } : {}),
-        ...(contextTier ? { contextTier } : {}),
-        systemMessage: { mode: "replace", content: system },
-        // Only these: no shell, no file tools, no MCP or Bridge tools.
-        availableTools: [...tools.map((tool) => tool.name), ...builtInTools],
-        tools: tools.map((tool) => ({
-          name: tool.name,
-          description: tool.description,
-          parameters: tool.parameters,
-          defer: "never",
-          skipPermission: true,
-          handler: (args: unknown) => tool.handler(args),
-        })),
-      });
-      try {
-        const response = await helper.session.sendAndWait({ prompt, attachments: [] }, timeoutMs) as { data?: { content?: unknown } } | undefined;
-        const content = response?.data?.content;
-        return typeof content === "string" ? content : undefined;
-      } finally {
-        void helper.dispose().catch(() => undefined);
-      }
-    },
-    copilotHome: copilotHome ?? join(homedir(), ".copilot"),
-  });
   ctx.chatGrades = createChatGradesService({
     store: chatGradeStore,
     grader: createChatGrader({
@@ -397,7 +293,6 @@ export function createAppContext(options: CreateAppContextOptions): CreatedAppCo
         }];
       }));
     },
-    twinSourceOf: (sessionId) => modelComparisonStore.sourceOfTwin(sessionId),
     readEvents: (sessionId, maxBytes) => readChatEventsForGrading(resolveSessionEventsPath(copilotHome, sessionId), maxBytes),
   });
   ctx.searchIndex = createSearchIndex(db, {
@@ -455,7 +350,6 @@ export function createAppContext(options: CreateAppContextOptions): CreatedAppCo
     taskStore,
     chatDelivery: ctx,
     settingsStore,
-    modelComparisons: ctx.modelComparisons,
   });
   const emitTriggerSummary = (sessionId: string) => ctx.triggerService?.emitChatSummary(sessionId);
   ctx.deferredPromptRunner = createDeferredPromptRunner(
@@ -512,31 +406,9 @@ export function initializeTriggerAndDeliveryRunners(ctx: AppContext): void {
   ctx.deferredPromptRunner?.start();
   ctx.triggerChatRunner?.start();
   ctx.triggerTaskRunner?.start();
-  ctx.modelComparisons?.start();
   void ctx.searchIndex?.refreshAll().catch((error) => console.error("[search] Could not check the chats at startup:", error));
 }
-/** Git packs older than this are fetched again when the server starts. */
-const SKILL_PACK_STARTUP_STALE_MS = 12 * 60 * 60_000;
-
 /** Sessions started before the first scan only miss their <skill_roles> hints. */
 export function startSkillCatalog(ctx: AppContext): void {
-  const catalog = ctx.skillCatalog;
-  const packs = ctx.skillPacks;
-  if (!catalog) return;
-  void (async () => {
-    try {
-      await packs?.listStatuses();
-    } catch (error) {
-      console.warn("[skill-packs] Could not read pack state:", error instanceof Error ? error.message : error);
-    }
-    catalog.start();
-    if (packs && !ctx.isStaging) {
-      try {
-        await packs.syncAll({ staleAfterMs: SKILL_PACK_STARTUP_STALE_MS });
-        await packs.pruneRemoved();
-      } catch (error) {
-        console.warn("[skill-packs] Startup sync failed:", error instanceof Error ? error.message : error);
-      }
-    }
-  })();
+  ctx.skillCatalog?.start();
 }

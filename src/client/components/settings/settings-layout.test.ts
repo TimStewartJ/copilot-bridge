@@ -8,7 +8,7 @@ const settingsDir = join(process.cwd(), "src", "client", "components", "settings
 describe("settings search", () => {
   it("finds a section by a row label inside it, title matches first", () => {
     expect(searchSettings("deploy guards").map((section) => section.id)).toEqual(["developer"]);
-    expect(searchSettings("compare models").map((section) => section.id)).toEqual(["models-advanced"]);
+    expect(searchSettings("review panels").map((section) => section.id)).toEqual(["models-advanced"]);
     expect(searchSettings("models")[0]?.id).toBe("models");
     for (const query of ["Helm brief", "Home brief", "Helm model"]) {
       expect(searchSettings(query)[0]?.id).toBe("models");

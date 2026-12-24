@@ -4,14 +4,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeTestDir } from "../../__tests__/helpers.js";
 import { resolveSpeechModel, resolveVoicePaths } from "../voice-catalog.js";
 import { VoiceEngine, type VoiceEngineStatus } from "../voice-engine.js";
-import type { VoiceEngineCapability, VoiceEngineRequest } from "../voice-engine-protocol.js";
+import type { VoiceEngineRequest } from "../voice-engine-protocol.js";
 
 type SentMessage = VoiceEngineRequest & { id?: number };
 
 class FakeEngineChild extends EventEmitter {
   connected = true;
   readonly sent: SentMessage[] = [];
-  private readonly loaded = new Set<VoiceEngineCapability>();
   private readonly held: SentMessage[] = [];
   holdLoads = false;
 
@@ -38,8 +37,7 @@ class FakeEngineChild extends EventEmitter {
         value = { runtimeMs: 5, scheduling: "test" };
         break;
       case "load":
-        for (const capability of message.capabilities) this.loaded.add(capability);
-        value = { loaded: [...this.loaded], loadMs: 10, warmupMs: 2 };
+        value = { loadMs: 10, warmupMs: 2 };
         break;
       case "transcribe_file":
         value = { text: "hello from a clip", audioSeconds: 3, speechSeconds: 2, chunks: 1, ms: 30 };
@@ -94,7 +92,7 @@ afterEach(async () => {
 
 describe("VoiceEngine on-demand models", () => {
 
-  it("starts the runtime and loads only speech recognition for clip transcription", async () => {
+  it("starts the runtime and loads speech recognition for clip transcription", async () => {
     const { engine, children, statuses } = createEngine();
 
     const result = await engine.transcribeFile("clip.wav", { timeoutMs: 1_000 });
@@ -102,50 +100,45 @@ describe("VoiceEngine on-demand models", () => {
     expect(result.text).toBe("hello from a clip");
     expect(children).toHaveLength(1);
     expect(children[0]!.sent.map((message) => message.type)).toEqual(["init", "load", "transcribe_file"]);
-    expect(children[0]!.sent[1]).toMatchObject({ type: "load", capabilities: ["asr"] });
     expect(children[0]!.sent[2]).toMatchObject({ type: "transcribe_file", filePath: "clip.wav" });
-    expect(engine.status).toMatchObject({ state: "ready", loaded: ["asr"] });
+    expect(engine.status).toMatchObject({ state: "ready", loaded: true });
     expect(statuses.map((status) => status.detail).filter(Boolean)).toContain("Loading speech recognition");
   });
 
-  it("joins in-flight loads instead of loading a model group twice", async () => {
+  it("joins an in-flight load instead of loading the recognizer twice", async () => {
     const { engine, children } = createEngine();
     await engine.ensureStarted();
     const child = children[0]!;
     child.holdLoads = true;
 
-    const dictation = engine.ensureCapabilities(["asr"]);
-    const voiceMode = engine.ensureCapabilities(["asr", "turn", "tts"]);
+    const loads = [engine.ensureLoaded(), engine.ensureLoaded()];
     await Promise.resolve();
     expect(engine.status.state).toBe("starting");
     child.releaseLoads();
-    await Promise.all([dictation, voiceMode]);
+    await Promise.all(loads);
+    await engine.ensureLoaded();
 
-    const loads = child.sent.filter((message) => message.type === "load");
-    expect(loads.map((message) => (message as { capabilities: VoiceEngineCapability[] }).capabilities)).toEqual([["asr"], ["turn", "tts"]]);
-    expect(engine.status).toMatchObject({ state: "ready", loaded: ["asr", "turn", "tts"] });
-
-    await engine.ensureCapabilities(["tts", "asr"]);
-    expect(child.sent.filter((message) => message.type === "load")).toHaveLength(2);
+    expect(child.sent.filter((message) => message.type === "load")).toHaveLength(1);
+    expect(engine.status).toMatchObject({ state: "ready", loaded: true });
   });
 
   it("forgets loaded models when the engine process dies and reloads on next use", async () => {
     const { engine, children } = createEngine();
-    await engine.ensureCapabilities(["asr", "turn"]);
+    await engine.ensureLoaded();
     children[0]!.crash();
 
-    expect(engine.status).toMatchObject({ state: "failed", loaded: [] });
+    expect(engine.status).toMatchObject({ state: "failed", loaded: false });
 
-    await engine.ensureCapabilities(["asr"]);
+    await engine.ensureLoaded();
     expect(children).toHaveLength(2);
     expect(children[1]!.sent.map((message) => message.type)).toEqual(["init", "load"]);
-    expect(engine.status).toMatchObject({ state: "ready", loaded: ["asr"] });
+    expect(engine.status).toMatchObject({ state: "ready", loaded: true });
   });
 
   it("starts on the English model, with the chunk length it was tested with", async () => {
     const { engine, children } = createEngine();
 
-    await engine.ensureCapabilities(["asr"]);
+    await engine.ensureLoaded();
 
     expect(engine.speechModel.id).toBe("parakeet-unified-en");
     expect(children[0]!.sent[0]).toMatchObject({ type: "init", options: { asr: { maxChunkSeconds: 12, dir: resolveSpeechModel("parakeet-unified-en").dir } } });
@@ -153,19 +146,19 @@ describe("VoiceEngine on-demand models", () => {
 
   it("restarts an idle engine for a new speech model", async () => {
     const { engine, children } = createEngine();
-    await engine.ensureCapabilities(["asr"]);
+    await engine.ensureLoaded();
 
     engine.useSpeechModel(resolveSpeechModel("parakeet-v3"));
     await vi.waitFor(() => expect(engine.status.state).toBe("stopped"));
 
-    await engine.ensureCapabilities(["asr"]);
+    await engine.ensureLoaded();
     expect(children).toHaveLength(2);
     expect(children[1]!.sent[0]).toMatchObject({ options: { asr: { maxChunkSeconds: 20, dir: resolveSpeechModel("parakeet-v3").dir } } });
   });
 
   it("finishes the work in hand before changing speech model", async () => {
     const { engine, children } = createEngine();
-    await engine.ensureCapabilities(["asr"]);
+    await engine.ensureLoaded();
     const release = engine.retain();
 
     engine.useSpeechModel(resolveSpeechModel("parakeet-v3"));
@@ -179,7 +172,7 @@ describe("VoiceEngine on-demand models", () => {
 
   it("leaves a running engine alone when the same model is chosen again", async () => {
     const { engine, children } = createEngine();
-    await engine.ensureCapabilities(["asr"]);
+    await engine.ensureLoaded();
 
     engine.useSpeechModel(resolveSpeechModel("parakeet-unified-en"));
 

@@ -1,12 +1,11 @@
-// One speech engine install, process and model set, shared by voice mode and the chat mic.
+// One speech engine install, process and model set, used by the chat mic.
 import type { RuntimePaths } from "../runtime-paths.js";
 import type { ChatMicSettings, SpeechModelId } from "../../shared/chat-mic.js";
-import { resolveSpeechModel, resolveVoicePaths, type SpeechModel, type VoicePaths } from "./voice-catalog.js";
+import { resolveSpeechModel, resolveVoicePaths, type SpeechModel } from "./voice-catalog.js";
 import { VoiceEngine } from "./voice-engine.js";
 import { VoiceInstaller } from "./voice-installer.js";
 
 export interface VoiceRuntime {
-  readonly paths: VoicePaths;
   readonly installer: VoiceInstaller;
   readonly engine: VoiceEngine;
 }
@@ -14,7 +13,6 @@ export interface VoiceRuntime {
 export function createVoiceRuntime(runtimePaths: Pick<RuntimePaths, "dataDir" | "env">): VoiceRuntime {
   const paths = resolveVoicePaths(runtimePaths);
   return {
-    paths,
     installer: new VoiceInstaller({ paths, env: runtimePaths.env }),
     engine: new VoiceEngine({ paths, env: runtimePaths.env }),
   };

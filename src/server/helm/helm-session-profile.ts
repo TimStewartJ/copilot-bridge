@@ -67,7 +67,7 @@ export function applyHelmSessionProfile<T extends Record<string, unknown>>(base:
   } as unknown as T;
 }
 
-/** ask_user forms can't work hands-free. */
+/** Helm asks in its reply, as its guidance says, so it gets no form tool. */
 export const HELM_CHAT_EXCLUDED_TOOLS = ["ask_user"] as const;
 
 /** Adds Helm's tools to a chat. */

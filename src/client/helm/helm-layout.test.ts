@@ -11,7 +11,6 @@ function helm(id: string, overrides: Partial<HelmConversation> = {}): HelmConver
     turnCount: 1,
     busy: false,
     replying: false,
-    handsFree: false,
     lastReplyAt: null,
     ...overrides,
   };

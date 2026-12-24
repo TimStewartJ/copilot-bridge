@@ -11,9 +11,6 @@ export type RoleModelInfo = BestModelCatalogEntry;
 // These run on an older setting that holds the tier's model, so they can't fall back.
 const FIELD_BACKED_ROLES: ReadonlySet<ModelRole> = new Set(["chat", "background"]);
 
-/** The effort the hands-free layer runs at on a tier (see voice/hands-free-model.ts). */
-const HANDS_FREE_TIER_EFFORT = "low";
-
 function enabled(model: RoleModelInfo): boolean {
   // The same rule session creation applies: only a model the policy disables is refused.
   return model.policy?.state !== "disabled";
@@ -47,7 +44,7 @@ export function resolveModelRole(settings: Pick<AppSettings, "modelRoles" | "mod
         return { role, source: "automatic", family, ...isDefault, warning: `No ${modelMakerLabel(family)} models are available right now, so this uses ${fallback}.` };
       }
       const known = models.find((model) => model.id === best.model);
-      const wanted = role === "handsFree" ? HANDS_FREE_TIER_EFFORT : best.reasoningEffort;
+      const wanted = best.reasoningEffort;
       const reasoningEffort = role === "helper"
         ? (known ? lowestSupportedEffort(known) : undefined)
         : known ? resolveSupportedReasoningEffort(wanted, known.supportedReasoningEfforts) : wanted;
@@ -63,9 +60,7 @@ export function resolveModelRole(settings: Pick<AppSettings, "modelRoles" | "mod
     }
     const savedBest = settings.bestModels?.[family];
     if (savedBest?.model) {
-      const reasoningEffort = role === "helper"
-        ? undefined
-        : role === "handsFree" ? HANDS_FREE_TIER_EFFORT : savedBest.reasoningEffort;
+      const reasoningEffort = role === "helper" ? undefined : savedBest.reasoningEffort;
       return {
         role,
         source: "family",
@@ -91,8 +86,7 @@ export function resolveModelRole(settings: Pick<AppSettings, "modelRoles" | "mod
     }
     return { role, source: "automatic", ...(tier ? { tier } : {}), ...isDefault, warning: `${target.model} isn't available, so this uses ${fallback}.` };
   }
-  // Hands-free must answer in about a second, so on a tier it runs at low effort.
-  const wanted = role === "handsFree" && tier ? HANDS_FREE_TIER_EFFORT : target.reasoningEffort;
+  const wanted = target.reasoningEffort;
   const reasoningEffort = role === "helper"
     ? (known ? lowestSupportedEffort(known) : undefined)
     : known ? resolveSupportedReasoningEffort(wanted, known.supportedReasoningEfforts) : wanted;

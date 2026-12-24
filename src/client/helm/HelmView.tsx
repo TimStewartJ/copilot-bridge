@@ -6,7 +6,6 @@ import { Link, useLocation, useNavigate, useSearchParams } from "react-router-do
 import {
   Archive,
   ArchiveRestore,
-  AudioLines,
   Brain,
   ChevronDown,
   ClipboardList,
@@ -42,15 +41,12 @@ import { useSessionTriggersQuery } from "../hooks/queries/useTriggers";
 import { pluralize } from "../lib/trigger-presentation";
 import { sendMaterializedFirstPrompt } from "../first-send-session-cleanup";
 import { useModelsQuery } from "../hooks/queries/useModels";
-import { isModelHidden, useModelComparisonQuery } from "../hooks/queries/useModelComparison";
 import { useSessionModelQuery } from "../hooks/queries/useSessionModel";
 import { isActiveVoiceBackgroundJob, type UseBackgroundVoiceJobsResult, type VoiceBackgroundJob } from "../hooks/useBackgroundVoiceJobs";
 import { HELM_DRAFT_COMPOSER_KEY } from "../lib/composer-key";
 import type { VoiceCaptureSubmission } from "../lib/voice-submit-mode";
 import { timeAgo } from "../time";
 import type { Draft } from "../useDrafts";
-import { useHandsFree } from "../voice/HandsFreeProvider";
-import { useChatHandsFree } from "../voice/useChatHandsFree";
 import { useIsMobile } from "../useIsMobile";
 import { useToast } from "../useToast";
 import { DEFAULT_SEND_MODE } from "../../shared/send-mode.js";
@@ -301,7 +297,6 @@ function HelmWelcome({
 
 const STATUS_TEXT: Record<Exclude<HelmPaneStatus, "idle">, string> = {
   waiting: "Needs you",
-  listening: "Listening",
   working: "Working",
   watching: "Active trigger",
   stalled: "Stalled",
@@ -311,13 +306,10 @@ const STATUS_TEXT: Record<Exclude<HelmPaneStatus, "idle">, string> = {
 /** A pane's state in a glyph and a word; idle draws nothing. */
 function HelmStatus({ status, wordless = false, compact = false }: { status: HelmPaneStatus; wordless?: boolean; compact?: boolean }) {
   if (status === "idle") return null;
-  const glyph = status === "listening"
-    ? <AudioLines size={13} aria-hidden="true" className="shrink-0 text-text-secondary" />
-    : <StatusIcon kind={status === "waiting" ? "needs-input" : status === "stalled" ? "warning" : status === "watching" ? "on" : status}
-        label={STATUS_TEXT[status]} decorative={!wordless} />;
   return (
     <span title={STATUS_TEXT[status]} className={cx("inline-flex shrink-0 items-center gap-1", status === "waiting" ? DS.text.attention : "text-xs text-text-secondary")}>
-      {glyph}
+      <StatusIcon kind={status === "waiting" ? "needs-input" : status === "stalled" ? "warning" : status === "watching" ? "on" : status}
+        label={STATUS_TEXT[status]} decorative={!wordless} />
       {!wordless && <span className={compact ? "@max-[26rem]/helm-pane:sr-only" : "@max-[19rem]/helm-pane:sr-only"}>{STATUS_TEXT[status]}</span>}
     </span>
   );
@@ -332,10 +324,8 @@ interface HelmChatPaneProps {
   focusRequest: number;
   emptyState?: ReactNode;
   onCreateAndSend?: CreateAndSend;
-  ensureSessionId?: () => Promise<string>;
   onSubmitVoiceCapture?: ComponentProps<typeof ChatView>["onSubmitVoiceCapture"];
   onMessageSent: () => void;
-  onHandsFreeChange: () => void;
   newWorkDisabled?: boolean;
   newWorkDisabledHint?: string;
   statusLine?: { target: HTMLElement | null; onProblemChange(problem: boolean): void; onAction(): void };
@@ -353,16 +343,13 @@ function HelmChatPane({
   focusRequest,
   emptyState,
   onCreateAndSend,
-  ensureSessionId,
   onSubmitVoiceCapture,
   onMessageSent,
-  onHandsFreeChange,
   newWorkDisabled,
   newWorkDisabledHint,
   statusLine,
   hideStatusLine = false,
 }: HelmChatPaneProps) {
-  const handsFree = useHandsFree();
   const sessionId = conversation?.sessionId ?? null;
   const helm = conversation?.kind === "helm" ? conversation : null;
   const chat = conversation?.kind === "chat" ? conversation.session : null;
@@ -371,8 +358,6 @@ function HelmChatPane({
   const composerKey = sessionId ?? HELM_DRAFT_COMPOSER_KEY;
   const modelsQuery = useModelsQuery({ enabled: Boolean(sessionId) });
   const sessionModelQuery = useSessionModelQuery(sessionId);
-  const modelHidden = isModelHidden(useModelComparisonQuery(chat?.sessionId).data);
-  const chatHandsFree = useChatHandsFree(sessionId, { ensureSessionId, onChange: onHandsFreeChange });
   const { setDraft, clearDraft } = wiring;
   const handleDraftChange = useCallback((text: string, attachments?: Attachment[]) => {
     setDraft(composerKey, text, attachments);
@@ -390,7 +375,6 @@ function HelmChatPane({
       hasPlan={chat?.hasPlan}
       sessionModelSummary={sessionId ? (
         <SessionModelSummary
-          modelHidden={modelHidden}
           modelOnly
           onEdit={onEditModel}
           editDisabledReason={helm?.busy ? "This session is busy" : undefined}
@@ -422,11 +406,9 @@ function HelmChatPane({
       historySignal={sessionId ? wiring.sessionHistorySignals[sessionId] ?? 0 : 0}
       newWorkDisabled={newWorkDisabled}
       newWorkDisabledHint={newWorkDisabledHint}
-      composerAccessory={chatHandsFree.accessory}
-      composerTool={chatHandsFree.composerTool ?? undefined}
       // One recorder at a time: only the pane being worked in offers the microphone.
-      hideVoiceInput={handsFree.active || !focused}
-      composerPlaceholder={chat?.archived ? "Send to restore this chat…" : chat ? undefined : chatHandsFree.here ? "Type to Helm. Replies are read back…" : "Ask Helm…"}
+      hideVoiceInput={!focused}
+      composerPlaceholder={chat?.archived ? "Send to restore this chat…" : chat ? undefined : "Ask Helm…"}
       composerFocusRequest={focusRequest}
       autoFocusComposer={false}
       followTail
@@ -621,7 +603,6 @@ export default function HelmView(props: HelmViewProps) {
   const { onMessageSent, readDraft, releaseDraft, restoreDraft, clearDraft, startBackgroundVoiceJob, isReplyUnread } = props;
   const queryClient = useQueryClient();
   const helmQuery = useHelmStateQuery();
-  const handsFree = useHandsFree();
   const phone = useIsMobile();
   const briefCollapsed = useHelmBriefCollapsed();
   const navigate = useNavigate();
@@ -649,7 +630,7 @@ export default function HelmView(props: HelmViewProps) {
   const state = helmQuery.data;
   const pinState = useHelmPins();
   const pins = pinState.ids;
-  const panes = useHelmPanes(state, pins, props.sessions, props.tasks, handsFree.active ? handsFree.sessionId : null);
+  const panes = useHelmPanes(state, pins, props.sessions, props.tasks);
   const unread = useCallback((conversation: HelmPane) => isReplyUnread?.(conversation) ?? false, [isReplyUnread]);
   const colors = useMemo(() => helmColors(panes), [panes]);
   const byId = useMemo(() => new Map(panes.map(pane => [pane.sessionId, pane])), [panes]);
@@ -702,12 +683,12 @@ export default function HelmView(props: HelmViewProps) {
   const { showToast } = useToast();
   const canDemote = useCallback((id: string) => {
     const draft = mountedPanes.current.get(id)?.querySelector<HTMLElement>("[data-draft-in-flight]");
-    if (!draft && !byId.get(id)?.handsFree) return true;
-    showToast({ tone: "info", title: draft?.dataset.draftInFlight === "image"
+    if (!draft) return true;
+    showToast({ tone: "info", title: draft.dataset.draftInFlight === "image"
       ? "Unsent image in this pane. Drag to another pane."
       : "Finish attaching or recording, or drag to another pane." });
     return false;
-  }, [byId, showToast]);
+  }, [showToast]);
   const focusChat = useCallback((sessionId: string) => {
     selectPane(sessionId);
     setZoomedId((zoomed) => (zoomed ? sessionId : zoomed));
@@ -859,7 +840,6 @@ export default function HelmView(props: HelmViewProps) {
     setActionError(null);
     setPendingId(conversation.sessionId);
     try {
-      if (handsFree.active && handsFree.sessionId === conversation.sessionId) await handsFree.stop();
       queryClient.setQueryData<HelmState>(helmStateQueryKey, await archiveHelmConversation(conversation.sessionId));
       if (zoomedId === conversation.sessionId) setZoomedId(null);
       if (draftOwnerId === conversation.sessionId) setDraftOwnerId(null);
@@ -869,7 +849,7 @@ export default function HelmView(props: HelmViewProps) {
     } finally {
       setPendingId(null);
     }
-  }, [draftOwnerId, handsFree, navigate, phoneChatId, queryClient, zoomedId]);
+  }, [draftOwnerId, navigate, phoneChatId, queryClient, zoomedId]);
 
   const handleResume = useCallback(async (conversation: HelmConversation) => {
     setHistoryOpen(false);
@@ -1069,14 +1049,14 @@ export default function HelmView(props: HelmViewProps) {
 
   useEffect(() => {
     if (waitingForTarget) clearHelmScreen();
-    else updateHelmScreen({ focusedId: screenFocusId, visibleIds: renderedIds, draftVisible: open.length === 0 });
-  }, [open.length, renderedIds, screenFocusId, waitingForTarget]);
+    else updateHelmScreen({ focusedId: screenFocusId, draftVisible: open.length === 0 });
+  }, [open.length, screenFocusId, waitingForTarget]);
   useEffect(() => () => clearHelmScreen(), []);
 
   function archiveChat(id: string, archive: boolean) {
     setMenuOpen(false);
     setActionError(null);
-    if (archive && (byId.get(id)?.handsFree || isActiveVoiceBackgroundJob(props.getVoiceJob(id)))) {
+    if (archive && isActiveVoiceBackgroundJob(props.getVoiceJob(id))) {
       setActionError("Finish voice input in this chat before archiving it.");
       return;
     }
@@ -1154,18 +1134,15 @@ export default function HelmView(props: HelmViewProps) {
   };
 
   const loadError = helmQuery.error?.message ?? pinState.error;
-  const errorBar = (actionError || loadError || (handsFree.error && !renderedIds.includes(handsFree.sessionId ?? ""))) && (
+  const errorBar = (actionError || loadError) && (
     <div role="alert" className={cx(DS.notice.surface, "flex shrink-0 items-start gap-2 border-b px-4 py-2 text-xs text-error")}>
       <span className="min-w-0 flex-1 break-words">
-        {actionError ?? loadError ?? handsFree.error}
+        {actionError ?? loadError}
       </span>
-      {(actionError || (!loadError && handsFree.error)) && (
+      {actionError && (
         <button
           type="button"
-          onClick={() => {
-            setActionError(null);
-            handsFree.clearError();
-          }}
+          onClick={() => setActionError(null)}
           aria-label="Dismiss"
           className={cx(DS.button.base, DS.button.size.sm, DS.button.variant.ghost, "hover:bg-error/10")}
         >
@@ -1198,10 +1175,8 @@ export default function HelmView(props: HelmViewProps) {
         focusRequest={focusRequests[sessionId ?? HELM_DRAFT_COMPOSER_KEY] ?? 0}
         emptyState={conversation?.kind === "chat" ? undefined : welcome(sessionId, !conversation?.turnCount)}
         onCreateAndSend={draftPane ? onCreateAndSend : undefined}
-        ensureSessionId={sessionId ? undefined : ensureDraftConversation}
         onSubmitVoiceCapture={sessionId ? undefined : handleDraftVoiceCapture}
         onMessageSent={handleMessageSent}
-        onHandsFreeChange={() => void refreshHelm()}
         newWorkDisabled={newWorkDisabled || updatingChat}
         newWorkDisabledHint={updatingChat ? "Updating chat…" : newWorkDisabledHint}
         statusLine={options.statusLine}
@@ -1264,7 +1239,7 @@ export default function HelmView(props: HelmViewProps) {
     />
   );
 
-  const active = open.filter((pane) => pane.replying || pane.handsFree || pane.triggerActive).length;
+  const active = open.filter((pane) => pane.replying || pane.triggerActive).length;
   const openSummary = `${open.length} open${active ? ` · ${active} active` : ""}`;
   const starterPane = taskStarter ? byId.get(taskStarter) : undefined;
   const showStarter = taskStarter === HELM_DRAFT_COMPOSER_KEY ? !open.length
@@ -1275,10 +1250,6 @@ export default function HelmView(props: HelmViewProps) {
     if (!taskStarter || !showStarter || newWorkDisabled || creatingRef.current) return;
     setTaskStarter(null);
     if (!canLeavePane(taskStarter)) return;
-    if (starterPane?.handsFree) {
-      showToast({ tone: "info", title: "Stop hands-free before switching this chat." });
-      return;
-    }
     setActionError(null);
     setCreating(true);
     try {
@@ -1369,7 +1340,7 @@ export default function HelmView(props: HelmViewProps) {
     return <>{tiles}
       <div ref={trackPane(shown?.sessionId ?? HELM_DRAFT_COMPOSER_KEY)} inert={!!shown && props.exitingIds.has(shown.sessionId)}
         className={cx("@container/helm-pane relative flex min-h-0 flex-1 flex-col bg-surface-canvas", tiles && DS.motion.reveal, tiles && "pb-[env(safe-area-inset-bottom)]")}
-        data-helm-view={handsFree.active && handsFree.sessionId === shown?.sessionId ? "hands-free" : "chat"}
+        data-helm-view="chat"
         onTouchStart={tiles ? onTouchStart : undefined} onTouchEnd={tiles ? onTouchEnd : undefined}>
         <header className="flex min-h-11 shrink-0 items-center gap-1 border-b border-border bg-bg-secondary py-1 pl-1.5 pr-1.5">
           {tiles && shown ? <IconButton label="Back to Multiview" onClick={() => {
@@ -1474,7 +1445,7 @@ export default function HelmView(props: HelmViewProps) {
     : single ? [paneTitle(single), paneDetail(single)].filter(Boolean).join(" · ") : helmQuery.isLoading ? "Loading…" : "New conversation";
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col" data-helm-view={handsFree.active && renderedIds.includes(handsFree.sessionId ?? "") ? "hands-free" : "chat"}>
+    <div className="flex min-h-0 flex-1 flex-col" data-helm-view="chat">
       <header inert={!!zoomed} className="@container/helm-bar flex shrink-0 items-center gap-1 border-b border-border bg-bg-secondary px-3 py-1.5 sm:px-4">
         <HelmBriefToggle />
         {headers.title(single, <>

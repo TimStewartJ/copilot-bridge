@@ -15,7 +15,6 @@ export default function SessionModelSummary({
   onRetry,
   onEdit,
   editDisabledReason,
-  modelHidden = false,
   modelOnly = false,
 }: {
   modelOnly?: boolean;
@@ -30,8 +29,6 @@ export default function SessionModelSummary({
   onEdit?: () => void;
   /** Why editing is unavailable right now, such as a working session. Disables the label. */
   editDisabledReason?: string;
-  /** In a model comparison not yet decided: names stay hidden so they can't sway the vote. */
-  modelHidden?: boolean;
 }) {
   const name = title
     ? <span className="hidden min-w-0 max-w-max flex-1 truncate font-medium text-text-secondary md:block" title={title}>{title}</span>
@@ -64,10 +61,8 @@ export default function SessionModelSummary({
   }
 
   const label = state
-    ? modelHidden ? "Model hidden" : formatSessionModelSummaryLabel(state, models)
+    ? formatSessionModelSummaryLabel(state, models)
     : "Loading session configuration...";
-  // The editor would name the model.
-  const disabledReason = modelHidden ? "Vote or combine to see the model" : editDisabledReason;
 
   if (!state) {
     return line(
@@ -78,7 +73,7 @@ export default function SessionModelSummary({
   }
 
   const playbookLabel = state ? playbookViewLabel(state.playbook) : undefined;
-  const editTitle = disabledReason
+  const editTitle = editDisabledReason
     ?? (modelOnly ? "Change model, effort, and context for this chat" : playbookLabel
       ? `Change model, effort, context, and playbook (Playbook: ${playbookLabel})`
       : "Change model, effort, context, and playbook for this chat");
@@ -94,7 +89,7 @@ export default function SessionModelSummary({
         <button
           type="button"
           onClick={onEdit}
-          disabled={!!disabledReason}
+          disabled={!!editDisabledReason}
           title={editTitle}
           aria-label={`Change model, effort, and context: ${label}`}
           className={cx(

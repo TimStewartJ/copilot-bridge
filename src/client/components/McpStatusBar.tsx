@@ -37,8 +37,6 @@ interface McpStatusBarProps {
   detailAction?: ReactNode;
   /** Context-management actions shown inside the Context window section. */
   contextActions?: ReactNode;
-  /** Extra records shown in the details panel, such as a finished model comparison. */
-  records?: ReactNode;
 }
 
 const MCP_STATUS_DISPLAY = {
@@ -71,7 +69,6 @@ export default function McpStatusBar({
   statusState,
   leading,
   actions,
-  records,
   detailAction,
   contextActions,
 }: McpStatusBarProps) {
@@ -246,7 +243,6 @@ export default function McpStatusBar({
               actions={contextActions}
             />
           )}
-          {records}
           {toolFailures.length > 0 && (
             <Details open label="Recent tool failures" tone="warning">
               <div className="space-y-2 text-xs leading-relaxed text-text-muted">

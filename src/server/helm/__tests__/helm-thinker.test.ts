@@ -44,7 +44,6 @@ function setup(options: { staging?: boolean; fetchImpl?: typeof fetch } = {}) {
   const thinker = new HelmThinker({
     ctx, store, fetchImpl: options.fetchImpl,
     facade: { listSessions: async () => [], markRead: () => undefined, listArchiveCandidateIds: async () => new Set<string>() },
-    runtime: { watchSession: () => undefined },
     readSessions: async () => [],
     emitReadStateChanged,
   });

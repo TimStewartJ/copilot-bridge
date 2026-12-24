@@ -22,8 +22,7 @@ afterEach(() => {
 });
 
 describe("Settings routes", () => {
-  it("shares only committed Helm layout changes without replacing Helm voice settings", async () => {
-    ctx.settingsStore.updateSettings({ helm: { voice: "af_heart" } });
+  it("shares only committed Helm layout changes", async () => {
     const changes: string[] = [];
     ctx.globalBus.subscribe((event) => {
       if (event.type === "helm:changed" && event.reason === "layout") {
@@ -34,9 +33,7 @@ describe("Settings routes", () => {
     await save("collapsed").expect(200);
     await save("collapsed").expect(200);
     await save("invalid").expect(400);
-    expect((await request(app).get("/api/settings")).body).toMatchObject({
-      helmBriefMode: "collapsed", helm: { voice: "af_heart" },
-    });
+    expect((await request(app).get("/api/settings")).body).toMatchObject({ helmBriefMode: "collapsed" });
     await save("expanded").expect(200);
     await save("auto").expect(200);
     expect(changes).toEqual(["collapsed", "expanded", "auto"]);
@@ -313,23 +310,6 @@ describe("Read state routes", () => {
 
 });
 
-// ── Model A/B test ───────────────────────────────────────────────
-
-describe("Model comparison routes", () => {
-  it("report, a chat's pair and votes validate their input", async () => {
-    const local = createTestApp();
-    expect((await request(local.app).get("/api/model-ab-test")).body)
-      .toEqual({ startedAt: null, pairs: 0, pending: 0, unusable: 0, arms: [], recent: [], judges: [], agreement: [] });
-    // Re-judging needs a running test.
-    expect((await request(local.app).post("/api/model-ab-test/rejudge").send({})).status).toBe(409);
-    expect((await request(local.app).get("/api/model-comparisons/by-session/not-an-id")).status).toBe(400);
-    const sessionId = "11111111-2222-4333-8444-555555555555";
-    expect((await request(local.app).get(`/api/model-comparisons/by-session/${sessionId}`)).body).toEqual({ comparison: null });
-    expect((await request(local.app).post("/api/model-comparisons/pair-1/vote").send({ sessionId, winner: "a" })).status).toBe(400);
-    expect((await request(local.app).post("/api/model-comparisons/pair-1/vote").send({ sessionId, winner: "x" })).status).toBe(404);
-  });
-});
-
 describe("Chat grades routes", () => {
   it("grades one run at a time, reports its progress and returns its units, with validated filters", async () => {
     const local = createTestApp();
@@ -359,7 +339,6 @@ describe("Chat grades routes", () => {
       hasEventsLog: async () => true,
       chatTitles: async (sessionIds) => new Map(sessionIds.map((sessionId) => [sessionId, `Title ${sessionId}`])),
       chatContext: (sessionIds) => new Map(sessionIds.map((sessionId) => [sessionId, { playbook: "feature" }])),
-      twinSourceOf: () => undefined,
       readEvents: async () => ({ kind: "missing" }),
     });
 

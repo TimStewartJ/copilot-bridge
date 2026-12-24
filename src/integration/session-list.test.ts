@@ -406,6 +406,11 @@ describe("session list routes", () => {
     expect(ctx.taskStore.getTask(task.id)?.sessionIds).toEqual([]);
   });
 
+  it("keeps the second chats old model comparisons left behind off the list", async () => {
+    const { app } = createApp(["chat", "c4ec2b1d-0000-4000-8000-000000000001"]);
+    expect(ids((await request(app).get("/api/sessions")).body.sessions)).toEqual(["chat"]);
+  });
+
   it("answers a request whose body was read to its end", async () => {
     const { app } = createApp(["chat"]);
 

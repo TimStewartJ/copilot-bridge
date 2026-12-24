@@ -212,8 +212,9 @@ describe("VoiceInstaller", () => {
   it("installs from archives copied into the downloads folder without npm or the network", async () => {
     const { byFileName, extract } = pinFakeAssets();
     const npmClient = fakeNpmClient(new Map());
-    const copied = ["sherpa-onnx-node-1.13.8.tgz", "kokoro-multi-lang-v1_0.tar.bz2"];
-    const { paths, installer } = createInstaller("voice-install-offline", { only: ["sherpa-onnx-node", "kokoro"], fetch: unreachable, extract, npmClient });
+    const english = VOICE_MODELS.find((asset) => asset.id === DEFAULT_SPEECH_MODEL_ID)!;
+    const copied = ["sherpa-onnx-node-1.13.8.tgz", archiveName(english)];
+    const { paths, installer } = createInstaller("voice-install-offline", { only: ["sherpa-onnx-node", english.id], fetch: unreachable, extract, npmClient });
     mkdirSync(paths.downloadsDir, { recursive: true });
     for (const fileName of copied) writeFileSync(join(paths.downloadsDir, fileName), byFileName.get(fileName)!);
     await installer.install();
@@ -254,20 +255,20 @@ describe("VoiceInstaller", () => {
 
   it("keeps a verified archive when unpacking fails so a retry does not download it again", async () => {
     const { byFileName, extract, fetchImpl } = pinFakeAssets();
-    const kokoro = VOICE_MODELS.find((asset) => asset.id === "kokoro")!;
+    const english = VOICE_MODELS.find((asset) => asset.id === DEFAULT_SPEECH_MODEL_ID)!;
     let failUnpack = true;
     const flakyExtract: ExtractArchive = async (archivePath, destination, options) => {
       if (failUnpack) throw new Error("Failed to extract: disk full");
       return extract(archivePath, destination, options);
     };
     const { paths, installer } = createInstaller("voice-install-unpack", {
-      only: ["kokoro"],
+      only: [english.id],
       fetch: fetchImpl as unknown as typeof fetch,
       extract: flakyExtract,
       npmClient: fakeNpmClient(byFileName),
     });
     await expect(installer.install()).rejects.toThrow("disk full");
-    expect(readdirSync(paths.downloadsDir)).toEqual([archiveName(kokoro)]);
+    expect(readdirSync(paths.downloadsDir)).toEqual([archiveName(english)]);
 
     failUnpack = false;
     fetchImpl.mockClear();
@@ -326,6 +327,28 @@ describe("VoiceInstaller", () => {
     } finally {
       restore();
     }
+  });
+
+  it.each([
+    ["parakeet-unified-en", "sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming"],
+    ["parakeet-v3", "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"],
+  ])("still counts a setup from before hands-free voice was removed as installed, with only %s", (speechModel, directory) => {
+    const { paths, installer } = createInstaller("voice-install-before-removal", { npmClient: fakeNpmClient(new Map()) });
+    const write = (path: string) => {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, "{}");
+    };
+    // Written out, not read from the catalog: a renamed id or file would mean a new download.
+    const packages = ["sherpa-onnx-node", "sherpa-onnx-linux-x64", "onnxruntime-common", "onnxruntime-node"];
+    for (const id of [...packages, "silero-vad", "smart-turn", "kokoro", speechModel]) write(join(paths.voiceDir, "installed", `${id}.json`));
+    for (const name of packages) write(join(paths.engineDir, "node_modules", name, "package.json"));
+    for (const file of ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"]) write(join(paths.modelsDir, directory, file));
+    for (const file of ["silero_vad.onnx", "smart-turn-v3.2-cpu.onnx"]) write(join(paths.modelsDir, file));
+
+    const status = installer.getStatus();
+    expect(status.installed).toBe(true);
+    expect(status.assets.filter((asset) => !asset.installed).map((asset) => asset.id))
+      .toEqual(speechModel === DEFAULT_SPEECH_MODEL_ID ? [] : [DEFAULT_SPEECH_MODEL_ID]);
   });
 
   it("adds Parakeet v3 only when asked", async () => {

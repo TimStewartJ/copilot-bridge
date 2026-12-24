@@ -36,8 +36,6 @@ export interface ChatGradesUnitChat {
   playbook?: string;
   taskId?: string;
   taskTitle?: string;
-  /** For an A/B test's second chat, the user's chat it was paired with. */
-  twinOf?: string;
   /** Set when excerpts were asked for but this chat's log could not give them. */
   excerpts?: "too-large" | "unreadable";
 }

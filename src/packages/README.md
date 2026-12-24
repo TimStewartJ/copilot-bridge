@@ -1,15 +1,15 @@
 # In-tree packages
 
 Code in this directory is useful outside the Bridge and is written to be published to npm by itself.
-Each package lives here as source. The Bridge imports it by relative path
+Each package lives here as source. When the Bridge uses one, it imports it by relative path
 (`src/packages/<name>/src/index.js`), so there is one copy of the code, the Bridge's own build
 compiles it, and installing or deploying the Bridge works exactly as before.
 
 | Package | What it is | Where the Bridge uses it |
 |---|---|---|
 | [`spawn-offthread`](spawn-offthread/README.md) | `child_process` on worker threads, so creating a process never freezes the event loop | `src/server/process-host.ts` |
-| [`@timstewartj/smart-turn`](smart-turn/README.md) | The Smart Turn v3 end-of-turn model from JavaScript: preprocessing and an ONNX Runtime wrapper | `src/server/voice/voice-engine-worker.ts` |
-| [`voice-agent-text`](voice-agent-text/README.md) | What to say from a streamed LLM reply, how to chunk it for TTS, how to read an interruption | `src/server/voice/voice-text.ts` |
+| [`@timstewartj/smart-turn`](smart-turn/README.md) | The Smart Turn v3 end-of-turn model from JavaScript: preprocessing and an ONNX Runtime wrapper | Not used |
+| [`voice-agent-text`](voice-agent-text/README.md) | What to say from a streamed LLM reply, how to chunk it for TTS, how to read an interruption | Not used |
 
 The folders are named after the packages, without the scope. A GitHub workflow releases a package
 to npm when someone starts it, as described under
@@ -29,8 +29,7 @@ the real files and fails when one of these breaks:
   published build has. Swapping the in-tree copy for the npm one is then a change of import path.
 
 What belongs to the Bridge stays in the Bridge: the process-wide host and the `BRIDGE_PROCESS_HOST`
-switch are in `src/server/process-host.ts`, and the name "Bridge" and its voice commands are in
-`src/server/voice/voice-text.ts`. A package gets an option instead.
+switch are in `src/server/process-host.ts`. A package gets an option instead.
 
 ## Layout
 

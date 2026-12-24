@@ -6,7 +6,6 @@ import { buildTranscriptAgentDirectory } from "../../shared/transcript-agents.js
 import { buildRenderableSegmentRoots, buildToolCallForest, type ToolCallTreeNode } from "../lib/tool-call-tree";
 import ToolCallNodeGroup, { ToolCallTree } from "./ToolCallNodeGroup";
 import { ChatRunActiveProvider } from "./chat/chat-run-context";
-import { ModelHiddenContext } from "./chat/model-hidden-context";
 import { ActivityBlockKeyProvider, TranscriptAgentsProvider } from "./chat/transcript-agents-context";
 
 const BASE_MS = Date.parse("2026-04-23T20:00:00.000Z");
@@ -137,14 +136,11 @@ describe("ToolCallNodeGroup", () => {
     expect(text).toContain("Also verify Windows behavior.");
   });
 
-  it("shows a worker's model mismatch only in open, unblinded details", () => {
+  it("shows a worker's model mismatch only in open details", () => {
     const agent = agentRecord({ model: "dispatched", requestedModel: "preferred" });
     const { roots } = buildToolCallForest([toolCall("agent", { isSubAgent: true, agent })]);
     const row = createElement(ToolCallTree, { node: roots[0]!, defaultExpanded: true });
     expect(visibleText(renderToStaticMarkup(row))).toContain("Model: dispatched Requested: preferred");
-    const hidden = renderToStaticMarkup(createElement(ModelHiddenContext.Provider, { value: true }, row));
-    expect(hidden).toContain("Model hidden");
-    expect(hidden).not.toMatch(/dispatched|preferred/);
   });
 
   it("keeps full instructions collapsed while showing a concise task summary", () => {

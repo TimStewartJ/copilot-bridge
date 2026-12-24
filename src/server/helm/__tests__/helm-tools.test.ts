@@ -13,18 +13,15 @@ import { createSearchIndex } from "../../search-index.js";
 import { createSessionMetaStore } from "../../session-meta-store.js";
 import { createSessionTitlesStore } from "../../session-titles.js";
 import { createTaskStore } from "../../task-store.js";
-import { createTaskStartersStore } from "../../task-starters-store.js";
 import { createTestBus, makeTestDir, setupTestDb } from "../../__tests__/helpers.js";
 import {
   boundToolResult,
-  countBridgeSessions,
   createHelmToolDefinitions,
   createReadSessionTool,
   describeProgress,
   resolveSession,
   type HelmBridgeFacade,
   type HelmSessionSummary,
-  type HelmToolRuntime,
 } from "../helm-tools.js";
 
 const now = Date.parse("2026-09-17T06:00:00.000Z");
@@ -97,15 +94,10 @@ function createFacade(): HelmBridgeFacade & { marked: string[][] } {
 
 const HELM_SESSION_ID = "99999999-9999-4000-8000-000000000009";
 
-function createRuntime() {
-  const runtime = { watchSession: vi.fn() } satisfies HelmToolRuntime;
-  return { runtime };
-}
-
-function tool(ctx: AppContext, facade: HelmBridgeFacade, name: string, runtime: HelmToolRuntime = createRuntime().runtime) {
-  const definition = createHelmToolDefinitions(ctx, facade, runtime).find((candidate) => candidate.name === name);
+function tool(ctx: AppContext, facade: HelmBridgeFacade, name: string) {
+  const definition = createHelmToolDefinitions(ctx, facade).find((candidate) => candidate.name === name);
   if (!definition) throw new Error(`missing tool ${name}`);
-  return { run: (args: Record<string, unknown>) => definition.handler(args, { sessionId: HELM_SESSION_ID }) as Promise<any>, runtime };
+  return { run: (args: Record<string, unknown>) => definition.handler(args, { sessionId: HELM_SESSION_ID }) as Promise<any> };
 }
 
 describe("resolveSession", () => {
@@ -165,8 +157,7 @@ describe("Helm tools", () => {
     const definitions = [...createTaskToolDefinitions(ctx), ...createActionToolDefinitions(ctx)];
     ctx.bridgeToolsMcpServer = { getToolDefinitions: () => definitions } as AppContext["bridgeToolsMcpServer"];
     const store = ctx.helmThinkerStore = createHelmThinkerStore(db);
-    ctx.taskStartersStore = createTaskStartersStore(db);
-    const thinker = new HelmThinker({ ctx, store, facade: createFacade(), runtime: createRuntime().runtime, readSessions: async () => [], emitReadStateChanged() {} });
+    const thinker = new HelmThinker({ ctx, store, facade: createFacade(), readSessions: async () => [], emitReadStateChanged() {} });
     const taskId = ctx.taskStore.createTask("Release").id;
     const nextTouchAt = "2030-01-02T00:00:00.000Z";
     ctx.taskStore.updateTask(taskId, { nextTouchAt, waitingOn: "Build and review", notes: "Build pending. Keep review.", instructions: "Do not release" });
@@ -209,15 +200,11 @@ describe("Helm tools", () => {
       ]);
     } finally {
       await call("helm_publish", trigger === "event" ? { mode: "quiet" } : {
-        summary: "Ready for review", items: [], starters: [{ bridge: "local", taskId, chats: [{ label: "Review", prompt: "Review this build" }] }],
+        summary: "Ready for review", items: [],
       });
       ctx.globalBus.emit({ type: "session:idle", sessionId });
       await vi.waitFor(() => expect(thinker.getRunning()).toBeNull());
       await thinker.dispose();
-    }
-    if (trigger === "schedule") {
-      expect(ctx.telemetryStore!.querySpans({ name: "task.edit", sessionId })[0].metadata)
-        .toEqual({ actor: "helm", operation: "starters.replace", taskId });
     }
   });
 
@@ -350,8 +337,6 @@ describe("Helm tools", () => {
     ] });
     expect(await reader.handler({ ...args, session: "another" }, { sessionId })).toMatchObject({ resultType: "failure" });
     expect(await reader.handler(args, { sessionId, agentId: "unknown" })).toMatchObject({ resultType: "failure" });
-    Object.assign(ctx, { modelComparisons: { view: () => ({}) } });
-    expect(await reader.handler(args, { sessionId })).toMatchObject({ agents: [], note: expect.any(String) });
   });
 
   it("finds a task by what it is about, and retries with any word when every word misses", async () => {
@@ -560,8 +545,8 @@ describe("Helm tools", () => {
     const notes = "Keep this context. ".repeat(1000);
     app.taskStore.updateTask(task.id, { notes });
     const reusing = { ...app, bridgeToolsMcpServer: { getToolDefinitions: () => createTaskToolDefinitions(app) } } as unknown as AppContext;
-    expect(createHelmToolDefinitions(reusing, createFacade(), createRuntime().runtime).some((tool) => tool.name === "task_get_info")).toBe(false);
-    const definitions = createHelmToolDefinitions(reusing, createFacade(), createRuntime().runtime, {
+    expect(createHelmToolDefinitions(reusing, createFacade()).some((tool) => tool.name === "task_get_info")).toBe(false);
+    const definitions = createHelmToolDefinitions(reusing, createFacade(), {
       reuseToolNames: new Set(["task_get_info"]),
     });
     expect(definitions.some((tool) => tool.name === "task_create")).toBe(false);
@@ -577,11 +562,5 @@ describe("Helm tools", () => {
     expect(bounded.notes.endsWith("… (truncated)")).toBe(true);
     expect(bounded.items).toHaveLength(61);
     expect(bounded.items.at(-1)).toBe("… 10 more");
-  });
-});
-
-describe("countBridgeSessions", () => {
-  it("counts the same groups for the hands-free status pills", () => {
-    expect(countBridgeSessions(sessions)).toEqual({ waiting: 1, running: 1, unread: 1 });
   });
 });

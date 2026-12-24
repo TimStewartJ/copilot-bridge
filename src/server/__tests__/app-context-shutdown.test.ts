@@ -64,7 +64,6 @@ function createShutdownSpies() {
     searchShutdown: vi.fn(async () => {}),
     sessionManagerStopAdmitting: vi.fn(),
     sessionManagerShutdown: vi.fn(async (_deadline?: Deadline) => {}),
-    voiceGatewayShutdown: vi.fn(async () => {}),
     voiceShutdown: vi.fn(async () => {}),
     focusDispose: vi.fn(async () => {}),
     launchStop: vi.fn(),
@@ -81,7 +80,6 @@ function createFakeContext(spies: ReturnType<typeof createShutdownSpies>): AppCo
     triggerChatRunner: { shutdown: spies.chatTriggerShutdown },
     searchIndex: { shutdown: spies.searchShutdown },
     sessionManager: { stopAdmittingWork: spies.sessionManagerStopAdmitting, gracefulShutdown: spies.sessionManagerShutdown },
-    voiceGateway: { shutdown: spies.voiceGatewayShutdown },
     voiceJobManager: { shutdown: spies.voiceShutdown },
   } as unknown as AppContext;
 }
@@ -193,7 +191,7 @@ describe("shutdownAppContextServices", () => {
 
     let release!: () => void;
     const pending = new Promise<void>((resolve) => { release = resolve; });
-    spies.voiceGatewayShutdown.mockImplementation(() => pending);
+    spies.searchShutdown.mockImplementation(() => pending);
     const operation = shutdownAppContextServices(ctx, deadline);
     try {
       expect(spies.sessionManagerStopAdmitting).toHaveBeenCalledOnce();

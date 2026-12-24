@@ -48,28 +48,32 @@ describe("session manager failure results", () => {
     const call = actionCaller(ctx);
     expect(await call("action_add", { taskId: "missing-task", text: "Ship it", extra: true }))
       .toEqual(toolFailure("Task missing-task not found"));
-    expect(await call("action_add", { text: "Ship it", b: true, a: true })).toEqual(toolFailure("Unknown field(s): b, a"));
+    expect(await call("action_add", { taskId: ctx.taskStore.createTask("Host").id, text: "Ship it", b: true, a: true })).toEqual(toolFailure("Unknown field(s): b, a"));
+    for (const args of [{ text: "Ship it" }, { taskId: null, text: "Ship it" }]) {
+      expect(await call("action_add", args)).toMatchObject({ resultType: "failure" });
+    }
+    expect(await call("action_list")).toEqual({ actions: [] });
     expect(await call("action_update", { actionId: "missing" })).toEqual(toolFailure("Checklist item missing not found"));
     expect(await call("action_update", { actionId: "missing", extra: true }))
       .toEqual(toolFailure("Checklist item missing not found"));
     expect(await call("action_remove", { actionId: "missing" })).toEqual(toolFailure("Checklist item missing not found"));
   });
 
-  it("manages global and task-scoped Actions across add, list, update, and remove", async ({ onTestFinished }) => {
+  it("adds Actions to a task, and still lists, updates and removes ones without a task", async ({ onTestFinished }) => {
     vi.useFakeTimers({ toFake: ["Date"], now: new Date("2030-01-02T00:15:00Z") });
     onTestFinished(() => { vi.useRealTimers(); });
     const { ctx } = createTestApp();
     const call = actionCaller(ctx);
     const task = ctx.taskStore.createTask("Checklist host");
     const local = ctx.checklistStore.createChecklistItem(task.id, "Task-specific");
-    const added = await call("action_add", { text: "Global", deadline: "2030-01-01" }) as { success: true; action: { id: string } };
-    const id = added.action.id;
+    const { id } = ctx.checklistStore.createChecklistItem(null, "Global", "2030-01-01");
     const action = { id, taskId: null, text: "Global", done: false, order: 0, createdAt: "2030-01-02T00:15:00.000Z", deadline: "2030-01-01" };
-    expect(added).toEqual({ success: true, action });
     for (const args of [{}, { taskId: null }]) {
       expect(await call("action_list", args)).toEqual({ actions: [action] });
     }
-    expect(await call("action_list", { taskId: task.id })).toEqual({ actions: [local] });
+    const added = await call("action_add", { taskId: task.id, text: "Added", deadline: "2030-01-01" }) as { success: true; action: { id: string } };
+    expect(added).toMatchObject({ success: true, action: { taskId: task.id, text: "Added", deadline: "2030-01-01" } });
+    expect(await call("action_list", { taskId: task.id })).toEqual({ actions: [local, added.action] });
     expect(await call("action_update", { actionId: id, done: true, extra: true })).toEqual({
       success: true, action: { ...action, done: true, completedAt: action.createdAt },
     });
@@ -83,11 +87,12 @@ describe("session manager failure results", () => {
   it("returns the same sourced Action on a keyed retry without creating a duplicate", async () => {
     const { ctx } = createTestApp();
     const call = actionCaller(ctx);
-    const args = { text: "Send report", key: "report", sourceUrl: "https://example.com/report" };
+    const taskId = ctx.taskStore.createTask("Reports").id;
+    const args = { taskId, text: "Send report", key: "report", sourceUrl: "https://example.com/report" };
     const first = await call("action_add", args) as { action: { id: string } };
-    expect(first).toMatchObject({ success: true, action: { taskId: null, stableKey: args.key, sourceUrl: args.sourceUrl } });
-    expect(await call("action_add", { ...args, taskId: null, text: "Retry" })).toEqual(first);
-    expect(await call("action_list", { taskId: null })).toEqual({ actions: [first.action] });
+    expect(first).toMatchObject({ success: true, action: { taskId, stableKey: args.key, sourceUrl: args.sourceUrl } });
+    expect(await call("action_add", { ...args, text: "Retry" })).toEqual(first);
+    expect(await call("action_list", { taskId })).toEqual({ actions: [first.action] });
     expect(await call("action_add", { ...args, taskId: ctx.taskStore.createTask("Other").id }))
       .toEqual(toolFailure("key belongs to an Action in a different task"));
     const actionId = first.action.id;

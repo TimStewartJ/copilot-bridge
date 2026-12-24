@@ -50,7 +50,6 @@ function createHarness(opts: { copilotHome?: string; searchTasks?: Array<{ taskI
 
   const helm = {
     isHelmSession: helmStore.isHelmSession,
-    watchSession: vi.fn(),
     notifyPresentationChanged: vi.fn(),
   };
   const searchIndex = opts.searchTasks
@@ -122,8 +121,8 @@ describe("draw_reviewers", () => {
     });
   });
 
-  it("uses only the calling agent's observed model and never exposes a blind comparison", async () => {
-    const { call, ctx, sessionManager } = createHarness();
+  it("uses only the calling agent's observed model", async () => {
+    const { call, sessionManager } = createHarness();
     sessionManager.getSessionModelState = vi.fn().mockResolvedValue({ model: "parent", source: "live" });
     sessionManager.listModels = vi.fn().mockResolvedValue([{ id: "parent" }, { id: "child" }]);
     sessionManager.readMessagesFromDisk = vi.fn().mockResolvedValue({ agents: [
@@ -134,8 +133,6 @@ describe("draw_reviewers", () => {
     expect(await draw("worker")).toMatchObject({ reviewers: [{ task: { model: "parent" } }] });
     const unavailable = { reviewers: [], shortfall: 1, note: expect.any(String) };
     expect(await draw("unobserved")).toEqual(unavailable);
-    Object.assign(ctx, { modelComparisons: { view: () => ({ revealed: false }) } });
-    expect(await draw()).toEqual(unavailable);
   });
 });
 
@@ -202,7 +199,6 @@ describe("session_open_task_chat", () => {
     expect(taskStore.getTask(task.id)?.sessionIds).toContain(SESSION_ID);
     expect(helmStore.listPins()).toContain(SESSION_ID);
     expect(helm.notifyPresentationChanged).toHaveBeenCalledWith(SESSION_ID);
-    expect(helm.watchSession).toHaveBeenCalledWith(CALLER_ID, SESSION_ID);
 
     const [sentSessionId, sentPrompt, sentAttachments, sentOptions] = sessionManager.startWorkAndWaitForDelivery.mock.calls[0];
     expect(sentSessionId).toBe(SESSION_ID);

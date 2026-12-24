@@ -7,17 +7,12 @@ import { installSelectAwareDomShim } from "../../test-dom-shim";
 const mocks = vi.hoisted(() => ({
   useModelsQuery: vi.fn(),
   invalidateQueries: vi.fn(),
-  abTestReport: undefined as unknown,
 }));
 
 vi.mock("../../hooks/queries/useModels", () => ({ useModelsQuery: () => mocks.useModelsQuery() }));
 vi.mock("@tanstack/react-query", () => ({
-  useQuery: (options: { queryKey: readonly unknown[] }) => ({
-    data: options.queryKey[0] === "model-ab-test" ? mocks.abTestReport : undefined,
-    error: null,
-  }),
+  useQuery: () => ({ data: undefined, error: null }),
   useQueryClient: () => ({ invalidateQueries: mocks.invalidateQueries, setQueryData: vi.fn() }),
-  useMutation: () => ({ mutate: vi.fn(), isPending: false, error: null }),
 }));
 vi.mock("../../hooks/queries/useSettings", () => ({ settingsWriter: { whenIdle: async () => {} } }));
 vi.mock("../../hooks/queries/useModelClientInfo", () => ({ useModelClientInfoQuery: () => ({ data: undefined }) }));
@@ -25,7 +20,6 @@ vi.mock("../../queryClient", () => ({
   queryKeys: {
     models: ["models"],
     modelClientInfo: ["models", "client"],
-    modelAbTest: (startedAt: string | null, judges: string) => ["model-ab-test", startedAt, judges],
   },
 }));
 
@@ -210,57 +204,5 @@ describe("ModelsSection", () => {
     expect(harness.dom.container.textContent).toContain("GPT-6 Luna");
     await harness.act(() => getReactProps(button(harness!.dom.container, "Reset"))!.onClick());
     expect(setDraft.mock.lastCall?.[0].bestModels).toEqual({});
-  });
-
-  it("compares a tier with any model, and shows each arm's wins and cost per reply", async () => {
-    mocks.useModelsQuery.mockReturnValue({ data: MODELS });
-    const setDraft = vi.fn();
-    harness = await createReactDomHarness({ installDom: installSelectAwareDomShim });
-    await harness.render(createElement(ModelsSection, { draft: DRAFT, setDraft }));
-
-    const toggle = findAllByTag(harness.dom.container, "input").find((element) => getReactProps(element)?.id === "model-ab-test");
-    await harness.act(() => getReactProps(toggle)!.onChange({ target: { checked: true } }));
-    expect(setDraft).toHaveBeenLastCalledWith(expect.objectContaining({ modelAbTest: { enabled: true, a: { tier: "preset2" }, b: { tier: "preset3" } } }));
-    // Custom starts from the tier the arm was on, so trying a new model is one change away.
-    await harness.act(() => getReactProps(button(group(harness!.dom.container, "Arm B"), "Custom"))!.onClick());
-    expect(setDraft.mock.lastCall?.[0].modelAbTest).toEqual({
-      enabled: false, a: { tier: "preset2" }, b: { model: "claude-opus-5.5", reasoningEffort: "high" },
-    });
-
-    const startedAt = new Date(Date.now() - 2 * 3_600_000).toISOString();
-    mocks.abTestReport = {
-      startedAt,
-      pairs: 4,
-      pending: 0,
-      unusable: 1,
-      arms: [
-        { arm: "a", choice: { tier: "preset2" }, setup: { model: "gpt-6.1-sol", reasoningEffort: "high" }, decided: 3, wins: 2, ties: 0, splits: 0, userWins: 1, medianDurationMs: 42_000, medianAiCredits: 50 },
-        { arm: "b", choice: { model: "gpt-6-luna" }, decided: 3, wins: 0, ties: 0, splits: 1, userWins: 0 },
-      ],
-      recent: [],
-      judges: [{ model: "claude-opus-5.5", pinned: false, otherFamily: true }],
-      agreement: [{ model: "claude-opus-5.5", votes: 2, agreed: 1 }],
-    };
-    await harness.render(createElement(ModelsSection, {
-      draft: { ...DRAFT, modelAbTest: { enabled: true, a: { tier: "preset2" }, b: { model: "gpt-6-luna" }, startedAt } } as AppSettings,
-      setDraft,
-    }));
-    const text = harness.dom.container.textContent;
-    expect(text).toContain("Started 2h ago");
-    expect(text).toContain("B · GPT-6 Luna");
-    expect(text).toContain("Won 2 of 3");
-    expect(text).toContain("1 by your vote");
-    expect(text).toContain("1 not compared");
-    expect(text).toContain("1 split");
-    expect(text).toContain("Claude Opus 5.5 agreed with you 1 of 2");
-    // A running test keeps its arms until it is turned off.
-    expect(getReactProps(button(group(harness.dom.container, "Arm A"), "Fast"))!.disabled).toBe(true);
-    // Judges show who decides now and can be pinned while the test runs.
-    expect(text).toContain("Claude Opus 5.5");
-    await harness.act(() => getReactProps(button(group(harness!.dom.container, "Judges"), "Custom"))!.onClick());
-    const judgeSelect = findAllByTag(harness.dom.container, "select").find((element) => getReactProps(element)?.id === "model-ab-test-judge-0");
-    await harness.act(() => getReactProps(judgeSelect)!.onChange({ target: { value: "gpt-6-luna" } }));
-    expect(setDraft.mock.lastCall?.[0].modelAbTest).toMatchObject({ enabled: true, judges: ["gpt-6-luna"] });
-    mocks.abTestReport = undefined;
   });
 });

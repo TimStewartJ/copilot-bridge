@@ -34,8 +34,7 @@ export type StatusEvent =
   | { type: "status:connected" }
   | { type: "trigger:fired"; sessionId?: string; triggerId?: string; triggerName?: string; taskId?: string }
   | { type: "trigger:changed"; triggerId?: string; taskId?: string; sessionId?: string }
-  /** reason "starters": only the task's suggested chats changed. */
-  | { type: "task:changed"; taskId?: string; reason?: string }
+  | { type: "task:changed"; taskId?: string }
   | { type: "management-job:changed"; jobId?: string; jobType?: ManagementJobType; status?: ManagementJobStatus }
   | { type: "docs:changed"; docPath?: string }
   | { type: "helm:changed"; reason?: string }

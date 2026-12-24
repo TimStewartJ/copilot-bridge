@@ -30,18 +30,11 @@ export function shutdownAppContextServices(
     ctx.deferredPromptRunner?.shutdown();
     ctx.triggerChatRunner?.shutdown();
     ctx.helm?.dispose();
-    ctx.taskStarters?.dispose();
     // A running look's outside sources are child processes: they end with it.
     const helmThinkerShutdown = Promise.resolve(ctx.helmThinker?.dispose()).catch((error) => {
       console.error("[web] Helm shutdown failed:", error);
     });
     shutdownBrowserLive(ctx);
-    const handsFreeOutcome = await settleByDeadline(async () => {
-      await ctx.voiceGateway?.shutdown();
-    }, deadline);
-    if (handsFreeOutcome.status !== "fulfilled") {
-      console.error(`[web] Hands-free shutdown ${handsFreeOutcome.status}`);
-    }
     if ((await settleByDeadline(() => helmThinkerShutdown, deadline)).status !== "fulfilled") {
       console.error("[web] Helm's sources did not close in time");
     }
@@ -66,7 +59,7 @@ export function shutdownAppContextServices(
       console.error(`[web] Voice job shutdown ${voiceOutcome.status}`);
     }
 
-    // Stopped last: in-flight chat mic transcriptions and voice conversations both use the engine.
+    // Stopped last: in-flight chat mic transcriptions use the engine.
     const speechEngineOutcome = await settleByDeadline(async () => {
       await ctx.voiceRuntime?.engine.stop("server shutdown");
     }, deadline);

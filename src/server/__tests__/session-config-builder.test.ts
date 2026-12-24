@@ -204,13 +204,10 @@ describe("session-config-builder base method", () => {
     expect(config.systemMessage.sections.tool_instructions.content).toContain(BROWSER_GUIDANCE);
   });
 
-  it("uses only effective skills for roles and disabled playbooks, even when inactive packs shadow them", async () => {
+  it("uses only effective skills for roles and disabled playbooks", async () => {
     const root = makeTestDir("catalog");
     const copilotHome = join(root, "home");
     const bundled = join(root, "repo", "skills");
-    const inactive = { id: "elsewhere", name: "Elsewhere", root: join(root, "elsewhere") };
-    const active = { id: "team", name: "Team", root: join(root, "team") };
-    const packSkills = join(active.root, "skills");
     const skill = (dir: string, id: string, metadata: string[]) => {
       mkdirSync(join(dir, id), { recursive: true });
       writeFileSync(join(dir, id, "SKILL.md"), [
@@ -218,26 +215,20 @@ describe("session-config-builder base method", () => {
       ].join("\n"));
     };
     skill(join(copilotHome, "skills"), "host-reviews", ["bridge-roles: code-host", "bridge-extends: pr-to-merge-ready"]);
-    skill(packSkills, "pack-sender", ["bridge-roles: messaging"]);
-    skill(packSkills, "z-team-work", ["bridge-kind: playbook"]);
-    skill(inactive.root, "a-bundled-work", ["bridge-kind: helper"]);
-    skill(inactive.root, "bundled-helper", ["bridge-kind: playbook", "bridge-roles: ci"]);
+    skill(join(copilotHome, "skills"), "home-sender", ["bridge-roles: messaging"]);
+    skill(join(copilotHome, "skills"), "z-home-work", ["bridge-kind: playbook"]);
     skill(bundled, "a-bundled-work", ["bridge-kind: playbook"]);
     skill(bundled, "bundled-helper", ["bridge-kind: helper"]);
-    const skillCatalog = createSkillCatalog({ getCopilotHome: () => copilotHome, repoRoot: join(root, "repo"), listPackRoots: () => [inactive, active] });
+    const skillCatalog = createSkillCatalog({ getCopilotHome: () => copilotHome, repoRoot: join(root, "repo") });
     await skillCatalog.refresh();
-    const deps = {
-      skillCatalog,
-      skillPacks: { activeRoots: () => [active] },
-    };
-    const cfg = buildSessionConfig({ deps: createDeps(deps), callbacks: createCallbacks({ getCopilotHome: () => copilotHome }) });
+    const cfg = buildSessionConfig({ deps: createDeps({ skillCatalog }), callbacks: createCallbacks({ getCopilotHome: () => copilotHome }) });
     const content = cfg.systemMessage.content;
     expect(content).toContain("- code-host (pull requests, reviews, merge state and branch policies): host-reviews");
-    expect(content).toContain("- messaging (sending messages, posts, replies or email as the user): pack-sender");
+    expect(content).toContain("- messaging (sending messages, posts, replies or email as the user): home-sender");
     expect(content).toContain("- ci (builds, pipelines, test runs and artifacts): none installed");
     expect(content).toContain("- pr-to-merge-ready: host-reviews");
-    expect(cfg.skillDirectories).toEqual([join(copilotHome, "skills"), packSkills, join(TEST_REPO_ROOT, "skills")]);
-    expect(cfg.disabledSkills).toEqual(["a-bundled-work", "z-team-work"]);
+    expect(cfg.skillDirectories).toEqual([join(copilotHome, "skills"), join(TEST_REPO_ROOT, "skills")]);
+    expect(cfg.disabledSkills).toEqual(["a-bundled-work", "z-home-work"]);
   });
 
   it("adds the previous run's report only when the schedule context carries one", () => {

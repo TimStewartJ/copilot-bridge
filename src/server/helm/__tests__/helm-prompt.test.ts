@@ -21,11 +21,10 @@ describe("buildThinkerSystemPrompt", () => {
 
 describe("buildHelmChatGuidance", () => {
   it("explains Bridge links, the default work model and the time zone", () => {
-    const prompt = buildHelmChatGuidance({ timeZone: "America/Los_Angeles", defaultWorkModel: "claude-opus-5", glossary: "Atlas = Atlas project" });
+    const prompt = buildHelmChatGuidance({ timeZone: "America/Los_Angeles", defaultWorkModel: "claude-opus-5" });
     expect(prompt).toMatch(/^<helm>[\s\S]*<\/helm>$/);
     expect(prompt).toContain("bridge://session/<ref>");
     expect(prompt).toContain("(claude-opus-5)");
-    expect(prompt).toContain("Atlas = Atlas project");
     expect(prompt).toContain("Local time zone: America/Los_Angeles.");
   });
 });

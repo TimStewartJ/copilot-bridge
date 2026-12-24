@@ -80,7 +80,6 @@ describe("model roles in settings", () => {
     expect(() => store.updateSettings({ modelRoles: { coder: { family: "claude", model: "x" } } } as never)).toThrow(/cannot combine family/);
     expect(() => store.updateSettings({ modelRoles: { coder: { family: "bad family!" } } } as never)).toThrow(/valid model family/);
     expect(() => store.updateSettings({ bestModels: { claude: { family: "claude" } } } as never)).toThrow(/not a family/);
-    expect(() => store.updateSettings({ modelAbTest: { enabled: false, a: { family: "claude" }, b: { tier: "preset2" } } } as never)).toThrow(/not a family/);
     store.updateSettings({
       modelRoles: {
         subagents: { model: "gpt-6.1-sol", reasoningEffort: "xhigh" },
@@ -131,20 +130,26 @@ describe("model roles in settings", () => {
 });
 
 describe("Helm's model from before it was a role of its own", () => {
-  it("becomes a custom Helm role with the typed effort, and the efforts are kept only for Tether", () => {
+  it("becomes a custom Helm role with the typed effort, once", () => {
     const store = storeWith({ model: "gpt-6-luna", helm: { model: "gpt-6.1-sol", typedReasoningEffort: "max", spokenReasoningEffort: "none", voice: "af_heart" } });
     const settings = store.getSettings();
     expect(settings.modelRoles).toEqual({ helm: { model: "gpt-6.1-sol", reasoningEffort: "max" } });
-    expect(settings.helm).toEqual({ voice: "af_heart", legacy: { typedReasoningEffort: "max", spokenReasoningEffort: "none" } });
+    expect(settings).not.toHaveProperty("helm");
     // Choosing Automatic later sticks: nothing brings the old model back.
-    store.updateSettings({ modelRoles: {}, helm: settings.helm });
+    store.updateSettings({ modelRoles: {}, helm: { model: "gpt-6.1-sol" } } as never);
     expect(store.getSettings().modelRoles).toEqual({});
   });
 
   it("leaves a Helm role that is already set alone", () => {
     const store = storeWith({ modelPresets: PRESETS, modelRoles: { helm: { tier: "preset3" } }, helm: { model: "claude-opus-5.5" } });
     expect(store.getSettings().modelRoles).toEqual({ helm: { tier: "preset3" } });
-    expect(store.getSettings().helm).toBeUndefined();
+  });
+
+  it("is dropped when it is too long for a role, instead of making the saved settings unreadable", () => {
+    const store = storeWith({ theme: "dark", helm: { model: "x".repeat(201) } });
+    store.updateSettings({ motion: "reduce" });
+    expect(store.getSettings()).toMatchObject({ theme: "dark", motion: "reduce" });
+    expect(store.getSettings().modelRoles?.helm).toBeUndefined();
   });
 });
 
@@ -170,13 +175,11 @@ describe("model roles when a tier or model goes away", () => {
 });
 
 describe("resolveModelRole", () => {
-  const settings = { modelPresets: PRESETS, modelRoles: { helm: { tier: "preset3" as const }, helper: { tier: "preset1" as const }, handsFree: { tier: "preset1" as const }, subagents: { model: "old-model" } } };
+  const settings = { modelPresets: PRESETS, modelRoles: { helm: { tier: "preset3" as const }, helper: { tier: "preset1" as const }, subagents: { model: "old-model" } } };
 
-  it("resolves a tier with an effort the model supports, small jobs at the lowest effort and hands-free at low", () => {
+  it("resolves a tier with an effort the model supports, and small jobs at the lowest effort", () => {
     expect(resolveModelRole(settings, "helm", MODELS)).toEqual({ role: "helm", source: "tier", tier: "preset3", model: "claude-opus-5.5", reasoningEffort: "high", contextTier: "long_context" });
     expect(resolveModelRole(settings, "helper", MODELS)).toMatchObject({ model: "gpt-6-luna", reasoningEffort: "none" });
-    // The tier says max; hands-free has to answer in about a second.
-    expect(resolveModelRole(settings, "handsFree", MODELS)).toMatchObject({ model: "gpt-6-luna", reasoningEffort: "low" });
   });
 
   it("falls back to Automatic, with a warning, when the model can't be used or the tier is empty", () => {
@@ -192,7 +195,7 @@ describe("resolveModelRole", () => {
   it("runs a role nobody set on its default tier, and says what it uses while that tier is empty", () => {
     expect(resolveModelRole({ modelPresets: PRESETS }, "helm", MODELS)).toMatchObject({ source: "tier", tier: "preset3", isDefault: true, model: "claude-opus-5.5" });
     expect(resolveModelRole({ modelPresets: PRESETS }, "subagents", MODELS)).toMatchObject({ tier: "preset1", isDefault: true, model: "gpt-6-luna" });
-    expect(resolveModelRole({}, "handsFree", MODELS)).toMatchObject({ source: "automatic", isDefault: true, warning: expect.stringMatching(/Fast tier.*(?:no model|empty|unassigned).*Small jobs/i) });
+    expect(resolveModelRole({}, "helper", MODELS)).toMatchObject({ source: "automatic", isDefault: true, warning: expect.stringMatching(/Fast tier.*(?:no model|empty|unassigned).*cheapest model/i) });
     // Reviewers and dedicated sub-agent roles stay on the chat's own model by default.
     expect(resolveModelRole({ modelPresets: PRESETS }, "reviewers", MODELS)).toEqual({ role: "reviewers", source: "automatic" });
     expect(resolveModelRole({ modelPresets: PRESETS }, "workers", MODELS)).toEqual({ role: "workers", source: "automatic" });
@@ -208,7 +211,6 @@ describe("resolveModelRole", () => {
         writer: { family: "Claude" },
         coder: { family: "gpt" },
         visual: { family: "gemini" },
-        handsFree: { family: "gpt" },
         helper: { family: "gpt" },
       },
     };
@@ -217,9 +219,6 @@ describe("resolveModelRole", () => {
     });
     expect(resolveModelRole(familySettings, "coder", MODELS)).toEqual({
       role: "coder", source: "family", family: "gpt", model: "gpt-6.1-sol", reasoningEffort: "high", contextTier: "default",
-    });
-    expect(resolveModelRole(familySettings, "handsFree", MODELS)).toMatchObject({
-      source: "family", family: "gpt", model: "gpt-6.1-sol", reasoningEffort: "low",
     });
     expect(resolveModelRole(familySettings, "helper", MODELS)).toMatchObject({
       source: "family", family: "gpt", model: "gpt-6.1-sol", reasoningEffort: "low",

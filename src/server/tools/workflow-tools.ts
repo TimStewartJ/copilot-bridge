@@ -41,9 +41,8 @@ export function createWorkflowToolDefinitions(ctx: AppContext): BridgeToolDefini
         const name = typeof args.playbook === "string" ? args.playbook.trim() : "";
         if (!name || (name !== NO_PLAYBOOK && !isPlaybookName(name))) return toolFailure("playbook must be a playbook skill name or \"none\"");
         const catalog = ctx.skillCatalog;
-        const packs = name === NO_PLAYBOOK ? [] : ctx.sessionManager.getSessionSkillPacks(invocation.sessionId);
         if (name !== NO_PLAYBOOK && catalog && !catalog.scannedAt && catalog.current().length === 0) await catalog.refresh();
-        const skills = name === NO_PLAYBOOK ? [] : catalog?.current(new Set(packs.map((pack) => pack.id))) ?? [];
+        const skills = name === NO_PLAYBOOK ? [] : catalog?.current() ?? [];
         const playbooks = skills.filter((skill) => skill.kind === "playbook");
         const playbook = playbooks.find((skill) => skill.id === name);
         if (name !== NO_PLAYBOOK && !playbook) {
@@ -81,7 +80,6 @@ export function createWorkflowToolDefinitions(ctx: AppContext): BridgeToolDefini
         }
         const skillOptions = {
           copilotHome: ctx.copilotHome ?? ctx.runtimePaths?.copilotHome ?? join(homedir(), ".copilot"),
-          packs,
         };
         const extensions = skills.filter((skill) => skill.extends.includes(name)).map((skill) => skill.id);
         const [main, ...added] = await Promise.all([name, ...extensions].map((id) => readSkill(skillOptions, id)));

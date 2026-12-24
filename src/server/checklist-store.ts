@@ -293,17 +293,6 @@ export function createChecklistStore(db: DatabaseSync, bus: GlobalBus, recordEdi
     `).all() as ChecklistItemRow[]).map(hydrate);
   }
 
-  /** Items completed in the last 7 days across active tasks and the global list. */
-  function listRecentlyCompletedChecklistItems(): ChecklistItem[] {
-    const weekAgo = new Date(Date.now() - 7 * 86_400_000).toISOString();
-    return (db.prepare(`
-      SELECT checklist_items.* FROM checklist_items
-      LEFT JOIN tasks ON checklist_items.taskId = tasks.id
-      WHERE checklist_items.done = 1 AND (checklist_items.taskId IS NULL OR tasks.status = 'active') AND checklist_items.completedAt >= ?
-      ORDER BY checklist_items.completedAt DESC, checklist_items.ROWID DESC
-    `).all(weekAgo) as ChecklistItemRow[]).map(hydrate);
-  }
-
   /** Items, open or done, due from..to inclusive on active tasks or global, with task title. */
   function listChecklistItemsByDeadline(from: string, to: string, taskId?: string): Array<ChecklistItem & { taskTitle?: string }> {
     const rows = db.prepare(`
@@ -345,7 +334,6 @@ export function createChecklistStore(db: DatabaseSync, bus: GlobalBus, recordEdi
     deleteChecklistItem,
     reorderChecklistItems,
     listAllOpenChecklistItems,
-    listRecentlyCompletedChecklistItems,
     listChecklistItemsByDeadline,
     listDeadlineSummary,
   };

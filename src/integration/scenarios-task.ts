@@ -180,7 +180,7 @@ export const taskScenarios: IntegrationScenario[] = [
     },
   },
   {
-    id: "TASK-12", title: "completes a checklist and exposes it through the dashboard",
+    id: "TASK-12", title: "completes a checklist item and leaves its siblings open on Home",
     async run(world) {
       const task = await world.createTask("Launch checklist");
       const first = await world.createChecklistItem(task.id, "Draft", "2026-10-01");
@@ -191,9 +191,8 @@ export const taskScenarios: IntegrationScenario[] = [
       expect(complete.status).toBe(200);
       const list = await request(world.app).get(`/api/tasks/${task.id}/checklist-items`).expect(200);
       expect(list.body.checklistItems).toContainEqual(expect.objectContaining({ id: first.id, text: "Publish", deadline: "2026-10-05", done: true }));
-      const dashboard = await request(world.app).get("/api/dashboard/focus");
-      expect(dashboard.body.completedChecklistItems).toContainEqual(expect.objectContaining({ id: first.id, taskId: task.id, taskTitle: "Launch checklist" }));
-      expect(dashboard.body.openChecklistItems.map((item: any) => item.id)).toContain(second.id);
+      const home = await request(world.app).get("/api/home?section=actions").expect(200);
+      expect(home.body.actions.items).toMatchObject([{ id: second.id, taskId: task.id, taskTitle: "Launch checklist" }]);
     },
   },
   {
@@ -259,8 +258,8 @@ export const taskScenarios: IntegrationScenario[] = [
       const task = await world.createTask("Validated task");
       const item = await world.createChecklistItem(task.id, "Visible item");
       await world.updateTask(task.id, { title: "Accepted title", notes: "Accepted notes" });
-      const dashboard = await request(world.app).get("/api/dashboard/focus").expect(200);
-      expect(dashboard.body.openChecklistItems.find((entry: { id: string }) => entry.id === item.id)?.taskTitle).toBe("Accepted title");
+      const home = await request(world.app).get("/api/home?section=actions").expect(200);
+      expect(home.body.actions.items.find((entry: { id: string }) => entry.id === item.id)?.taskTitle).toBe("Accepted title");
       const rejected = await request(world.app).patch(`/api/tasks/${task.id}`).send({ priority: 1.5 });
       expect(rejected.status).toBe(400);
       expect(rejected.body.error).toContain("priority must be a finite integer");

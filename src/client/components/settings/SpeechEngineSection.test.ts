@@ -1,5 +1,4 @@
 import { createElement } from "react";
-import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   advanceTimersByTimeAct,
@@ -44,13 +43,10 @@ function install(overrides: Partial<VoiceInstallStatus> = {}): VoiceInstallStatu
   };
 }
 
-function voiceStatus(installOverrides: Partial<VoiceInstallStatus> = {}, engine: VoiceStatus["engine"] = { state: "stopped", loaded: [] }, chatMic: Partial<VoiceStatus["chatMic"]> = {}): VoiceStatus {
+function voiceStatus(installOverrides: Partial<VoiceInstallStatus> = {}, engine: VoiceStatus["engine"] = { state: "stopped", loaded: false }, chatMic: Partial<VoiceStatus["chatMic"]> = {}): VoiceStatus {
   return {
     install: install(installOverrides),
     engine,
-    voices: [],
-    defaults: { voice: "af_heart", speed: 1, patience: 0.5, bargeIn: true, announce: "watched" },
-    activeConversations: 0,
     chatMic: {
       speechModel: "parakeet-unified-en",
       models: [
@@ -67,7 +63,7 @@ const unavailableMic = {
   available: false,
   provider: "disabled",
   label: "Unavailable",
-  reason: "Set up the speech engine in Settings → Voice, or from Helm's hands-free mode.",
+  reason: "Set up the speech engine in Settings → Voice.",
   maxDurationSeconds: 120,
 };
 
@@ -79,7 +75,7 @@ function text(harness: ReactDomHarness): string {
 
 async function renderSection() {
   const harness = await createReactDomHarness({ installDom: installSelectAwareDomShim });
-  await harness.render(createElement(MemoryRouter, null, createElement(SpeechEngineSection)));
+  await harness.render(createElement(SpeechEngineSection));
   return harness;
 }
 
@@ -129,7 +125,6 @@ describe("SpeechEngineSection", () => {
       await advanceTimersByTimeAct(harness.act, 1_000);
       await waitUntilAct(harness.act, () => text(harness).includes("Installed"));
       expect(text(harness)).toContain("Ready. Up to 2 minutes per recording.");
-      expect(findAllByTag(harness.dom.container, "A").map((link) => link.textContent)).toContain("Open Helm");
       expect(findAllByTag(harness.dom.container, "BUTTON").some((button) => button.textContent?.includes("Download and set up"))).toBe(false);
     } finally {
       await harness.cleanup();
@@ -201,11 +196,10 @@ describe("SpeechEngineSection", () => {
 
 describe("speech engine status copy", () => {
   it("describes the engine lifecycle", () => {
-    expect(describeEngineState({ state: "stopped" })).toBe("Not running. Starts when needed and stops after 10 idle minutes.");
-    expect(describeEngineState({ state: "starting", detail: "Loading speech recognition" })).toBe("Loading speech recognition…");
-    expect(describeEngineState({ state: "ready", loaded: ["asr"] })).toBe("Running with speech recognition loaded.");
-    expect(describeEngineState({ state: "ready", loaded: ["asr", "turn", "tts"] })).toBe("Running with speech recognition, turn detection and voice loaded.");
-    expect(describeEngineState({ state: "failed", detail: "Speech engine exited (1)" })).toContain("(Speech engine exited (1))");
+    expect(describeEngineState({ state: "stopped", loaded: false })).toBe("Not running. Starts when needed and stops after 10 idle minutes.");
+    expect(describeEngineState({ state: "starting", detail: "Loading speech recognition", loaded: false })).toBe("Loading speech recognition…");
+    expect(describeEngineState({ state: "ready", loaded: true })).toBe("Running with speech recognition loaded.");
+    expect(describeEngineState({ state: "failed", detail: "Speech engine exited (1)", loaded: false })).toContain("(Speech engine exited (1))");
   });
 
 });

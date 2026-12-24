@@ -46,11 +46,6 @@ export interface HelmBridgeFacade {
   listArchiveCandidateIds(): Promise<Set<string>>;
 }
 
-export interface HelmToolRuntime {
-  /** Remembers a session the conversation dispatched work to, so hands-free can announce it. */
-  watchSession(helmSessionId: string | undefined, sessionId: string): void;
-}
-
 export const HELM_TOOL_NAMES = [
   "bridge_overview",
   "find",
@@ -121,7 +116,7 @@ function sessionReferenceId(reference: unknown): string {
   return typeof reference === "string" ? reference.trim().replace(/^bridge:\/\/sessions?\//i, "") : "";
 }
 
-/** Reads may look up a spoken title; a destination must identify one particular session. */
+/** Reads may look up a loose title; a destination must identify one particular session. */
 export function resolveSession(sessions: HelmSessionSummary[], reference: unknown, match: "lookup" | "destination" = "lookup"): SessionResolution {
   const ref = sessionReferenceId(reference);
   if (!ref) return { ok: false, error: "A session reference is required." };
@@ -233,12 +228,6 @@ function pendingQuestions(ctx: AppContext, sessionId: string) {
   };
 }
 
-export interface BridgeSessionCounts {
-  waiting: number;
-  running: number;
-  unread: number;
-}
-
 function partitionSessions(sessions: HelmSessionSummary[]) {
   const active = sessions.filter((session) => !session.archived);
   return {
@@ -246,24 +235,6 @@ function partitionSessions(sessions: HelmSessionSummary[]) {
     running: active.filter((session) => session.runState !== "idle" && !session.needsUserInput),
     unread: active.filter((session) => session.unread && session.runState === "idle" && !session.needsUserInput),
   };
-}
-
-export function countBridgeSessions(sessions: HelmSessionSummary[]): BridgeSessionCounts {
-  const { waiting, running, unread } = partitionSessions(sessions);
-  return { waiting: waiting.length, running: running.length, unread: unread.length };
-}
-
-/** One compact line of live Bridge state that rides along with a turn. */
-export function buildBridgeSnapshotLine(sessions: HelmSessionSummary[], now = Date.now()): string {
-  const { waiting, running, unread } = partitionSessions(sessions);
-  const describe = (list: HelmSessionSummary[], withAgo: boolean) => list.slice(0, 3)
-    .map((session) => `"${session.title}"${withAgo && formatAgo(session.lastActivityAt, now) ? ` (${formatAgo(session.lastActivityAt, now)})` : ""}`)
-    .join(", ");
-  return [
-    waiting.length ? `${waiting.length} waiting on you: ${describe(waiting, false)}` : "nothing waiting on you",
-    running.length ? `${running.length} running: ${describe(running, false)}` : "nothing running",
-    unread.length ? `${unread.length} unread: ${describe(unread, true)}` : "no unread replies",
-  ].join("; ");
 }
 
 type FindKind = "all" | "task" | "chat" | "doc";
@@ -481,8 +452,6 @@ export function createReadSessionTool(ctx: AppContext, options: ReadSessionToolO
         if (!invocation.sessionId || args.session || args.task || args.markRead) {
           return toolFailure("Use agentModels alone in the chat that launched the reviewers.");
         }
-        const comparison = ctx.modelComparisons?.view(invocation.sessionId);
-        if (comparison && !comparison.revealed) return { agents: [], note: "Comparison models are hidden." };
         const { agents } = await ctx.sessionManager.readMessagesFromDisk(invocation.sessionId, { limit: 1 });
         const caller = invocation.agentId ? agents.find((agent) => agent.agentId === invocation.agentId) : undefined;
         if (invocation.agentId && !caller) return toolFailure("No record of the calling agent yet.");
@@ -591,7 +560,6 @@ export interface CreateHelmToolDefinitionsOptions {
 export function createHelmToolDefinitions(
   ctx: AppContext,
   facade: HelmBridgeFacade,
-  runtime: HelmToolRuntime,
   options: CreateHelmToolDefinitionsOptions = {},
 ): BridgeToolDefinition[] {
   const { destination, shortRef, findDestination, resolutionFailure } = sessionLookups(ctx, facade);
@@ -792,7 +760,7 @@ export function createHelmToolDefinitions(
         },
         required: ["session", "answer"],
       },
-      handler: async (args: AnswerSessionQuestionArgs, invocation: BridgeToolInvocation) => {
+      handler: async (args: AnswerSessionQuestionArgs) => {
         const resolution = await findDestination(args.session);
         if (!resolution.ok) return resolutionFailure(resolution);
         const pending = pendingQuestions(ctx, resolution.session.sessionId);
@@ -815,7 +783,6 @@ export function createHelmToolDefinitions(
             answer: choice ?? answer,
             wasFreeform: !choice,
           });
-          runtime.watchSession(invocation.sessionId, target);
           return { success: true, ...describeSessionTarget(resolution.session), question: request.question, answer: choice ?? answer };
         } catch (error) {
           return toolFailure(error instanceof Error ? error.message : String(error));

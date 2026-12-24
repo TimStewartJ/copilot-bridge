@@ -99,7 +99,6 @@ vi.mock("./settings", () => {
     TagsSection: EmptySection,
     UpdatesSection: EmptySection,
     SpeechEngineSection: EmptySection,
-    HandsFreeSettingsSection: () => null,
     HelmSettingsSection: () => null,
   };
 });
@@ -114,9 +113,6 @@ vi.mock("./settings/SkillsSection", () => ({
   SkillsSection: () => null,
 }));
 
-vi.mock("./settings/SkillPacksSection", () => ({
-  SkillPacksSection: () => null,
-}));
 
 vi.mock("./settings/BrowserSignInSection", () => ({
   BrowserSignInSection: () => null,

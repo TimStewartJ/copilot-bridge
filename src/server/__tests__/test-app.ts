@@ -3,7 +3,6 @@
 import { createSkillUsageStore } from "../skill-usage-store.js";
 import { createTaskPageStore } from "../task-page-store.js";
 import { createUnattendedRunStore } from "../unattended-run-store.js";
-import { createSkillPackManager } from "../skill-packs.js";
 import { createSkillCatalog } from "../skill-catalog.js";
 import express from "express";
 import { mkdirSync } from "node:fs";
@@ -156,13 +155,8 @@ export function createTestApp(overrides?: Partial<AppContext>, routerOptions: Ap
   ctx.copilotHome ??= copilotHome;
   ctx.skillUsageStore ??= createSkillUsageStore(db);
   ctx.unattendedRunStore ??= createUnattendedRunStore(db);
-  ctx.skillPacks ??= createSkillPackManager({
-    dataDir: runtimePaths.dataDir,
-    getPacks: () => ctx.settingsStore.getSettings().skillPacks ?? [],
-  });
   ctx.skillCatalog ??= createSkillCatalog({
     getCopilotHome: () => ctx.copilotHome ?? copilotHome,
-    listPackRoots: () => ctx.skillPacks?.activeRoots(undefined, { ignoreTags: true }) ?? [],
   });
   ctx.voiceJobManager ??= createVoiceJobManager({
     dataDir: runtimePaths.dataDir,

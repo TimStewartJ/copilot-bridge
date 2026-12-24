@@ -3,7 +3,6 @@
 import "./guard-stdio-writes.js";
 import "./log-timestamps.js";
 import "./load-bridge-env.js";
-import { prepareDashboardRetirement } from "./dashboard-retirement.js";
 import express from "express";
 import { existsSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
@@ -76,7 +75,6 @@ registerExpressApp(app);
 app.use(createResponseCompressionMiddleware());
 
 const runtimePaths = resolveRuntimePaths(process.env);
-await prepareDashboardRetirement(runtimePaths.dataDir);
 await prepareNeutralWorkspaceDir(runtimePaths);
 const { ctx: defaultContext } = createAppContext({
   runtimePaths,
@@ -380,7 +378,7 @@ function gracefulExit(signal: string): void {
   void shutdownCoordinator.request(`${signal} received`);
 }
 
-/** WebSocket upgrades: voice and live browser views here, others forwarded to a staged preview. */
+/** WebSocket upgrades: live browser views here, others forwarded to a staged preview. */
 function handleServerUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
   let pathname = "/";
   try {
@@ -392,8 +390,7 @@ function handleServerUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer)
   const staging = pathname.match(/^\/staging\/([^/]+)\/api\//);
   const handled = staging
     ? proxyStagingUpgrade(staging[1]!, req, socket, head)
-    : defaultContext.voiceGateway?.handleUpgrade(req, socket, head) === true
-      || getBrowserRuntime(defaultContext).live.handleUpgrade(req, socket, head);
+    : getBrowserRuntime(defaultContext).live.handleUpgrade(req, socket, head);
   if (!handled) {
     socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
     socket.destroy();

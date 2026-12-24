@@ -130,15 +130,11 @@ import { useNow } from "../hooks/useNow";
 import AutopilotRunLine from "./chat/AutopilotRunLine";
 import { DS, cx } from "../design/tokens";
 import { AutopilotIcon, Button, IconButton, Notice } from "../design/primitives";
-import ChatInput, { type ComposerTool } from "./ChatInput";
+import ChatInput from "./ChatInput";
 import ChatAttachmentsView from "./ChatAttachmentsView";
 import PlanSheet from "./PlanSheet";
 import McpStatusBar from "./McpStatusBar";
-import ModelComparisonBar from "./ModelComparisonBar";
-import ModelComparisonRecord from "./ModelComparisonRecord";
 import { TriggerHistoryButton } from "./TriggerSheet";
-import { ModelHiddenContext } from "./chat/model-hidden-context";
-import { isModelHidden, useModelComparisonQuery } from "../hooks/queries/useModelComparison";
 import { recentToolFailures, statusLineHasProblem } from "./mcp-status-display";
 import SessionAgentsBar from "./SessionAgentsBar";
 import { ArrowDown, ArrowLeft, Check, CircleAlert, CircleSlash, ClipboardList, Copy, MessageSquarePlus, Minimize2, Paperclip, Terminal, X } from "lucide-react";
@@ -221,12 +217,8 @@ interface ChatViewProps {
   backgroundAgents?: BackgroundAgentsSummary;
   onForkSession?: (sessionId: string, opts?: { toEventId?: string }) => Promise<void> | void;
   onRenderedReadThrough?: (sessionId: string, readThroughActivityAt: string) => void; newWorkDisabled?: boolean; newWorkDisabledHint?: string;
-  /** Rendered between the transcript and the composer (the hands-free dock). */
-  composerAccessory?: ReactNode;
-  /** Hides the composer's record button while something else owns the microphone. */
+  /** Hides the composer's record button while another pane has the microphone. */
   hideVoiceInput?: boolean;
-  /** A button for the composer's toolbar, beside the record button. */
-  composerTool?: ComposerTool;
   composerPlaceholder?: string;
   /** Incremented to move focus into the composer (desktop only). */
   composerFocusRequest?: number;
@@ -602,9 +594,7 @@ export default function ChatView({
   backgroundAgents,
   onForkSession,
   onRenderedReadThrough, newWorkDisabled = false, newWorkDisabledHint,
-  composerAccessory,
   hideVoiceInput,
-  composerTool,
   composerPlaceholder,
   composerFocusRequest,
   statusLineTarget,
@@ -662,7 +652,6 @@ export default function ChatView({
   const planOverlay = ownedOverlay(useOverlayParam("sheet"), urlOwner);
   const docOverlay = ownedOverlay(useOverlayParam("doc"), urlOwner);
   const referenceContext = useContext(BridgeReferenceContext);
-  const modelHidden = isModelHidden(useModelComparisonQuery(sessionId).data);
   const docReferenceContext = useMemo(() => ({
     ...referenceContext,
     onOpenDoc: (path: string) => docOverlay.open(path, { replace: docOverlay.isOpen }),
@@ -3464,7 +3453,6 @@ export default function ChatView({
   ) : undefined;
 
   return (
-    <ModelHiddenContext.Provider value={modelHidden}>
     <BridgeReferenceContext.Provider value={docReferenceContext}>
     <div
       ref={setChatRoot}
@@ -3509,19 +3497,17 @@ export default function ChatView({
         actions={headerActions}
         detailAction={sessionId && <TriggerHistoryButton key={sessionId} sessionId={sessionId} />}
         contextActions={contextPanelActions}
-        records={sessionId ? <ModelComparisonRecord sessionId={sessionId} /> : undefined}
         chatEntries={displayEntries}
         context={sessionContext}
         contextError={sessionContextError}
         contextLoading={sessionContextLoading}
         liveContextSummary={streamContextSummary}
-        // Cost would hint at the model while a comparison is undecided.
-        sessionCostLoading={modelHidden ? false : sessionCostLoading}
-        sessionCostUsd={modelHidden ? undefined : sessionUsageMetricsQuery.data?.costUsd}
+        sessionCostLoading={sessionCostLoading}
+        sessionCostUsd={sessionUsageMetricsQuery.data?.costUsd}
         sessionUsage={sessionUsageMetricsQuery.data}
         sessionUsageUpdatedAt={sessionUsageMetricsQuery.dataUpdatedAt}
         routedModel={routedModel}
-        sessionCostError={modelHidden ? undefined : sessionUsageMetricsQuery.error instanceof Error
+        sessionCostError={sessionUsageMetricsQuery.error instanceof Error
           ? sessionUsageMetricsQuery.error.message
           : sessionUsageMetricsQuery.error ? String(sessionUsageMetricsQuery.error) : undefined}
         servers={mcpStatusQuery.data?.servers ?? []}
@@ -3545,7 +3531,6 @@ export default function ChatView({
           onCloseSheet={planOverlay.close}
         />
       )}
-      {!historicalMode && sessionId && <ModelComparisonBar sessionId={sessionId} busy={isStreaming} />}
       {externallyInUse && (
         <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5 text-xs text-text-muted sm:px-4" role="status">
           <Terminal size={12} className="shrink-0 text-info" aria-hidden="true" />
@@ -3734,7 +3719,6 @@ export default function ChatView({
           />
         </div>
       )}
-      {!historicalMode && composerAccessory}
       {!historicalMode && isStreaming && isAutopilot(runMode) && (
         <AutopilotRunLine
           key={runId}
@@ -3783,7 +3767,6 @@ export default function ChatView({
         slashCommandsSupported={slashCommandsSupported}
         defaultSendMode={defaultSendMode}
         hideVoiceInput={hideVoiceInput}
-        extraTool={composerTool}
         placeholder={composerPlaceholder}
         focusRequest={composerFocusRequest}
         autoFocus={autoFocusComposer}
@@ -3801,6 +3784,5 @@ export default function ChatView({
       )}
     </div>
     </BridgeReferenceContext.Provider>
-    </ModelHiddenContext.Provider>
   );
 }

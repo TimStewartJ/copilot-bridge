@@ -260,7 +260,7 @@ The first migration covered task/chat/usage. The second audited the 81 remaining
 | Focus and dashboard | Actions, alerts, decisions, coverage, digests, quiet sources, history, lifecycle/launch/protection review and work map |
 | Docs and search | Navigation, landing/folders, collections, page reader, editor, fields, tags, contents rail, dialogs and saved-text search |
 | Settings | Every category: general, assistant, models, Helm, voice, connections, skills, tags and system |
-| Supporting surfaces | Workspace, notes, schedule, task picker/deletion, agent/doc/reference/artifact previews, model-switch prompt, backend banner/toasts, Helm and hands-free |
+| Supporting surfaces | Workspace, notes, schedule, task picker/deletion, agent/doc/reference/artifact previews, model-switch prompt, backend banner/toasts, Helm |
 | Readable surfaces | Loaded task collections, inspector identity/Momentum/Sessions/Checklist/Details and task overview groups, with explicit canvas/pane/group/inset/overlay roles |
 
 Visual migration does not change billing/indexing, task completion, Focus lifecycle/authority,
@@ -303,8 +303,6 @@ loaded/empty/error states, both themes and phone/container widths before publish
   metadata arriving is a read, never an implicit edit. Missing/error states offer a real retry.
 - Labels must be associated with their input, select or textarea. Field errors are described by the
   affected control, and native dropdown affordances remain visible.
-- Helm settings use their own endpoint (`helm/helm-settings.ts`), shared with Tether: flat partial
-  patches sent one at a time, the server's answer shown, and read/save errors shown in the sheet.
 
 ## Copilot usage presentation
 

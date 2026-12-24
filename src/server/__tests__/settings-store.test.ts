@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeEach } from "vitest";
 import { resolve } from "node:path";
 import { setupTestDb } from "./helpers.js";
 import { createSettingsStore, isImageGenerationEnabled } from "../settings-store.js";
@@ -211,18 +211,34 @@ describe("settings-store", () => {
     })).toThrow("deferWorker.contextTier must be default or long_context");
   });
 
-  it("stores Helm's names list trimmed, drops an empty one and rejects one that is too long", () => {
-    expect(store.updateSettings({ helm: { glossary: "  devbox = Desk PC  " } }).helm).toEqual({ glossary: "devbox = Desk PC" });
-    expect(store.updateSettings({ helm: { glossary: "   " } }).helm).toBeUndefined();
-    expect(() => store.updateSettings({ helm: { glossary: "x".repeat(2_001) } })).toThrow("helm.glossary must be text of at most 2000 characters");
+  it("reads and saves a row from before hands-free voice was removed, keeping every other preference", () => {
+    const kept = {
+      theme: "dark", helmBriefMode: "collapsed", customInstructions: "Prefer TypeScript.", model: "gpt-6.1-sol",
+      modelPresets: { preset1: { model: "gpt-6-luna", reasoningEffort: "max" } },
+      chatMic: { speechModel: "parakeet-v3", keepHeldRecordings: true },
+    };
+    const roles = { helm: { model: "claude-opus-5" }, helper: { tier: "preset1" } };
+    writeRawSettings(JSON.stringify({
+      ...kept,
+      modelRoles: { ...roles, handsFree: { tier: "preset1" } },
+      helm: {
+        voice: "bm_george", speed: 1.4, patience: 0.85, bargeIn: false, announce: "all", echoSafe: false, transport: "http",
+        glossary: "Atlas = Atlas project", model: "gpt-6-luna", typedReasoningEffort: "high", spokenReasoningEffort: "low",
+      },
+    }));
+    expect(store.getSettings()).toMatchObject({ ...kept, modelRoles: roles });
+
+    store.updateSettings({ motion: "reduce" });
+    expect(JSON.parse(readRawSettings())).toEqual({ ...kept, modelRoles: roles, motion: "reduce" });
   });
 
-  it("keeps Tether's retired Helm model and effort values as written, and validates them", () => {
-    const legacy = { model: "", typedReasoningEffort: "high", spokenReasoningEffort: "low" };
-    expect(store.updateSettings({ helm: { voice: "af_heart", legacy } }).helm).toEqual({ voice: "af_heart", legacy });
-    expect(store.getSettings().helm?.legacy).toEqual(legacy);
-    expect(() => store.updateSettings({ helm: "max" as any })).toThrow("helm must be an object");
-    expect(() => store.updateSettings({ helm: { legacy: { typedReasoningEffort: 5 as any } } })).toThrow("helm.legacy.typedReasoningEffort must be text");
+  it.each([{ tier: "preset1" }, { family: "bad family!" }, "low", null])("ignores the retired hands-free role %j from an older client", (handsFree) => {
+    const updated = store.updateSettings({
+      modelRoles: { handsFree, writer: { family: "claude" } }, helm: { speed: 99 },
+    } as never);
+    expect(updated.modelRoles).toEqual({ writer: { family: "claude" } });
+    expect(updated).not.toHaveProperty("helm");
+    expect(() => store.updateSettings({ modelRoles: { handsfree: { family: "claude" } } } as never)).toThrow("is not a known role");
   });
 
   it("rejects non-boolean browser headed settings", () => {
@@ -416,6 +432,41 @@ describe("settings-store", () => {
     });
   });
 
+  it("reads and saves a row that still holds retired settings, dropping only those", () => {
+    const kept = {
+      theme: "dark",
+      userName: "Alex Example",
+      model: "model-standard",
+      reasoningEffort: "medium",
+      modelPresets: {
+        preset2: { model: "model-standard", reasoningEffort: "medium" },
+        preset3: { model: "model-deep", reasoningEffort: "high", contextTier: "long_context" },
+      },
+      lastModelPreset: "preset2",
+      modelRoles: { chat: { tier: "preset2" }, reviewers: { model: "model-deep" } },
+      bestModels: { model: { model: "model-deep", reasoningEffort: "high" } },
+      chatMic: { keepHeldRecordings: true },
+    };
+    writeRawSettings(JSON.stringify({
+      ...kept,
+      modelAbTest: {
+        enabled: true, a: { tier: "preset2" }, b: { model: "model-new", reasoningEffort: "high" },
+        startedAt: "2026-03-02T09:00:00.000Z", judges: ["model-judge"],
+      },
+      // Values the old validators refused must not make the row unreadable either.
+      skillPacks: [
+        { id: "team", name: "Team", source: { kind: "git", url: "https://git.example.com/team.git" }, tags: ["Work"] },
+        { id: "Bad Id" },
+      ],
+    }));
+
+    expect(store.getSettings()).toEqual({ ...kept, mcpServers: {} });
+    // An open tab from before the update still sends them.
+    store.updateSettings({ theme: "light", modelAbTest: { enabled: false }, skillPacks: [] } as never);
+    expect(createSettingsStore(db).getSettings()).toEqual({ ...kept, theme: "light", mcpServers: {} });
+    expect(JSON.parse(readRawSettings())).toEqual({ ...kept, theme: "light" });
+  });
+
   it("stores and clears the reduced-motion override and rejects unknown values", () => {
     store.updateSettings({ motion: "reduce" });
     expect(store.getSettings().motion).toBe("reduce");
@@ -436,55 +487,4 @@ describe("settings-store", () => {
     expect(readRawSettings()).toBe(raw);
   });
 
-});
-
-describe("settings-store model A/B test", () => {
-  const TIERS = { preset2: { model: "model-standard" }, preset3: { model: "model-deep", reasoningEffort: "high" } };
-  const ON = { enabled: true, a: { tier: "preset2" }, b: { tier: "preset3" } } as const;
-  afterEach(() => vi.useRealTimers());
-
-  it("starts a test when it is turned on or what an arm runs changes, and keeps its start when turned off", () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date("2026-03-02T09:00:00.000Z"));
-    store.updateSettings({ modelPresets: TIERS });
-    // The server owns the start time, whatever a client sends.
-    expect(store.updateSettings({ modelAbTest: { ...ON, startedAt: "2020-01-01T00:00:00.000Z" } }).modelAbTest)
-      .toEqual({ ...ON, startedAt: "2026-03-02T09:00:00.000Z" });
-
-    vi.setSystemTime(new Date("2026-03-02T10:00:00.000Z"));
-    store.updateSettings({ theme: "dark" });
-    expect(store.updateSettings({ modelAbTest: ON }).modelAbTest?.startedAt).toBe("2026-03-02T09:00:00.000Z");
-    expect(store.updateSettings({ modelPresets: { ...TIERS, preset3: { model: "model-deep", reasoningEffort: "low" } } }).modelAbTest?.startedAt)
-      .toBe("2026-03-02T10:00:00.000Z");
-
-    vi.setSystemTime(new Date("2026-03-02T11:00:00.000Z"));
-    const custom = { ...ON, b: { model: "model-new", reasoningEffort: "medium" } };
-    expect(store.updateSettings({ modelAbTest: custom }).modelAbTest).toEqual({ ...custom, startedAt: "2026-03-02T11:00:00.000Z" });
-    expect(store.updateSettings({ modelAbTest: { ...custom, enabled: false } }).modelAbTest)
-      .toEqual({ ...custom, enabled: false, startedAt: "2026-03-02T11:00:00.000Z" });
-
-    // Judge pins re-score old pairs instead of restarting, and survive writes to other settings.
-    vi.setSystemTime(new Date("2026-03-02T12:00:00.000Z"));
-    store.updateSettings({ modelAbTest: { ...custom, enabled: false, judges: [" model-judge ", "model-judge", "model-other"] } });
-    store.updateSettings({ theme: "light" });
-    expect(store.getSettings().modelAbTest)
-      .toEqual({ ...custom, enabled: false, startedAt: "2026-03-02T11:00:00.000Z", judges: ["model-judge", "model-other"] });
-    expect(() => store.updateSettings({ modelAbTest: { ...custom, judges: ["one", "two", "three"] } })).toThrow("at most 2");
-  });
-
-  it("refuses arms that can't run or run the same thing, and ends a test whose tier loses its model", () => {
-    store.updateSettings({ modelPresets: { preset2: TIERS.preset2 } });
-    expect(() => store.updateSettings({ modelAbTest: ON })).toThrow("The Deep tier has no model yet");
-    expect(() => store.updateSettings({ modelAbTest: { ...ON, b: { tier: "preset2" } } })).toThrow("must be different");
-    expect(() => store.updateSettings({ modelAbTest: { ...ON, b: { model: "model-standard" } } })).toThrow("run the same model");
-
-    store.updateSettings({ modelPresets: TIERS, modelAbTest: ON });
-    expect(store.updateSettings({ modelPresets: { preset2: TIERS.preset2 } }).modelAbTest).toMatchObject({ enabled: false });
-  });
-
-  it("reads a saved random test as switched off, since running both arms needs a new yes", () => {
-    store.updateSettings({ modelPresets: TIERS });
-    const legacy = { enabled: true, a: "preset2", b: "preset3", startedAt: "2026-03-01T00:00:00.000Z" } as unknown as typeof ON;
-    expect(store.updateSettings({ modelAbTest: legacy }).modelAbTest).toEqual({ enabled: false, a: { tier: "preset2" }, b: { tier: "preset3" } });
-  });
 });

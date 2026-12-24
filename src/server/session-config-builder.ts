@@ -1,4 +1,3 @@
-import { decideComparisonTwinTool, isComparisonTwinSessionId } from "./comparison-twin.js";
 import { userNameLine } from "../shared/user-name.js";
 import type { SessionHooks } from "@microsoft/copilot-sdk";
 import { createToolResultHook, isRootHook, type ToolResultHookCallbacks } from "./tool-result-hook.js";
@@ -69,7 +68,7 @@ import { pathsEqual } from "./path-utils.js";
 import { formatPreviousRunReport, type PreviousRunReport } from "./scheduled-run-report.js";
 import { BASE_METHOD, BASE_METHOD_REPORTING, BASE_METHOD_ROLE } from "./base-method.js";
 import { BUNDLED_PLAYBOOK_IDS, formatModelRolesBlock, formatSkillRolesBlock, type SkillCatalog } from "./skill-catalog.js";
-import { getBundledSkillsDir, getHomeSkillsDir, type SkillPackRoot } from "./skills-registry.js";
+import { getBundledSkillsDir, getHomeSkillsDir } from "./skills-registry.js";
 import { resolveComputerUsePlugin, type ComputerUsePluginStatus } from "./computer-use-plugin.js";
 import {
   buildCuaMcpServerConfig,
@@ -115,7 +114,7 @@ export interface ScheduleContext {
 export interface SessionConfigOptions {
   sessionId?: string;
   task?: Task | null;
-  /** Inherited task tags for MCP servers and skill packs, without the task prompt or cwd. */
+  /** Inherited task tags for MCP servers, without the task prompt or cwd. */
   mcpServerTask?: Pick<Task, "id" | "groupId"> | null;
   /** The worker's final cwd, when it inherits a workspace rather than resolving its own. */
   cwdOverride?: string;
@@ -123,8 +122,6 @@ export interface SessionConfigOptions {
   modelOverride?: string;
   reasoningEffortOverride?: string;
   contextTierOverride?: CopilotContextTier;
-  /** Starts the chat on this tier, the way a schedule's own tier does: a model A/B test arm. */
-  modelTier?: ModelPresetSlot;
   /** Replaces the base method's role sentence in the preamble (Helm's chat says it is Helm). */
   promptRole?: string;
   /** Guidance appended after the Bridge's own, for chats with a role of their own (Helm). */
@@ -158,10 +155,8 @@ export interface SessionConfigBuilderDeps {
   /** Seconds since the user's last input on this PC; defaults to the Windows session's reading. */
   readIdleSeconds?: () => Promise<number | undefined>;
   computerUsePlatform?: NodeJS.Platform;
-  /** The last skill scan: playbooks, pack folders, roles and extensions. */
-  skillCatalog?: Pick<SkillCatalog, "current" | "packSkillsDir" | "scannedAt">;
-  /** Skill packs a chat loads, given its task's tag names. */
-  skillPacks?: { activeRoots(taskTagNames?: readonly string[]): SkillPackRoot[] };
+  /** The last skill scan: playbooks, roles and extensions. */
+  skillCatalog?: Pick<SkillCatalog, "current" | "scannedAt">;
 }
 
 export interface SessionConfigBuilderCallbacks extends ToolResultHookCallbacks {
@@ -226,11 +221,6 @@ function shouldUseSdkGitHubMcp(
 ): boolean {
   return !buildGitHubCopilotSearchMcpServer(deps.clientEnv)
     && !servers[GITHUB_COPILOT_MCP_SERVER_NAME];
-}
-
-/** Runtime keeps the first skill per name, so home overrides packs, which override bundled. */
-export function orderSkillDirectories(dirs: { bundled: string; packs: readonly string[]; home: string }): string[] {
-  return [...new Set([dirs.home, ...dirs.packs, dirs.bundled])];
 }
 
 type CuaForegroundGuard = ReturnType<typeof createCuaForegroundGuard>;
@@ -320,7 +310,6 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
     modelOverride,
     reasoningEffortOverride,
     contextTierOverride,
-    modelTier,
     forResume,
   } = params.options ?? {};
   const workingDirectory = params.options?.cwdOverride ?? callbacks.resolveEffectiveSessionCwd({ sessionId, task });
@@ -329,14 +318,12 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
   const stagingApplies = isBridgeRepo
     && isBridgeSourceManagementAvailable(deps.runtimePaths?.env ?? process.env, REPO_ROOT);
 
-  // Tags decide tag-linked MCP servers, tag instructions and which skill packs this chat loads.
+  // Tags decide tag-linked MCP servers and tag instructions.
   const tagTask = task ?? params.options?.mcpServerTask;
   const resolvedTags = tagTask && deps.tagStore
     ? deps.tagStore.resolveEffectiveTags(tagTask.id, tagTask.groupId)
     : undefined;
-  const activePacks = deps.skillPacks?.activeRoots(resolvedTags?.tags.map((tag) => tag.name)) ?? [];
-  const catalogSkills = deps.skillCatalog?.current(new Set(activePacks.map((pack) => pack.id))) ?? [];
-  const packSkillDirs = activePacks.map((pack) => deps.skillCatalog?.packSkillsDir(pack.id) ?? pack.root);
+  const catalogSkills = deps.skillCatalog?.current() ?? [];
   const playbookIds = catalogSkills.length || deps.skillCatalog?.scannedAt
     ? catalogSkills.filter((skill) => skill.kind === "playbook").map((skill) => skill.id)
     : BUNDLED_PLAYBOOK_IDS;
@@ -358,11 +345,8 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
       addBuiltInMcpServers(deps, resolvedMcpServers, sessionId),
     ),
     ...(deps.nativeBridgeTools && deps.nativeBridgeTools.length > 0 ? { tools: deps.nativeBridgeTools } : {}),
-    skillDirectories: orderSkillDirectories({
-      bundled: getBundledSkillsDir(REPO_ROOT),
-      packs: packSkillDirs,
-      home: getHomeSkillsDir(callbacks.getCopilotHome()),
-    }),
+    // Runtime keeps the first skill per name, so home overrides bundled.
+    skillDirectories: [...new Set([getHomeSkillsDir(callbacks.getCopilotHome()), getBundledSkillsDir(REPO_ROOT)])],
     ...(disabledSkills.length ? { disabledSkills } : {}),
     customAgents: buildBridgeCustomAgents(),
   };
@@ -443,15 +427,6 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
       },
     };
   }
-  // A comparison twin runs the same request again, so actions outside its chat would happen twice.
-  if (sessionId && isComparisonTwinSessionId(sessionId)) {
-    const inner = cfg.hooks;
-    cfg.hooks = {
-      ...inner,
-      onPreToolUse: async (input, invocation) => decideComparisonTwinTool(input.toolName, input.toolArgs) ?? inner?.onPreToolUse?.(input, invocation),
-    };
-  }
-
   // Asking for the foreground only means something where the Cua guard can refuse it.
   if (!cuaMcpServer) cfg.excludedTools.push(CUA_FOREGROUND_REQUEST_TOOL);
 
@@ -465,13 +440,12 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
 
     const modelMetadata = params.options?.modelMetadata;
     // A tier sets model, effort and context together; if it can't be used, New chats applies.
-    const tierSlot = modelTier ?? scheduleContext?.modelTier;
+    const tierSlot = scheduleContext?.modelTier;
     const scheduleTier = tierSlot && !modelOverride
       ? resolveModelTier(settings, tierSlot, modelMetadata)
       : undefined;
-    if (scheduleTier && "warning" in scheduleTier) {
-      const owner = scheduleContext ? `[trigger] "${scheduleContext.name}"` : "[model-ab-test]";
-      console.warn(`${owner}: ${scheduleTier.warning} Running on the New chats model instead.`);
+    if (scheduleContext && scheduleTier && "warning" in scheduleTier) {
+      console.warn(`[trigger] "${scheduleContext.name}": ${scheduleTier.warning} Running on the New chats model instead.`);
     }
     const tierChoice = scheduleTier?.model ? scheduleTier : undefined;
 
@@ -541,7 +515,7 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
     DOC_LINK_GUIDANCE,
     ...(computerUseGuidance ? [computerUseGuidance] : []),
     ...(imageGenerationEnabled ? [IMAGE_GENERATION_GUIDANCE] : []),
-    // Changes only when skills or packs change; model_roles stays static for prefix caching.
+    // Changes only when skills change; model_roles stays static for prefix caching.
     ...(deps.skillCatalog ? [formatSkillRolesBlock(catalogSkills)] : []),
     formatModelRolesBlock(),
   ].filter((part): part is string => !!part);

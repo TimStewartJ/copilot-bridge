@@ -631,10 +631,6 @@ export function createHelmOpenTaskChatTool(ctx: AppContext): BridgeToolDefinitio
             { promptSource: "automation-handoff", displayPrompt },
           );
 
-          if (ctx.helm?.isHelmSession(invocation.sessionId)) {
-            ctx.helm.watchSession(invocation.sessionId, sessionId);
-          }
-
           if (callKey) {
             persistRecord(callKey, {
               taskId,
@@ -869,8 +865,6 @@ export function createSessionToolDefinitions(ctx: AppContext): BridgeToolDefinit
     },
     handler: async ({ count, authorModels }: { count: number; authorModels?: string[] }, { sessionId, agentId }) => {
       const unavailable = (note: string) => ({ reviewers: [], shortfall: count, note });
-      const comparison = ctx.modelComparisons?.view(sessionId);
-      if (comparison && !comparison.revealed) return unavailable("Comparison models are hidden.");
       if (!authorModels) {
         const author = agentId
           ? (await ctx.sessionManager.readMessagesFromDisk(sessionId, { limit: 1 })).agents.find((a) => a.agentId === agentId)?.model

@@ -1,4 +1,3 @@
-import { type ReactNode } from "react";
 import type { ModelInfo, ModelPresets } from "../api";
 import type {
   LaunchOption,
@@ -45,10 +44,6 @@ interface NewSessionLaunchPanelProps {
   onModelSelectionCommitted?: () => void;
   /** Set when this chat's model, effort or context differ from its tier's. */
   tierChange?: { tierLabel: string; onReset: () => void; onSave: () => void };
-  /** The running comparison's two arms, by name; choosing a tier opts this chat out. */
-  abTestArms?: readonly [string, string];
-  /** Shown above the launch options, such as a task's suggested chats. */
-  suggestions?: ReactNode;
 }
 
 const MODE_OPTIONS: LaunchOption<AgentMode | "persistent">[] = [
@@ -81,8 +76,6 @@ export default function NewSessionLaunchPanel({
   onModeChange,
   onModelSelectionCommitted,
   tierChange,
-  abTestArms,
-  suggestions,
 }: NewSessionLaunchPanelProps) {
   const availableModels = models.filter((model) => model.policy?.state !== "disabled");
   const persistent = typeof mode === "object" && mode.kind === "persistent";
@@ -96,7 +89,6 @@ export default function NewSessionLaunchPanel({
 
         {onWorkerChange && <AnnexChoice value={worker ?? ""} onChange={onWorkerChange} />}
         <div className="space-y-4">
-          {!worker && suggestions}
           <FormRow label="Playbook" htmlFor="new-session-playbook" hideLabel>
             <PlaybookSelect
               id="new-session-playbook"
@@ -135,14 +127,9 @@ export default function NewSessionLaunchPanel({
                 Models could not be loaded.
               </p>
             )}
-            {abTestArms && (
-              <p className={DS.text.meta}>
-                Runs on {abTestArms[0]} and {abTestArms[1]} side by side
-              </p>
-            )}
           </FormRow>
 
-          {!abTestArms && reasoningEffortOptions.length > 0 && (
+          {reasoningEffortOptions.length > 0 && (
             <FormRow label="Effort" hideLabel>
               <LaunchOptionRow
                 ariaLabel="Effort for new session"
@@ -155,7 +142,7 @@ export default function NewSessionLaunchPanel({
             </FormRow>
           )}
 
-          {!abTestArms && contextOptions.length > 0 && (
+          {contextOptions.length > 0 && (
             <FormRow label="Context" hideLabel>
               <LaunchOptionRow
                 ariaLabel="Context for new session"
@@ -186,7 +173,6 @@ export default function NewSessionLaunchPanel({
               }}
             />
             {persistent && <p className={DS.text.meta}>{PERSISTENT_HINT}</p>}
-            {persistent && abTestArms && <p className={DS.text.meta}>No model comparison for this chat.</p>}
           </FormRow>
         </div>
       </div>

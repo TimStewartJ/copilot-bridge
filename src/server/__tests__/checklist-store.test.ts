@@ -106,8 +106,22 @@ describe("checklist-store", () => {
     });
   });
 
-  describe("global (unparented) checklist items", () => {
-    it("global checklist items have independent ordering", () => {
+  describe("retry keys and provenance", () => {
+    it("returns the item a key already created, and refuses the key for another task", () => {
+      const task = taskStore.createTask("Keyed");
+      const item = checklistStore.createChecklistItem(task.id, "Accepted", undefined, { key: "key-one" });
+      expect(checklistStore.createChecklistItem(task.id, "Retry", undefined, { key: "key-one" })).toEqual(item);
+      expect(() => checklistStore.createChecklistItem(taskStore.createTask("Other").id, "Retry", undefined, { key: "key-one" })).toThrow(/different task/);
+    });
+
+    it("remembers which task an item was added to", () => {
+      const task = taskStore.createTask("Origin");
+      expect(checklistStore.createChecklistItem(task.id, "Accepted")).toMatchObject({ originalTaskId: task.id, originalTaskTitle: "Origin" });
+    });
+  });
+
+  describe("checklist items without a task", () => {
+    it("orders them apart from task items", () => {
       const task = taskStore.createTask("Test");
       expect(checklistStore.createChecklistItem(task.id, "First task item").order).toBe(0);
       expect(checklistStore.createChecklistItem(task.id, "Second task item").order).toBe(1);
@@ -117,14 +131,14 @@ describe("checklist-store", () => {
       expect(g2.order).toBe(1);
     });
 
-    it("moves a dated global action from the open list to recently completed", () => {
+    it("lists a dated one as open until it is done", () => {
       const global = checklistStore.createChecklistItem(null, "Global item", "2026-04-01");
       expect(global).toMatchObject({ taskId: null, text: "Global item", deadline: "2026-04-01", done: false });
       const task = taskStore.createTask("Active");
       const local = checklistStore.createChecklistItem(task.id, "Task item");
       expect(checklistStore.listAllOpenChecklistItems().map((item) => item.id)).toEqual([local.id, global.id]);
       checklistStore.updateChecklistItem(global.id, { done: true });
-      expect(checklistStore.listRecentlyCompletedChecklistItems()).toMatchObject([{ id: global.id, taskId: null }]);
+      expect(checklistStore.listAllOpenChecklistItems().map((item) => item.id)).toEqual([local.id]);
     });
 
   });

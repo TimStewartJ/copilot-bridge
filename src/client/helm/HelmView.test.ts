@@ -23,7 +23,6 @@ function conversation(overrides: Partial<HelmConversation>): HelmConversation {
     lastActiveAt: "2026-09-18T09:00:00.000Z",
     turnCount: 4,
     busy: false,
-    handsFree: false,
     lastReplyAt: null,
     replying: false,
     ...overrides,
@@ -62,26 +61,6 @@ const api = vi.hoisted(() => ({
   sendMaterializedFirstPrompt: vi.fn(),
 }));
 
-const handsFree = vi.hoisted(() => ({
-  active: false,
-  sessionId: null as string | null,
-  phase: "ready",
-  error: null as string | null,
-  status: { install: { installed: true } } as { install: { installed: boolean } } | null,
-  refreshStatus: vi.fn(async () => handsFree.status),
-  clearError: vi.fn(() => {
-    handsFree.error = null;
-  }),
-  start: vi.fn(async (target: string | (() => Promise<string>)) => {
-    handsFree.sessionId = typeof target === "string" ? target : await target();
-    handsFree.active = true;
-  }),
-  stop: vi.fn(async () => {
-    handsFree.active = false;
-    handsFree.sessionId = null;
-  }),
-}));
-
 const queryCache = vi.hoisted(() => ({
   setQueryData: vi.fn((_key: unknown, update: unknown) => {
     state.helm = typeof update === "function" ? (update as (previous: unknown) => unknown)(state.helm) : update;
@@ -102,7 +81,6 @@ vi.mock("../api", async () => ({
   sendChatMessage: api.sendChatMessage,
   patchSettings: api.patchSettings,
 }));
-vi.mock("../hooks/queries/useModelComparison", () => ({ isModelHidden: () => false, useModelComparisonQuery: () => ({}) }));
 vi.mock("../first-send-session-cleanup", () => ({ sendMaterializedFirstPrompt: api.sendMaterializedFirstPrompt }));
 const triggers = vi.hoisted(() => ({ list: vi.fn(), act: vi.fn() }));
 vi.mock("../hooks/queries/useTriggers", () => ({
@@ -124,15 +102,10 @@ vi.mock("../components/ChatView", () => ({
     useEffect(() => {
       state.chatViewMounts++;
     }, []);
-    return createElement("div", { "data-chat-view": "true" }, props.emptyState as ReactNode, props.composerAccessory as ReactNode);
+    return createElement("div", { "data-chat-view": "true" }, props.emptyState as ReactNode);
   },
 }));
-vi.mock("../voice/HandsFreeProvider", () => ({ useHandsFree: () => handsFree }));
 vi.mock("../useIsMobile", () => ({ useIsMobile: () => device.phone, useMediaQuery: () => !device.phone }));
-vi.mock("../voice/HandsFreeDock", () => ({
-  HandsFreeDock: () => createElement("div", { "data-dock": "true" }),
-  HandsFreeSetupPanel: () => createElement("div", { "data-setup": "true" }),
-}));
 vi.mock("./helm-api", async () => {
   const actual = await vi.importActual<typeof import("./helm-api")>("./helm-api");
   return {
@@ -177,7 +150,7 @@ function createProps() {
     readDraft: vi.fn(() => SENT_DRAFT),
     releaseDraft: vi.fn(),
     restoreDraft: vi.fn(),
-    getVoiceJob: vi.fn(() => null),
+    getVoiceJob: vi.fn<HelmViewProps["getVoiceJob"]>(() => null),
     startBackgroundVoiceJob: vi.fn(async () => null),
     retryVoiceJobUpload: vi.fn(),
     reviewVoiceJob: vi.fn(),
@@ -213,11 +186,6 @@ describe("HelmView", () => {
     state.chatViewMounts = 0;
     triggers.list.mockReset();
     device.phone = false;
-    handsFree.active = false;
-    handsFree.sessionId = null;
-    handsFree.phase = "ready";
-    handsFree.error = null;
-    handsFree.status = { install: { installed: true } };
     props = createProps();
     harness = await createReactDomHarness();
   });
@@ -293,7 +261,7 @@ describe("HelmView", () => {
     expect((state.helm as HelmState).recent).toEqual([]);
   });
 
-  it("starts as an ordinary Helm chat and docks hands-free on that same conversation", async () => {
+  it("starts as an ordinary Helm chat with the chat mic", async () => {
     state.helm = helmState({ current: conversation({}) });
     await render();
     expect(state.chatViewProps).toMatchObject({
@@ -302,55 +270,15 @@ describe("HelmView", () => {
       busySignal: 3,
       onCreateAndSend: undefined,
       hideVoiceInput: false,
-      composerAccessory: null,
       composerPlaceholder: "Ask Helm…",
     });
     expect(props.getVoiceJob).toHaveBeenCalledWith(SESSION_A);
-    expect(handsFree.refreshStatus).toHaveBeenCalled();
-    expect(state.chatViewProps!.composerTool).toMatchObject({ label: "Hands-free", active: false });
-    await harness.act(() => state.chatViewProps!.composerTool.onSelect());
-    expect(handsFree.start).toHaveBeenCalledWith(SESSION_A);
-
-    await render();
-    expect(state.chatViewProps!.hideVoiceInput).toBe(true);
-    expect(state.chatViewProps!.composerPlaceholder).toContain("read back");
-    expect(findAllByTag(harness.dom.container, "DIV").some((div) => getReactProps(div)?.["data-dock"])).toBe(true);
-    // Same session before and after: entering hands-free changed the mode, not the context.
-    expect(state.chatViewProps!.sessionId).toBe(SESSION_A);
-
-    expect(state.chatViewProps!.composerTool).toMatchObject({ label: "End hands-free", active: true });
-    await harness.act(() => state.chatViewProps!.composerTool.onSelect());
-    expect(handsFree.stop).toHaveBeenCalledOnce();
-    await render();
-    expect(state.chatViewProps).toMatchObject({ sessionId: SESSION_A, hideVoiceInput: false, composerAccessory: null });
   });
 
-  it("creates a conversation on demand when hands-free starts from a fresh Helm", async () => {
-    state.helm = helmState({});
-    api.createHelmConversation.mockResolvedValue(conversation({ sessionId: SESSION_B, turnCount: 0 }));
-    await render();
-    await harness.act(() => state.chatViewProps!.composerTool.onSelect());
-    // A function, not an id: audio starts inside the tap, then the conversation is created.
-    expect(typeof handsFree.start.mock.calls[0]![0]).toBe("function");
-    expect(api.createHelmConversation).toHaveBeenCalledOnce();
-    expect(handsFree.sessionId).toBe(SESSION_B);
-  });
-
-  it("offers speech engine setup instead of starting when it is not installed", async () => {
-    state.helm = helmState({ current: conversation({}) });
-    handsFree.status = { install: { installed: false } };
-    await render();
-    await harness.act(() => state.chatViewProps!.composerTool.onSelect());
-    expect(handsFree.start).not.toHaveBeenCalled();
-    expect(findAllByTag(harness.dom.container, "DIV").some((div) => getReactProps(div)?.["data-setup"])).toBe(true);
-  });
-
-  it.each([false, true])("opens another Helm beside the current one and leaves hands-free alone (phone: %s)", async (phone) => {
+  it.each([false, true])("opens another Helm beside the current one (phone: %s)", async (phone) => {
     device.phone = phone;
     const current = conversation({});
     state.helm = helmState({ current });
-    handsFree.active = true;
-    handsFree.sessionId = SESSION_A;
     const created = conversation({ sessionId: SESSION_B, turnCount: 0, title: null, createdAt: "2026-09-18T10:00:00.000Z" });
     api.createHelmConversation.mockResolvedValue(created);
     await harness.cleanup();
@@ -362,7 +290,6 @@ describe("HelmView", () => {
     await harness.act(() => add.onClick());
     await waitUntilAct(harness.act, () => (state.helm as HelmState).open.length === 2);
 
-    expect(handsFree.stop).not.toHaveBeenCalled();
     expect(api.startFreshHelm).not.toHaveBeenCalled();
     expect(api.deleteHelmConversation).not.toHaveBeenCalled();
     expect((state.helm as HelmState).open.map((entry) => entry.sessionId)).toEqual([SESSION_A, SESSION_B]);
@@ -521,8 +448,7 @@ describe("HelmView", () => {
     expect(panes()).toEqual(["First estimate", "Morning triage"]);
     const archive = "Archive and unpin chat";
     expect(findAllByTag(root, "BUTTON").filter((button) => getReactProps(button)?.["aria-label"] === archive)).toHaveLength(1);
-    handsFree.active = true;
-    handsFree.sessionId = SESSION_B;
+    props.getVoiceJob.mockImplementation((id) => id === SESSION_B ? { composerKey: id, submitMode: "insert", status: "transcribing" } : null);
     await render();
     await click("Preview First estimate · Roof repair");
     const header = () => getReactProps(findAllByTag(root, "A").find(el => el.textContent?.includes("First estimate")))!;
@@ -534,7 +460,7 @@ describe("HelmView", () => {
     await click(archive);
     expect(props.onArchiveSession).not.toHaveBeenCalled();
     await click("Close preview");
-    handsFree.active = false;
+    props.getVoiceJob.mockImplementation(() => null);
     await render();
     await click(archive, findAllByTag(root, "SECTION")[0]);
     expect(props.onArchiveSession).toHaveBeenCalledWith(SESSION_B, true);
@@ -767,7 +693,6 @@ describe("HelmView", () => {
     expect(state.chatViews[SESSION_B]!.urlOwner).toBe(true);
     const view = findButton(pane, (p) => p["aria-label"] === `View original card: ${card.title}`);
     const dialog = () => findAllByTag(root, "DIV").find(el => getReactProps(el)?.role === "dialog" && el !== preview());
-    expect(state.chatViews[SESSION_B]!.composerAccessory).toBeNull();
     await harness.act(() => view.onClick());
     expect(dialog()?.textContent).toContain(card.title);
     expect(dialog()?.textContent).toContain(card.details[0]);
@@ -869,23 +794,6 @@ describe("HelmView", () => {
     const overflow = findAllByTag(harness.dom.container, "SECTION").find((s) => getReactProps(s)?.["aria-label"] === "Overflow");
     expect(overflow?.textContent).toContain("Summer planning");
     expect(overflow?.textContent).toContain("Last train leaves at 8:45.");
-  });
-
-  it("shows why hands-free could not start, and lets the message be dismissed", async () => {
-    state.helm = helmState({ current: conversation({}) });
-    handsFree.phase = "error";
-    handsFree.error = "No microphone found. Check your browser and system audio input.";
-    await render();
-    const alert = findAllByTag(harness.dom.container, "DIV").find((div) => getReactProps(div)?.role === "alert");
-    expect(alert?.textContent).toContain("No microphone found.");
-    // Chat keeps working underneath: hands-free failing is not a Helm failure.
-    expect(state.chatViewProps).toMatchObject({ sessionId: SESSION_A, hideVoiceInput: false, composerAccessory: null });
-
-    const dismiss = findButton(alert, (buttonProps) => buttonProps["aria-label"] === "Dismiss");
-    await harness.act(() => dismiss.onClick());
-    expect(handsFree.clearError).toHaveBeenCalledOnce();
-    await render();
-    expect(findAllByTag(harness.dom.container, "DIV").some((div) => getReactProps(div)?.role === "alert")).toBe(false);
   });
 
   it("marks the chosen starter until delivery, ignores repeat taps, and allows retry after refusal", async () => {

@@ -11,10 +11,10 @@ import {
   type BridgeToolsMcpServer,
 } from "../agent-tools-mcp/index.js";
 
-type ActionAddArgs = { taskId?: string | null; text: string; deadline?: string };
+type ActionAddArgs = { taskId: string; text: string; deadline?: string };
 
 const addProperties = {
-  taskId: { type: ["string", "null"], description: "Optional parent task ID." },
+  taskId: { type: "string", description: "Parent task ID." },
   text: { type: "string", description: "Concrete action text." },
   deadline: { type: "string", description: "Optional deadline in YYYY-MM-DD format." },
   key: { type: "string", description: "Stable key for this accepted commitment; reuse on retries." },
@@ -34,17 +34,13 @@ function createActionHandlers(ctx: AppContext) {
   const store = ctx.checklistStore;
   return {
     add(args: ActionAddArgs & { key?: string; sourceUrl?: string }, invocation: BridgeToolInvocation) {
-      let taskId: string | null = null;
-      if (args.taskId != null) {
-        const task = ensureTask(ctx, args.taskId);
-        if (!task.ok) return toolFailure(task.error);
-        taskId = task.value.id;
-      }
+      const task = ensureTask(ctx, args.taskId);
+      if (!task.ok) return toolFailure(task.error);
       const unknown = Object.keys(args).filter((key) => !Object.hasOwn(addProperties, key));
       if (unknown.length) return toolFailure(`Unknown field(s): ${unknown.join(", ")}`);
       return actionMutation(() => ({
         success: true,
-        action: store.createChecklistItem(taskId, args.text, args.deadline, {
+        action: store.createChecklistItem(task.value.id, args.text, args.deadline, {
           key: args.key, sourceUrl: args.sourceUrl, actor: toolEditActor(invocation),
         }),
       }));
@@ -75,12 +71,12 @@ export function createActionToolDefinitions(ctx: AppContext): BridgeToolDefiniti
   const actions = createActionHandlers(ctx);
   return [
     defineBridgeTool("action_add", {
-      description: "Add an existing task or global checklist item only for accepted executable work, not suggestions, questions, narration or routine reports. Chat by default. Optional stable key dedupes retries; sourceUrl links evidence. Home shows this same checklist item, not a second work record.",
-      parameters: { type: "object", properties: addProperties, required: ["text"] },
+      description: "Add a checklist item to an existing task, only for accepted executable work, not suggestions, questions, narration or routine reports. Chat by default. Optional stable key dedupes retries; sourceUrl links evidence.",
+      parameters: { type: "object", properties: addProperties, required: ["taskId", "text"] },
       handler: actions.add,
     }),
     defineBridgeTool("action_list", {
-      description: "List first-class Actions for a task, or global Actions when taskId is omitted.",
+      description: "List first-class Actions for a task, or existing Actions that belong to no task when taskId is omitted.",
       parameters: {
         type: "object",
         properties: {

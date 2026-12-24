@@ -5,7 +5,6 @@ import type { ModelPresetSlot } from "./model-presets.js";
 export type ModelRole =
   | "chat"
   | "helm"
-  | "handsFree"
   | "helper"
   | "background"
   | "subagents"
@@ -18,7 +17,6 @@ export type ModelRole =
 export const MODEL_ROLES: readonly ModelRole[] = [
   "chat",
   "helm",
-  "handsFree",
   "background",
   "subagents",
   "workers",
@@ -60,13 +58,6 @@ export const MODEL_ROLE_INFO: Record<ModelRole, ModelRoleInfo> = {
     description: "Writes the brief on Home.",
     automatic: "Your default chat model, or the strongest when that's a router",
     recommended: "preset3",
-  },
-  handsFree: {
-    label: "Hands-free",
-    description: "Understands what you say and reads replies back.",
-    automatic: "The Small jobs model",
-    recommended: "preset1",
-    effortNote: "Always low effort, even if the tier is set higher.",
   },
   background: {
     label: "Trigger workers",
@@ -123,7 +114,7 @@ export const MODEL_ROLE_INFO: Record<ModelRole, ModelRoleInfo> = {
 
 /** The roles, in the order and groups Settings › Models shows them. */
 export const MODEL_ROLE_GROUPS: ReadonlyArray<{ label: string; roles: readonly ModelRole[] }> = [
-  { label: "Chats", roles: ["chat", "handsFree"] },
+  { label: "Chats", roles: ["chat"] },
   { label: "Bridge automation", roles: ["helm", "background", "helper"] },
   { label: "Sub-agents", roles: ["subagents", "workers", "coder", "visual", "writer", "reviewers"] },
 ];
@@ -153,7 +144,7 @@ export function isModelRole(value: unknown): value is ModelRole {
 }
 
 /** Roles that run on their recommended tier when nobody chose one. */
-const DEFAULT_TIER_ROLES: ReadonlySet<ModelRole> = new Set(["helm", "handsFree", "helper", "subagents"]);
+const DEFAULT_TIER_ROLES: ReadonlySet<ModelRole> = new Set(["helm", "helper", "subagents"]);
 
 export function defaultRoleTier(role: ModelRole): ModelPresetSlot | undefined {
   return DEFAULT_TIER_ROLES.has(role) ? MODEL_ROLE_INFO[role].recommended : undefined;

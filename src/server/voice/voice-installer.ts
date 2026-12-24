@@ -214,7 +214,7 @@ export class VoiceInstaller {
   install(speechModelIds: readonly string[] = []): Promise<void> {
     if (this.installPromise) return this.installPromise;
     if (!isVoiceTargetSupported(this.target)) {
-      return Promise.reject(new Error(`Voice mode is not supported on ${this.target}`));
+      return Promise.reject(new Error(`The speech engine is not supported on ${this.target}`));
     }
     this.lastError = undefined;
     const named = SPEECH_MODEL_ASSETS.filter((asset) => speechModelIds.includes(asset.id));

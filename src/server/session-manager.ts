@@ -55,7 +55,7 @@ import { resolveSessionPlaybook, toSessionPlaybookView, type SessionPlaybookStor
 import { BUNDLED_PLAYBOOK_IDS, type SkillCatalog } from "./skill-catalog.js";
 import type { CuaDriverStatus } from "./cua-driver.js";
 import type { UnattendedRunStore } from "./unattended-run-store.js";
-import type { SkillPackRoot, SkillSummary } from "./skills-registry.js";
+import type { SkillSummary } from "./skills-registry.js";
 import type { TaskHistoryStore } from "./task-history-store.js";
 import { buildBridgeContextSections, emptyBridgeContextHashes, renderBridgeContextBlock, type BridgeContextSectionName, type PlaybookChoice, type PlaybookContext } from "./session-context-block.js";
 import { HELM_PLAYBOOK, NO_PLAYBOOK, type PlaybookSource, type SessionPlaybookView } from "../shared/workflow-vocabulary.js";
@@ -574,8 +574,7 @@ export interface SessionManagerDeps {
   sessionTitles: SessionTitlesStore;
   sessionWorkspaceStore?: SessionWorkspaceStore;
   sessionPlaybookStore?: SessionPlaybookStore;
-  skillCatalog?: Pick<SkillCatalog, "current" | "packSkillsDir" | "refresh" | "scannedAt">;
-  skillPacks?: { activeRoots(taskTagNames?: readonly string[]): SkillPackRoot[] };
+  skillCatalog?: Pick<SkillCatalog, "current" | "refresh" | "scannedAt">;
   skillUsageStore?: { record(skillName: string, sessionId?: string): void };
   resolveCuaDriver?: () => CuaDriverStatus;
   unattendedRunStore?: Pick<UnattendedRunStore, "noteTurn" | "clear">;
@@ -605,8 +604,6 @@ export interface SessionManagerDeps {
   taskGroupStore?: TaskGroupStore;
   checklistStore?: ChecklistStore;
   settingsStore?: SettingsStore;
-  /** The chat a comparison twin copies, whose task it shares (model-comparison.ts). */
-  comparisonSourceSessionId?(sessionId: string): string | undefined;
   tagStore?: TagStore;
   mcpServerStore?: McpServerStore;
   docsIndex?: DocsIndex;
@@ -824,7 +821,6 @@ export function createSessionManager(ctx: AppContext, opts: CreateSessionManager
     sessionWorkspaceStore: ctx.sessionWorkspaceStore,
     sessionPlaybookStore: ctx.sessionPlaybookStore,
     skillCatalog: ctx.skillCatalog,
-    skillPacks: ctx.skillPacks,
     skillUsageStore: ctx.skillUsageStore,
     ...(ctx.cuaDriver ? { resolveCuaDriver: () => ctx.cuaDriver!.getStatus() } : {}),
     unattendedRunStore: ctx.unattendedRunStore,
@@ -865,7 +861,6 @@ export function createSessionManager(ctx: AppContext, opts: CreateSessionManager
     taskGroupStore: ctx.taskGroupStore,
     checklistStore: ctx.checklistStore,
     settingsStore: ctx.settingsStore,
-    comparisonSourceSessionId: (sessionId) => ctx.modelComparisons?.sourceSessionId(sessionId),
     tagStore: ctx.tagStore,
     mcpServerStore: ctx.mcpServerStore ?? ctx.settingsStore.getMcpServerStore(),
     docsIndex: ctx.docsIndex,
@@ -1019,7 +1014,6 @@ export class SessionManager {
   private readonly inFlightSessionCreations = new Set<Promise<void>>();
   /** Sessions from createDisposableWorkerSession; shutdown aborts them. */
   private readonly disposableWorkerSessions = new Set<AgentSession>();
-  private readonly disposableWorkerTasks = new Map<string, NonNullable<SessionConfigOptions["mcpServerTask"]>>();
   private readonly deletingSessions = new Set<string>();
   private shuttingDown = false;
   private readonly sessionHolds = new SessionHolds();
@@ -1177,7 +1171,6 @@ export class SessionManager {
       taskStore: deps.taskStore,
       copilotHome: deps.copilotHome,
       runtimePaths: deps.runtimePaths,
-      ...(deps.comparisonSourceSessionId ? { taskSourceSessionId: deps.comparisonSourceSessionId } : {}),
       isSessionBusy: (sessionId) => this.isSessionBusy(sessionId),
       onWorkspaceChange: (sessionId, { busy }) => {
         this.bumpConfigVersion(sessionId);
@@ -3246,9 +3239,6 @@ export class SessionManager {
       delete cfg.workingDirectory;
       cfg.systemMessage.content += "\nYou are on a Bridge Annex device. Shell commands and file paths refer to this device. Task folders and the parent's browser and desktop are not shared. Use installed worker tools only.";
     }
-    if (opts.sessionId && opts.mcpServerTask && isDisposableDeferWorkerSessionId(opts.sessionId)) {
-      this.disposableWorkerTasks.set(opts.sessionId, opts.mcpServerTask);
-    }
     return profile ? profile.apply(cfg) : cfg;
   }
 
@@ -3699,7 +3689,6 @@ export class SessionManager {
       const backend = this.backendWork.get(sessionId) ?? await this.getBackendAfterRotation();
       await backend.deleteSession(sessionId);
     } finally {
-      this.disposableWorkerTasks.delete(sessionId);
       this.endBackendWork(sessionId);
     }
   }
@@ -6096,7 +6085,7 @@ export class SessionManager {
         : scheduleContext?.playbook ? { playbook: scheduleContext.playbook, source: "schedule" as const } : undefined;
       const effectivePlaybook = resolveSessionPlaybook(initialPlaybook, fullTask?.playbook);
       // Only playbooks that compare runs (Watch, Sweep) read the previous run's report.
-      const comparesRuns = !!effectivePlaybook && this.skillsForTask(task).some((skill) =>
+      const comparesRuns = !!effectivePlaybook && this.installedSkills().some((skill) =>
         skill.id === effectivePlaybook.playbook && skill.kind === "playbook" && skill.comparePrevious);
       const runScheduleContext = scheduleContext && comparesRuns
         && scheduleContext.previousSessionId && !scheduleContext.previousRunReport
@@ -6879,7 +6868,7 @@ export class SessionManager {
     const profile = this.deps.resolveSessionProfile?.(sessionId);
     if (profile && !profile.usesPlaybooks) return this.prepareProfileContext(sessionId, profile);
     const task = profile ? null : this.findLinkedTask(sessionId) ?? null;
-    const skills = this.skillsForTask(task);
+    const skills = this.installedSkills();
     const catalog = this.deps.skillCatalog;
     const bundledFallback = catalog && !catalog.scannedAt && catalog.current().length === 0 ? BUNDLED_PLAYBOOK_IDS : [];
     const choices: PlaybookChoice[] = bundledFallback.length
@@ -6944,19 +6933,8 @@ export class SessionManager {
     };
   }
 
-  private skillPacksForTask(task?: Pick<Task, "id" | "groupId"> | null): SkillPackRoot[] {
-    const tags = task && this.deps.tagStore?.getEffectiveTaskTags(task.id, task.groupId);
-    return this.deps.skillPacks?.activeRoots(tags?.map((tag) => tag.name)) ?? [];
-  }
-
-  /** The roots playbook_select can read in the same order as the session's skill loading. */
-  getSessionSkillPacks(sessionId: string): SkillPackRoot[] {
-    return this.skillPacksForTask(this.disposableWorkerTasks.get(sessionId) ?? this.findLinkedTask(sessionId));
-  }
-
-  private skillsForTask(task?: Pick<Task, "id" | "groupId"> | null): readonly SkillSummary[] {
-    const catalog = this.deps.skillCatalog;
-    return catalog?.current(new Set(this.skillPacksForTask(task).map((pack) => pack.id))) ?? [];
+  private installedSkills(): readonly SkillSummary[] {
+    return this.deps.skillCatalog?.current() ?? [];
   }
 
   private playbookContext(
@@ -6992,7 +6970,7 @@ export class SessionManager {
     const task = this.findLinkedTask(sessionId);
     const resolved = resolveSessionPlaybook(this.deps.sessionPlaybookStore?.get(sessionId), task?.playbook);
     return toSessionPlaybookView(resolved, (name) =>
-      this.skillsForTask(task).find((skill) => skill.kind === "playbook" && skill.id === name)?.label);
+      this.installedSkills().find((skill) => skill.kind === "playbook" && skill.id === name)?.label);
   }
 
   /** Sets or clears a chat's playbook; it reaches the agent next message, so the cache is kept. */
@@ -7010,7 +6988,7 @@ export class SessionManager {
     if (playbook !== null && playbook !== NO_PLAYBOOK) {
       const catalog = this.deps.skillCatalog;
       if (catalog && !catalog.scannedAt && catalog.current().length === 0) await catalog.refresh();
-      if (!this.skillsForTask(this.findLinkedTask(sessionId)).some((skill) => skill.kind === "playbook" && skill.id === playbook)) {
+      if (!this.installedSkills().some((skill) => skill.kind === "playbook" && skill.id === playbook)) {
         throw new Error(`Playbook "${playbook}" is not installed`);
       }
     }
@@ -7223,8 +7201,8 @@ export class SessionManager {
     return this.runStateController.isSessionStalled(sessionId);
   }
 
-  /** Applies an Autopilot policy to a working run; returns when the run began. */
-  applyCustomAutopilot(sessionId: string, runId: string, mode: CustomAutopilot): number | Promise<number> {
+  /** Applies an Autopilot policy to a working run. */
+  applyCustomAutopilot(sessionId: string, runId: string, mode: CustomAutopilot): void | Promise<void> {
     return this.sessionRunner.applyCustomAutopilot(sessionId, runId, mode);
   }
 

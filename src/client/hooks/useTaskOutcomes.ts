@@ -2,13 +2,13 @@ import { useCallback, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { patchTask, type TaskPatch } from "../api";
 import type { TaskOverviewRow } from "../../shared/task-overview";
-import { outcomePatches, OUTCOME_DONE, setAsidePatches, type TaskOutcome } from "../lib/task-state-ui";
+import { finishPatches } from "../lib/task-state-ui";
 import { claimTaskCompletionFeedback } from "../lib/task-completion-feedback";
 import { haptic } from "../lib/haptics";
 
 export interface OutcomeReceipt { message: string; undo: Array<{ id: string; patch: TaskPatch }> }
 
-/** Applies quiet-task outcomes through the task PATCH, keeping an exact undo. */
+/** Finishes tasks through the task PATCH, keeping an exact undo. */
 export function useTaskOutcomes() {
   const client = useQueryClient();
   const [pending, setPending] = useState(false);
@@ -21,35 +21,32 @@ export function useTaskOutcomes() {
   }, [client]);
 
   /** Resolves true only when every task was changed. */
-  const applyAll = useCallback(async (rows: TaskOverviewRow[], outcome: TaskOutcome, revisitAt?: string): Promise<boolean> => {
+  const finishAll = useCallback(async (rows: TaskOverviewRow[]): Promise<boolean> => {
     if (!rows.length) return false;
     setPending(true); setError("");
     const undo: OutcomeReceipt["undo"] = [];
     try {
       for (const row of rows) {
-        const patches = outcome === "set_aside" ? setAsidePatches(row, revisitAt) : outcomePatches(row, outcome);
+        const patches = finishPatches(row);
         // Our receipt has a full undo; stop the global toast offering a partial one.
-        if (outcome === "finished") claimTaskCompletionFeedback([row.id]);
+        claimTaskCompletionFeedback([row.id]);
         await patchTask(row.id, patches.apply);
         undo.push({ id: row.id, patch: patches.undo });
       }
       const subject = rows.length === 1 ? `“${rows[0].title}”` : `${rows.length} tasks`;
       haptic("success");
-      setReceipt({ message: `${OUTCOME_DONE[outcome]}: ${subject}`, undo });
+      setReceipt({ message: `Marked complete: ${subject}`, undo });
       return true;
     } catch (cause) {
       haptic("error");
       setError(`${cause instanceof Error ? cause.message : String(cause)}${undo.length ? ` (${undo.length} of ${rows.length} changed)` : ""}`);
-      if (undo.length) setReceipt({ message: `${OUTCOME_DONE[outcome]}: ${undo.length} of ${rows.length} tasks`, undo });
+      if (undo.length) setReceipt({ message: `Marked complete: ${undo.length} of ${rows.length} tasks`, undo });
       return false;
     } finally {
       setPending(false);
       await refresh();
     }
   }, [refresh]);
-  const apply = useCallback(async (rows: TaskOverviewRow[], outcome: TaskOutcome, revisitAt?: string): Promise<void> => {
-    await applyAll(rows, outcome, revisitAt);
-  }, [applyAll]);
 
   const undoLast = useCallback(async () => {
     if (!receipt) return;
@@ -65,5 +62,5 @@ export function useTaskOutcomes() {
     }
   }, [receipt, refresh]);
 
-  return { apply, applyAll, undoLast, pending, receipt, error, dismiss: () => { setReceipt(null); setError(""); } };
+  return { finishAll, undoLast, pending, receipt, error, dismiss: () => { setReceipt(null); setError(""); } };
 }

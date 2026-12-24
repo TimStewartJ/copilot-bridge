@@ -65,8 +65,7 @@ export interface PlaybookInfo {
   description: string;
   family: PlaybookFamily;
   evidence: EvidenceKind[];
-  source: "home" | "pack" | "bundled";
-  packName?: string;
+  source: "home" | "bundled";
 }
 
 /** A chat's active playbook. `playbook` is NO_PLAYBOOK when it takes the direct path. */

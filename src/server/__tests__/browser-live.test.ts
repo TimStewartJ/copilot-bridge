@@ -924,7 +924,7 @@ describe("BrowserLiveGateway tickets", () => {
     const { h, ticket } = await createTicketHarness();
     const query = h.liveUrl(ticket).slice(BROWSER_LIVE_WS_PATH.length);
 
-    await expect(h.connect(`/api/voice/ws${query}`)).resolves.toEqual({ status: 404 });
+    await expect(h.connect(`/api/other/ws${query}`)).resolves.toEqual({ status: 404 });
     await expect(h.connect(`${BROWSER_LIVE_WS_PATH}/extra${query}`)).resolves.toEqual({ status: 404 });
     // Neither request spent the ticket; a preview prefix still leads to the live view.
     const view = await h.openWithTicket(ticket, undefined, "/staging/41728153");

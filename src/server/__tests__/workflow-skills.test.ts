@@ -1,13 +1,10 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { createSkillPackManager } from "../skill-packs.js";
 import { createSkillCatalog, formatModelRolesBlock } from "../skill-catalog.js";
 import { createUnattendedRunStore } from "../unattended-run-store.js";
-import { createSettingsStore } from "../settings-store.js";
 import { getBridgeToolDefinitions } from "../agent-tools-mcp/register.js";
 import { createNativeBridgeTools } from "../bridge-native-tools.js";
-import type { SkillPackConfig } from "../../shared/skill-packs.js";
 import { makeTestDir, setupTestDb } from "./helpers.js";
 import { createTestApp } from "./test-app.js";
 
@@ -18,76 +15,6 @@ function writeSkill(dir: string, id: string, metadata: string[] = [], body = "Bo
   const frontmatter = metadata.length ? ["metadata:", ...metadata.map((entry) => `  ${entry}`)] : [];
   writeFileSync(join(dir, id, "SKILL.md"), ["---", `name: ${id}`, "description: d", ...frontmatter, "---", body].join("\n"));
 }
-
-describe("skill pack manager", () => {
-  it("clones a new git pack, fetches an existing one, and keeps the last good sync when a fetch fails", async () => {
-    const dataDir = makeTestDir("packs-data");
-    const pack: SkillPackConfig = { id: "team", name: "Team", source: { kind: "git", url: "https://git.example.com/team/skills.git", ref: "main" } };
-    const calls: string[][] = [];
-    let fetchFails = false;
-    const runGit = vi.fn(async (_cwd: string, args: string[]) => {
-      calls.push(args);
-      if (args[0] === "clone") writeSkill(join(args.at(-1)!, "skills"), "packed");
-      if (args[0] === "clone") mkdirSync(join(args.at(-1)!, ".git"), { recursive: true });
-      if (args[0] === "fetch" && fetchFails) return { ok: false as const, error: "network unreachable" };
-      if (args[0] === "rev-parse") return { ok: true as const, output: "abc1234" };
-      return { ok: true as const, output: "" };
-    });
-    const onChanged = vi.fn();
-    const manager = createSkillPackManager({ dataDir, getPacks: () => [pack], runGit, onChanged, removeTree: async () => {} });
-
-    const cloned = await manager.sync("team");
-    expect(calls[0]).toEqual(["clone", "--depth", "1", "--branch", "main", "--", pack.source.kind === "git" ? pack.source.url : "", join(dataDir, "skill-packs", "team")]);
-    expect(cloned).toMatchObject({ state: "ready", commit: "abc1234", skillCount: 1 });
-    expect(onChanged).toHaveBeenCalledTimes(1);
-
-    await manager.sync("team");
-    expect(calls.map((args) => args[0])).toEqual(["clone", "rev-parse", "remote", "fetch", "reset", "rev-parse"]);
-
-    fetchFails = true;
-    const failed = await manager.sync("team");
-    expect(failed).toMatchObject({ state: "error", commit: "abc1234", error: expect.stringContaining("network unreachable") });
-    // A pack with a good earlier checkout keeps loading while its source is unreachable.
-    expect(manager.activeRoots().map((root) => root.id)).toEqual(["team"]);
-  });
-
-  it("loads untagged packs everywhere and tagged packs only for matching tasks, skipping missing folders", async () => {
-    const present = makeTestDir("pack-present");
-    const packs: SkillPackConfig[] = [
-      { id: "everywhere", name: "Everywhere", source: { kind: "folder", path: present } },
-      { id: "work", name: "Work", source: { kind: "folder", path: present }, tags: ["Work"] },
-      { id: "off", name: "Off", source: { kind: "folder", path: present }, enabled: false },
-      { id: "gone", name: "Gone", source: { kind: "folder", path: join(present, "missing") } },
-    ];
-    const manager = createSkillPackManager({ dataDir: makeTestDir("packs-data"), getPacks: () => packs });
-    const statuses = await manager.listStatuses();
-    expect(statuses.find((status) => status.id === "gone")).toMatchObject({ state: "missing" });
-    expect(manager.activeRoots().map((root) => root.id)).toEqual(["everywhere"]);
-    expect(manager.activeRoots(["work"]).map((root) => root.id)).toEqual(["everywhere", "work"]);
-    expect(manager.activeRoots([], { ignoreTags: true }).map((root) => root.id)).toEqual(["everywhere", "work"]);
-  });
-});
-
-describe("skill pack settings", () => {
-  it.each([
-    [[{ id: "Bad Id", name: "x", source: { kind: "folder", path: "/x" } }], /lower-case/],
-    [[{ id: "a", name: "x", source: { kind: "git", url: "--upload-pack=evil" } }], /git URL/],
-    [[{ id: "a", name: "x", source: { kind: "git", url: "https://git.example.com/a.git", ref: "../main" } }], /branch or tag/],
-    [[{ id: "a", name: "x", source: { kind: "folder", path: "relative/path" } }], /absolute/],
-    [[{ id: "a", name: "x", source: { kind: "folder", path: "/x" } }, { id: "a", name: "y", source: { kind: "folder", path: "/y" } }], /twice/],
-  ])("rejects invalid pack %#", (skillPacks, message) => {
-    const store = createSettingsStore(setupTestDb());
-    expect(() => store.updateSettings({ skillPacks } as never)).toThrow(message);
-  });
-
-  it("stores a normalized pack list and clears it with an empty list", () => {
-    const store = createSettingsStore(setupTestDb());
-    store.updateSettings({ skillPacks: [{ id: "team", name: " Team ", source: { kind: "git", url: "https://git.example.com/a.git" }, enabled: true, tags: ["Work", "Work", " "] }] });
-    expect(store.getSettings().skillPacks).toEqual([{ id: "team", name: "Team", source: { kind: "git", url: "https://git.example.com/a.git" }, tags: ["Work"] }]);
-    store.updateSettings({ skillPacks: [] });
-    expect(store.getSettings().skillPacks).toBeUndefined();
-  });
-});
 
 describe("model roles block", () => {
   it("provides static routing and review policy without duplicating live model settings", () => {
@@ -122,18 +49,13 @@ describe("playbook_select", () => {
     const set = vi.spyOn(ctx.sessionManager, "setSessionPlaybook").mockImplementation(async (_id, playbook, source) => ({
       ...(playbook ? { playbook, source, label: playbook === "none" ? "Direct" : "Research" } : {}),
     }));
-    const active = { id: "active", name: "Active", root: makeTestDir("active-pack") };
-    const inactive = { id: "inactive", name: "Inactive", root: makeTestDir("inactive-pack") };
-    vi.spyOn(ctx.sessionManager, "getSessionSkillPacks").mockReturnValue([active]);
     ctx.skillCatalog = createSkillCatalog({
       getCopilotHome: () => ctx.copilotHome!,
       repoRoot: makeTestDir("empty-bundle"),
-      listPackRoots: () => [inactive, active],
     });
     const homeSkills = join(ctx.copilotHome!, "skills");
     const playbookMetadata = ["bridge-kind: playbook", "bridge-evidence: sourced"];
-    writeSkill(active.root, "research", playbookMetadata, "1. Open the canonical source.");
-    writeSkill(inactive.root, "research", ["bridge-kind: helper"]);
+    writeSkill(homeSkills, "research", playbookMetadata, "1. Open the canonical source.");
     writeSkill(homeSkills, "local-notes", ["bridge-extends: research"], "Save findings to the team notes.");
     const tool = getBridgeToolDefinitions(ctx).find((candidate) => candidate.name === "playbook_select")!;
     const invocation = { sessionId: SESSION, toolCallId: "call-1", toolName: "playbook_select", arguments: {} };
@@ -176,9 +98,9 @@ describe("playbook_select", () => {
     const unknown: any = await tool.handler({ playbook: "astrology" }, invocation);
     expect(JSON.stringify(unknown)).toContain("Installed: research");
 
-    const mainPath = join(active.root, "research", "SKILL.md");
+    const mainPath = join(homeSkills, "research", "SKILL.md");
     const extensionPath = join(homeSkills, "local-notes", "SKILL.md");
-    writeSkill(active.root, "research", playbookMetadata, "Example step.\n".repeat(2_000));
+    writeSkill(homeSkills, "research", playbookMetadata, "Example step.\n".repeat(2_000));
     const long = await tool.handler({ playbook: "research" }, helper);
     expect(long).toMatchObject({
       success: true,

@@ -1,25 +1,18 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
-import { AudioLines, Check, Cpu, Download, Loader2, Mic, RotateCw } from "lucide-react";
+import { Check, Cpu, Download, Loader2, Mic, RotateCw } from "lucide-react";
 import { fetchTranscriptionStatus, type TranscriptionStatus } from "../../api";
 import { describeRecordingLimit } from "../../lib/voice-ui-state";
-import { fetchVoiceStatus, patchChatMic, startVoiceInstall, type ChatMicStatus, type VoiceEngineCapability, type VoiceInstallStatus, type VoiceStatus } from "../../voice/voice-api";
-import { formatBytes } from "../../voice/voice-view-model";
+import { fetchVoiceStatus, patchChatMic, startVoiceInstall, type ChatMicStatus, type VoiceInstallStatus, type VoiceStatus } from "../../voice/voice-api";
 import { SettingsSection } from "./SettingsSection";
 import { settingsSectionAnchor } from "./settings-layout";
 import { DS, cx } from "../../design/tokens";
 import { Button, Details, Notice, Select, SettingList, SettingRow, Switch } from "../../design/primitives";
 import type { ChatMicSettings, SpeechModelId } from "../../../shared/chat-mic.js";
 
-const CAPABILITY_NAMES: Record<VoiceEngineCapability, string> = {
-  asr: "speech recognition",
-  turn: "turn detection",
-  tts: "voice",
-};
-
-function joinNames(names: string[]): string {
-  if (names.length <= 1) return names[0] ?? "";
-  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+function formatBytes(bytes: number): string {
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+  if (bytes >= 1024 ** 2) return `${Math.round(bytes / 1024 ** 2)} MB`;
+  return `${Math.round(bytes / 1024)} KB`;
 }
 
 export function describeInstallBadge(install: VoiceInstallStatus): { text: string; className: string } {
@@ -36,10 +29,8 @@ export function describeEngineState(engine: VoiceStatus["engine"]): string {
   switch (engine.state) {
     case "starting":
       return `${engine.detail ?? "Starting"}…`;
-    case "ready": {
-      const loaded = (engine.loaded ?? []).map((capability) => CAPABILITY_NAMES[capability]);
-      return loaded.length > 0 ? `Running with ${joinNames(loaded)} loaded.` : "Running.";
-    }
+    case "ready":
+      return engine.loaded ? "Running with speech recognition loaded." : "Running.";
     case "failed":
       return `Stopped unexpectedly${engine.detail ? ` (${engine.detail})` : ""}. It restarts the next time it's needed.`;
     default:
@@ -133,7 +124,7 @@ export function SpeechEngineSection() {
     >
       <SettingList>
         <SettingRow
-          label={`${speechModelName(chatMic)} · Smart Turn · Kokoro`}
+          label={speechModelName(chatMic)}
           // agent-text-audit: bridge-text (its own badge text)
           control={<span className={cx("text-xs font-medium", badge.text === "Setup failed" ? "text-error" : "text-text-secondary")}>{badge.text}</span>}
         >
@@ -201,13 +192,6 @@ export function SpeechEngineSection() {
                 />
               </>
             )}
-            <SettingRow
-              label={<span className="inline-flex items-center gap-1.5"><AudioLines size={13} className="text-text-secondary" />Hands-free (Helm)</span>}
-              hint={installStatus?.installed ? "Ready." : "Needs the speech engine."}
-              control={installStatus?.installed ? (
-                <Link to="/helm" className={cx(DS.button.base, DS.button.size.sm, DS.button.variant.secondary)}>Open Helm</Link>
-              ) : undefined}
-            />
             <SettingRow
               label={<span className="inline-flex items-center gap-1.5"><Cpu size={13} className="text-text-secondary" />Engine</span>}
               hint={describeEngineState(voiceStatus.engine)}

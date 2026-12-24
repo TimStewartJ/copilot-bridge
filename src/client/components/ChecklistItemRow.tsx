@@ -1,8 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
-import type { ChecklistItem, DashboardChecklistItem } from "../api";
+import type { ChecklistItem } from "../api";
 import { patchChecklistItem, deleteChecklistItem } from "../api";
 import { deadlineUrgency, deadlineLabel, DEADLINE_STYLES, CHECKBOX_URGENCY } from "../checklist-helpers";
-import { GROUP_COLOR_BG } from "../group-colors";
 import useLongPressMenu from "../hooks/useLongPressMenu";
 import ContextMenu, { CtxItem, CtxDivider } from "./ContextMenu";
 import {
@@ -11,19 +10,17 @@ import {
   CalendarDays,
   CalendarX2,
   Trash2,
-  ExternalLink,
   AlertTriangle,
   X,
 } from "lucide-react";
 import { DS, cx } from "../design/tokens";
-import { IdentitySwatch } from "../design/primitives";
 import { prefersReducedMotion } from "../lib/motion";
 import { haptic } from "../lib/haptics";
 
 // ── Variant-specific props ──────────────────────────────────────
 
 interface BaseProps {
-  checklistItem: ChecklistItem | DashboardChecklistItem;
+  checklistItem: ChecklistItem;
   /** Called after patchChecklistItem for edit/deadline/toggle (default behavior) */
   onUpdate: (checklistItem: ChecklistItem) => void;
   /** Called after deleteChecklistItem completes */
@@ -34,7 +31,6 @@ interface BaseProps {
   onToggle?: () => void;
   /** Called on deadline change. If provided, replaces onUpdate for deadline changes. */
   onDeadlineChange?: (deadline: string | null) => void;
-  onInspectFocusObject?: (id: string) => void;
 }
 
 interface PanelVariantProps extends BaseProps {
@@ -43,35 +39,19 @@ interface PanelVariantProps extends BaseProps {
   highlight?: boolean;
 }
 
-interface DashboardVariantProps extends BaseProps {
-  variant: "dashboard";
-  /** Navigate to the checklist item's parent task */
-  onSelectTask?: () => void;
-  /** Hide the task name pill (e.g. when grouped by task) */
-  hideTaskPill?: boolean;
-}
-
 interface CardVariantProps extends BaseProps {
   variant: "card";
   /** Scroll-to and flash animation */
   highlight?: boolean;
 }
 
-type ChecklistItemRowProps = PanelVariantProps | DashboardVariantProps | CardVariantProps;
-
-// ── Helper to check if checklistItem is DashboardChecklistItem ───
-
-function isDashboardChecklistItem(
-  checklistItem: ChecklistItem | DashboardChecklistItem,
-): checklistItem is DashboardChecklistItem {
-  return "taskTitle" in checklistItem;
-}
+type ChecklistItemRowProps = PanelVariantProps | CardVariantProps;
 
 // ── Component ───────────────────────────────────────────────────
 
 export default function ChecklistItemRow(props: ChecklistItemRowProps) {
   const { checklistItem, onUpdate, onDelete, canDelete = true, variant } = props;
-  const highlight = variant === "dashboard" ? false : (props.highlight ?? false);
+  const highlight = props.highlight ?? false;
 
   const dateRef = useRef<HTMLInputElement>(null);
   const rowRef = useRef<HTMLDivElement>(null);
@@ -191,21 +171,13 @@ export default function ChecklistItemRow(props: ChecklistItemRowProps) {
     }
   }, [checklistItem.done, checklistItem.text]);
 
-  // Dashboard-specific data
-  const dashboardChecklistItem = isDashboardChecklistItem(checklistItem) ? checklistItem : null;
-  const onSelectTask = variant === "dashboard" ? props.onSelectTask : undefined;
-  const hideTaskPill = variant === "dashboard" ? props.hideTaskPill : false;
-
   // Variant-specific styling
   const isPanel = variant === "panel";
-  const isDashboard = variant === "dashboard";
   const isCard = variant === "card";
 
   const rowClass = isPanel
     ? cx("flex items-start gap-1.5 px-3 py-1 group select-none hover:bg-bg-hover rounded-md transition-colors", highlight ? "animate-checklist-highlight" : "", pressing ? "bg-bg-hover scale-[0.98]" : "")
-    : isDashboard
-      ? cx("flex items-center gap-2 px-3 py-1 select-none hover:bg-bg-hover transition-all first:rounded-t-lg last:rounded-b-lg group", pressing ? "bg-bg-hover scale-[0.98]" : "")
-      : cx("flex items-start gap-2 px-3 py-2 select-none rounded-md bg-bg-surface group", highlight ? "animate-checklist-highlight" : "", pressing ? "scale-[0.98]" : "");
+    : cx("flex items-start gap-2 px-3 py-2 select-none rounded-md bg-bg-surface group", highlight ? "animate-checklist-highlight" : "", pressing ? "scale-[0.98]" : "");
 
   const textClass = isPanel
     ? cx("text-xs break-words", checklistItem.done ? "text-text-faint line-through" : "text-text-secondary")
@@ -213,9 +185,6 @@ export default function ChecklistItemRow(props: ChecklistItemRowProps) {
 
   const checkboxSize = isPanel ? "w-3.5 h-3.5" : "w-3.5 h-3.5";
   const checkIconSize = 9;
-
-  // Row click: in panel/card, noop (handled by context menu); in dashboard, navigate
-  const rowClick = isDashboard ? onSelectTask : undefined;
 
   return (
     <>
@@ -225,7 +194,7 @@ export default function ChecklistItemRow(props: ChecklistItemRowProps) {
         data-checklist-item-id={checklistItem.id}
         className={rowClass}
         style={{ WebkitTouchCallout: "none" }}
-        {...bind(checklistItem.id, () => rowClick?.())}
+        {...bind(checklistItem.id, () => {})}
       >
         {/* Checkbox */}
         <button
@@ -233,9 +202,7 @@ export default function ChecklistItemRow(props: ChecklistItemRowProps) {
             e.stopPropagation();
             await handleToggle();
           }}
-          className={cx("shrink-0 flex items-center justify-center", isDashboard
-              ? cx(DS.button.base, DS.button.size.sm, "w-11 h-11 active:bg-bg-hover")
-              : "mt-0.5")}
+          className="shrink-0 flex items-center justify-center mt-0.5"
            aria-label={checklistItem.done ? "Mark incomplete" : "Mark complete"}
         >
           <span className={cx(checkboxSize, "rounded border flex items-center justify-center transition-colors", checklistItem.done
@@ -246,10 +213,7 @@ export default function ChecklistItemRow(props: ChecklistItemRowProps) {
         </button>
 
         {/* Content */}
-        <div
-          className={cx("flex-1 min-w-0", isDashboard && onSelectTask ? "cursor-pointer" : "")}
-          role={isDashboard && onSelectTask ? "button" : undefined}
-        >
+        <div className="flex-1 min-w-0">
           {editing ? (
             <input
               ref={editRef}
@@ -266,32 +230,20 @@ export default function ChecklistItemRow(props: ChecklistItemRowProps) {
           ) : (
             <span
               onClick={(e) => {
-                if (!isDashboard && !checklistItem.done) {
+                if (!checklistItem.done) {
                   e.stopPropagation();
                   startEdit();
                 }
               }}
-              className={cx(textClass, !isDashboard && !checklistItem.done ? "cursor-text" : "")}
+              className={cx(textClass, !checklistItem.done ? "cursor-text" : "")}
             >
               {checklistItem.text}
             </span>
           )}
 
-          {/* Sub-line: deadline + task pill (dashboard) */}
+          {/* Sub-line: deadline */}
           {!editing && (
-            <div className={cx("flex items-center gap-2", isDashboard ? "text-xs mt-0.5" : isPanel ? "" : "mt-0.5")}>
-              {/* Task pill (dashboard only) */}
-              {isDashboard && dashboardChecklistItem?.taskTitle && !hideTaskPill && (
-                <span className={cx(DS.badge.base, "items-center gap-1 truncate max-w-[150px]", dashboardChecklistItem.taskGroupColor
-                    ? cx(GROUP_COLOR_BG[dashboardChecklistItem.taskGroupColor] ?? "", "text-text-secondary")
-                    : "bg-bg-hover text-text-faint")}>
-                  {dashboardChecklistItem.taskGroupColor && (
-                    <IdentitySwatch color={dashboardChecklistItem.taskGroupColor} />
-                  )}
-                  {dashboardChecklistItem.taskTitle}
-                </span>
-              )}
-
+            <div className={cx("flex items-center gap-2", isPanel ? "" : "mt-0.5")}>
               {/* Deadline badge */}
               {checklistItem.deadline && !checklistItem.done && (
                 isPanel ? (
@@ -346,16 +298,6 @@ export default function ChecklistItemRow(props: ChecklistItemRowProps) {
               label="Clear deadline"
               onClick={() => { closeMenu(); handleClearDeadline(); }}
             />
-          )}
-          {isDashboard && onSelectTask && (
-            <>
-              <CtxDivider />
-              <CtxItem
-                icon={<ExternalLink size={14} />}
-                label="Go to task"
-                onClick={() => { closeMenu(); onSelectTask(); }}
-              />
-            </>
           )}
           {canDelete && (
             <>

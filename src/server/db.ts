@@ -6,7 +6,6 @@ import { existsSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseTriggerResultPrompt, triggerDeliverySourceId } from "./triggers/messages.js";
-import { initializeDashboardRetirementSchema } from "./dashboard-retirement-schema.js";
 import { initializeSessionUserMessagesSchema } from "./session-user-messages-schema.js";
 import { migrateHelmWatchersToTriggersOnce, migrateToTriggersOnce } from "./triggers/migration.js";
 import { initializeChatTriggerRetirement } from "./triggers/retirement.js";
@@ -357,36 +356,6 @@ function initSchema(db: DatabaseSync): void {
     );
 
     -- Task ↔ Session links
-    CREATE TABLE IF NOT EXISTS task_teams (
-      taskId TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
-      coordinatorId TEXT,
-      version INTEGER NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS team_runs (
-      id TEXT PRIMARY KEY,
-      taskId TEXT NOT NULL REFERENCES task_teams(taskId) ON DELETE CASCADE,
-      coordinatorId TEXT NOT NULL,
-      active INTEGER NOT NULL,
-      data TEXT NOT NULL
-    );
-    CREATE UNIQUE INDEX IF NOT EXISTS team_run_active_task ON team_runs(taskId) WHERE active=1;
-    CREATE UNIQUE INDEX IF NOT EXISTS team_run_active_lead ON team_runs(coordinatorId) WHERE active=1;
-    CREATE INDEX IF NOT EXISTS team_run_task ON team_runs(taskId);
-
-    CREATE TABLE IF NOT EXISTS team_outcomes (
-      taskId TEXT NOT NULL REFERENCES task_teams(taskId) ON DELETE CASCADE,
-      key TEXT NOT NULL,
-      revision INTEGER NOT NULL,
-      ownerId TEXT NOT NULL,
-      title TEXT NOT NULL,
-      build TEXT NOT NULL,
-      method TEXT NOT NULL,
-      kind TEXT NOT NULL,
-      progressJson TEXT NOT NULL,
-      PRIMARY KEY (taskId, key, revision)
-    );
-
     CREATE TABLE IF NOT EXISTS task_sessions (
       taskId TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
       sessionId TEXT NOT NULL,
@@ -984,6 +953,16 @@ function initSchema(db: DatabaseSync): void {
       ON trigger_runs(triggerId, occurrence) WHERE occurrence IS NOT NULL;
 
     DROP TABLE IF EXISTS push_subscriptions;
+    DROP TABLE IF EXISTS team_runs;
+    DROP TABLE IF EXISTS team_outcomes;
+    DROP TABLE IF EXISTS task_teams;
+    DROP TABLE IF EXISTS session_watches;
+    DROP TABLE IF EXISTS tag_mcp_servers;
+    DROP TABLE IF EXISTS dashboard_retirement;
+    DROP TABLE IF EXISTS task_starters;
+    DROP TABLE IF EXISTS task_starter_refreshes;
+    DROP TABLE IF EXISTS model_comparisons;
+    DROP TABLE IF EXISTS model_ab_assignments;
     DROP TABLE IF EXISTS copilot_usage_sessions;
     DROP TABLE IF EXISTS copilot_usage_scan_state;
     DROP TABLE IF EXISTS copilot_model_prices;
@@ -1144,72 +1123,11 @@ function initSchema(db: DatabaseSync): void {
   addColumn("completion_reports", "openReviewIndexesJson", "TEXT");
   db.exec(`CREATE INDEX IF NOT EXISTS idx_open_reviews ON completion_reports(createdAt)
     WHERE openReviewIndexesJson IS NOT NULL`);
-  // Suggested chats on a task (shared/task-starters.ts). A new set replaces the task's open ones.
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS task_starters (
-      id TEXT PRIMARY KEY,
-      taskId TEXT NOT NULL,
-      position INTEGER NOT NULL,
-      label TEXT NOT NULL,
-      prompt TEXT NOT NULL,
-      playbook TEXT,
-      source TEXT NOT NULL,
-      createdAt TEXT NOT NULL,
-      usedAt TEXT,
-      dismissedAt TEXT
-    );
-    CREATE INDEX IF NOT EXISTS idx_task_starters_task ON task_starters(taskId, position);
-  `);
-  // Each refresh of a task's suggested chats, for the auto-refresh cooldown and daily cap.
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS task_starter_refreshes (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      taskId TEXT NOT NULL,
-      trigger TEXT NOT NULL,
-      startedAt TEXT NOT NULL,
-      finishedAt TEXT,
-      outcome TEXT,
-      count INTEGER
-    );
-    CREATE INDEX IF NOT EXISTS idx_task_starter_refreshes_task ON task_starter_refreshes(taskId, startedAt);
-    CREATE INDEX IF NOT EXISTS idx_task_starter_refreshes_started ON task_starter_refreshes(trigger, startedAt);
-  `);
   // An event's ID in the calendar it was imported from, so a repeat import updates it in place.
   addColumn("calendar_events", "externalId", "TEXT");
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_calendar_events_externalId ON calendar_events(externalId) WHERE externalId IS NOT NULL");
   // The calendar an imported event comes from, so the calendar can say where it came from.
   addColumn("calendar_events", "source", "TEXT");
-  // Side-by-side model comparison pairs (model-comparison.ts); kept when a chat is deleted.
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS model_comparisons (
-      id TEXT PRIMARY KEY,
-      testStartedAt TEXT NOT NULL,
-      mainSessionId TEXT NOT NULL UNIQUE,
-      twinSessionId TEXT UNIQUE,
-      mainArm TEXT NOT NULL CHECK (mainArm IN ('a', 'b')),
-      setupsJson TEXT NOT NULL,
-      taskId TEXT,
-      playbook TEXT,
-      status TEXT NOT NULL,
-      createdAt TEXT NOT NULL,
-      updatedAt TEXT NOT NULL,
-      promptAt TEXT,
-      twinStartedAt TEXT,
-      metricsJson TEXT,
-      judgementJson TEXT,
-      userVote TEXT CHECK (userVote IN ('a', 'b', 'tie')),
-      votedAt TEXT,
-      failure TEXT
-    );
-    CREATE INDEX IF NOT EXISTS idx_model_comparisons_test ON model_comparisons(testStartedAt);
-    CREATE INDEX IF NOT EXISTS idx_model_comparisons_status ON model_comparisons(status);
-  `);
-  addColumn("model_comparisons", "twinStartedAt", "TEXT");
-  addColumn("model_comparisons", "twinRepo", "TEXT");
-  addColumn("model_comparisons", "twinWorktree", "TEXT");
-  addColumn("model_comparisons", "combinedAt", "TEXT");
-  addColumn("model_comparisons", "combinedArm", "TEXT");
-  addColumn("model_comparisons", "dismissedAt", "TEXT");
   // Trajectory classifier results per graded chat: labels, metrics, token counts, never transcript.
   db.exec(`
     CREATE TABLE IF NOT EXISTS chat_grades (
@@ -1226,31 +1144,6 @@ function initSchema(db: DatabaseSync): void {
       result TEXT
     );
   `);
-  // One receipt per chat watching another for its result (session-watch-store.ts).
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS session_watches (
-      id TEXT PRIMARY KEY,
-      watcherSessionId TEXT NOT NULL,
-      targetSessionId TEXT NOT NULL,
-      source TEXT NOT NULL,
-      status TEXT NOT NULL CHECK (status IN ('active', 'fired', 'cancelled')),
-      dispatches INTEGER NOT NULL DEFAULT 1,
-      createdAt TEXT NOT NULL,
-      armedAt TEXT NOT NULL,
-      acceptedAt TEXT,
-      turnEndedAt TEXT,
-      notifiedQuestionIdsJson TEXT NOT NULL DEFAULT '[]',
-      firedAt TEXT,
-      outcome TEXT,
-      inlineToolCallId TEXT,
-      resultJson TEXT
-    );
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_session_watches_active_pair
-      ON session_watches(watcherSessionId, targetSessionId) WHERE status = 'active';
-    CREATE INDEX IF NOT EXISTS idx_session_watches_target ON session_watches(targetSessionId, status);
-    CREATE INDEX IF NOT EXISTS idx_session_watches_watcher ON session_watches(watcherSessionId, status);
-  `);
-
   const taskColumns = db.prepare("PRAGMA table_info(tasks)").all();
   if (!taskColumns.some(column => column.name === "deferred")) {
     db.exec("ALTER TABLE tasks ADD COLUMN deferred INTEGER NOT NULL DEFAULT 0");
@@ -1371,12 +1264,6 @@ function initSchema(db: DatabaseSync): void {
   );
   if (!deferredPromptColumns.has("peerJson")) db.exec("ALTER TABLE deferred_prompts ADD COLUMN peerJson TEXT");
   if (!deferredPromptColumns.has("peerRuntime")) db.exec("ALTER TABLE deferred_prompts ADD COLUMN peerRuntime TEXT");
-  if (!db.prepare("SELECT 1 FROM pragma_table_info('session_watches') WHERE name = 'peerIdsJson'").get()) {
-    db.exec("ALTER TABLE session_watches ADD COLUMN peerIdsJson TEXT NOT NULL DEFAULT '[]'");
-  }
-  if (!db.prepare("SELECT 1 FROM pragma_table_info('session_watches') WHERE name = 'firstIdleJson'").get()) {
-    db.exec("ALTER TABLE session_watches ADD COLUMN firstIdleJson TEXT");
-  }
   const needsPurposeColumn = !deferredPromptColumns.has("purpose");
   const needsSourceIdColumn = !deferredPromptColumns.has("sourceId");
   const hasMessageOutbox = db.prepare(
@@ -1456,7 +1343,19 @@ function initSchema(db: DatabaseSync): void {
     }
   }
 
-  initializeDashboardRetirementSchema(db);
+  // archivedSourcesJson is unused; SQLite cannot drop a column that has a CHECK constraint.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS checklist_item_details (
+      itemId TEXT PRIMARY KEY REFERENCES checklist_items(id) ON DELETE CASCADE,
+      stableKey TEXT UNIQUE, sourceUrl TEXT, originalTaskId TEXT, originalTaskTitle TEXT, orphanedAt TEXT,
+      archivedSourcesJson TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(archivedSourcesJson))
+    );
+    CREATE TRIGGER IF NOT EXISTS checklist_preserve_task_provenance BEFORE DELETE ON tasks BEGIN
+      INSERT INTO checklist_item_details(itemId,originalTaskId,originalTaskTitle,orphanedAt)
+      SELECT id,OLD.id,OLD.title,strftime('%Y-%m-%dT%H:%M:%fZ','now') FROM checklist_items WHERE taskId=OLD.id
+      ON CONFLICT(itemId) DO UPDATE SET originalTaskId=OLD.id,originalTaskTitle=OLD.title,orphanedAt=excluded.orphanedAt;
+    END;
+  `);
   initializeSessionUserMessagesSchema(db);
   settleArchivedTaskConversationsOnce(db);
   migrateToTriggersOnce(db);
@@ -1500,69 +1399,6 @@ function settleArchivedTaskConversationsOnce(db: DatabaseSync): void {
     db.exec("ROLLBACK");
     throw error;
   }
-}
-
-export interface LegacyCoordinationRetirementResult {
-  retiredWatches: number;
-  retiredTeamRuns: number;
-  recordedHistoryTasks: string[];
-}
-
-/** Retires stranded legacy session_watches and team_runs rows idempotently on startup. */
-export function retireLegacyCoordinationState(
-  db: DatabaseSync,
-  now = new Date().toISOString(),
-): LegacyCoordinationRetirementResult {
-  return runInImmediateTransaction(db, () => {
-    let retiredWatches = 0;
-    let retiredTeamRuns = 0;
-    const recordedHistoryTasks: string[] = [];
-
-    const hasTable = (name: string) => Boolean(
-      db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name),
-    );
-
-    if (hasTable("session_watches")) {
-      const watchResult = db.prepare(`
-        UPDATE session_watches
-        SET status = 'cancelled',
-            outcome = 'retired',
-            firedAt = COALESCE(firedAt, ?)
-        WHERE status IN ('active', 'armed', 'pending')
-      `).run(now) as { changes?: number | bigint };
-      retiredWatches = Number(watchResult.changes ?? 0);
-    }
-
-    if (hasTable("team_runs")) {
-      const affectedTaskRows = hasTable("tasks")
-        ? db.prepare(`
-          SELECT DISTINCT tr.taskId
-          FROM team_runs tr
-          JOIN tasks t ON t.id = tr.taskId
-          WHERE tr.active = 1
-          ORDER BY tr.taskId ASC
-        `).all() as Array<{ taskId: string }>
-        : [];
-      const teamRunResult = db.prepare(
-        "UPDATE team_runs SET active = 0 WHERE active = 1",
-      ).run() as { changes?: number | bigint };
-      retiredTeamRuns = Number(teamRunResult.changes ?? 0);
-
-      if (retiredTeamRuns > 0 && affectedTaskRows.length > 0 && hasTable("task_history_entries")) {
-        const insertHistory = db.prepare(`
-          INSERT INTO task_history_entries (taskId, at, source, text)
-          VALUES (?, ?, 'system', ?)
-        `);
-        const note = "Retired legacy active team run during Bridge upgrade.";
-        for (const row of affectedTaskRows) {
-          insertHistory.run(row.taskId, now, note);
-          recordedHistoryTasks.push(row.taskId);
-        }
-      }
-    }
-
-    return { retiredWatches, retiredTeamRuns, recordedHistoryTasks };
-  });
 }
 
 export type { DatabaseSync };

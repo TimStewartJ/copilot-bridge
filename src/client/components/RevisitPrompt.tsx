@@ -36,8 +36,6 @@ function useSaveRevisit(taskId: string, onSaved?: (task: Task) => void) {
 
 interface RevisitChoicesProps {
   task: RevisitTask;
-  /** Ghost buttons sit in a row of other actions; filled ones stand alone in the task's prompt. */
-  variant?: "secondary" | "ghost";
   /** Opens the screen's RevisitLaterDialog, placed outside its scroller and status regions. */
   onLater: () => void;
   onSaved?: (task: Task) => void;
@@ -45,20 +43,20 @@ interface RevisitChoicesProps {
 }
 
 /** Answers a due revisit (resume, later, or drop it); every choice clears it from Needs you. */
-export function RevisitChoices({ task, variant = "secondary", onLater, onSaved, onError }: RevisitChoicesProps) {
+function RevisitChoices({ task, onLater, onSaved, onError }: RevisitChoicesProps) {
   const { pending, save } = useSaveRevisit(task.id, onSaved);
   const report = (message: string) => onError?.(message);
   return <>
-    {task.deferred && <Button size="sm" variant={variant} disabled={pending} title="Back into your task list; the revisit date is cleared"
+    {task.deferred && <Button size="sm" disabled={pending} title="Back into your task list; the revisit date is cleared"
       onClick={() => void save({ deferred: false, nextTouchAt: null }, report)}>Resume task</Button>}
-    <Button size="sm" variant={variant} disabled={pending} onClick={onLater}>Later…</Button>
+    <Button size="sm" disabled={pending} onClick={onLater}>Later…</Button>
     <Button size="sm" variant="ghost" disabled={pending} title={task.deferred ? "Remove the revisit date; the task stays set aside" : "Remove the revisit date"}
       onClick={() => void save({ nextTouchAt: null }, report)}>Clear date</Button>
   </>;
 }
 
 /** Picks when a task should ask to be seen again, and saves it. */
-export function RevisitLaterDialog({ task, onSaved, onClose }: {
+function RevisitLaterDialog({ task, onSaved, onClose }: {
   task: RevisitTask;
   onSaved?: (task: Task) => void;
   onClose: () => void;

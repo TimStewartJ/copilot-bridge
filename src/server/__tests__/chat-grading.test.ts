@@ -13,7 +13,6 @@ import {
   type ChatGrade,
 } from "../chat-grading.js";
 import type { AgentTrajectoryClassification, AgentTrajectoryClassifyRequest, AgentTrajectoryClassifyResult } from "../agent-backend/types.js";
-import { createComparisonTwinSessionId } from "../comparison-twin.js";
 import { createScratchSessionId } from "../scratch-sessions.js";
 
 const GRADED_AT = "2026-03-02T09:00:00.000Z";
@@ -61,6 +60,7 @@ describe("choosing chats to grade", () => {
     { sessionId: "chat-b", model: "model-b", date: "2026-03-03" },
     { sessionId: "chat-scheduled", model: "model-a", date: "2026-03-04" },
     { sessionId: "chat-no-log", model: "model-b", date: "2026-03-04" },
+    { sessionId: createScratchSessionId(), model: "model-a", date: "2026-03-04" },
   ];
 
   it.each([
@@ -75,42 +75,6 @@ describe("choosing chats to grade", () => {
       filters,
     });
     expect(matching.map((chat) => chat.sessionId)).toEqual(expected);
-  });
-});
-
-describe("grading A/B twins", () => {
-  const twin = createComparisonTwinSessionId();
-  const scratch = createScratchSessionId();
-  const chat = (sessionId: string, model: string) => ({ sessionId, model, date: "2026-03-02" });
-  const active = [chat("chat-main", "model-a"), chat(twin, "model-b"), chat(scratch, "model-a")];
-
-  it("grades a twin on its own model but leaves other unlisted chats out", async () => {
-    const matching = await selectChatsForGrading({ active, scheduled: new Set(), hasEventsLog: async () => true, filters: {} });
-    expect(matching).toEqual([
-      { sessionId: "chat-main", model: "model-a", date: "2026-03-02" },
-      { sessionId: twin, model: "model-b", date: "2026-03-02" },
-    ]);
-  });
-
-  it("shows a graded twin under its user chat's title and task, marked as that chat's twin", async () => {
-    const grades = [graded("chat-main", [row({ labels: { outcome: "succeeded" } })]), graded(twin, [row({ labels: { outcome: "failed" } })])];
-    const service = createChatGradesService({
-      store: { listFor: (ids) => grades.filter((grade) => ids.includes(grade.sessionId)) },
-      grader: { start: () => "nothing", status: () => ({ running: false, total: 0, done: 0, judgeTokens: 0 }) },
-      activeChats: () => active,
-      scheduledSessionIds: () => new Set(),
-      hasEventsLog: async () => true,
-      chatTitles: async (ids) => new Map(ids.map((id) => [id, id === "chat-main" ? "Fix the build" : ""])),
-      chatContext: (ids) => new Map(ids.flatMap((id) => (id === "chat-main" ? [[id, { taskId: "task-1", taskTitle: "Build" }]] : []))),
-      twinSourceOf: (id) => (id === twin ? "chat-main" : undefined),
-      readEvents: async () => ({ kind: "missing" }),
-    });
-
-    const { chats } = await service.units({});
-    expect(chats.find((chat) => chat.sessionId === twin)).toMatchObject({
-      title: "Fix the build", model: "model-b", taskId: "task-1", taskTitle: "Build", twinOf: "chat-main",
-    });
-    expect(chats.find((chat) => chat.sessionId === "chat-main")?.twinOf).toBeUndefined();
   });
 });
 

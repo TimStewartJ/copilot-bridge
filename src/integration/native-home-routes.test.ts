@@ -9,7 +9,7 @@ vi.mock("node:fs", async (importOriginal) => {
   return { ...actual, existsSync: withTestSourceCheckout(actual.existsSync) };
 });
 
-describe("native Home API and retained Bridge routes", () => {
+describe("Home API", () => {
   it("uses the existing task and checklist mutations with no dashboard domain", async () => {
     const { app, ctx, db } = createTestApp();
     const task = ctx.taskStore.createTask("Native work", undefined, "ongoing");
@@ -25,7 +25,6 @@ describe("native Home API and retained Bridge routes", () => {
     expect(changed.status).toBe(200);
     expect(ctx.checklistStore.getChecklistItem(item.id)?.done).toBe(true);
     expect(ctx.taskStore.getTask(task.id)?.notes).toBe("Preserved context");
-    for (const retired of ["/api/focus", "/api/focus/alerts", "/api/feed"]) expect((await request(app).get(retired)).status).toBe(410);
     expect((await request(app).get("/api/tasks")).status).toBe(200);
     expect((await request(app).get("/api/settings")).status).toBe(200);
     const retiredPolicy = await request(app).patch("/api/settings").send({ focusNotifications: { enableAuthorizedImmediate: true } });

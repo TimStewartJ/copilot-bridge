@@ -11,10 +11,7 @@ import type { BackgroundCommandStore } from "./background-command-store.js";
 import type { SessionWorkspaceStore } from "./session-workspace-store.js";
 import type { SessionPlaybookStore } from "./session-playbook-store.js";
 import type { SkillCatalog } from "./skill-catalog.js";
-import type { SkillPackManager } from "./skill-packs.js";
 import type { SkillUsageStore } from "./skill-usage-store.js";
-import type { TaskStartersStore } from "./task-starters-store.js";
-import type { TaskStartersService } from "./task-starters.js";
 import type { UnattendedRunStore } from "./unattended-run-store.js";
 import type { TaskHistoryStore } from "./task-history-store.js";
 import type { CompletionReportStore } from "./completion-report-store.js";
@@ -23,7 +20,6 @@ import type { SessionTitlesStore } from "./session-titles.js";
 import type { BridgeSessionStateStore } from "./bridge-session-state-store.js";
 import type { CopilotCliSessionCatalog } from "./copilot-cli-session-catalog.js";
 import type { ReadStateStore } from "./read-state-store.js";
-import type { ModelComparisonService } from "./model-comparison.js";
 import type { ChatGradeStore, ChatGradesService } from "./chat-grading.js";
 import type { ChecklistStore } from "./checklist-store.js";
 import type { DocsStore } from "./docs-store.js";
@@ -57,7 +53,6 @@ import type { HelmBridgeFacade } from "./helm/helm-tools.js";
 import type { HelmStore } from "./helm/helm-store.js";
 import type { HelmThinkerStore } from "./helm/thinker/store.js";
 import type { HelmThinker } from "./helm/thinker/thinker.js";
-import type { VoiceGateway } from "./voice/voice-gateway.js";
 import type { VoiceRuntime } from "./voice/voice-runtime.js";
 import type { CuaDriverInstaller } from "./cua-driver.js";
 
@@ -68,16 +63,11 @@ export interface AppContext {
   sessionMetaStore: SessionMetaStore;
   sessionWorkspaceStore: SessionWorkspaceStore;
   sessionPlaybookStore?: SessionPlaybookStore;
-  /** Cached scan of bundled, home and pack skills with their playbook metadata. */
+  /** Cached scan of bundled and home skills with their playbook metadata. */
   skillCatalog?: SkillCatalog;
-  skillPacks?: SkillPackManager;
   skillUsageStore?: SkillUsageStore;
   /** Installs and locates Cua Driver, the desktop automation engine. */
   cuaDriver?: CuaDriverInstaller;
-  /** Suggested chats on each task panel. */
-  taskStartersStore?: TaskStartersStore;
-  /** Serves, refreshes and auto-refreshes suggested chats; created with the API services. */
-  taskStarters?: TaskStartersService;
   /** Chats where triggers ran turns since the user last wrote there. */
   unattendedRunStore?: UnattendedRunStore;
   taskHistoryStore?: TaskHistoryStore;
@@ -89,8 +79,6 @@ export interface AppContext {
   bridgeSessionStateStore: BridgeSessionStateStore;
   cliSessionCatalog?: CopilotCliSessionCatalog;
   readStateStore: ReadStateStore;
-  /** Side-by-side model comparison: twins, judging and the report (Settings › Models). */
-  modelComparisons?: ModelComparisonService;
   /** Grades chats with Copilot's trajectory classifiers, for the `improve` playbook. */
   chatGrades?: ChatGradesService;
   chatGradeStore?: ChatGradeStore;
@@ -154,9 +142,7 @@ export interface AppContext {
   helmThinkerStore?: HelmThinkerStore;
   /** Helm's passes over every Bridge that write Home's brief and Helm's memory; made with Helm. */
   helmThinker?: HelmThinker;
-  /** Hands-free voice conversations for Helm. Created by the API router. */
-  voiceGateway?: VoiceGateway;
-  /** Local speech engine and installer shared by voice mode and chat mic transcription. */
+  /** Local speech engine and installer for chat mic transcription. */
   voiceRuntime?: VoiceRuntime;
   isStaging?: boolean;
 }

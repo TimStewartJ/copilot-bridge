@@ -33,7 +33,7 @@ function sessionLookup(id: string) {
 
 export type PaneTask = Pick<Task, "id" | "title" | "activeSessionIds">;
 
-export function useHelmPanes(state: HelmState | undefined, pins: ReadonlySet<string>, sessions: readonly Session[], tasks: readonly PaneTask[], listeningId: string | null) {
+export function useHelmPanes(state: HelmState | undefined, pins: ReadonlySet<string>, sessions: readonly Session[], tasks: readonly PaneTask[]) {
   const pinnedPreviews = state?.pinnedPreviews;
   const chatPane = useMemo(() => {
     const names = new Map(tasks.map((task) => [task.id, task.title]));
@@ -51,11 +51,10 @@ export function useHelmPanes(state: HelmState | undefined, pins: ReadonlySet<str
         lastActiveAt: getSessionActivityTime(session) ?? "", lastReplyAt: session.lastVisibleActivityAt ?? null,
         waiting: session.needsUserInput, replying: session.runState === "busy", stalled: session.runState === "stalled",
         triggerActive: !!(session.triggerSummary?.nextRunAt || session.triggerSummary?.runningCount),
-        handsFree: sessionId === listeningId,
         ...(preview ? { preview } : {}),
       };
     };
-  }, [tasks, listeningId, pinnedPreviews]);
+  }, [tasks, pinnedPreviews]);
 
   const catalog = useMemo(() => {
     const byId = new Map<string, HelmPane>();
@@ -74,7 +73,7 @@ export function useHelmPanes(state: HelmState | undefined, pins: ReadonlySet<str
     const sessionId = absent[index]!;
     const session = query.data?.[0];
     resolved.set(sessionId, session ? chatPane(session) : {
-      kind: "missing", sessionId, replying: false, handsFree: false, lastActiveAt: "", lastReplyAt: null,
+      kind: "missing", sessionId, replying: false, lastActiveAt: "", lastReplyAt: null,
       title: query.isFetching ? "Loading chat…" : query.isError ? "Couldn't load chat" : "Chat unavailable",
       retry: query.isFetching ? undefined : () => void query.refetch(),
     });

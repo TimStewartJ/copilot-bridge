@@ -86,7 +86,7 @@ export class CustomAutopilotRun {
   readonly rootTools = new Set<string>();
   private planningStart?: number;
   private update?: { start: number; context: string };
-  private switching?: Promise<number>;
+  private switching?: Promise<void>;
   private commitSwitch?: () => void;
   constructor(private policy?: CustomAutopilot) {}
 
@@ -111,9 +111,12 @@ export class CustomAutopilotRun {
   }
 
   /** Never use immediate send here: an idle CLI can turn it into a new request. */
-  requestSwitch(commit: () => number, ended: Promise<unknown>): Promise<number> {
-    return this.switching ??= new Promise<number>((resolve, reject) => {
-      this.commitSwitch = () => resolve(commit());
+  requestSwitch(commit: () => void, ended: Promise<unknown>): Promise<void> {
+    return this.switching ??= new Promise<void>((resolve, reject) => {
+      this.commitSwitch = () => {
+        commit();
+        resolve();
+      };
       void ended.then(() => {
         if (!this.commitSwitch) return;
         this.commitSwitch = undefined;

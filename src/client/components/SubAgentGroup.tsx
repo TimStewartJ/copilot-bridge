@@ -5,7 +5,6 @@ import remarkBreaks from "remark-breaks";
 import { Bot, ChevronRight, CircleAlert, Loader2 } from "lucide-react";
 import type { ToolArgs, ToolCall } from "../api";
 import { getTranscriptAgentActiveMs, type TranscriptAgent } from "../../shared/transcript-agents.js";
-import { useModelHidden } from "./chat/model-hidden-context";
 import type { ToolCallTreeNode } from "../lib/tool-call-tree";
 import { getToolCallStatus, getToolCallStatusLabel } from "../lib/tool-call-status";
 import { formatDuration, getToolDurationMs } from "../lib/tool-presentation";
@@ -45,13 +44,12 @@ function plural(count: number, noun: string): string {
 }
 
 export function AgentModelDetail({ agent, taskModel }: { agent?: TranscriptAgent; taskModel?: string }) {
-  const hidden = useModelHidden();
   const model = agent?.model ?? agent?.dispatchedModel;
   const requested = agent?.requestedModel ?? (!model ? taskModel : undefined);
   if (!model && !requested) return null;
   return (
     <p className={cx(DS.usage.meta, "flex flex-wrap gap-x-2 [overflow-wrap:anywhere]")}>
-      {hidden ? "Model hidden" : model ? <>
+      {model ? <>
         <span>{agent?.model ? "Model" : "Dispatched model"}: {model}</span>
         {requested && requested !== model && <span className={DS.tone.warning}>Requested: {requested}</span>}
       </> : `Requested model: ${requested}`}

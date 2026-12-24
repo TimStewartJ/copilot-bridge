@@ -1,6 +1,4 @@
 import TaskDatesSection, { useTaskDatesQuery } from "../calendar/TaskDatesSection";
-import { TaskStartersSection } from "./task-sections/TaskStartersSection";
-import type { TaskStarter } from "../../shared/task-starters.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
@@ -50,7 +48,6 @@ import TaskPlaybookRow from "./TaskPlaybookRow";
 import { describeTaskGitStatusSummary } from "../lib/task-git-status-summary";
 import { getTaskPanelAgentSetupExpanded, setTaskPanelAgentSetupExpanded } from "../task-panel-disclosure-state";
 import { useRevealWhenSettled } from "../hooks/useRevealWhenSettled";
-import { useTaskStartersQuery } from "../hooks/queries/useTaskStarters";
 import { TaskContextMenu } from "./task-list";
 import { CtxItem } from "./ContextMenu";
 import WorkspaceDetailsSheet from "./WorkspaceDetailsSheet";
@@ -83,8 +80,6 @@ interface TaskPanelProps {
   activeSessionId: string | null;
   onSelectSession: (sessionId: string) => void;
   onNewSession: (taskId: string) => void;
-  /** Opens a chat with a suggested prompt; false if it didn't. Leaving it out hides suggestions. */
-  onStartSuggestedChat?: (taskId: string, starter: TaskStarter) => boolean;
   onUpdateTask: (
     taskId: string,
     updates: Parameters<typeof patchTask>[1],
@@ -165,7 +160,6 @@ export default function TaskPanel({
   activeSessionId,
   onSelectSession,
   onNewSession,
-  onStartSuggestedChat,
   onUpdateTask,
   onTasksChanged,
   isUnread,
@@ -262,16 +256,13 @@ export default function TaskPanel({
   const latestTaskIdRef = useRef(task?.id ?? null);
   const pendingChecklistItemId = searchParams.get("checklistItem");
 
-  // Everything below the chats loads separately and appears in one step, so nothing above moves.
-  const startersShown = Boolean(onStartSuggestedChat && task?.status === "active" && !task.completedAt);
   // An archived, uncompleted task has no Status fields, so its page stays in Linked.
   const pageInStatus = Boolean(task && !(task.status === "archived" && !task.completedAt));
   const pageQuery = useTaskPageQuery(task?.id ?? "", Boolean(task));
-  const startersQuery = useTaskStartersQuery(task?.id ?? "", Boolean(task) && startersShown);
   const datesQuery = useTaskDatesQuery(task?.id ?? "", Boolean(task));
+  // Everything below the chats loads separately and appears in one step, so nothing above moves.
   const lowerSettled = checklistLoaded
     && (pageInStatus || !pageQuery.isPending)
-    && (!startersShown || !startersQuery.isPending)
     && datesQuery.settled
     && triggers.settled
     && ws.relatedDocsSettled;
@@ -710,13 +701,6 @@ export default function TaskPanel({
           </Section>
 
           <TaskDatesSection taskId={task.id} />
-
-          {startersShown && onStartSuggestedChat && (
-            <TaskStartersSection
-              taskId={task.id}
-              onStart={(starter) => onStartSuggestedChat(task.id, starter)}
-            />
-          )}
 
           {hasLinked && (
             <Section label="Linked" surface>

@@ -48,7 +48,7 @@ describe("getMobileRouteMeta", () => {
   });
 
   it("leaves routes outside the two lists without a segment", () => {
-    for (const pathname of ["/dashboard/focus", "/settings", "/docs", "/search", "/nowhere"]) {
+    for (const pathname of ["/dashboard/home", "/settings", "/docs", "/search", "/nowhere"]) {
       expect(getMobileRouteMeta(pathname).workSegment).toBeNull();
     }
   });
@@ -56,7 +56,7 @@ describe("getMobileRouteMeta", () => {
 
 describe("resolveMobileWorkTabTarget", () => {
   it("reopens the list shown last when Work is tapped from another tab", () => {
-    expect(resolveMobileWorkTabTarget(getMobileRouteMeta("/dashboard/focus"), "chats")).toEqual({ segment: "chats", replace: false });
+    expect(resolveMobileWorkTabTarget(getMobileRouteMeta("/dashboard/home"), "chats")).toEqual({ segment: "chats", replace: false });
     expect(resolveMobileWorkTabTarget(getMobileRouteMeta("/settings"), "tasks")).toEqual({ segment: "tasks", replace: false });
   });
 

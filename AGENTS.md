@@ -15,7 +15,7 @@ Add a rule here only if it applies across the repository and no check enforces i
 
 - Runtime: Node 22+, ESM TypeScript, Express server, React/Vite client, SQLite storage.
 - Server code lives in `src/server/`, client code in `src/client/`, launcher code in `src/launcher.ts`.
-- `src/packages/` holds code that is published to npm by itself and that the Bridge imports by relative path. It must not import anything from the rest of the repository.
+- `src/packages/` holds code that is published to npm by itself; the Bridge imports what it uses by relative path. It must not import anything from the rest of the repository.
 - Use existing stores, platform helpers, test helpers, and API/client patterns before adding new abstractions.
 - This repository is public on GitHub, and a deploy pushes it there. Examples, tests, comments and docs use made-up values (`100.64.0.x`, `<host>.example.ts.net`, `bridge.example.devtunnels.ms`, `user@example.com`, `exampleorg`), never the owner's real addresses, machine names, accounts, people or data copied from their Bridge, and nothing from their employer: org, project or repo names, IDs, colleagues, or work item and pull request titles. Say "the user", never the owner's name: `npm run test:public-audit` fails on any word of the `package.json` `author` (also inside identifiers), and `staging_deploy` refuses a deploy message, commit message or added line that contains one. Only `author` lines, GitHub URLs and the npm scope may carry it.
 
@@ -39,7 +39,7 @@ Add a rule here only if it applies across the repository and no check enforces i
 
 ## Agent output
 
-Never decide anything from the words a model wrote. That covers assistant replies and reasoning, the replies of helper, Helm and hands-free models, sub-agent and defer results, and the free text an agent puts in tool arguments (notes, summaries, titles, descriptions). Do not test such text with `includes`, `startsWith`, `===`, regexes or word lists, and do not ask a model to say a word so that code can look for it.
+Never decide anything from the words a model wrote. That covers assistant replies and reasoning, the replies of helper and Helm models, sub-agent and defer results, and the free text an agent puts in tool arguments (notes, summaries, titles, descriptions). Do not test such text with `includes`, `startsWith`, `===`, regexes or word lists, and do not ask a model to say a word so that code can look for it.
 
 - Decide from a structured signal instead: a tool call and its typed or enum arguments, a JSON reply with enum fields, event types, ids, or the Bridge's own state. When the Bridge needs to know what it said or showed (an offer, a placeholder), it decides that itself and keeps a record, rather than reading it back from text a model can also write.
 - Parsing a defined format in model output is fine (JSON, ids, links, ISO dates, markup the Bridge inserts), and so are display formatting and using the text as a search query.
