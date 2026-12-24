@@ -487,6 +487,10 @@ export function createReadSessionTool(ctx: AppContext, options: ReadSessionToolO
         resolution = { ok: true, session: await callerSession(facade, invocation.sessionId) };
       } else {
         resolution = args.markRead === true ? await findDestination(args.session) : resolveSession(await facade.listSessions(), args.session);
+        if (!resolution.ok && args.markRead !== true) {
+          const archived = await findDestination(args.session, true);
+          if (archived.ok || archived.candidates) resolution = archived;
+        }
       }
       if (!resolution.ok) return resolutionFailure(resolution);
       const { session } = resolution;

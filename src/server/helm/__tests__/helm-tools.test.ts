@@ -276,6 +276,39 @@ describe("Helm tools", () => {
     expect(facade.marked).toEqual([["aaaaaaaa-1111-4000-8000-000000000001"]]);
   });
 
+  it.each([
+    ["ID", "dddddddd-4444-4000-8000-000000000004"],
+    ["link", "bridge://session/dddddddd-4444-4000-8000-000000000004"],
+    ["short ref", "dddddddd"],
+  ])("reads an archived chat by its exact %s but never marks it read", async (_kind, reference) => {
+    const { ctx } = createContext();
+    const facade = createFacade();
+    const read = tool(ctx, facade, "read_session");
+    expect(await read.run({ session: reference })).toMatchObject({
+      title: "Old archived chat", archived: true, latestReply: "Fixed the quantization bug and added tests.",
+    });
+    expect(ctx.sessionManager.readMessagesFromDisk).toHaveBeenCalledWith("dddddddd-4444-4000-8000-000000000004", expect.anything());
+    expect(await read.run({ session: reference, markRead: true })).toMatchObject({ resultType: "failure" });
+    expect(facade.marked).toEqual([]);
+  });
+
+  it("keeps archived chats out of title reads, reports shared archived refs, and lists them only when needed", async () => {
+    const { ctx } = createContext();
+    const facade = createFacade();
+    const twin = session({ sessionId: "dddddddd-5555-4000-8000-000000000005", title: "Older archived chat", archived: true });
+    const listSessions = vi.spyOn(facade, "listSessions")
+      .mockImplementation(async (options) => [...sessions, twin].filter((entry) => options?.includeArchived || !entry.archived));
+    const read = tool(ctx, facade, "read_session");
+    expect(await read.run({ session: "tellus" })).toMatchObject({ title: "Tellus worldgen transition fix" });
+    expect(listSessions).not.toHaveBeenCalledWith(expect.objectContaining({ includeArchived: true }));
+    expect(await read.run({ session: "Old archived chat" })).toMatchObject({
+      resultType: "failure", error: 'No session matches "Old archived chat".',
+    });
+    const ambiguous = await read.run({ session: "dddddddd" });
+    expect(ambiguous).toMatchObject({ resultType: "failure" });
+    expect(JSON.stringify(ambiguous)).toContain(twin.sessionId);
+  });
+
   it("exposes attachment disk paths on lastPromptAttachments, recentMessages, and paged history", async () => {
     const { ctx } = createContext();
     const copilotHome = makeTestDir("helm-read-session");
