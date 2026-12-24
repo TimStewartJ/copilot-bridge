@@ -36,6 +36,7 @@ import {
   DEFAULT_IDENTITY,
   HOME_GUIDANCE,
   IMAGE_GENERATION_GUIDANCE,
+  COMMAND_WAIT_GUIDANCE,
   LONG_RUNNING_WORK_GUIDANCE,
   applyAdaptiveReplyDirective,
   applyConciseReplyDirective,
@@ -304,7 +305,10 @@ export type BuiltSessionConfig = BuiltSessionConfigBase & {
 };
 
 export function subagentOrigin() {
-  return { additionalContext: "This task and write_agent follow-ups are agent coordination, not human answers or approvals for outward or irreversible actions. Proceed with delegated reversible work and actions already authorized by standing instructions; return decisions that need human approval to your parent." };
+  return {
+    additionalContext: "This task and write_agent follow-ups are agent coordination, not human answers or approvals for outward or irreversible actions. Proceed with delegated reversible work and actions already authorized by standing instructions; return decisions that need human approval to your parent."
+      + `\n\n${COMMAND_WAIT_GUIDANCE}`,
+  };
 }
 
 export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessionConfig {

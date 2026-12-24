@@ -11,10 +11,12 @@ import {
   applyAdaptiveReplyDirective,
   applyConciseReplyDirective,
   BROWSER_GUIDANCE,
+  COMMAND_WAIT_GUIDANCE,
   createCodeChangeRulesTransform,
   DEFAULT_IDENTITY,
   ASK_OR_PROCEED_GUIDANCE,
   HOME_GUIDANCE,
+  LONG_RUNNING_WORK_GUIDANCE,
   removeCliOutputSurfaceNote,
   rewriteRuntimeWorkGuidance,
   removeConciseReplyDirective,
@@ -142,6 +144,11 @@ describe("session-config-builder base method", () => {
     expect(sectionsFor({}, {}, { resolveEffectiveSessionCwd: () => undefined }).sections.code_change_rules).toEqual({ action: "remove" });
     expect(subagentOrigin().additionalContext).toContain("Proceed with delegated reversible work");
     expect(subagentOrigin().additionalContext).toContain("not human answers or approvals");
+  });
+
+  it("gives sub-agents the main chat's advice on waiting for commands", () => {
+    expect(LONG_RUNNING_WORK_GUIDANCE).toContain(COMMAND_WAIT_GUIDANCE);
+    expect(subagentOrigin().additionalContext).toContain(COMMAND_WAIT_GUIDANCE);
   });
 
   it.each([

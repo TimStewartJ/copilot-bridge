@@ -56,11 +56,15 @@ export const AGENT_LIFECYCLE_GUIDANCE = `
 * Chat context: use session_set_context to attach or switch this chat to a task (or detach to overview), session_fork_to_task to branch this conversation into a task, and session_reset_context to clear the context window in-place when shifting phases while keeping scrollback. Use trigger_create for unattended recurring or delayed work.
 `.trim();
 
+/** Shared with sub-agents, which do not receive the main chat's system prompt. */
+export const COMMAND_WAIT_GUIDANCE =
+  "When only a command is pending, stay in the turn even if a tool suggests otherwise. Wait in steps of at most 240 seconds, covering initial_wait, read delays and any sleep inside a command, until it finishes. Longer pauses can expire the prompt cache and make the next request much more expensive.";
+
 /** 240 s: cache hit 99.7% within 5 min, missed 94% past 5.5; 45 min: polling cost break-even. */
 export const LONG_RUNNING_WORK_GUIDANCE = `
 **Long-running commands and waiting**
 * Start independent slow commands together, slowest first. Use mode "async" for work taking more than a minute or two when you can do other work meanwhile. Completion notifications are automatic.
-* When only a command is pending, stay in the turn even if a tool suggests otherwise. Wait in steps of at most 240 seconds, covering initial_wait, read delays and any sleep inside a command, until it finishes. Longer pauses can expire the prompt cache and make the next request much more expensive.
+* ${COMMAND_WAIT_GUIDANCE}
 * For an external dependency taking more than about 45 minutes (a pipeline, deployment or person), create a trigger (trigger_create) and end the turn instead of polling; give it a check command when the condition is machine-checkable.
 * Background commands live only while the session stays loaded. Ending the turn still allows a completion wake-up; Bridge keeps the session loaded and holds restarts for about ${Math.round(BACKGROUND_COMMAND_PROTECT_MS / 60_000)} minutes after the command started. Later unloading of an idle session stops its commands and delivers a <bridge_notice> naming them.
 `.trim();
