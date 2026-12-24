@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "./db.js";
-import { runTransaction } from "./db-transaction.js";
+import { runImmediateTransaction } from "./db-transaction.js";
 import type { LogFingerprint, LogPosition } from "./search-chat-log.js";
 import type { SearchableMessage } from "./search-message-projection.js";
 
@@ -35,7 +35,7 @@ export function sentAtMs(timestamp: string | null | undefined): number | null {
 
 /** Drops the index tables, old and new; `createSearchIndex` builds them again. */
 export function clearSearchIndex(db: DatabaseSync): void {
-  runTransaction(db, () => {
+  runImmediateTransaction(db, () => {
     for (const table of [...CHAT_TABLES, "search_tasks", ...LEGACY_CHAT_TABLES]) db.exec(`DROP TABLE IF EXISTS ${table}`);
   });
 }
@@ -63,7 +63,7 @@ export function isSearchIndexBuilt(db: DatabaseSync): boolean {
 }
 
 export function dropLegacyChatIndex(db: DatabaseSync): void {
-  runTransaction(db, () => {
+  runImmediateTransaction(db, () => {
     for (const table of LEGACY_CHAT_TABLES) db.exec(`DROP TABLE IF EXISTS ${table}`);
   });
 }
@@ -184,7 +184,7 @@ export function createSearchChatStore(db: DatabaseSync) {
 
   /** Forgets what was read and starts the chat again, absent from results until `finish`. */
   function restart(sessionId: string, title: string, ino: number): IndexedChat {
-    return runTransaction(db, () => {
+    return runImmediateTransaction(db, () => {
       const previous = get(sessionId);
       if (previous) deleteRows(previous.id);
       return insertChat(sessionId, title, ino);
@@ -192,12 +192,12 @@ export function createSearchChatStore(db: DatabaseSync) {
   }
 
   function append(chat: IndexedChat, messages: readonly SearchableMessage[], read: LogPosition): void {
-    runTransaction(db, () => insertMessages(chat, messages, read));
+    runImmediateTransaction(db, () => insertMessages(chat, messages, read));
   }
 
   /** `source` is the log as it was before reading, so anything written since counts as a change. */
   function finish(chat: IndexedChat, source: LogFingerprint, title: string): void {
-    runTransaction(db, () => markComplete(chat, source, title));
+    runImmediateTransaction(db, () => markComplete(chat, source, title));
   }
 
   /** A chat whose messages are all at hand; without a log, only its title can be found. */
@@ -214,14 +214,14 @@ export function createSearchChatStore(db: DatabaseSync) {
   }
 
   function remove(chats: readonly IndexedChat[]): void {
-    runTransaction(db, () => {
+    runImmediateTransaction(db, () => {
       for (const chat of chats) deleteRows(chat.id);
     });
   }
 
   return {
     get, list, listCompleteIds, countComplete, invalidate, markBuilt, restart, append, finish, insertWhole, remove,
-    transaction: (operation: () => void) => runTransaction(db, operation),
+    transaction: (operation: () => void) => runImmediateTransaction(db, operation),
   };
 }
 

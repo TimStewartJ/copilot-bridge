@@ -10,7 +10,7 @@ import type {
 } from "../shared/search.js";
 import { meaningfulSearchTerms } from "../shared/search-terms.js";
 import type { DatabaseSync } from "./db.js";
-import { runTransaction } from "./db-transaction.js";
+import { runImmediateTransaction } from "./db-transaction.js";
 import type { DocsIndex } from "./docs-index.js";
 import type { GlobalBus } from "./global-bus.js";
 import {
@@ -452,7 +452,7 @@ export function createSearchIndex(db: DatabaseSync, deps: SearchIndexDeps) {
   }
 
   function reconcileTasks(tasks: readonly Task[]): void {
-    runTransaction(db, () => {
+    runImmediateTransaction(db, () => {
       db.exec("DELETE FROM search_tasks");
       const insert = db.prepare("INSERT INTO search_tasks(taskId, title, notes) VALUES (?, ?, ?)");
       for (const task of tasks) insert.run(task.id, task.title, task.notes);

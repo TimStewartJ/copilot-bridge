@@ -7,7 +7,7 @@ import { openDatabase, type DatabaseSync } from "../db.js";
 import { createDocsIndex } from "../docs-index.js";
 import { createDocsStore } from "../docs-store.js";
 import { readLogFingerprint } from "../search-chat-log.js";
-import { clearSearchIndex } from "../search-chat-store.js";
+import { clearSearchIndex, createSearchChatStore } from "../search-chat-store.js";
 import { createSearchIndex } from "../search-index.js";
 import { createSessionMetaStore } from "../session-meta-store.js";
 import { createSessionTitlesStore } from "../session-titles.js";
@@ -663,6 +663,29 @@ describe("global search index", () => {
     const rebuilt = fixture({}, db, copilotHome);
     expect((await rebuilt.index.search(chatRequest)).chats.total).toBe(1);
     await rebuilt.index.shutdown();
+  });
+
+  it("saves a chat it has looked up even when another process tries to write in between", () => {
+    const dataDir = makeTestDir("search-two-writers");
+    const db = openDatabase(dataDir);
+    const other = openDatabase(dataDir);
+    try {
+      other.exec("PRAGMA busy_timeout = 0; CREATE TABLE other_work (id INTEGER)");
+      const store = createSearchChatStore(db);
+      store.transaction(() => {
+        expect(store.get("chat")).toBeUndefined();
+        try {
+          other.exec("INSERT INTO other_work VALUES (1)");
+        } catch {
+          // Turned away while the index writes; the job runner waits its turn instead.
+        }
+        store.insertWhole("chat", "New chat");
+      });
+      expect(store.get("chat")).toMatchObject({ title: "New chat", complete: 1 });
+    } finally {
+      other.close();
+      db.close();
+    }
   });
 
   it("reuses what it indexed after the database is reopened", async () => {
