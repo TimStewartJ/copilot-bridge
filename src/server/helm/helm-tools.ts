@@ -648,7 +648,7 @@ export function createHelmToolDefinitions(
       },
     }),
     defineBridgeTool("find", {
-      description: "Find tasks, sessions and notes by what they are about, not only by title: searches task titles and notes, session titles and chat messages, and the knowledge base. Use it whenever the user names a task or session loosely or by topic (\"the Apple integration task\", \"the standalone app\"), before picking one from task_list or list_sessions. Returns the best matches with the text that matched, names first; tasksMatchedAnyWord means the tasks match only some of the words. If several could fit, ask which one.",
+      description: "Find tasks, sessions and notes by what they are about, not only by title: searches task titles and notes, session titles and chat messages, and the knowledge base. Use it whenever the user names a task or session loosely or by topic (\"the Apple integration task\", \"the standalone app\"), before picking one from task_list or list_sessions. Returns the best matches with the text that matched, names first; tasksMatchedAnyWord means the tasks match only some of the words, and missingWords lists what a session does not mention. If several could fit, ask which one.",
       parameters: {
         type: "object",
         properties: {
@@ -662,10 +662,12 @@ export function createHelmToolDefinitions(
         if (!query) return toolFailure("query is required");
         if (!ctx.searchIndex) return toolFailure("Search is not available on this Bridge right now. Use task_list or list_sessions.");
         const kind = args.kind !== undefined && FIND_KINDS.includes(args.kind) ? args.kind : "all";
-        const request = { q: query, scope: "global" as const, kind, limit: 5, offset: 0, refreshOnly: true };
+        const request = { q: query, scope: "global" as const, kind, limit: 5, offset: 0 };
         let result = await ctx.searchIndex.search(request);
         let matchedAnyWord = false;
-        const found = (value: typeof result) => value.tasks.total + value.chats.total + value.docs.total;
+        // Chats match on any word; only one with every word makes a wider search needless.
+        const found = (value: typeof result) => value.tasks.total + value.docs.total
+          + value.chats.items.filter((chat) => !chat.missingWords).length;
         const topic = topicWords(query);
         const topicQuery = topic.join(" ");
         if (found(result) === 0 && topicQuery && topicQuery !== normalizeTitle(query)) {
@@ -701,6 +703,7 @@ export function createHelmToolDefinitions(
             ...(chat.taskTitle ? { task: chat.taskTitle } : {}),
             ...(chat.matches[0] ? { matched: chat.matches[0].snippet } : {}),
             matchCount: chat.matchCount,
+            ...(chat.missingWords ? { missingWords: chat.missingWords } : {}),
             ...(chat.archived ? { archived: true } : {}),
           })),
           notes: result.docs.items.map((doc) => ({

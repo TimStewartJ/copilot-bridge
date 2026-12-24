@@ -1,11 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatSearchExcerpt, getSearchHighlightTerms } from "./search-text";
-
-describe("getSearchHighlightTerms", () => {
-  it("parses quoted phrases and separate terms for safe highlighting", () => {
-    expect(getSearchHighlightTerms(`"exact phrase" other`)).toEqual(["exact phrase", "other"]);
-  });
-});
+import { formatSearchExcerpt } from "./search-text";
 
 describe("saved document and note excerpts", () => {
   it("preserves code identifiers and inline code text", () => {

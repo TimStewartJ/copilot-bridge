@@ -370,10 +370,23 @@ describe("Helm tools", () => {
     (ctx as { searchIndex?: unknown }).searchIndex = { search };
     const result = await tool(ctx, createFacade(), "find").run({ query: "standalone copilot app apple integration" });
     expect(search).toHaveBeenCalledTimes(2);
-    expect(search.mock.calls[0]![0]).toMatchObject({ q: "standalone copilot app apple integration", scope: "global", kind: "all", refreshOnly: true });
+    expect(search.mock.calls[0]![0]).toMatchObject({ q: "standalone copilot app apple integration", scope: "global", kind: "all" });
     expect(result.matchedAnyWord).toBe(true);
     expect(result.tasks[0]).toMatchObject({ title: "Helm Task Stats and Talk", link: "bridge://task/task-1", matched: "the standalone iPhone app" });
     expect(result.sessions[0]).toMatchObject({ ref: "aaaaaaaa", task: "Helm Task Stats and Talk", matched: "Apple integration", matchCount: 3 });
+  });
+
+  it("find still retries for tasks and notes when the chats have only some of the words", async () => {
+    const { ctx } = createContext();
+    const empty = { items: [], total: 0 };
+    const chat = { sessionId: "aaaaaaaa-1111-4000-8000-000000000001", title: "Porch", archived: false, matchCount: 1, matches: [], missingWords: ["lantern"] };
+    const search = vi.fn(async (request: { anyWord?: boolean }) => ({
+      tasks: request.anyWord ? { items: [{ taskId: "task-1", title: "Lanterns", snippet: "", archived: false }], total: 1 } : empty,
+      chats: { items: [chat], total: 1 }, docs: empty, coverage: { state: "ready" as const, indexedSessions: 1, totalSessions: 1, errors: [] },
+    }));
+    (ctx as { searchIndex?: unknown }).searchIndex = { search };
+    const result = await tool(ctx, createFacade(), "find").run({ query: "porch lantern" });
+    expect(result).toMatchObject({ matchedAnyWord: true, tasks: [{ taskId: "task-1" }], sessions: [{ missingWords: ["lantern"] }] });
   });
 
   it("find drops filler words before retrying, so \"car related task\" searches for car", async () => {
@@ -441,10 +454,11 @@ describe("Helm tools", () => {
     }
     const searchIndex = createSearchIndex(db, {
       copilotHome, taskStore, sessionMetaStore: createSessionMetaStore(db), sessionTitles: createSessionTitlesStore(db),
-      listSessions: async () => [{ sessionId, summary: "Weekly check-in" }],
+      listSessionIds: async () => [sessionId],
+      readSessionTitle: async () => "Weekly check-in",
     });
     try {
-      await searchIndex.reconcile({ q: query, scope: "global", kind: "all", limit: 5, offset: 0 });
+      await searchIndex.refreshAll();
       const result = await tool({ searchIndex } as unknown as AppContext, createFacade(), "find").run({ query });
       expect(result.sessions).toHaveLength(1);
       expect(result.tasks[0]).toMatchObject({ title: "Copilot Bridge", taskId: live.id });

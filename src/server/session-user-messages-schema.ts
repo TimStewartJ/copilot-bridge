@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { isSearchIndexBuilt, MESSAGE_ID_SPAN } from "./search-chat-store.js";
 
 /** Prompts Bridge itself writes into a chat: trigger messages and results, restart notices. */
 const AUTOMATED_PROMPT_PREFIXES = ["<defer>", "<deferred-work-result>", "<trigger-result>", "<trigger>", "<bridge_notice>"];
@@ -14,11 +15,11 @@ export function initializeSessionUserMessagesSchema(db: DatabaseSync): void {
   `);
   if (db.prepare("SELECT 1 FROM session_user_messages_state WHERE key = ?").get(BACKFILL_KEY)) return;
   // Wait for a populated search index; a later start retries rather than settling for no history.
-  if (!tableExists(db, "search_chat_messages") || !tableExists(db, "search_indexed_sessions")
-    || !db.prepare("SELECT 1 FROM search_indexed_sessions LIMIT 1").get()) return;
+  const source = indexedUserMessages(db);
+  if (!source) return;
   db.exec("BEGIN IMMEDIATE");
   try {
-    backfillFromSearchIndex(db);
+    backfillFromSearchIndex(db, source);
     db.prepare("INSERT INTO session_user_messages_state (key, value) VALUES (?, ?)").run(BACKFILL_KEY, new Date().toISOString());
     db.exec("COMMIT");
   } catch (error) {
@@ -31,12 +32,29 @@ function tableExists(db: DatabaseSync, name: string): boolean {
   return !!db.prepare("SELECT 1 FROM sqlite_master WHERE name = ?").get(name);
 }
 
+interface UserMessageRow { sessionId: string; timestamp: string; content: string }
+
+/** Reads the user messages of the search index; one from before an upgrade is the complete one. */
+function indexedUserMessages(db: DatabaseSync): (() => UserMessageRow[]) | undefined {
+  const isFilled = (table: string) => tableExists(db, table) && !!db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get();
+  if (tableExists(db, "search_chat_messages") && isFilled("search_indexed_sessions")) {
+    return () => db.prepare("SELECT sessionId, timestamp, content FROM search_chat_messages WHERE role = 'user' AND timestamp IS NOT NULL")
+      .all() as unknown as UserMessageRow[];
+  }
+  if (!isSearchIndexBuilt(db) || !isFilled("search_chats")) return undefined;
+  return () => db.prepare(`
+    SELECT chat.sessionId, strftime('%Y-%m-%dT%H:%M:%fZ', message.sentAt / 1000.0, 'unixepoch') AS timestamp, message.content
+    FROM search_chats chat JOIN search_messages message
+      ON message.id BETWEEN chat.id * ${MESSAGE_ID_SPAN} AND (chat.id + 1) * ${MESSAGE_ID_SPAN} - 1
+    WHERE message.role = 'user' AND message.sentAt IS NOT NULL
+  `).all() as unknown as UserMessageRow[];
+}
+
 interface DeferWindow { from: number; to: number }
 
 /** Backfill from search index minus Bridge-sent prompts (automation, live defers, run openers). */
-function backfillFromSearchIndex(db: DatabaseSync): void {
-  const rows = db.prepare("SELECT sessionId, timestamp, content FROM search_chat_messages WHERE role = 'user' AND timestamp IS NOT NULL")
-    .all() as Array<{ sessionId: string; timestamp: string; content: string }>;
+function backfillFromSearchIndex(db: DatabaseSync, readUserMessages: () => UserMessageRow[]): void {
+  const rows = readUserMessages();
   const scheduled = new Set(tableExists(db, "bridge_session_state")
     ? (db.prepare("SELECT sessionId FROM bridge_session_state WHERE triggeredBy = 'schedule'").all() as Array<{ sessionId: string }>).map(row => row.sessionId)
     : []);

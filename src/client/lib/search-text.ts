@@ -1,19 +1,14 @@
+import { stripMarkdownInline } from "../components/docs/docs-model";
+import { findTermRanges, meaningfulSearchTerms } from "../../shared/search-terms";
+
 export function getSearchHighlightTerms(query: string): string[] {
-  const terms: string[] = [];
-  const pattern = /"([^"]+)"|(\S+)/g;
-  for (const match of query.matchAll(pattern)) {
-    const term = (match[1] ?? match[2] ?? "").trim();
-    if (term) terms.push(term);
-  }
-  return terms;
+  return meaningfulSearchTerms(query).map((term) => term.text);
 }
 
 export function textMatchesSearchQuery(text: string, query: string): boolean {
-  const lowerText = text.toLocaleLowerCase();
   const terms = getSearchHighlightTerms(query);
-  return terms.length > 0 && terms.every((term) => lowerText.includes(term.toLocaleLowerCase()));
+  return terms.length > 0 && terms.every((term) => findTermRanges(text, term).length > 0);
 }
-import { stripMarkdownInline } from "../components/docs/docs-model";
 
 /** Notes and docs are Markdown; chat excerpts stay literal so code matches are not rewritten. */
 export function formatSearchExcerpt(text: string, query = ""): string {

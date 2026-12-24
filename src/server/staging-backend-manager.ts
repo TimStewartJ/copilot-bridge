@@ -62,7 +62,7 @@ import {
 } from "./staging-command-utils.js";
 import { log } from "./staging-log.js";
 import { parseJsonc } from "./jsonc.js";
-import { clearSearchIndex } from "./search-index.js";
+import { clearSearchIndex } from "./search-chat-store.js";
 import { isolateStagingRuntimeState } from "./staging-seed-state.js";
 
 export interface ActiveStagingBackend {

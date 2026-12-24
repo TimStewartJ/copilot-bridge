@@ -1,7 +1,5 @@
-import { createHash } from "node:crypto";
-import { stat } from "node:fs/promises";
+import { open } from "node:fs/promises";
 import { join } from "node:path";
-import { readJsonlLines } from "./jsonl-lines.js";
 import type {
   BridgeSearchRequest,
   BridgeSearchResponse,
@@ -10,39 +8,32 @@ import type {
   SearchMessageMatch,
   SearchTaskHit,
 } from "../shared/search.js";
+import { meaningfulSearchTerms } from "../shared/search-terms.js";
 import type { DatabaseSync } from "./db.js";
+import { runTransaction } from "./db-transaction.js";
 import type { DocsIndex } from "./docs-index.js";
+import type { GlobalBus } from "./global-bus.js";
 import {
-  projectSearchableMessage,
-  type SearchableMessage,
-} from "./search-message-projection.js";
+  continuesFrom,
+  isMissingFile,
+  readLogFingerprint,
+  readLogSegments,
+  type LogFingerprint,
+} from "./search-chat-log.js";
+import { createChatMatcher, type RankedChat, type TimeRange } from "./search-chat-match.js";
+import { createSearchChatStore, type IndexedChat } from "./search-chat-store.js";
+import { importLegacyChatIndex } from "./search-legacy-import.js";
 import { createPlainSearchSnippet, parseSearchQuery } from "./search-query.js";
 import type { SessionMetaStore } from "./session-meta-store.js";
 import type { SessionTitlesStore } from "./session-titles.js";
 import type { Task, TaskStore } from "./task-store.js";
 
-const RECONCILE_YIELD_INTERVAL = 8;
-const RECONCILE_BATCH_SIZE = 24;
-const FOREGROUND_INDEX_BYTE_BUDGET = 16 * 1024 * 1024;
-const MESSAGE_INSERT_BATCH_SIZE = 500;
-const CANDIDATE_VALIDATION_LIMIT = 100;
+const CHECK_BATCH_SIZE = 32;
+const REMOVAL_BATCH_SIZE = 25;
 const CHAT_MATCHES_PER_SESSION = 5;
-const REMOVAL_BATCH_SIZE = 250;
-/** The newest message time in a set of message rows, as a canonical UTC ISO string. */
-const LATEST_TIMESTAMP_SQL = "strftime('%Y-%m-%dT%H:%M:%fZ', max(julianday(timestamp)))";
-const SEARCH_TABLES = [
-  "search_chat_titles",
-  "search_chat_messages",
-  "search_tasks",
-  "search_indexed_sessions",
-  "search_index_state",
-  "search_quarantined_sessions",
-] as const;
-
-interface SearchSession {
-  sessionId: string;
-  summary?: string;
-}
+const UNTITLED_CHAT = "Untitled chat";
+/** The CLI writes a turn's last lines a moment after the turn ends. */
+const LOG_FLUSH_DELAY_MS = 1_000;
 
 interface SearchIndexDeps {
   copilotHome: string;
@@ -50,392 +41,414 @@ interface SearchIndexDeps {
   sessionMetaStore: SessionMetaStore;
   sessionTitles: SessionTitlesStore;
   docsIndex?: DocsIndex;
-  listSessions: () => Promise<SearchSession[]>;
+  /** Tells the index which chats changed; without it only the full check notices. */
+  globalBus?: GlobalBus;
+  listSessionIds: () => Promise<string[]>;
+  /** False for chats no list shows; their events must not put them in the index. */
+  isListed?: (sessionId: string) => boolean;
+  /** The chat's own title, for one the Bridge has not named. */
   readSessionTitle?: (sessionId: string) => Promise<string | undefined>;
   yieldControl?: () => Promise<void>;
   recordSpan?: (name: string, duration: number, metadata: Record<string, unknown>) => void;
-  foregroundByteBudget?: number;
-  removalBatchSize?: number;
+  /** A search starts a check of every chat when the last one is older than this. */
+  checkIntervalMs?: number;
+  /** How long a search waits for chats that just changed. */
+  catchUpMs?: number;
+  /** How long the very first search waits for an index to search. */
+  firstIndexMs?: number;
 }
 
-/** Cost of one sweep; deleteMs is the full-table scan per chat delete (no sessionId index). */
-interface SweepCost {
-  startedAt: number;
-  chats: number;
-  removed: number;
-  reindexed: number;
-  deleteMs: number;
-  slowestDeleteMs: number;
-  titleLookupMs: number;
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
-interface SourceFingerprint {
-  size: number;
-  mtimeMs: number;
-  ctimeMs: number;
-  digest: string;
+function isSameLog(chat: IndexedChat, source: LogFingerprint | null): boolean {
+  if (!source) return chat.size === -1;
+  return chat.size === source.size && chat.mtimeMs === source.mtimeMs && chat.ctimeMs === source.ctimeMs && chat.ino === source.ino;
 }
 
-interface IndexedSessionRow {
-  sessionId: string;
-  size: number;
-  mtimeMs: number;
-  ctimeMs: number;
-  digest: string;
-}
-
-function isMissingFile(error: unknown): boolean {
-  return typeof error === "object"
-    && error !== null
-    && "code" in error
-    && ((error as { code?: unknown }).code === "ENOENT" || (error as { code?: unknown }).code === "ENOTDIR");
-}
-
-function runTransaction(db: DatabaseSync, operation: () => void): void {
-  db.exec("BEGIN");
-  try {
-    operation();
-    db.exec("COMMIT");
-  } catch (error) {
-    db.exec("ROLLBACK");
-    throw error;
-  }
-}
-
-/** Empties the index of a database copied from another Bridge; `createSearchIndex` rebuilds it. */
-export function clearSearchIndex(db: DatabaseSync): void {
-  runTransaction(db, () => {
-    for (const table of SEARCH_TABLES) db.exec(`DROP TABLE IF EXISTS ${table}`);
-  });
-}
-
-function resolveSessionTitle(
-  session: SearchSession,
-  sessionTitles: SessionTitlesStore,
-  indexedTitle?: string,
-): string {
-  return sessionTitles.getTitle(session.sessionId)?.trim()
-    || session.summary?.trim()
-    || indexedTitle?.trim()
-    || "Untitled chat";
-}
-
-function taskMap(tasks: readonly Task[]): Map<string, Task> {
-  return new Map(tasks.map((task) => [task.id, task]));
-}
-
-function hasDateRange(request: BridgeSearchRequest): boolean {
-  return Boolean(request.after || request.before);
-}
-
-/** `AND` conditions keeping `column` inside the request's date range, with ordered parameters. */
-function dateRangeClause(column: string, request: BridgeSearchRequest): { sql: string; params: string[] } {
-  let sql = "";
-  const params: string[] = [];
-  if (request.after) {
-    sql += ` AND julianday(${column}) >= julianday(?)`;
-    params.push(request.after);
-  }
-  if (request.before) {
-    sql += ` AND julianday(${column}) < julianday(?)`;
-    params.push(request.before);
-  }
-  return { sql, params };
+/** Whether the log may only have grown; `continuesFrom` rules out one cut short and regrown. */
+function mayContinue(chat: IndexedChat, source: LogFingerprint): boolean {
+  if (chat.ino !== source.ino) return false;
+  return chat.complete ? source.size > chat.size : source.size >= chat.position;
 }
 
 function isInDateRange(value: string | undefined, request: BridgeSearchRequest): boolean {
-  if (!hasDateRange(request)) return true;
+  if (!request.after && !request.before) return true;
   const time = Date.parse(value ?? "");
   if (!Number.isFinite(time)) return false;
   return (!request.after || time >= Date.parse(request.after))
     && (!request.before || time < Date.parse(request.before));
 }
 
+function requestedRange(request: BridgeSearchRequest): TimeRange | undefined {
+  if (!request.after && !request.before) return undefined;
+  return {
+    ...(request.after ? { after: Date.parse(request.after) } : {}),
+    ...(request.before ? { before: Date.parse(request.before) } : {}),
+  };
+}
+
 export function createSearchIndex(db: DatabaseSync, deps: SearchIndexDeps) {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS search_indexed_sessions (
-      sessionId TEXT PRIMARY KEY,
-      size INTEGER NOT NULL,
-      mtimeMs REAL NOT NULL,
-      ctimeMs REAL NOT NULL DEFAULT -1,
-      digest TEXT NOT NULL,
-      indexedAt TEXT NOT NULL,
-      lastMessageAt TEXT
-    );
-    CREATE VIRTUAL TABLE IF NOT EXISTS search_chat_titles USING fts5(
-      sessionId UNINDEXED,
-      title
-    );
-    CREATE VIRTUAL TABLE IF NOT EXISTS search_chat_messages USING fts5(
-      sessionId UNINDEXED,
-      sourceEventId UNINDEXED,
-      role UNINDEXED,
-      timestamp UNINDEXED,
-      content
-    );
-    CREATE VIRTUAL TABLE IF NOT EXISTS search_tasks USING fts5(
-      taskId UNINDEXED,
-      title,
-      notes
-    );
-    CREATE TABLE IF NOT EXISTS search_index_state (
-      key TEXT PRIMARY KEY,
-      value TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS search_quarantined_sessions (
-      sessionId TEXT PRIMARY KEY,
-      reason TEXT NOT NULL,
-      quarantinedAt TEXT NOT NULL
-    );
-  `);
-  db.exec(`
-    CREATE TEMP TABLE IF NOT EXISTS search_pending_messages (
-      sourceEventId TEXT NOT NULL,
-      role TEXT NOT NULL,
-      timestamp TEXT,
-      content TEXT NOT NULL
-    );
-    CREATE TEMP TABLE IF NOT EXISTS search_removed_sessions (
-      sessionId TEXT PRIMARY KEY
-    ) WITHOUT ROWID;
-  `);
-  const indexedSessionColumns = db.prepare("PRAGMA table_info(search_indexed_sessions)").all() as Array<{ name?: string }>;
-  if (!indexedSessionColumns.some((column) => column.name === "ctimeMs")) {
-    db.exec("ALTER TABLE search_indexed_sessions ADD COLUMN ctimeMs REAL NOT NULL DEFAULT -1");
-  }
-  // One transaction: a column added without values stays empty, as unchanged chats are not re-read.
-  if (!indexedSessionColumns.some((column) => column.name === "lastMessageAt")) {
-    runTransaction(db, () => {
-      db.exec("ALTER TABLE search_indexed_sessions ADD COLUMN lastMessageAt TEXT");
-      db.exec(`
-        UPDATE search_indexed_sessions SET lastMessageAt = latest.lastMessageAt
-        FROM (
-          SELECT sessionId, ${LATEST_TIMESTAMP_SQL} AS lastMessageAt
-          FROM search_chat_messages GROUP BY sessionId
-        ) AS latest
-        WHERE latest.sessionId = search_indexed_sessions.sessionId
-      `);
-    });
-  }
+  const store = createSearchChatStore(db);
+  const matcher = createChatMatcher(db);
+  db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS search_tasks USING fts5(taskId UNINDEXED, title, notes)");
 
-  // Reproject old automation roles on the regular bounded sweep, without touching event logs.
-  if (!db.prepare("SELECT 1 FROM search_index_state WHERE key = 'coordination-v1'").get()) {
-    runTransaction(db, () => {
-      db.exec("UPDATE search_indexed_sessions SET mtimeMs = -1 WHERE size >= 0");
-      db.exec("INSERT INTO search_index_state(key, value) VALUES ('coordination-v1', '1')");
-    });
-  }
+  const checkIntervalMs = deps.checkIntervalMs ?? 60_000;
+  const catchUpMs = deps.catchUpMs ?? 250;
+  const firstIndexMs = deps.firstIndexMs ?? 2_000;
+  const isListed = deps.isListed ?? (() => true);
 
-  let activeWrite: Promise<string[]> | null = null;
-  let pendingSessionIds: string[] = [];
-  let sweepErrors: string[] = [];
-  let backgroundScheduled = false;
-  let sweepSessions: SearchSession[] = [];
-  let sweep: SweepCost | undefined;
-  // Read once: no sessionId index, so per-chat title reads scan the table; title writers update it.
-  let indexedTitles: Map<string, string> | undefined;
+  // Chats someone is waiting for, and chats a full check found changed. One worker takes both.
+  const urgent = new Set<string>();
+  const backlog = new Set<string>();
+  const runningChats = new Set<string>();
+  const settlingChats = new Map<string, ReturnType<typeof setTimeout>>();
+  const rewrittenChats = new Set<string>();
+  const chatErrors = new Map<string, string>();
+  const waiters = new Set<() => void>();
+  let generalError: string | undefined;
+  let checkRequested = false;
+  let lastCheckAt: number | undefined;
+  let importPending = true;
+  let refreshing: string | undefined;
+  let working: Promise<void> | undefined;
   let stopped = false;
-  const deferredChangedSessionIds = new Set<string>();
+
+  const eventsPath = (sessionId: string) => join(deps.copilotHome, "session-state", sessionId, "events.jsonl");
 
   async function yieldControl(): Promise<void> {
-    if (deps.yieldControl) {
-      await deps.yieldControl();
+    if (deps.yieldControl) await deps.yieldControl();
+    else await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+
+  async function resolveTitle(sessionId: string, indexedTitle: string | undefined): Promise<string> {
+    return deps.sessionTitles.getTitle(sessionId)?.trim()
+      || (await deps.readSessionTitle?.(sessionId))?.trim()
+      || indexedTitle
+      || UNTITLED_CHAT;
+  }
+
+  /** Brings one chat up to date, reading only what its log gained when it has only grown. */
+  async function refreshChat(sessionId: string): Promise<void> {
+    // Taken before the first wait, so a history cut that arrives later is left for the next read.
+    if (rewrittenChats.delete(sessionId)) store.invalidate(sessionId);
+    const indexed = store.get(sessionId);
+    const [source, title] = await Promise.all([
+      readLogFingerprint(eventsPath(sessionId)),
+      resolveTitle(sessionId, indexed?.title),
+    ]);
+    if (stopped) return;
+    if (!source) {
+      if (!indexed || indexed.size !== -1 || !indexed.complete || indexed.title !== title) {
+        store.transaction(() => store.insertWhole(sessionId, title));
+      }
       return;
     }
-    await new Promise<void>((resolve) => setImmediate(resolve));
-  }
+    if (indexed?.complete && isSameLog(indexed, source)) {
+      if (indexed.title !== title) store.finish(indexed, source, title);
+      return;
+    }
 
-  function insertPendingMessages(messages: readonly SearchableMessage[]): void {
-    if (messages.length === 0) return;
-    runTransaction(db, () => {
-      const insert = db.prepare(`
-        INSERT INTO search_pending_messages(sourceEventId, role, timestamp, content)
-        VALUES (?, ?, ?, ?)
-      `);
-      for (const message of messages) {
-        insert.run(message.sourceEventId, message.role, message.timestamp ?? null, message.content);
-      }
-    });
-  }
-
-  async function stageStableSession(sessionId: string): Promise<SourceFingerprint | null> {
-    const eventsPath = join(deps.copilotHome, "session-state", sessionId, "events.jsonl");
-    let before: Awaited<ReturnType<typeof stat>>;
+    const file = await open(eventsPath(sessionId));
     try {
-      before = await stat(eventsPath);
-    } catch (error) {
-      if (isMissingFile(error)) return null;
-      throw error;
+      const { size, mtimeMs, ctimeMs, ino } = await file.stat();
+      const opened = { size, mtimeMs, ctimeMs, ino };
+      const continues = indexed && mayContinue(indexed, opened) && await continuesFrom(file, indexed);
+      if (stopped) return;
+      const chat = continues ? indexed : store.restart(sessionId, title, ino);
+      for await (const { messages, ...read } of readLogSegments(file, chat.position, size)) {
+        if (stopped) return;
+        store.append(chat, messages, read);
+        await yieldControl();
+        if (stopped) return;
+      }
+      store.finish(chat, opened, title);
+    } finally {
+      await file.close();
     }
+  }
 
-    db.exec("DELETE FROM search_pending_messages");
-    const hash = createHash("sha256");
-    const pending: SearchableMessage[] = [];
-    let lineNumber = 0;
+  async function refreshReporting(sessionId: string): Promise<void> {
+    refreshing = sessionId;
     try {
-      for await (const line of readJsonlLines(eventsPath)) {
-        if (stopped) throw new Error("Search indexing stopped");
-        lineNumber += 1;
-        hash.update(line);
-        hash.update("\n");
-        if (!line.trim()) continue;
-        let event: unknown;
-        try {
-          event = JSON.parse(line);
-        } catch (error) {
-          throw new Error(
-            `malformed event JSON at line ${lineNumber}: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
-        const message = projectSearchableMessage(event);
-        if (message) pending.push(message);
-        if (pending.length >= MESSAGE_INSERT_BATCH_SIZE) {
-          insertPendingMessages(pending);
-          pending.length = 0;
-          await yieldControl();
-        }
-      }
-      insertPendingMessages(pending);
+      await refreshChat(sessionId);
+      chatErrors.delete(sessionId);
     } catch (error) {
-      db.exec("DELETE FROM search_pending_messages");
-      throw error;
+      // A log deleted while it was being read is settled by the next check.
+      if (!isMissingFile(error)) chatErrors.set(sessionId, `chat ${sessionId}: ${errorText(error)}`);
+    } finally {
+      refreshing = undefined;
     }
+  }
 
-    const after = await stat(eventsPath);
-    if (stopped) throw new Error("Search indexing stopped");
-    if (
-      before.size !== after.size
-      || before.mtimeMs !== after.mtimeMs
-      || before.ctimeMs !== after.ctimeMs
-    ) {
-      throw new Error("event log changed while it was being indexed");
+  function takeFirst(queue: Set<string>): string | undefined {
+    const [first] = queue;
+    if (first !== undefined) queue.delete(first);
+    return first;
+  }
+
+  function notifyWaiters(): void {
+    for (const waiter of [...waiters]) waiter();
+  }
+
+  /** Also called between the steps of longer work, so a waiting search does not wait for that. */
+  async function refreshUrgent(): Promise<void> {
+    while (!stopped) {
+      const sessionId = takeFirst(urgent);
+      if (sessionId === undefined) break;
+      await refreshReporting(sessionId);
     }
-
-    return {
-      size: after.size,
-      mtimeMs: after.mtimeMs,
-      ctimeMs: after.ctimeMs,
-      digest: hash.digest("hex"),
-    };
+    notifyWaiters();
   }
 
-  function readIndexedTitles(): Map<string, string> {
-    const rows = db.prepare("SELECT sessionId, title FROM search_chat_titles").all() as Array<{ sessionId: string; title: string }>;
-    return new Map(rows.map((row) => [row.sessionId, row.title]));
-  }
-
-  function updateSessionTitle(sessionId: string, title: string): void {
-    runTransaction(db, () => {
-      db.prepare("DELETE FROM search_chat_titles WHERE sessionId = ?").run(sessionId);
-      db.prepare("INSERT INTO search_chat_titles(sessionId, title) VALUES (?, ?)").run(sessionId, title);
-    });
-    indexedTitles?.set(sessionId, title);
-  }
-
-  function replaceSession(
-    session: SearchSession,
-    title: string,
-    fingerprint: SourceFingerprint | null,
-  ): number {
-    let deleteMs = 0;
-    runTransaction(db, () => {
-      const deleteStartedAt = performance.now();
-      db.prepare("DELETE FROM search_chat_titles WHERE sessionId = ?").run(session.sessionId);
-      db.prepare("DELETE FROM search_chat_messages WHERE sessionId = ?").run(session.sessionId);
-      deleteMs = performance.now() - deleteStartedAt;
-      db.prepare("DELETE FROM search_quarantined_sessions WHERE sessionId = ?").run(session.sessionId);
-      db.prepare("INSERT INTO search_chat_titles(sessionId, title) VALUES (?, ?)").run(session.sessionId, title);
-
-      if (fingerprint) {
-        db.prepare(`
-          INSERT INTO search_chat_messages(sessionId, sourceEventId, role, timestamp, content)
-          SELECT ?, sourceEventId, role, timestamp, content
-          FROM search_pending_messages
-        `).run(session.sessionId);
-        db.prepare(`
-          INSERT INTO search_indexed_sessions(sessionId, size, mtimeMs, ctimeMs, digest, indexedAt, lastMessageAt)
-          VALUES (?, ?, ?, ?, ?, ?, (SELECT ${LATEST_TIMESTAMP_SQL} FROM search_pending_messages))
-          ON CONFLICT(sessionId) DO UPDATE SET
-            size=excluded.size,
-            mtimeMs=excluded.mtimeMs,
-            ctimeMs=excluded.ctimeMs,
-            digest=excluded.digest,
-            indexedAt=excluded.indexedAt,
-            lastMessageAt=excluded.lastMessageAt
-        `).run(
-          session.sessionId,
-          fingerprint.size,
-          fingerprint.mtimeMs,
-          fingerprint.ctimeMs,
-          fingerprint.digest,
-          new Date().toISOString(),
-        );
-      } else {
-        db.prepare(`
-          INSERT INTO search_indexed_sessions(sessionId, size, mtimeMs, ctimeMs, digest, indexedAt)
-          VALUES (?, -1, -1, -1, '', ?)
-          ON CONFLICT(sessionId) DO UPDATE SET
-            size=-1,
-            mtimeMs=-1,
-            ctimeMs=-1,
-            digest='',
-            indexedAt=excluded.indexedAt,
-            lastMessageAt=NULL
-        `).run(session.sessionId, new Date().toISOString());
-      }
-      db.exec("DELETE FROM search_pending_messages");
-    });
-    indexedTitles?.set(session.sessionId, title);
-    return deleteMs;
-  }
-
-  /** No sessionId index, so each batch shares one table read; false means it stopped part-way. */
-  async function removeSessions(sessionIds: readonly string[]): Promise<boolean> {
-    const batchSize = deps.removalBatchSize ?? REMOVAL_BATCH_SIZE;
-    const removed = "SELECT sessionId FROM search_removed_sessions";
-    for (let start = 0; start < sessionIds.length; start += batchSize) {
-      const batch = sessionIds.slice(start, start + batchSize);
-      runTransaction(db, () => {
-        db.exec("DELETE FROM search_removed_sessions");
-        const insert = db.prepare("INSERT INTO search_removed_sessions(sessionId) VALUES (?)");
-        for (const sessionId of batch) insert.run(sessionId);
-        db.exec(`DELETE FROM search_chat_titles WHERE sessionId IN (${removed})`);
-        db.exec(`DELETE FROM search_chat_messages WHERE sessionId IN (${removed})`);
-        db.exec(`DELETE FROM search_indexed_sessions WHERE sessionId IN (${removed})`);
-        db.exec(`DELETE FROM search_quarantined_sessions WHERE sessionId IN (${removed})`);
-        db.exec("DELETE FROM search_removed_sessions");
-      });
-      for (const sessionId of batch) {
-        deferredChangedSessionIds.delete(sessionId);
-        indexedTitles?.delete(sessionId);
-      }
+  async function checkAllChats(): Promise<void> {
+    const startedAt = performance.now();
+    let sessionIds: string[];
+    try {
+      sessionIds = await deps.listSessionIds();
+      generalError = undefined;
+    } catch (error) {
+      generalError = `chat catalog: ${errorText(error)}`;
+      return;
+    }
+    if (stopped) return;
+    const listed = new Set(sessionIds);
+    const indexed = new Map(store.list().map((chat) => [chat.sessionId, chat]));
+    const removed = [...indexed.values()].filter((chat) => !listed.has(chat.sessionId));
+    for (let start = 0; start < removed.length; start += REMOVAL_BATCH_SIZE) {
+      store.remove(removed.slice(start, start + REMOVAL_BATCH_SIZE));
       await yieldControl();
-      if (stopped) return false;
+      if (stopped) return;
     }
-    return true;
+    for (const sessionId of chatErrors.keys()) if (!listed.has(sessionId)) chatErrors.delete(sessionId);
+
+    const changed: Array<{ sessionId: string; modifiedAt: number }> = [];
+    for (let start = 0; start < sessionIds.length; start += CHECK_BATCH_SIZE) {
+      await Promise.all(sessionIds.slice(start, start + CHECK_BATCH_SIZE).map(async (sessionId) => {
+        const chat = indexed.get(sessionId);
+        try {
+          const source = await readLogFingerprint(eventsPath(sessionId));
+          const title = await resolveTitle(sessionId, chat?.title);
+          if (!chat?.complete || !isSameLog(chat, source) || chat.title !== title) {
+            changed.push({ sessionId, modifiedAt: source?.mtimeMs ?? 0 });
+          } else {
+            chatErrors.delete(sessionId);
+          }
+        } catch (error) {
+          chatErrors.set(sessionId, `chat ${sessionId}: ${errorText(error)}`);
+        }
+      }));
+      await refreshUrgent();
+      if (stopped) return;
+    }
+    // Newest first: while a large index is being built, the likeliest chats are found soonest.
+    changed.sort((a, b) => b.modifiedAt - a.modifiedAt);
+    for (const { sessionId } of changed) backlog.add(sessionId);
+    lastCheckAt = performance.now();
+    deps.recordSpan?.("search.check", Math.round(lastCheckAt - startedAt), {
+      chats: sessionIds.length, removed: removed.length, changed: changed.length,
+    });
   }
 
-  function readCursor(): string | undefined {
-    const row = db.prepare(
-      "SELECT value FROM search_index_state WHERE key = 'sessionCursor'",
-    ).get() as { value?: string } | undefined;
-    return row?.value;
+  async function importPreviousIndex(): Promise<void> {
+    if (!importPending) return;
+    importPending = false;
+    const startedAt = performance.now();
+    const before = store.countComplete();
+    try {
+      await importLegacyChatIndex(db, store, {
+        isListed,
+        eventsPath,
+        isStopped: () => stopped,
+        betweenSlices: async () => {
+          await yieldControl();
+          await refreshUrgent();
+        },
+      });
+    } catch (error) {
+      console.error("[search] Could not reuse the previous index; reading the chat logs instead:", error);
+    }
+    const imported = store.countComplete() - before;
+    if (imported > 0) deps.recordSpan?.("search.import", Math.round(performance.now() - startedAt), { imported });
   }
 
-  function writeCursor(sessionId: string): void {
-    db.prepare(`
-      INSERT INTO search_index_state(key, value) VALUES ('sessionCursor', ?)
-      ON CONFLICT(key) DO UPDATE SET value=excluded.value
-    `).run(sessionId);
+  const hasWork = () => urgent.size > 0 || backlog.size > 0 || checkRequested;
+
+  async function work(): Promise<void> {
+    while (!stopped && hasWork()) {
+      await refreshUrgent();
+      if (stopped) return;
+      if (checkRequested) {
+        checkRequested = false;
+        try {
+          await importPreviousIndex();
+          await checkAllChats();
+        } catch (error) {
+          generalError = `chat check: ${errorText(error)}`;
+        }
+      } else {
+        const sessionId = takeFirst(backlog);
+        if (sessionId !== undefined) await refreshReporting(sessionId);
+      }
+      if (!stopped && lastCheckAt !== undefined && backlog.size === 0) store.markBuilt();
+      notifyWaiters();
+      await yieldControl();
+    }
   }
 
-  function rotateAfterCursor(sessionIds: readonly string[]): string[] {
-    const cursor = readCursor();
-    if (!cursor) return [...sessionIds];
-    const index = sessionIds.indexOf(cursor);
-    return index < 0
-      ? [...sessionIds]
-      : [...sessionIds.slice(index + 1), ...sessionIds.slice(0, index + 1)];
+  function startWork(): void {
+    if (stopped || working || !hasWork()) return;
+    working = work().finally(() => {
+      working = undefined;
+      startWork();
+      notifyWaiters();
+    });
+  }
+
+  /** Resolves once `isReady`, or after `limitMs` with whatever is indexed by then. */
+  async function waitUntil(isReady: () => boolean, limitMs: number): Promise<void> {
+    if (isReady() || stopped) return;
+    await new Promise<void>((resolve) => {
+      const finish = () => {
+        clearTimeout(timer);
+        waiters.delete(check);
+        resolve();
+      };
+      const check = () => { if (isReady() || stopped) finish(); };
+      const timer = setTimeout(finish, limitMs);
+      waiters.add(check);
+    });
+  }
+
+  function refreshSoon(sessionId: string): void {
+    clearTimeout(settlingChats.get(sessionId));
+    const timer = setTimeout(() => {
+      settlingChats.delete(sessionId);
+      urgent.add(sessionId);
+      startWork();
+    }, LOG_FLUSH_DELAY_MS);
+    timer.unref();
+    settlingChats.set(sessionId, timer);
+  }
+
+  const unsubscribe = deps.globalBus?.subscribe(({ type, sessionId }) => {
+    if (!sessionId || !isListed(sessionId)) return;
+    if (type === "session:busy") runningChats.add(sessionId);
+    if (type === "session:idle") runningChats.delete(sessionId);
+    if (type === "session:history-truncated") rewrittenChats.add(sessionId);
+    if (type === "session:idle" || type === "session:title" || type === "session:reset" || type === "session:history-truncated") {
+      refreshSoon(sessionId);
+    }
+  });
+
+  /** Checks every chat in the background and resolves when the index is up to date. */
+  function refreshAll(): Promise<void> {
+    if (stopped) return Promise.reject(new Error("Search index is shut down"));
+    checkRequested = true;
+    startWork();
+    return waitForIdle();
+  }
+
+  /** Chats no check has seen yet; before the first check all are, and it takes them in order. */
+  function queueNewChats(sessionIds: readonly string[]): void {
+    if (lastCheckAt === undefined || store.countComplete() >= sessionIds.length) return;
+    const indexed = store.listCompleteIds();
+    for (const sessionId of sessionIds) {
+      if (!indexed.has(sessionId) && !backlog.has(sessionId) && !chatErrors.has(sessionId)) urgent.add(sessionId);
+    }
+  }
+
+  async function catchUp(request: BridgeSearchRequest, sessionIds: readonly string[]): Promise<void> {
+    queueNewChats(sessionIds);
+    // Settling chats keep their timer: their last lines may be written after this look at them.
+    const recent = [...runningChats, ...settlingChats.keys(), ...(request.scope === "session" ? [request.sessionId!] : [])];
+    for (const sessionId of recent) if (isListed(sessionId)) urgent.add(sessionId);
+    const isFirst = store.countComplete() === 0;
+    const isStale = lastCheckAt === undefined || performance.now() - lastCheckAt >= checkIntervalMs || chatErrors.size > 0;
+    if (!request.refreshOnly && isStale) checkRequested = true;
+    startWork();
+    if (isFirst && !request.refreshOnly) await waitUntil(() => !working && !hasWork(), firstIndexMs);
+    else await waitUntil(() => urgent.size === 0 && refreshing === undefined, catchUpMs);
+  }
+
+  /** Whether what is indexed is still in the chat's log; a log that only grew still has it all. */
+  async function isStillTrue({ id, sessionId }: RankedChat): Promise<boolean> {
+    const chat = store.get(sessionId);
+    if (!chat?.complete || chat.id !== id || rewrittenChats.has(sessionId)) return false;
+    try {
+      const source = await readLogFingerprint(eventsPath(sessionId));
+      if (isSameLog(chat, source)) return true;
+      urgent.add(sessionId);
+      if (!source || !mayContinue(chat, source)) return false;
+      const file = await open(eventsPath(sessionId));
+      try {
+        return await continuesFrom(file, chat);
+      } finally {
+        await file.close();
+      }
+    } catch (error) {
+      if (!isMissingFile(error)) chatErrors.set(sessionId, `chat ${sessionId}: ${errorText(error)}`);
+      return false;
+    }
+  }
+
+  /** The requested page of the ranked chats, counting only chats whose text is still there. */
+  async function takeValidPage(ranked: readonly RankedChat[], offset: number, limit: number) {
+    const valid: RankedChat[] = [];
+    let invalid = 0;
+    let next = 0;
+    while (next < ranked.length && valid.length < offset + limit) {
+      const batch = ranked.slice(next, next + CHECK_BATCH_SIZE);
+      next += batch.length;
+      const checks = await Promise.all(batch.map(isStillTrue));
+      batch.forEach((chat, index) => {
+        if (checks[index]) valid.push(chat);
+        else invalid += 1;
+      });
+    }
+    startWork();
+    return { page: valid.slice(offset, offset + limit), total: ranked.length - invalid };
+  }
+
+  async function searchChats(
+    request: BridgeSearchRequest,
+    sessionIds: readonly string[],
+  ): Promise<{ items: SearchChatHit[]; total: number }> {
+    const terms = meaningfulSearchTerms(request.q);
+    const range = requestedRange(request);
+    const allowed = new Set(sessionIds);
+    const inSession = request.scope === "session";
+    const ranked = matcher.rank(terms, range).filter((chat) => allowed.has(chat.sessionId));
+    const { page, total } = inSession
+      ? await takeValidPage(ranked, 0, 1)
+      : await takeValidPage(ranked, request.offset!, request.limit!);
+
+    const items = page.flatMap(({ id, sessionId, hasAllTerms, hasFullMessage }): SearchChatHit[] => {
+      // The chat may have been read anew, or removed, while the rest of the page was checked.
+      const chat = store.get(sessionId);
+      if (!chat?.complete || chat.id !== id) return [];
+      const messages = matcher.messages(chat.id, terms, hasFullMessage, inSession
+        ? { limit: request.limit!, offset: request.offset! }
+        : { limit: CHAT_MATCHES_PER_SESSION, offset: 0 }, range);
+      const missing = hasAllTerms ? [] : matcher.missingTerms(chat.id, terms);
+      const task = deps.taskStore.findTaskBySessionId(sessionId);
+      return [{
+        sessionId,
+        title: deps.sessionTitles.getTitle(sessionId)?.trim() || chat.title,
+        ...(task ? { taskId: task.id, taskTitle: task.title } : {}),
+        archived: deps.sessionMetaStore.isArchived(sessionId),
+        matches: messages.items.map((match): SearchMessageMatch => ({
+          sourceEventId: match.sourceEventId,
+          role: match.role,
+          ...(match.sentAt !== null ? { timestamp: new Date(match.sentAt).toISOString() } : {}),
+          snippet: createPlainSearchSnippet(match.content, terms.map((term) => term.text)),
+        })),
+        matchCount: messages.total,
+        ...(missing.length > 0 ? { missingWords: missing } : {}),
+      }];
+    });
+    return { items, total };
   }
 
   function reconcileTasks(tasks: readonly Task[]): void {
@@ -444,409 +457,6 @@ export function createSearchIndex(db: DatabaseSync, deps: SearchIndexDeps) {
       const insert = db.prepare("INSERT INTO search_tasks(taskId, title, notes) VALUES (?, ?, ?)");
       for (const task of tasks) insert.run(task.id, task.title, task.notes);
     });
-  }
-
-  function prioritizedSessionIds(request?: BridgeSearchRequest): string[] {
-    if (request?.scope === "session" && request.sessionId) return [request.sessionId];
-    if (request?.scope === "task" && request.taskId) return deps.taskStore.listSessionIdsForTask(request.taskId);
-    return [];
-  }
-
-  function scheduleBackgroundReconcile(): void {
-    if (stopped || backgroundScheduled || activeWrite || pendingSessionIds.length === 0) return;
-    backgroundScheduled = true;
-    setImmediate(() => {
-      backgroundScheduled = false;
-      if (stopped) return;
-      if (activeWrite || pendingSessionIds.length === 0) {
-        scheduleBackgroundReconcile();
-        return;
-      }
-      activeWrite = performReconcileBatch(undefined, false, false).catch((error) => {
-        sweepErrors.push(`background reconciliation: ${error instanceof Error ? error.message : String(error)}`);
-        return [...sweepErrors];
-      });
-      void activeWrite.finally(() => {
-        activeWrite = null;
-        scheduleBackgroundReconcile();
-      });
-    });
-  }
-
-  async function performReconcileBatch(
-    request?: BridgeSearchRequest,
-    startNewSweep = false,
-    foreground = false,
-  ): Promise<string[]> {
-    let sessions: SearchSession[];
-    const reuseSweepCatalog = !startNewSweep && pendingSessionIds.length > 0 && sweepSessions.length > 0;
-    if (reuseSweepCatalog) {
-      sessions = sweepSessions;
-    } else {
-      try {
-        sessions = await deps.listSessions();
-      } catch (error) {
-        sweepErrors = [`chat catalog: ${error instanceof Error ? error.message : String(error)}`];
-        return sweepErrors;
-      }
-      if (startNewSweep) sweepSessions = sessions;
-    }
-    if (stopped) return [...sweepErrors];
-
-    const indexedRows = db.prepare(
-      "SELECT sessionId, size, mtimeMs, ctimeMs, digest FROM search_indexed_sessions",
-    ).all() as unknown as IndexedSessionRow[];
-    const indexed = new Map(indexedRows.map((row) => [row.sessionId, row]));
-    const currentIds = new Set(sessions.map((session) => session.sessionId));
-
-    // Decided before the removal yields: a search arriving meanwhile queues chats of its own.
-    const shouldStartSweep = startNewSweep && pendingSessionIds.length === 0;
-    if (shouldStartSweep) {
-      sweep = { startedAt: Date.now(), chats: sessions.length, removed: 0, reindexed: 0, deleteMs: 0, slowestDeleteMs: 0, titleLookupMs: 0 };
-    }
-    if (!reuseSweepCatalog) {
-      const removedIds = indexedRows.map((row) => row.sessionId).filter((sessionId) => !currentIds.has(sessionId));
-      if (sweep) sweep.removed += removedIds.length;
-      if (removedIds.length > 0 && !await removeSessions(removedIds)) return [...sweepErrors];
-    }
-
-    const unindexedIds = sessions
-      .filter((session) => !indexed.has(session.sessionId))
-      .map((session) => session.sessionId);
-    if (shouldStartSweep) {
-      sweepErrors = [];
-      const priority = prioritizedSessionIds(request);
-      pendingSessionIds = [
-        ...new Set([
-          ...pendingSessionIds,
-          ...priority,
-          ...unindexedIds,
-          ...rotateAfterCursor(sessions.map((session) => session.sessionId)),
-        ]),
-      ];
-    } else if (pendingSessionIds.length > 0) {
-      const priority = prioritizedSessionIds(request);
-      if (priority.length > 0) {
-        const prioritySet = new Set(priority);
-        pendingSessionIds = [
-          ...priority.filter((sessionId) => currentIds.has(sessionId)),
-          ...pendingSessionIds.filter((sessionId) => !prioritySet.has(sessionId)),
-        ];
-      }
-    }
-    pendingSessionIds = pendingSessionIds.filter((sessionId) => currentIds.has(sessionId));
-
-    const sessionMap = new Map(sessions.map((session) => [session.sessionId, session]));
-    const batchIds = pendingSessionIds.splice(0, RECONCILE_BATCH_SIZE);
-    let foregroundBytes = 0;
-    for (let index = 0; index < batchIds.length; index += 1) {
-      if (stopped) break;
-      const session = sessionMap.get(batchIds[index]!);
-      if (!session) continue;
-      let reindexed = false;
-      try {
-        const previous = indexed.get(session.sessionId);
-        if (!indexedTitles) {
-          const readStartedAt = performance.now();
-          indexedTitles = readIndexedTitles();
-          if (sweep) sweep.titleLookupMs += performance.now() - readStartedAt;
-        }
-        const indexedTitle = indexedTitles.get(session.sessionId);
-        const title = deps.sessionTitles.getTitle(session.sessionId)?.trim()
-          || (await deps.readSessionTitle?.(session.sessionId))?.trim()
-          || session.summary?.trim()
-          || indexedTitle?.trim()
-          || "Untitled chat";
-        const eventsPath = join(deps.copilotHome, "session-state", session.sessionId, "events.jsonl");
-        let currentStat: Awaited<ReturnType<typeof stat>> | null;
-        try {
-          currentStat = await stat(eventsPath);
-        } catch (error) {
-          if (!isMissingFile(error)) throw error;
-          currentStat = null;
-        }
-
-        if (!currentStat && previous?.size === -1) {
-          if (indexedTitle !== title) updateSessionTitle(session.sessionId, title);
-          clearQuarantine(session.sessionId);
-        } else if (
-          currentStat
-          && previous?.size === currentStat.size
-          && previous.mtimeMs === currentStat.mtimeMs
-          && previous.ctimeMs === currentStat.ctimeMs
-        ) {
-          if (indexedTitle !== title) updateSessionTitle(session.sessionId, title);
-          clearQuarantine(session.sessionId);
-        } else {
-          if (
-            foreground
-            && currentStat
-            && foregroundBytes + currentStat.size > (deps.foregroundByteBudget ?? FOREGROUND_INDEX_BYTE_BUDGET)
-          ) {
-            deferredChangedSessionIds.add(session.sessionId);
-            const remaining = batchIds.slice(index + 1);
-            pendingSessionIds.unshift(...remaining);
-            if (request?.scope === "task" || request?.scope === "session") {
-              pendingSessionIds.unshift(session.sessionId);
-            } else {
-              pendingSessionIds.push(session.sessionId);
-            }
-            break;
-          }
-          const deleteMs = replaceSession(session, title, await stageStableSession(session.sessionId));
-          reindexed = true;
-          if (sweep) {
-            sweep.reindexed += 1;
-            sweep.deleteMs += deleteMs;
-            sweep.slowestDeleteMs = Math.max(sweep.slowestDeleteMs, deleteMs);
-          }
-          if (currentStat) foregroundBytes += currentStat.size;
-          deferredChangedSessionIds.delete(session.sessionId);
-        }
-      } catch (error) {
-        if (stopped) break;
-        sweepErrors.push(`chat ${session.sessionId}: ${error instanceof Error ? error.message : String(error)}`);
-      }
-      writeCursor(session.sessionId);
-      // A re-index reads a whole table to drop the chat's old rows, so each one is its own step.
-      if (reindexed || (index + 1) % RECONCILE_YIELD_INTERVAL === 0) await yieldControl();
-    }
-
-    if (pendingSessionIds.length === 0) {
-      sweepSessions = [];
-      indexedTitles = undefined;
-      if (sweep && !stopped) {
-        const { startedAt, ...counts } = sweep;
-        deps.recordSpan?.("search.sweep", Date.now() - startedAt, {
-          ...counts,
-          deleteMs: Math.round(counts.deleteMs),
-          slowestDeleteMs: Math.round(counts.slowestDeleteMs),
-          titleLookupMs: Math.round(counts.titleLookupMs),
-          errors: sweepErrors.length,
-        });
-      }
-      sweep = undefined;
-    }
-    scheduleBackgroundReconcile();
-    return [...sweepErrors];
-  }
-
-  function reconcile(request?: BridgeSearchRequest): Promise<string[]> {
-    if (stopped) return Promise.reject(new Error("Search index is shut down"));
-    if (activeWrite) {
-      const priority = prioritizedSessionIds(request);
-      if (priority.length > 0) {
-        const prioritySet = new Set(priority);
-        pendingSessionIds = [
-          ...priority,
-          ...pendingSessionIds.filter((sessionId) => !prioritySet.has(sessionId)),
-        ];
-      }
-      return Promise.resolve([...sweepErrors]);
-    }
-    activeWrite = performReconcileBatch(request, true, true).catch((error) => {
-      sweepErrors.push(`foreground reconciliation: ${error instanceof Error ? error.message : String(error)}`);
-      return [...sweepErrors];
-    });
-    return activeWrite.finally(() => {
-      activeWrite = null;
-      scheduleBackgroundReconcile();
-    });
-  }
-
-  function quarantineSession(sessionId: string, reason: string): void {
-    db.prepare(`
-      INSERT INTO search_quarantined_sessions(sessionId, reason, quarantinedAt)
-      VALUES (?, ?, ?)
-      ON CONFLICT(sessionId) DO UPDATE SET reason=excluded.reason, quarantinedAt=excluded.quarantinedAt
-    `).run(sessionId, reason, new Date().toISOString());
-    deferredChangedSessionIds.add(sessionId);
-    if (!pendingSessionIds.includes(sessionId)) pendingSessionIds.push(sessionId);
-  }
-
-  function clearQuarantine(sessionId: string): void {
-    db.prepare("DELETE FROM search_quarantined_sessions WHERE sessionId = ?").run(sessionId);
-    deferredChangedSessionIds.delete(sessionId);
-  }
-
-  async function validateCandidateSessions(sessionIds: readonly string[]): Promise<string[]> {
-    const errors: string[] = [];
-    const indexedStatement = db.prepare(`
-      SELECT size, mtimeMs, ctimeMs
-      FROM search_indexed_sessions
-      WHERE sessionId = ?
-    `);
-    for (const sessionId of sessionIds.slice(0, CANDIDATE_VALIDATION_LIMIT)) {
-      try {
-        const source = await stat(join(deps.copilotHome, "session-state", sessionId, "events.jsonl"));
-        // A streaming writer may promote a new projection while stat is pending.
-        const indexed = indexedStatement.get(sessionId) as Pick<IndexedSessionRow, "size" | "mtimeMs" | "ctimeMs"> | undefined;
-        if (!indexed) continue;
-        if (
-          indexed.size !== source.size
-          || indexed.mtimeMs !== source.mtimeMs
-          || indexed.ctimeMs !== source.ctimeMs
-        ) {
-          quarantineSession(sessionId, "source metadata changed");
-        } else {
-          clearQuarantine(sessionId);
-        }
-      } catch (error) {
-        const indexed = indexedStatement.get(sessionId) as Pick<IndexedSessionRow, "size" | "mtimeMs" | "ctimeMs"> | undefined;
-        if (!indexed) continue;
-        if (isMissingFile(error) && indexed.size === -1) continue;
-        const reason = isMissingFile(error)
-          ? "source event log is missing"
-          : `source metadata check failed: ${error instanceof Error ? error.message : String(error)}`;
-        quarantineSession(sessionId, reason);
-        if (!isMissingFile(error)) errors.push(`chat ${sessionId}: ${reason}`);
-      }
-    }
-    scheduleBackgroundReconcile();
-    return errors;
-  }
-
-  async function searchChats(
-    request: BridgeSearchRequest,
-    fts: string,
-    keywords: readonly string[],
-    sessions: readonly SearchSession[],
-    tasks: readonly Task[],
-  ): Promise<{ result: { items: SearchChatHit[]; total: number }; errors: string[] }> {
-    const allowedSessionIds = request.scope === "session"
-      ? [request.sessionId!]
-      : request.scope === "task"
-        ? deps.taskStore.listSessionIdsForTask(request.taskId!)
-        : sessions.map((session) => session.sessionId);
-    if (allowedSessionIds.length === 0) return { result: { items: [], total: 0 }, errors: [] };
-
-    const placeholders = allowedSessionIds.map(() => "?").join(", ");
-    const messageDates = dateRangeClause("search_chat_messages.timestamp", request);
-    const titleDates = dateRangeClause("dated.lastMessageAt", request);
-    // A chat found by its title has no message to date it, so it counts by its last message.
-    const titleDateSql = hasDateRange(request)
-      ? `AND EXISTS (
-            SELECT 1 FROM search_indexed_sessions dated
-            WHERE dated.sessionId = search_chat_titles.sessionId${titleDates.sql}
-          )`
-      : "";
-    const params = [fts, ...allowedSessionIds, ...messageDates.params, fts, ...allowedSessionIds, ...titleDates.params];
-    const hitsSql = `
-      WITH hits AS (
-        SELECT sessionId, min(rank) AS score, 0 AS titleHit
-        FROM search_chat_messages
-        WHERE search_chat_messages MATCH ?
-          AND sessionId IN (${placeholders})${messageDates.sql}
-          AND NOT EXISTS (
-            SELECT 1 FROM search_quarantined_sessions quarantined
-            WHERE quarantined.sessionId = search_chat_messages.sessionId
-          )
-        GROUP BY sessionId
-        UNION ALL
-        SELECT sessionId, min(rank) AS score, 1 AS titleHit
-        FROM search_chat_titles
-        WHERE search_chat_titles MATCH ?
-          AND sessionId IN (${placeholders})
-          ${titleDateSql}
-          AND NOT EXISTS (
-            SELECT 1 FROM search_quarantined_sessions quarantined
-            WHERE quarantined.sessionId = search_chat_titles.sessionId
-          )
-        GROUP BY sessionId
-      ),
-      grouped AS (
-        -- Scores from the two tables are not comparable, so a title hit outranks any message hit.
-        SELECT sessionId, min(score) AS score, max(titleHit) AS titleHit FROM hits GROUP BY sessionId
-      )
-    `;
-    const candidateRows = request.scope === "session"
-      ? db.prepare(`
-          ${hitsSql}
-          SELECT sessionId FROM grouped
-          ORDER BY titleHit DESC, score, sessionId
-          LIMIT 1
-        `).all(...params) as Array<{ sessionId: string }>
-      : db.prepare(`
-          ${hitsSql}
-          SELECT sessionId FROM grouped
-          ORDER BY titleHit DESC, score, sessionId
-          LIMIT ? OFFSET ?
-        `).all(...params, CANDIDATE_VALIDATION_LIMIT, request.offset!) as Array<{ sessionId: string }>;
-    const errors = await validateCandidateSessions(candidateRows.map((row) => row.sessionId));
-
-    const count = db.prepare(`${hitsSql} SELECT count(*) AS total FROM grouped`).get(...params) as { total?: number };
-    const validatedIds = new Set(candidateRows.map((row) => row.sessionId));
-    const currentRows = request.scope === "session"
-      ? db.prepare(`
-          ${hitsSql}
-          SELECT sessionId FROM grouped
-          ORDER BY titleHit DESC, score, sessionId
-          LIMIT 1
-        `).all(...params) as Array<{ sessionId: string }>
-      : db.prepare(`
-          ${hitsSql}
-          SELECT sessionId FROM grouped
-          ORDER BY titleHit DESC, score, sessionId
-          LIMIT ? OFFSET ?
-        `).all(...params, CANDIDATE_VALIDATION_LIMIT, request.offset!) as Array<{ sessionId: string }>;
-    const rows = currentRows
-      .filter((row) => validatedIds.has(row.sessionId))
-      .slice(0, request.scope === "session" ? 1 : request.limit!);
-
-    const sessionMap = new Map(sessions.map((session) => [session.sessionId, session]));
-    const tasksById = taskMap(tasks);
-    const items = rows.map(({ sessionId }): SearchChatHit => {
-      const messageLimit = request.scope === "session" ? request.limit! : CHAT_MATCHES_PER_SESSION;
-      const messageOffset = request.scope === "session" ? request.offset! : 0;
-      const matches = db.prepare(`
-        SELECT sourceEventId, role, timestamp, content
-        FROM search_chat_messages
-        WHERE search_chat_messages MATCH ? AND sessionId = ?${messageDates.sql}
-        ORDER BY rank, rowid
-        LIMIT ? OFFSET ?
-      `).all(fts, sessionId, ...messageDates.params, messageLimit, messageOffset) as Array<{
-        sourceEventId: string;
-        role: SearchableMessage["role"];
-        timestamp?: string | null;
-        content: string;
-      }>;
-      const matchCountRow = db.prepare(`
-        SELECT count(*) AS total
-        FROM search_chat_messages
-        WHERE search_chat_messages MATCH ? AND sessionId = ?${messageDates.sql}
-      `).get(fts, sessionId, ...messageDates.params) as { total?: number };
-      const linkedTask = tasksById.get(
-        tasks.find((task) => task.sessionIds.includes(sessionId))?.id ?? "",
-      );
-      const indexedTitle = db.prepare(
-        "SELECT title FROM search_chat_titles WHERE sessionId = ? LIMIT 1",
-      ).get(sessionId) as { title?: string } | undefined;
-      const title = resolveSessionTitle(
-        sessionMap.get(sessionId) ?? { sessionId },
-        deps.sessionTitles,
-        indexedTitle?.title,
-      );
-      return {
-        sessionId,
-        title,
-        ...(linkedTask ? { taskId: linkedTask.id, taskTitle: linkedTask.title } : {}),
-        archived: deps.sessionMetaStore.isArchived(sessionId),
-        matches: matches.map((match): SearchMessageMatch => ({
-          sourceEventId: match.sourceEventId,
-          role: match.role,
-          ...(match.timestamp ? { timestamp: match.timestamp } : {}),
-          snippet: createPlainSearchSnippet(match.content, keywords),
-        })),
-        matchCount: matchCountRow.total ?? 0,
-      };
-    });
-    return {
-      result: {
-        items,
-        total: request.scope === "session" ? Math.min(count.total ?? 0, 1) : count.total ?? 0,
-      },
-      errors,
-    };
   }
 
   function searchTasks(
@@ -868,7 +478,7 @@ export function createSearchIndex(db: DatabaseSync, deps: SearchIndexDeps) {
       SELECT rowid, taskId, bm25(search_tasks, 0.0, 10.0, 1.0) AS score FROM search_tasks
       WHERE search_tasks MATCH ? AND taskId IN (${placeholders})
     `).all(...params) as Array<{ rowid: number; taskId: string; score: number }>;
-    const tasksById = taskMap(tasks);
+    const tasksById = new Map(tasks.map((task) => [task.id, task]));
     const titleHits = new Map<string, number>();
     const titleMatch = db.prepare(`SELECT taskId FROM search_tasks WHERE search_tasks MATCH ? AND taskId IN (${placeholders})`);
     for (const keyword of new Set(keywords)) {
@@ -902,37 +512,27 @@ export function createSearchIndex(db: DatabaseSync, deps: SearchIndexDeps) {
 
   async function search(request: BridgeSearchRequest): Promise<BridgeSearchResponse> {
     if (stopped) throw new Error("Search index is shut down");
-    const errors = [...sweepErrors];
-    const indexedBefore = (db.prepare(
-      "SELECT count(*) AS total FROM search_indexed_sessions",
-    ).get() as { total?: number }).total ?? 0;
-    const foregroundAvailable = activeWrite === null;
-    const reconciliation = request.refreshOnly ? Promise.resolve([]) : reconcile(request);
-    const includesChat = request.kind === "all" || request.kind === "chat";
-    if (foregroundAvailable && includesChat && indexedBefore === 0) {
-      await reconciliation;
-    } else {
-      void reconciliation.catch((error) => {
-        sweepErrors.push(`search reconciliation: ${error instanceof Error ? error.message : String(error)}`);
-      });
-    }
-    const sessions = await deps.listSessions().catch((error) => {
-      errors.push(`chat catalog: ${error instanceof Error ? error.message : String(error)}`);
+    const errors: string[] = [];
+    const includesChats = request.kind === "all" || request.kind === "chat";
+    const allSessionIds = await deps.listSessionIds().catch((error: unknown) => {
+      errors.push(`chat catalog: ${errorText(error)}`);
       return [];
     });
-    const tasks = deps.taskStore.listTasks();
-    const parsed = parseSearchQuery(request.q, { anyWord: request.anyWord });
-
-    const chatSearch = request.kind === "task" || request.kind === "doc"
-      ? { result: { items: [], total: 0 }, errors: [] }
-      : await searchChats(request, parsed.fts, parsed.keywords, sessions, tasks);
-    errors.push(...chatSearch.errors);
+    if (includesChats) await catchUp(request, allSessionIds);
+    let chats: { items: SearchChatHit[]; total: number } = { items: [], total: 0 };
+    if (includesChats) {
+      const scoped = request.scope === "session"
+        ? [request.sessionId!]
+        : request.scope === "task" ? deps.taskStore.listSessionIdsForTask(request.taskId!) : allSessionIds;
+      chats = await searchChats(request, scoped);
+    }
     let taskResults: { items: SearchTaskHit[]; total: number } = { items: [], total: 0 };
     if (request.kind !== "chat" && request.kind !== "doc") {
       try {
+        const parsed = parseSearchQuery(request.q, { anyWord: request.anyWord });
         taskResults = searchTasks(request, parsed.fts, parsed.keywords, deps.taskStore.listTasks());
       } catch (error) {
-        errors.push(`tasks: ${error instanceof Error ? error.message : String(error)}`);
+        errors.push(`tasks: ${errorText(error)}`);
       }
     }
 
@@ -958,48 +558,45 @@ export function createSearchIndex(db: DatabaseSync, deps: SearchIndexDeps) {
           })),
         };
       } catch (error) {
-        errors.push(`docs: ${error instanceof Error ? error.message : String(error)}`);
+        errors.push(`docs: ${errorText(error)}`);
       }
     }
 
-    const indexedSessions = (db.prepare(
-      "SELECT count(*) AS total FROM search_indexed_sessions",
-    ).get() as { total?: number }).total ?? 0;
-    errors.push(...sweepErrors);
+    const indexedSessions = Math.min(store.countComplete(), allSessionIds.length);
+    if (generalError) errors.push(generalError);
+    errors.push(...chatErrors.values());
     return {
-      chats: chatSearch.result,
+      chats,
       tasks: taskResults,
       docs,
       coverage: {
-        reconciling: activeWrite !== null || backgroundScheduled || pendingSessionIds.length > 0,
+        reconciling: working !== undefined,
         state: errors.length > 0
           ? "partial"
-          : indexedSessions < sessions.length || deferredChangedSessionIds.size > 0
+          : indexedSessions < allSessionIds.length || urgent.size > 0 || backlog.size > 0 || refreshing !== undefined
             ? "indexing"
             : "ready",
         indexedSessions,
-        totalSessions: sessions.length,
+        totalSessions: allSessionIds.length,
         errors: [...new Set(errors)],
       },
     };
   }
 
   async function waitForIdle(): Promise<void> {
-    while (true) {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      if (activeWrite) await activeWrite;
-      // Work still in flight when indexing stopped can queue chats that nothing will take.
-      if (!activeWrite && !backgroundScheduled && (stopped || pendingSessionIds.length === 0)) return;
-    }
+    while (working) await working;
   }
 
   async function shutdown(): Promise<void> {
     stopped = true;
-    pendingSessionIds = [];
+    unsubscribe?.();
+    for (const timer of settlingChats.values()) clearTimeout(timer);
+    settlingChats.clear();
+    notifyWaiters();
     await waitForIdle();
   }
 
-  return { search, reconcile, waitForIdle, shutdown };
+  return { search, refreshAll, waitForIdle, shutdown };
 }
 
 export type SearchIndex = ReturnType<typeof createSearchIndex>;

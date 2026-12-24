@@ -143,7 +143,11 @@ export function createTestApp(overrides?: Partial<AppContext>, routerOptions: Ap
     sessionMetaStore: ctx.sessionMetaStore,
     sessionTitles: ctx.sessionTitles,
     docsIndex: ctx.docsIndex,
-    listSessions: () => ctx.sessionManager.listSessionsFromDisk({ includeArchived: true }),
+    checkIntervalMs: 0,
+    firstIndexMs: 60_000,
+    listSessionIds: async () => (await ctx.sessionManager.listSessionsFromDisk({ includeArchived: true })).map((session) => session.sessionId),
+    readSessionTitle: async (sessionId) =>
+      (await ctx.sessionManager.listSessionsFromDisk({ includeArchived: true })).find((session) => session.sessionId === sessionId)?.summary,
   });
   ctx.runtimePaths = runtimePaths;
   ctx.triggerService ??= ctx.triggerStore

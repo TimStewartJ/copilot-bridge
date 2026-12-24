@@ -1,3 +1,5 @@
+import { findTermRanges, splitSearchTerms } from "../shared/search-terms.js";
+
 export interface ParsedSearchQuery {
   fts: string;
   keywords: string[];
@@ -5,13 +7,7 @@ export interface ParsedSearchQuery {
 
 /** anyWord ORs the words so a spoken query missing one still matches, best matches first. */
 export function parseSearchQuery(query: string, options: { anyWord?: boolean } = {}): ParsedSearchQuery {
-  const keywords: string[] = [];
-  const pattern = /"([^"]+)"|(\S+)/g;
-  for (const match of query.matchAll(pattern)) {
-    const keyword = (match[1] ?? match[2] ?? "").trim();
-    if (keyword) keywords.push(keyword);
-  }
-
+  const keywords = splitSearchTerms(query).map((term) => term.text);
   return {
     keywords,
     fts: keywords
@@ -20,17 +16,25 @@ export function parseSearchQuery(query: string, options: { anyWord?: boolean } =
   };
 }
 
+const SNIPPET_CANDIDATES_PER_KEYWORD = 50;
+
+/** Up to `maxLength` characters around the place that shows the most keywords, else the start. */
 export function createPlainSearchSnippet(content: string, keywords: readonly string[], maxLength = 240): string {
   const plain = content.replace(/\s+/g, " ").trim();
   if (plain.length <= maxLength) return plain;
 
-  const lower = plain.toLocaleLowerCase();
-  const firstMatch = keywords.reduce((earliest, keyword) => {
-    const index = lower.indexOf(keyword.toLocaleLowerCase());
-    return index >= 0 && (earliest < 0 || index < earliest) ? index : earliest;
-  }, -1);
-  const center = firstMatch >= 0 ? firstMatch : 0;
-  const start = Math.max(0, Math.min(center - Math.floor(maxLength / 3), plain.length - maxLength));
+  const lead = Math.floor(maxLength / 3);
+  const matches = keywords.map((keyword) => findTermRanges(plain, keyword).map((range) => range.start));
+  let center = 0;
+  let mostShown = 0;
+  for (const position of matches.flatMap((starts) => starts.slice(0, SNIPPET_CANDIDATES_PER_KEYWORD)).sort((a, b) => a - b)) {
+    const shown = matches.filter((starts) => starts.some((start) => start >= position && start < position + maxLength - lead)).length;
+    if (shown > mostShown) {
+      mostShown = shown;
+      center = position;
+    }
+  }
+  const start = Math.max(0, Math.min(center - lead, plain.length - maxLength));
   const end = Math.min(plain.length, start + maxLength);
   return `${start > 0 ? "..." : ""}${plain.slice(start, end)}${end < plain.length ? "..." : ""}`;
 }

@@ -407,12 +407,14 @@ export function createAppContext(options: CreateAppContextOptions): CreatedAppCo
     sessionTitles,
     docsIndex,
     recordSpan: (name, duration, metadata) => telemetryStore.recordSpan({ name, duration, metadata, source: "server" }),
-    listSessions: async () => {
+    globalBus,
+    isListed: (sessionId) => !isUnlistedSessionId(sessionId),
+    listSessionIds: async () => {
       const sessionStateDir = join(copilotHome ?? join(homedir(), ".copilot"), "session-state");
       try {
         return (await readdir(sessionStateDir, { withFileTypes: true }))
           .filter((entry) => entry.isDirectory() && !isUnlistedSessionId(entry.name))
-          .map((entry) => ({ sessionId: entry.name }));
+          .map((entry) => entry.name);
       } catch (error) {
         if (
           typeof error === "object"
@@ -511,6 +513,7 @@ export function initializeTriggerAndDeliveryRunners(ctx: AppContext): void {
   ctx.triggerChatRunner?.start();
   ctx.triggerTaskRunner?.start();
   ctx.modelComparisons?.start();
+  void ctx.searchIndex?.refreshAll().catch((error) => console.error("[search] Could not check the chats at startup:", error));
 }
 /** Git packs older than this are fetched again when the server starts. */
 const SKILL_PACK_STARTUP_STALE_MS = 12 * 60 * 60_000;

@@ -15,6 +15,7 @@ import { getAppAbsoluteUrl } from "../lib/app-url";
 import { getSessionPath } from "../lib/session-path";
 import { listUnreadSessions } from "../lib/unread-sessions";
 import useElementScrollRestoration from "../hooks/useElementScrollRestoration";
+import { findTermRanges } from "../../shared/search-terms";
 import { formatSearchExcerpt, getSearchHighlightTerms } from "../lib/search-text";
 import { timeAgo } from "../time";
 import { DS, cx } from "../design/tokens";
@@ -46,17 +47,7 @@ function safeInternalPath(value: string | null | undefined, fallback: string): s
 function Highlight({ text, query }: { text: string; query: string }) {
   const terms = getSearchHighlightTerms(query);
   if (terms.length === 0) return text;
-  const lowerText = text.toLocaleLowerCase();
-  const ranges = terms.flatMap((term) => {
-    const matches: Array<{ start: number; end: number }> = [];
-    const lowerTerm = term.toLocaleLowerCase();
-    let start = lowerText.indexOf(lowerTerm);
-    while (start >= 0) {
-      matches.push({ start, end: start + term.length });
-      start = lowerText.indexOf(lowerTerm, start + Math.max(1, term.length));
-    }
-    return matches;
-  }).sort((left, right) => left.start - right.start || right.end - left.end);
+  const ranges = terms.flatMap((term) => findTermRanges(text, term)).sort((left, right) => left.start - right.start || right.end - left.end);
   const merged = ranges.reduce<Array<{ start: number; end: number }>>((result, range) => {
     const previous = result.at(-1);
     if (previous && range.start <= previous.end) {
@@ -429,7 +420,7 @@ export default function SearchView({ tasks = [], sessions = [], isUnread, active
                     <Highlight text={hit.title} query={query} />
                   </button>
                 </h3>
-                <p className="text-xs text-text-muted">{hit.taskTitle ? `Task: ${hit.taskTitle}` : "Quick chat"}{hit.archived ? " · Archived" : ""} · {hit.matches.length === 0 ? "Title match · no matching message text" : `${hit.matchCount} message match${hit.matchCount === 1 ? "" : "es"}`}</p>
+                <p className="text-xs text-text-muted">{hit.taskTitle ? `Task: ${hit.taskTitle}` : "Quick chat"}{hit.archived ? " · Archived" : ""} · {hit.matches.length === 0 ? "Title match · no matching message text" : `${hit.matchCount} message match${hit.matchCount === 1 ? "" : "es"}`}{hit.missingWords ? ` · Missing: ${hit.missingWords.join(", ")}` : ""}</p>
               </div>
               <button type="button" onClick={() => updateParams({ scope: "session", sessionId: hit.sessionId, taskId: null, kind: null, offset: null })} className={cx(DS.button.base, DS.button.size.sm, DS.button.variant.ghost, "min-h-9 text-accent")}>Search whole chat</button>
             </div>

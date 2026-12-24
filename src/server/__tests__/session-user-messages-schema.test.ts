@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
+import { createSearchChatStore } from "../search-chat-store.js";
 import { initializeSessionUserMessagesSchema } from "../session-user-messages-schema.js";
 
 function legacyDb(): DatabaseSync {
@@ -56,5 +57,22 @@ describe("session user message history", () => {
     add(db, "late", "2026-09-02T10:00:00Z", "Hello");
     initializeSessionUserMessagesSchema(db);
     expect(lastSent(db)).toEqual({ late: "2026-09-02T10:00:00.000Z" });
+  });
+
+  it("reads the current search index once it covers every chat", () => {
+    const db = new DatabaseSync(":memory:");
+    const store = createSearchChatStore(db);
+    const read = { position: 1, tailLength: 1, tailDigest: "" };
+    for (const [sessionId, timestamp] of [["one", "2026-09-02T10:00:00.000Z"], ["two", "2026-09-03T10:00:00.000Z"]] as const) {
+      store.insertWhole(sessionId, "Chat", { source: { size: 1, mtimeMs: 1, ctimeMs: 1, ino: 1 }, read, messages: [
+        { sourceEventId: `${sessionId}-1`, role: "user", timestamp, content: "Hello" },
+        { sourceEventId: `${sessionId}-2`, role: "assistant", timestamp: "2026-09-09T10:00:00.000Z", content: "Hi" },
+      ] });
+    }
+    initializeSessionUserMessagesSchema(db);
+    expect(lastSent(db)).toEqual({});
+    store.markBuilt();
+    initializeSessionUserMessagesSchema(db);
+    expect(lastSent(db)).toEqual({ one: "2026-09-02T10:00:00.000Z", two: "2026-09-03T10:00:00.000Z" });
   });
 });

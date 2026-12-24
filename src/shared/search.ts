@@ -10,9 +10,9 @@ export interface BridgeSearchRequest {
   limit?: number;
   /** Pages matching messages in session scope; grouped results in other scopes. */
   offset?: number;
-  /** Refresh results/progress without starting another full reconciliation sweep. */
+  /** Refresh results and progress without checking every chat for changes again. */
   refreshOnly?: boolean;
-  /** Match any of the words instead of all of them. */
+  /** Tasks and docs: match any of the words. Chats always do, those with all of them first. */
   anyWord?: boolean;
   /** ISO range, `after` inclusive, `before` exclusive; messages by send time, else by activity. */
   after?: string;
@@ -34,6 +34,8 @@ export interface SearchChatHit {
   archived: boolean;
   matches: SearchMessageMatch[];
   matchCount: number;
+  /** Query words found nowhere in the chat or its title; absent when it has them all. */
+  missingWords?: string[];
 }
 
 export interface SearchTaskHit {

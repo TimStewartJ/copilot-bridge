@@ -354,6 +354,21 @@ describe("SearchView", () => {
     expect(rendered.dom.container.textContent).toContain(`searchAfter=${encodeURIComponent(after)}`);
   });
 
+  it("marks other forms of a word and says which words a chat lacks", async () => {
+    searchBridgeMock.mockResolvedValue(response({
+      chats: {
+        total: 1,
+        items: [{
+          sessionId: "session-1", title: "Garden", archived: false, matchCount: 1, missingWords: ["porch"],
+          matches: [{ sourceEventId: "event-1", role: "user", snippet: "It was deployed on the hill" }],
+        }],
+      },
+    }));
+    const rendered = await render("/search?q=the+deploying+porch");
+    await waitUntilAct(rendered.act, () => rendered.dom.container.textContent?.includes("Missing: porch") ?? false);
+    expect(findAllByTag(rendered.dom.container, "MARK").map((node) => node.textContent)).toEqual(["deployed"]);
+  });
+
   it("debounces search into a URL replace and hides stale results while the new request loads", async () => {
     vi.useFakeTimers();
     searchBridgeMock.mockResolvedValueOnce(response({
