@@ -50,9 +50,7 @@ describe("fresh database schema", () => {
       ).map((row) => row.name),
     );
     for (const name of [
-      "copilot_model_prices",
-      "copilot_usage_sessions",
-      "copilot_usage_scan_state",
+      "idx_session_context_events_model_use",
       "event_log_stats_folds",
       "idx_event_log_stats_folds_updated",
       "chat_message_client_ids",

@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from "vitest";
 import { makeTestDir, setupTestDb } from "./helpers.js";
 import {
   buildChatGradeUnits,
-  buildChatGradesReport,
   createChatGradeStore,
   createChatGrader,
   createChatGradesService,
@@ -12,7 +11,6 @@ import {
   readChatEventsForGrading,
   selectChatsForGrading,
   type ChatGrade,
-  type ChatGradeUsageSession,
 } from "../chat-grading.js";
 import type { AgentTrajectoryClassification, AgentTrajectoryClassifyRequest, AgentTrajectoryClassifyResult } from "../agent-backend/types.js";
 import { createComparisonTwinSessionId } from "../comparison-twin.js";
@@ -58,56 +56,36 @@ function deferred<T>() {
 }
 
 describe("choosing chats to grade", () => {
-  const usage = (sessionId: string, dates: string[], models: Array<[string, number]>): ChatGradeUsageSession => ({
-    sessionId,
-    days: dates.map((date) => ({ date })),
-    models: models.map(([model, outputTokens]) => ({ model, outputTokens, totalTokens: outputTokens * 10 })),
-  });
-  const sessions = [
-    // Most output on the sub-agent's model: that is the chat's model.
-    usage("chat-mixed", ["2026-03-01", "2026-03-05"], [["model-a", 100], ["model-b", 400]]),
-    usage("chat-a", ["2026-03-03"], [["model-a", 50]]),
-    usage("chat-old", ["2026-02-10"], [["model-a", 50]]),
-    usage("chat-scheduled", ["2026-03-04"], [["model-a", 50]]),
-    usage("chat-no-log", ["2026-03-04"], [["model-b", 50]]),
+  const active = [
+    { sessionId: "chat-a", model: "model-a", date: "2026-03-03" },
+    { sessionId: "chat-b", model: "model-b", date: "2026-03-03" },
+    { sessionId: "chat-scheduled", model: "model-a", date: "2026-03-04" },
+    { sessionId: "chat-no-log", model: "model-b", date: "2026-03-04" },
   ];
-  const select = (filters: Parameters<typeof selectChatsForGrading>[0]["filters"]) => selectChatsForGrading({
-    sessions,
-    scheduled: new Set(["chat-scheduled"]),
-    hasEventsLog: async (sessionId) => sessionId !== "chat-no-log",
-    filters,
-  });
 
-  it("keeps chats active in the range with a log, people's chats unless asked, and the chosen models", async () => {
-    const inRange = await select({ from: "2026-03-01", to: "2026-03-04" });
-    expect(inRange.matching).toEqual([
-      { sessionId: "chat-mixed", model: "model-b", date: "2026-03-01" },
-      { sessionId: "chat-a", model: "model-a", date: "2026-03-03" },
-    ]);
-    expect(Object.fromEntries(inRange.modelCounts)).toEqual({ "model-a": 1, "model-b": 1 });
-
-    const withScheduled = await select({ from: "2026-03-01", includeScheduled: true, models: ["model-a"] });
-    expect(withScheduled.matching.map((chat) => chat.sessionId)).toEqual(["chat-a", "chat-scheduled"]);
-    expect(Object.fromEntries(withScheduled.modelCounts)).toEqual({ "model-a": 2, "model-b": 1 });
-
-    expect((await select({})).matching.map((chat) => chat.sessionId)).toEqual(["chat-mixed", "chat-a", "chat-old"]);
-    expect((await select({ sessionIds: ["chat-old", "chat-no-log", "chat-scheduled"] })).matching.map((chat) => chat.sessionId))
-      .toEqual(["chat-old"]);
+  it.each([
+    [{}, ["chat-a", "chat-b"]],
+    [{ includeScheduled: true, models: ["model-a"] }, ["chat-a", "chat-scheduled"]],
+    [{ sessionIds: ["chat-b", "chat-no-log", "chat-scheduled"] }, ["chat-b"]],
+  ])("keeps people's chats with a log unless asked otherwise: %j", async (filters, expected) => {
+    const matching = await selectChatsForGrading({
+      active,
+      scheduled: new Set(["chat-scheduled"]),
+      hasEventsLog: async (sessionId) => sessionId !== "chat-no-log",
+      filters,
+    });
+    expect(matching.map((chat) => chat.sessionId)).toEqual(expected);
   });
 });
 
 describe("grading A/B twins", () => {
   const twin = createComparisonTwinSessionId();
   const scratch = createScratchSessionId();
-  const usage = (sessionId: string, model: string): ChatGradeUsageSession => ({
-    sessionId,
-    days: [{ date: "2026-03-02" }],
-    models: [{ model, outputTokens: 50, totalTokens: 500 }],
-  });
-  const sessions = [usage("chat-main", "model-a"), usage(twin, "model-b"), usage(scratch, "model-a")];
+  const chat = (sessionId: string, model: string) => ({ sessionId, model, date: "2026-03-02" });
+  const active = [chat("chat-main", "model-a"), chat(twin, "model-b"), chat(scratch, "model-a")];
 
   it("grades a twin on its own model but leaves other unlisted chats out", async () => {
-    const { matching } = await selectChatsForGrading({ sessions, scheduled: new Set(), hasEventsLog: async () => true, filters: {} });
+    const matching = await selectChatsForGrading({ active, scheduled: new Set(), hasEventsLog: async () => true, filters: {} });
     expect(matching).toEqual([
       { sessionId: "chat-main", model: "model-a", date: "2026-03-02" },
       { sessionId: twin, model: "model-b", date: "2026-03-02" },
@@ -118,12 +96,11 @@ describe("grading A/B twins", () => {
     const grades = [graded("chat-main", [row({ labels: { outcome: "succeeded" } })]), graded(twin, [row({ labels: { outcome: "failed" } })])];
     const service = createChatGradesService({
       store: { listFor: (ids) => grades.filter((grade) => ids.includes(grade.sessionId)) },
-      grader: { start: () => "nothing", status: () => ({ running: false, total: 0, done: 0 }), pending: () => [] },
-      readUsageSessions: async () => sessions,
+      grader: { start: () => "nothing", status: () => ({ running: false, total: 0, done: 0, judgeTokens: 0 }) },
+      activeChats: () => active,
       scheduledSessionIds: () => new Set(),
       hasEventsLog: async () => true,
       chatTitles: async (ids) => new Map(ids.map((id) => [id, id === "chat-main" ? "Fix the build" : ""])),
-      modelNames: async () => new Map(),
       chatContext: (ids) => new Map(ids.flatMap((id) => (id === "chat-main" ? [[id, { taskId: "task-1", taskTitle: "Build" }]] : []))),
       twinSourceOf: (id) => (id === twin ? "chat-main" : undefined),
       readEvents: async () => ({ kind: "missing" }),
@@ -134,66 +111,6 @@ describe("grading A/B twins", () => {
       title: "Fix the build", model: "model-b", taskId: "task-1", taskTitle: "Build", twinOf: "chat-main",
     });
     expect(chats.find((chat) => chat.sessionId === "chat-main")?.twinOf).toBeUndefined();
-    const { report } = await service.view({});
-    expect(report.chats.find((chat) => chat.sessionId === twin)).toMatchObject({ title: "Fix the build", twinOf: "chat-main" });
-  });
-});
-
-describe("chat grades report", () => {
-  it("counts each classifier's successful units per model by its main label key", () => {
-    const chats = [
-      { sessionId: "chat-1", model: "model-a", date: "2026-03-02", title: "Fix the build" },
-      { sessionId: "chat-2", model: "model-a", date: "2026-03-03", title: "Plan the trip" },
-      { sessionId: "chat-3", model: "model-b", date: "2026-03-01", title: "Write the notes" },
-    ];
-    const grades = [
-      graded("chat-1", [
-        row({ unitId: "task-1", labels: { outcome: "succeeded", effort: "high" }, inputTokens: 100, outputTokens: 10 }),
-        row({ unitId: "task-2", labels: { outcome: "failed", effort: "low" } }),
-        row({ unitId: "task-3", status: "declined", labels: { outcome: "succeeded" }, errorKind: "nothing_to_classify" }),
-        row({ unitId: "task-4", status: "failed", errorKind: "http" }),
-        // Two snapshots of one session: only the latest counts.
-        row({ classifier: "session_taxonomy", scope: "session", unitId: "s", ordinal: 1, labels: { l1: "coding", l2: "tests" } }),
-        row({ classifier: "session_taxonomy", scope: "session", unitId: "s", ordinal: 2, labels: { l1: "debugging", l2: "build" } }),
-        // Counted per session, so its turn rows are left out.
-        row({ classifier: "session_taxonomy", scope: "turn", unitId: "t", labels: { l1: "chat" } }),
-        row({ classifier: "requested_task_demand", scope: "task", labels: { scope: "small", autonomy: "high" } }),
-      ]),
-      graded("chat-2", [
-        row({ labels: { outcome: "succeeded" } }),
-        // Only the verdict says something; confidence and prompt_id describe the judgment.
-        row({ classifier: "task_completion_criteria", scope: "prompt", unitId: "p", labels: { confidence: "high", prompt_id: "v1", verdict: "satisfied" } }),
-      ]),
-      graded("chat-3", [row({ labels: { outcome: "succeeded" } })]),
-    ];
-
-    const report = buildChatGradesReport(chats, grades);
-
-    expect(report.classifiers).toEqual([
-      {
-        classifier: "requested_task_demand", scope: "task", label: "autonomy",
-        models: [{ model: "model-a", chats: 1, units: 1, judgeTokens: 0, values: [{ value: "high", count: 1 }] }],
-      },
-      {
-        classifier: "session_taxonomy", scope: "session", label: "l1",
-        models: [{ model: "model-a", chats: 1, units: 1, judgeTokens: 0, values: [{ value: "debugging", count: 1 }] }],
-      },
-      {
-        classifier: "task_completion_criteria", scope: "prompt", label: "verdict",
-        models: [{ model: "model-a", chats: 1, units: 1, judgeTokens: 0, values: [{ value: "satisfied", count: 1 }] }],
-      },
-      {
-        classifier: "task_outcome", scope: "task", label: "outcome",
-        models: [
-          { model: "model-a", chats: 2, units: 3, judgeTokens: 110, values: [{ value: "succeeded", count: 2 }, { value: "failed", count: 1 }] },
-          { model: "model-b", chats: 1, units: 1, judgeTokens: 0, values: [{ value: "succeeded", count: 1 }] },
-        ],
-      },
-    ]);
-    expect(report.chats.find((chat) => chat.sessionId === "chat-1")).toEqual({
-      sessionId: "chat-1", title: "Fix the build", model: "model-a", date: "2026-03-02",
-      labels: { task_outcome: ["succeeded", "failed"], session_taxonomy: ["debugging"], requested_task_demand: ["high"] },
-    });
   });
 });
 
@@ -298,19 +215,19 @@ describe("chat grader", () => {
       cachedInputTokens: 100,
     });
     expect(grades.get("chat-3")).toMatchObject({ status: "skipped", reason: "missing" });
-    expect(grader.status()).toMatchObject({ running: false, total: 2, done: 2 });
-    expect(grader.pending(CHATS, false)).toEqual([]);
+    expect(grader.status()).toMatchObject({ running: false, total: 2, done: 2, judgeTokens: 320 });
     expect(grader.start(CHATS)).toBe("nothing");
   });
 
   it("on a regrade, retries only the failed rows of a chat whose log is unchanged", async () => {
-    const previous = graded("chat-1", [
-      row({ labels: { outcome: "succeeded" } }),
-      row({ classifier: "effort", status: "failed", errorKind: "http" }),
-    ]);
+    const kept = row({ labels: { outcome: "succeeded" }, inputTokens: 300, outputTokens: 20 });
+    const previous = graded("chat-1", [kept, row({ classifier: "effort", status: "failed", errorKind: "http" })]);
     const { store, grader, classify, writeEvents, byId } = setup(async (request) => request.validateOnly
       ? { classifications: [], trajectoryFingerprint: "fp-chat-1", validation: { valid: true, inputBytes: 40, errors: [] } }
-      : { classifications: [], trajectoryFingerprint: "fp-other" });
+      : {
+        classifications: [...(request.previousResult ? [kept] : []), row({ classifier: "effort", inputTokens: 40, outputTokens: 4 })],
+        trajectoryFingerprint: "fp-other",
+      });
     store.save(previous);
     writeEvents("chat-1", '{"type":"user.message","id":"e0"}\n');
     writeEvents("chat-2", '{"type":"user.message","id":"e1"}\n');
@@ -327,6 +244,8 @@ describe("chat grader", () => {
       { events: [{ type: "user.message", id: "e1" }] },
     ]));
     expect(fullRuns).toHaveLength(2);
+    // One retried row and one new chat; the row chat-1 kept was paid for before.
+    expect(grader.status().judgeTokens).toBe(88);
     // chat-3 had no log and nothing to keep, so the regrade records why.
     expect(byId(["chat-3"]).get("chat-3")).toMatchObject({ status: "skipped", reason: "missing" });
   });
@@ -335,7 +254,7 @@ describe("chat grader", () => {
     const sentiment = (anchorEventId: string, overrides: Partial<AgentTrajectoryClassification>) => row({
       classifier: "user_message_sentiment", scope: "prompt", unitId: `unit-${anchorEventId}`, anchorEventId, classifierVersion: 7, ...overrides,
     });
-    const outcome = row({ labels: { outcome: "succeeded" }, model: "judge-a" });
+    const outcome = row({ labels: { outcome: "succeeded" }, model: "judge-a", inputTokens: 200 });
     const firstPrompt = sentiment("e0", { status: "declined", errorKind: "nothing_to_classify" });
     const judgeless = sentiment("e1", { status: "declined", errorKind: "model_not_offered" });
     const judged = sentiment("e1", { unitId: "fresh-unit", labels: { sentiment: "frustrated" }, model: "judge-a", inputTokens: 500, outputTokens: 50 });
@@ -363,7 +282,9 @@ describe("chat grader", () => {
     const grades = byId(CHATS);
     for (const chat of ["chat-1", "chat-2"]) expect(grades.get(chat)?.result?.classifications).toEqual([outcome, firstPrompt, judged]);
     // Tokens count the whole extra call, including the row it did not keep.
-    expect(grades.get("chat-1")).toMatchObject({ inputTokens: 600, outputTokens: 50 });
+    expect(grades.get("chat-1")).toMatchObject({ inputTokens: 800, outputTokens: 50 });
+    // chat-2 kept its earlier outcome, so this run paid only for its extra call.
+    expect(grader.status().judgeTokens).toBe(850 + 650 + 200);
     expect(grades.get("chat-3")).toMatchObject({ status: "graded", result: { classifications: [outcome, firstPrompt, judgeless] } });
   });
 });

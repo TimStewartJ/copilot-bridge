@@ -9,7 +9,6 @@ import { createEventBusRegistry } from "../server/event-bus.js";
 import { createGlobalBus } from "../server/global-bus.js";
 import { createSessionContextStore } from "../server/session-context-store.js";
 import { createTelemetryStore } from "../server/telemetry-store.js";
-import { createCopilotUsageStore } from "../server/copilot-usage-store.js";
 import { setupTestDb } from "../server/__tests__/helpers.js";
 
 const SESSION_ID = "11111111-1111-4111-8111-111111111111";
@@ -21,7 +20,6 @@ function createContextApp() {
   const ctx = {
     sessionContextStore,
     telemetryStore: createTelemetryStore(db),
-    copilotUsageStore: createCopilotUsageStore(db),
     globalBus: createGlobalBus(),
     eventBusRegistry: createEventBusRegistry(),
     sessionManager: {

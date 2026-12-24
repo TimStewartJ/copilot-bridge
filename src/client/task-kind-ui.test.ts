@@ -4,19 +4,13 @@ import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
-  CopilotUsageCostEstimate,
-  CopilotUsageModelRow,
-  CopilotUsageSessionRow,
-  CopilotUsageSummary,
   Task,
   TaskPatch,
 } from "./api";
-import { COPILOT_USAGE_UNATTRIBUTED_MODEL } from "../shared/copilot-usage";
-import { useCopilotUsageQuery } from "./hooks/queries/useCopilotUsage";
 import { useTaskSessionStorageQuery } from "./hooks/queries/useTaskSessionStorage";
 import { useTagsQuery } from "./hooks/queries/useTags";
 import { useTaskWorkspace } from "./hooks/useTaskWorkspace";
-import TaskDashboard, { buildSessionUsageAnalytics } from "./components/TaskDashboard";
+import TaskDashboard from "./components/TaskDashboard";
 import TaskContextMenu from "./components/task-list/TaskContextMenu";
 import { createReactDomHarness, findAllByTag, getReactProps } from "./test-react-harness";
 
@@ -26,10 +20,6 @@ vi.mock("./components/TaskMomentumHistory", () => ({ default: () => null, Latest
 
 vi.mock("./hooks/queries/useTags", () => ({
   useTagsQuery: vi.fn(),
-}));
-
-vi.mock("./hooks/queries/useCopilotUsage", () => ({
-  useCopilotUsageQuery: vi.fn(),
 }));
 
 vi.mock("./hooks/queries/useTaskSessionStorage", () => ({
@@ -146,153 +136,6 @@ function createWorkspace(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function createUsageTotals(overrides: Partial<CopilotUsageSummary["totals"]["unpricedTokens"]> = {}) {
-  return {
-    requests: 0,
-    inputTokens: 0,
-    uncachedInputTokens: 0,
-    outputTokens: 0,
-    cacheReadTokens: 0,
-    cacheWriteTokens: 0,
-    reasoningTokens: 0,
-    totalTokens: 0,
-    meteredAiCredits: 0,
-    meteredTokens: 0,
-    ...overrides,
-  };
-}
-
-function createZeroCostEstimate(overrides: Partial<CopilotUsageCostEstimate> = {}) {
-  const base = {
-    estimatedCostUsd: 0,
-    estimatedAiCredits: 0,
-    costBreakdownUsd: {
-      input: 0,
-      cachedInput: 0,
-      cacheWrite: 0,
-      output: 0,
-      reasoning: 0,
-      total: 0,
-    },
-    billableOutputTokens: 0,
-    reasoningPricingAssumption: "reasoning_tokens_priced_at_output_rate" as const,
-  };
-  return {
-    ...base,
-    ...overrides,
-    costBreakdownUsd: {
-      ...base.costBreakdownUsd,
-      ...overrides.costBreakdownUsd,
-    },
-  };
-}
-
-function createPricedModelMetadata(model: string) {
-  return {
-    pricingKey: model,
-    pricedAs: model,
-    pricingStatus: "exact" as const,
-    normalizedPricingModel: model,
-  };
-}
-
-function createUnpricedModelMetadata() {
-  return {
-    pricingKey: null,
-    pricedAs: null,
-    pricingStatus: "unpriced" as const,
-    normalizedPricingModel: null,
-  };
-}
-
-function usageModel(model: string, totalTokens: number, cost?: { usd: number; credits: number }): CopilotUsageModelRow {
-  return {
-    model,
-    sessions: 1,
-    ...createUsageTotals({ requests: 1, totalTokens }),
-    ...createZeroCostEstimate(cost && { estimatedCostUsd: cost.usd, estimatedAiCredits: cost.credits }),
-    ...(cost ? createPricedModelMetadata(model) : createUnpricedModelMetadata()),
-  };
-}
-
-/** One usage session posted on `date`, with totals, cost and day row summed from its models. */
-function usageSession(sessionId: string, date: string, models: CopilotUsageModelRow[]): CopilotUsageSessionRow {
-  const sum = (pick: (row: CopilotUsageModelRow) => number) => models.reduce((total, row) => total + pick(row), 0);
-  const totals = createUsageTotals({ requests: sum((row) => row.requests), totalTokens: sum((row) => row.totalTokens) });
-  const cost = createZeroCostEstimate({
-    estimatedCostUsd: sum((row) => row.estimatedCostUsd),
-    estimatedAiCredits: sum((row) => row.estimatedAiCredits),
-  });
-  return {
-    sessionId,
-    shutdownAt: `${date}T12:00:00.000Z`,
-    ...totals,
-    ...cost,
-    models,
-    days: [{ date, ...totals, ...cost, models: [] }],
-    unpricedModels: models
-      .filter((row) => row.pricingStatus === "unpriced")
-      .map((row) => ({
-        model: row.model,
-        sessions: row.sessions,
-        ...createUsageTotals({ requests: row.requests, totalTokens: row.totalTokens }),
-        ...createUnpricedModelMetadata(),
-      })),
-  };
-}
-
-function createUsageSummary(overrides: Partial<CopilotUsageSummary> = {}): CopilotUsageSummary {
-  return {
-    generatedAt: NOW,
-    range: { key: "all", label: "All time", startAt: null, startDate: null },
-    index: {
-      state: "idle",
-      startedAt: NOW,
-      completedAt: NOW,
-      sessionsTotal: 0,
-      sessionsProcessed: 0,
-      sessionsUpdated: 0,
-      sessionsFailed: 0,
-      cachedSessions: 0,
-      warning: null,
-      error: null,
-    },
-    totals: {
-      ...createUsageTotals(),
-      ...createZeroCostEstimate(),
-      unpricedModelCount: 0,
-      unpricedTokens: createUsageTotals(),
-    },
-    coverage: {
-      sessionsSeen: 0,
-      sessionsWithEvents: 0,
-      sessionsIncluded: 0,
-      sessionsSkipped: 0,
-      skippedByReason: {
-        no_events: 0,
-        no_shutdown: 0,
-        empty_model_metrics: 0,
-        parse_error: 0,
-      },
-      earliestIncludedAt: null,
-      latestIncludedAt: null,
-      earliestSkippedAt: null,
-      latestSkippedAt: null,
-    },
-    models: [],
-    days: [],
-    sessions: [],
-    unpricedModels: [],
-    deferWorkers: {
-      capturedRuns: 0,
-      parentSessions: 0,
-      retentionDays: 90,
-      ...createUsageTotals(),
-    },
-    ...overrides,
-  };
-}
-
 function renderTaskDashboard(task: Task, workspaceOverrides: Record<string, unknown> = {}): string {
   vi.mocked(useTaskWorkspace).mockReturnValue(createWorkspace(workspaceOverrides) as any);
   return renderToStaticMarkup(createElement(MemoryRouter, null,
@@ -300,7 +143,6 @@ function renderTaskDashboard(task: Task, workspaceOverrides: Record<string, unkn
       task,
       taskGroups: [],
       sessions: [],
-      onSelectSession: vi.fn(),
       onNewSession: vi.fn(),
       onUpdateTask: vi.fn(),
     }),
@@ -325,7 +167,6 @@ function renderTaskContextMenu(task: Task): string {
 
 beforeEach(() => {
   vi.mocked(useTagsQuery).mockReturnValue({ data: [] } as any);
-  vi.mocked(useCopilotUsageQuery).mockReturnValue({ data: createUsageSummary() } as any);
   vi.mocked(useTaskSessionStorageQuery).mockReturnValue({ data: { taskId: "task-1", totalDiskSizeBytes: 0, sessions: [] } } as any);
   vi.mocked(useTaskWorkspace).mockReturnValue(createWorkspace() as any);
   pullToRefreshMock.mockClear();
@@ -348,7 +189,6 @@ describe("kind-aware task UI", () => {
         task,
         taskGroups: [],
         sessions: [],
-        onSelectSession: vi.fn(),
         onNewSession: vi.fn(),
         onUpdateTask,
       })));
@@ -396,7 +236,6 @@ describe("kind-aware task UI", () => {
         task,
         taskGroups: [],
         sessions: [],
-        onSelectSession: vi.fn(),
         onNewSession: vi.fn(),
         onUpdateTask,
       })));
@@ -454,6 +293,9 @@ describe("kind-aware task UI", () => {
 
 describe("TaskDashboard unique overview", () => {
   it("uses the brief for read-only context instead of edit surfaces", () => {
+    vi.mocked(useTaskSessionStorageQuery).mockReturnValue({
+      data: { taskId: "task-1", totalDiskSizeBytes: 1_536, sessions: [] },
+    } as any);
     const html = renderTaskDashboard(createTask({
       notes: "## Context\nShip the mobile cockpit split.",
       doneWhen: "Preview approved",
@@ -487,6 +329,8 @@ describe("TaskDashboard unique overview", () => {
     expect(html).toContain("Sessions");
     expect(html).toContain("Work items");
     expect(html).toContain("Triggers");
+    expect(html).toContain("Storage");
+    expect(html).toContain("1.5 KB");
     expect(html).not.toContain("Set revisit date");
     expect(html).not.toContain("Add a wait");
     expect(html).not.toContain("Add notes");
@@ -525,38 +369,24 @@ describe("TaskDashboard unique overview", () => {
     expect(html).toMatch(/Waiting for<\/div><span[^>]*>Context<\/span>/);
   });
 
-  it("reports unavailable task usage instead of rendering fabricated zero totals", () => {
-    const state = useCopilotUsageQuery();
-    vi.mocked(useCopilotUsageQuery).mockReturnValue({
-      ...state, data: undefined, error: new Error("Usage offline"),
-      isError: true, isPending: false, isLoading: false, isLoadingError: true,
-      isRefetchError: false, isSuccess: false, isPlaceholderData: false, status: "error",
-    });
-    const html = renderTaskDashboard(createTask());
-    expect(html).toContain("Could not refresh task usage: Usage offline");
-    expect(html).toContain("No usage totals are available");
-    expect(html).not.toContain("Metered cost");
-    expect(html).not.toContain("Tokens by day");
-  });
-
-  it("refreshes usage analytics when the overview is refreshed", async () => {
+  it("refreshes the workspace, session storage and parent when the overview is refreshed", async () => {
     const workspaceRefresh = vi.fn(async () => {});
-    const usageRefresh = vi.fn(async () => createUsageSummary());
+    const storageRefetch = vi.fn(async () => {});
     const parentRefresh = vi.fn(async () => {});
     vi.mocked(useTaskWorkspace).mockReturnValue(createWorkspace({
       refresh: workspaceRefresh,
     }) as any);
-    vi.mocked(useCopilotUsageQuery).mockReturnValue({
-      data: createUsageSummary(),
-      refresh: usageRefresh,
+    vi.mocked(useTaskSessionStorageQuery).mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      refetch: storageRefetch,
     } as any);
 
     renderToStaticMarkup(createElement(MemoryRouter, null,
       createElement(TaskDashboard, {
-        task: createTask(),
+        task: createTask({ sessionCount: 1 }),
         taskGroups: [],
         sessions: [],
-        onSelectSession: vi.fn(),
         onNewSession: vi.fn(),
         onUpdateTask: vi.fn(),
         onRefresh: parentRefresh,
@@ -567,163 +397,7 @@ describe("TaskDashboard unique overview", () => {
     await pullToRefreshProps?.onRefresh?.();
 
     expect(workspaceRefresh).toHaveBeenCalledOnce();
-    expect(usageRefresh).toHaveBeenCalledOnce();
+    expect(storageRefetch).toHaveBeenCalledOnce();
     expect(parentRefresh).toHaveBeenCalledOnce();
-  });
-
-  it("builds session token analytics from linked session usage", () => {
-    vi.mocked(useCopilotUsageQuery).mockReturnValue({ data: createUsageSummary({
-      sessions: [
-        usageSession("session-1", "2026-05-01", [usageModel("gpt-5.5", 2_000, { usd: 0.12, credits: 12 })]),
-        usageSession("session-2", "2026-05-02", [
-          usageModel("claude-opus-4.7", 1_500, { usd: 0.08, credits: 8 }),
-          usageModel("mystery-model", 500),
-        ]),
-      ],
-    }) } as any);
-
-    const html = renderTaskDashboard(createTask({
-      activeSessionIds: ["session-1", "session-2", "session-pending"],
-      sessionCount: 3,
-    }), {
-      linkedSessions: [
-        { sessionId: "session-1", summary: "Build dashboard overview", modifiedTime: "2026-05-01T13:00:00.000Z", archived: false },
-        { sessionId: "session-2", summary: "Review usage metrics", modifiedTime: "2026-05-02T10:00:00.000Z", archived: false, runState: "busy" },
-        { sessionId: "session-pending", summary: "Running session", modifiedTime: "2026-05-02T11:00:00.000Z", archived: false },
-      ],
-    });
-
-    expect(html).toContain("Session usage");
-    expect(html).toContain("Tokens by day");
-    expect(html).toContain("Heaviest sessions");
-    expect(html).toContain("Models used");
-    expect(html).toContain("4,000");
-    expect(html).toContain("Pending");
-    expect(html).toContain("1 linked session has no token total yet.");
-    expect(html).toContain("Build dashboard overview");
-    expect(html).toContain("Review usage metrics");
-    expect(html).toContain("gpt-5.5");
-    expect(html).toContain("claude-opus-4.7");
-    expect(html).toContain("Est. cost");
-    expect(html).toContain("$0.20");
-    expect(html).toContain("20 AI credits");
-    expect(html).toContain("Estimated cost excludes 500 tokens from unpriced linked model: mystery-model.");
-    expect(html).not.toContain("Activity timeline");
-  });
-
-  it("does not classify unattributed metering as unknown model pricing", () => {
-    const usageSession = {
-      sessionId: "session-1",
-      shutdownAt: "2026-08-11T12:00:00.000Z",
-      ...createUsageTotals({ meteredAiCredits: 125 }),
-      ...createZeroCostEstimate(),
-      models: [
-        {
-          model: COPILOT_USAGE_UNATTRIBUTED_MODEL,
-          sessions: 1,
-          ...createUsageTotals({ meteredAiCredits: 125 }),
-          ...createZeroCostEstimate(),
-          ...createUnpricedModelMetadata(),
-        },
-      ],
-      days: [],
-      unpricedModels: [],
-    } satisfies CopilotUsageSessionRow;
-
-    const analytics = buildSessionUsageAnalytics({
-      taskSessionCount: 1,
-      linkedSessions: [],
-      usageSessions: [usageSession],
-      totalDiskSizeBytes: 0,
-    });
-
-    expect(analytics.cost.unpricedModelNames).toEqual([]);
-    expect(analytics.cost.unpricedTokens.meteredAiCredits).toBe(0);
-    expect(analytics.modelRows.map((row) => row.model)).toEqual([COPILOT_USAGE_UNATTRIBUTED_MODEL]);
-  });
-
-  it("buckets a long-lived session by its recorded daily deltas", () => {
-    const session = {
-      sessionId: "long-lived",
-      shutdownAt: "2026-05-10T20:00:00.000Z",
-      ...createUsageTotals({ totalTokens: 4_000 }),
-      ...createZeroCostEstimate({ estimatedCostUsd: 0.16, estimatedAiCredits: 16 }),
-      models: [],
-      days: [
-        {
-          date: "2026-04-30",
-          ...createUsageTotals({ totalTokens: 1_000 }),
-          ...createZeroCostEstimate({ estimatedCostUsd: 0.04, estimatedAiCredits: 4 }),
-          models: [],
-        },
-        {
-          date: "2026-05-10",
-          ...createUsageTotals({ totalTokens: 3_000 }),
-          ...createZeroCostEstimate({ estimatedCostUsd: 0.12, estimatedAiCredits: 12 }),
-          models: [],
-        },
-      ],
-      unpricedModels: [],
-    } satisfies CopilotUsageSessionRow;
-
-    const analytics = buildSessionUsageAnalytics({
-      taskSessionCount: 1,
-      linkedSessions: [],
-      usageSessions: [session],
-      totalDiskSizeBytes: 0,
-    });
-
-    expect(analytics.dayBuckets.map((bucket) => ({
-      date: bucket.key,
-      tokens: bucket.totalTokens,
-      credits: bucket.estimatedAiCredits,
-    }))).toEqual([
-      { date: "2026-05-10", tokens: 3_000, credits: 12 },
-      { date: "2026-04-30", tokens: 1_000, credits: 4 },
-    ]);
-  });
-
-  it("counts usage from archived runs the task no longer lists as active", () => {
-    const archivedRun = {
-      sessionId: "archived-run",
-      shutdownAt: "2026-05-10T20:00:00.000Z",
-      ...createUsageTotals({ totalTokens: 2_500 }),
-      ...createZeroCostEstimate(),
-      models: [],
-      days: [],
-      unpricedModels: [],
-    } satisfies CopilotUsageSessionRow;
-
-    const analytics = buildSessionUsageAnalytics({
-      taskSessionCount: 3,
-      linkedSessions: [],
-      usageSessions: [archivedRun],
-      totalDiskSizeBytes: 0,
-    });
-
-    expect(analytics.totals.totalTokens).toBe(2_500);
-    expect(analytics.includedSessions.map((row) => row.sessionId)).toEqual(["archived-run"]);
-    expect(analytics.sessionsWithoutUsage).toBe(2);
-  });
-
-  it("shows a skeleton while session usage is loading from the backend", () => {
-    vi.mocked(useCopilotUsageQuery).mockReturnValue({
-      data: undefined,
-      isLoading: true,
-      refresh: vi.fn(),
-    } as any);
-
-    const html = renderTaskDashboard(createTask({
-      activeSessionIds: ["session-1"],
-    }), {
-      linkedSessions: [
-        { sessionId: "session-1", summary: "Loading usage", modifiedTime: "2026-05-01T13:00:00.000Z", archived: false },
-      ],
-    });
-
-    expect(html).toContain("Loading session usage");
-    expect(html).not.toContain("0/1 tokenized");
-    expect(html).not.toContain("No usage yet.");
-    expect(html).not.toContain("Linked sessions do not have token summaries yet.");
   });
 });

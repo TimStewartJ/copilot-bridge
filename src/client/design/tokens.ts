@@ -245,10 +245,8 @@ export const DS = {
     header: "flex min-h-10 min-w-0 items-center border-b border-surface-edge bg-surface-inset md:min-h-8",
   },
 
-  /** Scannable usage rows: one model, its figures, and a breakdown on demand. */
+  /** Usage figures and the text that qualifies them. */
   usage: {
-    rowSummary: "-mx-1.5 flex min-h-10 cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 rounded-md px-1.5 py-2 text-[13px] transition-colors hover:bg-bg-hover/60 [&::-webkit-details-marker]:hidden",
-    figures: "flex min-w-0 basis-full flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 pl-[25px] text-xs tabular-nums text-text-secondary @[28rem]/usage-models:ml-auto @[28rem]/usage-models:basis-auto @[28rem]/usage-models:justify-end @[28rem]/usage-models:pl-0",
     value: "font-medium tabular-nums text-text-primary",
     /** Source and coverage qualifiers are needed to interpret a figure, not optional decoration. */
     meta: "text-xs tabular-nums text-text-secondary",

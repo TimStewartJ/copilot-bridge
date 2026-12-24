@@ -247,10 +247,6 @@ describe("staging tools", () => {
     try {
       const schedules = stagingDb.prepare("SELECT enabled FROM schedules").all() as Array<{ enabled: number }>;
       expect(schedules).toEqual([{ enabled: 0 }]);
-      const usageSessions = stagingDb.prepare("SELECT COUNT(*) AS count FROM copilot_usage_sessions").get() as { count: number };
-      expect(usageSessions.count).toBe(0);
-      const usageScanState = stagingDb.prepare("SELECT COUNT(*) AS count FROM copilot_usage_scan_state").get() as { count: number };
-      expect(usageScanState.count).toBe(0);
       const settingsRow = stagingDb.prepare("SELECT value FROM settings WHERE key = 'app'").get() as { value: string };
       const settings = JSON.parse(settingsRow.value) as Record<string, unknown>;
       expect(settings.model).toBe("gpt-6-luna");
@@ -259,16 +255,6 @@ describe("staging tools", () => {
       expect(settings.customInstructions).toBe("keep me");
     } finally {
       stagingDb.close();
-    }
-
-    const productionDb = new DatabaseSync(join(productionDataDir, "bridge.db"));
-    try {
-      const productionUsageSessions = productionDb.prepare("SELECT COUNT(*) AS count FROM copilot_usage_sessions").get() as { count: number };
-      expect(productionUsageSessions.count).toBe(1);
-      const productionUsageScanState = productionDb.prepare("SELECT COUNT(*) AS count FROM copilot_usage_scan_state").get() as { count: number };
-      expect(productionUsageScanState.count).toBe(1);
-    } finally {
-      productionDb.close();
     }
 
     expect(existsSync(join(seededDataDir, "docs", "note.md"))).toBe(true);

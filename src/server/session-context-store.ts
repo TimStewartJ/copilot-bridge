@@ -31,6 +31,26 @@ const ZERO_CAPABILITIES: SessionContextCapabilities = {
   truncation: "unavailable",
 };
 
+export interface SessionChatActivity {
+  sessionId: string;
+  /** The model with the most output tokens over the whole chat, sub-agents included. */
+  model: string;
+  /** The last local day (YYYY-MM-DD) in the range with model use. */
+  date: string;
+}
+
+function localDay(at: Date): string {
+  const pad = (value: number): string => `${value}`.padStart(2, "0");
+  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+}
+
+/** The UTC instant local day `day` starts, or the day `plusDays` later. */
+function localMidnight(day: string, plusDays = 0): string {
+  const at = new Date(`${day}T00:00:00`);
+  at.setDate(at.getDate() + plusDays);
+  return at.toISOString();
+}
+
 export interface RecordSessionContextTurnStart {
   sessionId: string;
   provider: string;
@@ -458,6 +478,23 @@ export function createSessionContextStore(db: DatabaseSync) {
     )
     WHERE measurementRank = 1
     ORDER BY occurredAt ASC, id ASC
+  `);
+  const selectActiveChats = db.prepare(`
+    SELECT sessionId, MAX(occurredAt) AS lastActiveAt
+    FROM session_context_events
+    WHERE type = 'context_snapshot' AND modelUsageJson IS NOT NULL AND model IS NOT NULL
+      AND occurredAt >= ? AND occurredAt < ?
+    GROUP BY sessionId
+    ORDER BY sessionId
+  `);
+  const selectMainModel = db.prepare(`
+    SELECT model
+    FROM session_context_events
+    WHERE sessionId = ? AND type = 'context_snapshot' AND modelUsageJson IS NOT NULL AND model IS NOT NULL
+    GROUP BY model
+    ORDER BY SUM(json_extract(modelUsageJson, '$.outputTokens')) DESC,
+      SUM(json_extract(modelUsageJson, '$.totalTokens')) DESC, model
+    LIMIT 1
   `);
   const selectBackfill = db.prepare("SELECT * FROM session_context_backfills WHERE sessionId = ?");
   const deleteSummaryForSession = db.prepare("DELETE FROM session_context_summary WHERE sessionId = ?");
@@ -946,6 +983,17 @@ export function createSessionContextStore(db: DatabaseSync) {
     );
   }
 
+  /** Chats with model use on a local day (YYYY-MM-DD) from `from` to `to`, open when absent. */
+  function listActiveChats(range: { from?: string; to?: string }): SessionChatActivity[] {
+    const start = range.from ? localMidnight(range.from) : "";
+    const end = range.to ? localMidnight(range.to, 1) : "~";
+    return (selectActiveChats.all(start, end) as Array<{ sessionId: string; lastActiveAt: string }>).map((row) => ({
+      sessionId: row.sessionId,
+      model: (selectMainModel.get(row.sessionId) as { model: string }).model,
+      date: localDay(new Date(row.lastActiveAt)),
+    }));
+  }
+
   return {
     recordTurnStart,
     recordTurnEnd,
@@ -953,6 +1001,7 @@ export function createSessionContextStore(db: DatabaseSync) {
     getSummary,
     getSessionContext,
     deleteSessionContext,
+    listActiveChats,
     backfillSessionContextEvents,
     backfillSessionContextFromEventsFile,
   };

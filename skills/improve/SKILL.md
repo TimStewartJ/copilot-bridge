@@ -17,7 +17,7 @@ The Bridge API is at `http://127.0.0.1:${BRIDGE_PORT:-3333}/api` from this machi
 ## Steps
 
 1. Set the window: from the end of the last improve run in task history to today, or the last 7 days if there is none. Nobody is waiting, so do not ask questions until step 11.
-2. Grade the window: `POST /chat-grades/runs` with `{ "from", "to" }`, then poll `GET /chat-grades` until `run.running` is false. Note the judge tokens it reports.
+2. Grade the window: `POST /chat-grades/runs` with `{ "from", "to" }`, then poll `GET /chat-grades/runs` until `running` is false. Note its `judgeTokens`.
 3. Pull the units: `GET /chat-grades/units?from=&to=` and save the JSON in the session folder. Each chat comes with its playbook and task. Scheduled runs are left out unless you add `includeScheduled`, which also grades them.
 4. Build the numbers with a script, not by eye (principles skill: Build the lever). Use the classifiers and label keys the units response actually contains; today they include outcome (`task_outcome`), frustration (`user_message_sentiment`), satisfaction (`task_completion_criteria` verdict), kind of work (`session_taxonomy` l1) and request size (`requested_task_demand` scope and autonomy). Start by grouping by playbook, kind of work and request size, then try other cuts the data offers, such as task or model. Show n for every rate, leave out groups under 10 chats, and compare only the same classifier version.
 5. Check the last deployed improvement. Find its `improve: deployed` entry in task history, which names its target group, metric and baseline. Measure the same group since the deploy.

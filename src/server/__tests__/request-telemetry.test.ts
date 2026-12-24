@@ -250,14 +250,14 @@ describe("request telemetry middleware", () => {
       now: () => currentTime,
       requestIdFactory: () => "inflight-id",
     });
-    const req = createMockRequest("/api/copilot-usage");
+    const req = createMockRequest("/api/copilot-usage/quota");
     const res = createMockResponse();
     let release!: () => void;
 
     middleware(req, res, vi.fn());
     const operation = timeRequestOperation(
       res,
-      "copilot-usage.readSummary",
+      "copilot-usage.readQuota",
       () => new Promise<void>((resolve) => {
         release = resolve;
       }),
@@ -294,9 +294,9 @@ describe("request telemetry middleware", () => {
     expect(spans).toHaveLength(2);
     expect(spans[0].metadata).toMatchObject({
       requestId: "inflight-id",
-      path: "/api/copilot-usage",
+      path: "/api/copilot-usage/quota",
       requestAgeMs: 5_000,
-      currentOperation: { name: "copilot-usage.readSummary", ageMs: 5_000 },
+      currentOperation: { name: "copilot-usage.readQuota", ageMs: 5_000 },
       inflightReportCount: 1,
       activeRequestCount: 1,
     });
@@ -350,7 +350,7 @@ describe("request telemetry middleware", () => {
 
     await request(app).get("/api/sessions?includeArchived=true").expect(200);
     await request(app).get("/api/busy").expect(200);
-    await request(app).get("/api/copilot-usage").expect(200);
+    await request(app).get("/api/copilot-usage/quota").expect(200);
     await request(app).get("/api/sessions/session-1/messages-fast").expect(200);
     await request(app).get("/api/read-state").expect(200);
     await request(app).post("/api/read-state/session-1").expect(200);
@@ -359,12 +359,11 @@ describe("request telemetry middleware", () => {
     const operationNames = getRecentCompletedRequestOperations({ limit: 50 })
       .map((operation) => operation.operation);
     expect(operationNames).toContain("sessions.enrichedList");
-    expect(operationNames).toContain("copilot-usage.readSummary");
+    expect(operationNames).toContain("copilot-usage.readQuota");
     expect(operationNames).toContain("sessions.messagesFast.diskRead");
     for (const removedOperation of [
       "sessions.materialize",
       "busy.sessionActivity",
-      "copilot-usage.serialize",
       "sessions.messagesFast.status",
       "sessions.messagesFast.warmState",
       "read-state.get",

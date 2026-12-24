@@ -1,9 +1,20 @@
-import type { CopilotUsageTotals } from "../../api";
 import { Field, FieldList } from "../../design/primitives";
 import { formatUsageNumber } from "../../lib/usage-presentation";
 
-/** Shared token vocabulary for account history, tasks, and the current session. */
-export default function TokenBreakdown({ totals }: { totals: Partial<CopilotUsageTotals> }) {
+interface TokenBreakdownProps {
+  totals: {
+    inputTokens?: number;
+    uncachedInputTokens?: number;
+    cacheReadTokens?: number;
+    cacheWriteTokens?: number;
+    outputTokens?: number;
+    reasoningTokens?: number;
+    requests?: number;
+  };
+}
+
+/** Token counts by kind; counters the SDK did not report are left out. */
+export default function TokenBreakdown({ totals }: TokenBreakdownProps) {
   const values = [
     { label: "Input", value: totals.inputTokens },
     { label: "Uncached input", value: totals.uncachedInputTokens },

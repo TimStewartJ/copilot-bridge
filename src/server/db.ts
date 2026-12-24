@@ -800,6 +800,9 @@ function initSchema(db: DatabaseSync): void {
       ON session_context_events(sessionId, dedupeKey);
     CREATE INDEX IF NOT EXISTS idx_session_context_events_session_recent
       ON session_context_events(sessionId, occurredAt DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_session_context_events_model_use
+      ON session_context_events(occurredAt, sessionId)
+      WHERE type = 'context_snapshot' AND modelUsageJson IS NOT NULL AND model IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_session_context_events_provider
       ON session_context_events(provider, providerSessionId, providerEventId);
     CREATE TABLE IF NOT EXISTS session_context_backfills (
@@ -981,6 +984,9 @@ function initSchema(db: DatabaseSync): void {
       ON trigger_runs(triggerId, occurrence) WHERE occurrence IS NOT NULL;
 
     DROP TABLE IF EXISTS push_subscriptions;
+    DROP TABLE IF EXISTS copilot_usage_sessions;
+    DROP TABLE IF EXISTS copilot_usage_scan_state;
+    DROP TABLE IF EXISTS copilot_model_prices;
 
     -- Durable management jobs (self update / staging preview / staging deploy)
     CREATE TABLE IF NOT EXISTS management_jobs (
@@ -1008,26 +1014,6 @@ function initSchema(db: DatabaseSync): void {
       ON management_jobs(type, status, createdAt);
     CREATE INDEX IF NOT EXISTS idx_management_jobs_heartbeat
       ON management_jobs(status, heartbeatAt);
-
-    -- Last-known-good cache of SDK-provided model token prices.
-    CREATE TABLE IF NOT EXISTS copilot_model_prices (
-      id TEXT PRIMARY KEY,
-      name TEXT,
-      metadataJson TEXT NOT NULL,
-      updatedAt TEXT NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS copilot_usage_sessions (
-      sessionId TEXT PRIMARY KEY,
-      parserVersion INTEGER NOT NULL,
-      fingerprintJson TEXT NOT NULL,
-      resultJson TEXT NOT NULL,
-      updatedAt TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS copilot_usage_scan_state (
-      id INTEGER PRIMARY KEY CHECK (id = 1),
-      completedAt TEXT
-    );
 
     -- Durable event-log stats folds so large session logs resume scanning after restarts
     CREATE TABLE IF NOT EXISTS event_log_stats_folds (

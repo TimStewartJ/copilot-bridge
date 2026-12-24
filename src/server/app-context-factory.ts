@@ -36,8 +36,6 @@ import { createSearchIndex } from "./search-index.js";
 import { createDocsSnapshotStore, STARTUP_SNAPSHOT_MIN_INTERVAL_MS } from "./docs-snapshot-store.js";
 import { createTagStore } from "./tag-store.js";
 import { createMcpServerStore } from "./mcp-server-store.js";
-import { createCopilotModelPriceStore } from "./copilot-model-price-store.js";
-import { createCopilotUsageStore } from "./copilot-usage-store.js";
 import { createTelemetryStore } from "./telemetry-store.js";
 import { createSessionContextStore } from "./session-context-store.js";
 import { ContextHygieneController } from "./context-hygiene.js";
@@ -138,8 +136,6 @@ export function createAppContext(options: CreateAppContextOptions): CreatedAppCo
   const telemetryStore = createTelemetryStore(db);
   const tagStore = createTagStore(db, recordEdit);
   const mcpServerStore = createMcpServerStore(db);
-  const copilotModelPriceStore = createCopilotModelPriceStore(db);
-  const copilotUsageStore = createCopilotUsageStore(db);
   const sessionContextStore = createSessionContextStore(db);
   // Durable fold cache: large session logs resume their stats scan after a restart.
   setEventLogStatsPersistence(createEventLogStatsFoldStore(db));
@@ -222,8 +218,6 @@ export function createAppContext(options: CreateAppContextOptions): CreatedAppCo
     docsSnapshotStore,
     tagStore,
     mcpServerStore,
-    copilotModelPriceStore,
-    copilotUsageStore,
     telemetryStore,
     sessionContextStore,
     globalBus,
@@ -378,8 +372,7 @@ export function createAppContext(options: CreateAppContextOptions): CreatedAppCo
       classify: (request) => sessionManager.classifyTrajectory(request),
       readEvents: (sessionId) => readChatEventsForGrading(resolveSessionEventsPath(copilotHome, sessionId)),
     }),
-    // The usage reader is created with the API services; until then there are no chats to offer.
-    readUsageSessions: async () => (await ctx.copilotUsageReader?.readSummary({ range: "all" }))?.sessions ?? [],
+    activeChats: (range) => sessionContextStore.listActiveChats(range),
     scheduledSessionIds: (sessionIds) => new Set(Object.values(bridgeSessionStateStore.listStatesFor(sessionIds))
       .filter((state) => state.triggeredBy === "schedule")
       .map((state) => state.sessionId)),
@@ -393,7 +386,6 @@ export function createAppContext(options: CreateAppContextOptions): CreatedAppCo
         states[sessionId]?.titleOverride?.trim() || sessionTitles.getTitle(sessionId)?.trim() || summaries.get(sessionId) || "",
       ]));
     },
-    modelNames: async () => new Map((await sessionManager.listModels()).map((model) => [model.id, model.name])),
     chatContext: (sessionIds) => {
       const states = bridgeSessionStateStore.listStatesFor(sessionIds);
       return new Map(sessionIds.map((sessionId) => {

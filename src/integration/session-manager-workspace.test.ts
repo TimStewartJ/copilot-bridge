@@ -19,7 +19,6 @@ import { createSessionMetaStore } from "../server/session-meta-store.js";
 import { createReadStateStore } from "../server/read-state-store.js";
 import { createBridgeSessionStateStore } from "../server/bridge-session-state-store.js";
 import { createChecklistStore } from "../server/checklist-store.js";
-import { createCopilotUsageStore } from "../server/copilot-usage-store.js";
 import { toolFailure } from "../server/tool-results.js";
 
 describe("SessionManager workspace resolution", () => {
@@ -103,7 +102,6 @@ describe("SessionManager workspace resolution", () => {
       bridgeSessionStateStore: createBridgeSessionStateStore(db),
       readStateStore: createReadStateStore(db),
       checklistStore,
-      copilotUsageStore: createCopilotUsageStore(db),
       globalBus,
       eventBusRegistry,
       sessionManager: manager,

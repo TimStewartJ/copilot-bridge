@@ -898,7 +898,6 @@ describe("trigger worker", () => {
     );
     const deleteSession = vi.fn(async () => undefined);
     const recordSpan = vi.fn();
-    const recordUsage = vi.fn();
     const lifecycle = createLifecycleProbe();
     const worker = createDisposableTriggerWorker({
       getSettings: () => ({
@@ -923,7 +922,6 @@ describe("trigger worker", () => {
       deleteSession,
       getCopilotHome: () => copilotHome,
       recordSpan,
-      recordUsage,
     });
 
     const result = await runCheck(worker, {
@@ -999,30 +997,11 @@ describe("trigger worker", () => {
         cacheReadTokens: 60,
         cacheWriteTokens: 10,
         usageCaptured: true,
-        usageRetained: true,
       }),
     );
-    expect(recordUsage).toHaveBeenCalledWith(
-      expect.stringMatching(/^d3f3e000-/),
-      expect.objectContaining({
-        source: {
-          kind: "defer_worker",
-          triggerId: "trigger-1",
-          parentSessionId: "parent-session",
-          action: "return",
-        },
-        totals: expect.objectContaining({
-          requests: 1,
-          totalTokens: 120,
-          meteredAiCredits: 2.5,
-        }),
-      }),
-    );
-    expect(recordUsage.mock.invocationCallOrder[0])
-      .toBeLessThan(deleteSession.mock.invocationCallOrder[0]!);
   });
 
-  it("always cleans up when usage persistence and telemetry fail", async () => {
+  it("always cleans up when telemetry fails", async () => {
     const copilotHome = makeTestDir("defer-worker-cleanup-after-telemetry");
     const releaseCapacity = vi.fn();
     const deleteSession = vi.fn(async (_sessionId: string) => undefined);
@@ -1062,9 +1041,6 @@ describe("trigger worker", () => {
       ) as any,
       deleteSession,
       getCopilotHome: () => copilotHome,
-      recordUsage: () => {
-        throw new Error("usage write failed");
-      },
       recordSpan: () => {
         throw new Error("span write failed");
       },
@@ -1083,9 +1059,6 @@ describe("trigger worker", () => {
     expect(deleteSession).toHaveBeenCalledOnce();
     const workerId = deleteSession.mock.calls[0]?.[0] as string;
     expect(existsSync(join(copilotHome, "session-state", workerId))).toBe(false);
-    expect(logger.warn).toHaveBeenCalledWith(
-      expect.stringContaining("Disposable usage persistence failed"),
-    );
     expect(logger.warn).toHaveBeenCalledWith(
       expect.stringContaining("Disposable telemetry write failed"),
     );

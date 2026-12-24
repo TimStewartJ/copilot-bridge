@@ -12,15 +12,11 @@ import {
 } from "../defer-checkpoint.js";
 import { BRIDGE_RESTARTING_MESSAGE } from "../backend-availability.js";
 import { formatTriggerCheckChange, type TriggerCheckChange } from "./check.js";
+import { readTriggerWorkerUsage, type TriggerWorkerUsage } from "./worker-usage.js";
 import type { SessionConfigOptions } from "../session-config-builder.js";
 import type { Task } from "../task-store.js";
 import { selectHelperModel } from "../helper-model.js";
 import type { AppSettings } from "../settings-store.js";
-import {
-  buildCopilotUsageSummaryFromSessionResults,
-  scanCopilotUsageSession,
-  type CopilotUsageSessionScanResult,
-} from "../copilot-usage.js";
 import { isRecord } from "../../shared/is-record.js";
 import type { ToolFailureCategory } from "../../shared/tool-failure.js";
 import { recordToolFailure } from "../tool-failure-telemetry.js";
@@ -90,10 +86,6 @@ export interface DisposableTriggerWorkerDeps {
     duration: number,
     sessionId?: string,
     metadata?: Record<string, unknown>,
-  ): void;
-  recordUsage?(
-    sessionId: string,
-    result: CopilotUsageSessionScanResult,
   ): void;
   logger?: Pick<Console, "warn">;
   /** How long a stopped check's turn gets to end before its session is removed anyway. */
@@ -627,74 +619,20 @@ export class DisposableTriggerWorker {
           `[trigger-worker] Disposable session disconnect failed: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
-      let scannedUsage: CopilotUsageSessionScanResult | undefined;
+      let usage: TriggerWorkerUsage | undefined;
       try {
-        for (let attempt = 0; attempt < 3; attempt++) {
-          scannedUsage = await scanCopilotUsageSession(
-            join(this.deps.getCopilotHome(), "session-state"),
-            sessionId,
-          );
-          if (scannedUsage.included) break;
-          if (
-            scannedUsage.reason !== "no_shutdown"
-            && scannedUsage.reason !== "empty_model_metrics"
-          ) {
-            break;
-          }
-          await new Promise<void>((resolve) => setTimeout(resolve, 100));
+        const eventsPath = join(this.deps.getCopilotHome(), "session-state", sessionId, "events.jsonl");
+        // The runtime can write its shutdown totals a moment after the disconnect.
+        for (let attempt = 0; attempt < 3 && !usage; attempt++) {
+          if (attempt > 0) await new Promise<void>((resolve) => setTimeout(resolve, 100));
+          usage = await readTriggerWorkerUsage(eventsPath);
         }
       } catch (error) {
         this.deps.logger?.warn(
-          `[trigger-worker] Disposable usage scan failed: ${error instanceof Error ? error.message : String(error)}`,
+          `[trigger-worker] Could not read what the check used: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
-      if (scannedUsage?.included) {
-        const usage: CopilotUsageSessionScanResult = {
-          ...scannedUsage,
-          source: {
-            kind: "defer_worker",
-            triggerId: input.triggerId,
-            parentSessionId: input.parentSessionId,
-            action: String(spanMetadata.action ?? "error"),
-          },
-        };
-        Object.assign(spanMetadata, usage.totals, { usageCaptured: true });
-        try {
-          const priced = buildCopilotUsageSummaryFromSessionResults({
-            sessionResults: [usage],
-            sdkModels: models,
-          });
-          Object.assign(spanMetadata, {
-            estimatedAiCredits: priced.totals.estimatedAiCredits,
-            estimatedCostUsd: priced.totals.estimatedCostUsd,
-          });
-        } catch (error) {
-          spanMetadata.usagePricingError = error instanceof Error
-            ? error.message
-            : String(error);
-          this.deps.logger?.warn(
-            `[trigger-worker] Disposable usage pricing failed: ${spanMetadata.usagePricingError}`,
-          );
-        }
-        if (this.deps.recordUsage) {
-          try {
-            this.deps.recordUsage(sessionId, usage);
-            spanMetadata.usageRetained = true;
-          } catch (error) {
-            spanMetadata.usageRetained = false;
-            spanMetadata.usagePersistenceError = error instanceof Error
-              ? error.message
-              : String(error);
-            this.deps.logger?.warn(
-              `[trigger-worker] Disposable usage persistence failed: ${spanMetadata.usagePersistenceError}`,
-            );
-          }
-        } else {
-          spanMetadata.usageRetained = false;
-        }
-      } else {
-        spanMetadata.usageCaptured = false;
-      }
+      Object.assign(spanMetadata, usage, { usageCaptured: usage !== undefined });
       try {
         this.deps.recordSpan?.(
           "defer.worker",

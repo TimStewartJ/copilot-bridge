@@ -10,9 +10,6 @@ import { createTranscriptionService, type TranscriptionService } from "./transcr
 import type { VoiceJobManager } from "./voice-job-manager.js";
 import { createBridgeGitRevisionReader } from "./git-revisions.js";
 import { createSessionStorageReader, type SessionStorageReader } from "./session-storage-reader.js";
-import { createIncrementalCopilotUsageReader } from "./copilot-usage-index.js";
-import type { CopilotUsageReader } from "./copilot-usage.js";
-import { createCopilotModelPriceLoader } from "./copilot-model-price-loader.js";
 import { createCopilotQuotaReader, type CopilotQuotaReader } from "./copilot-quota.js";
 import { HelmThinker } from "./helm/thinker/thinker.js";
 import { HelmService } from "./helm/helm-service.js";
@@ -43,7 +40,6 @@ export interface ApiServices {
   voiceJobManager: VoiceJobManager;
   getBridgeGitRevisions: ReturnType<typeof createBridgeGitRevisionReader>;
   sessionStorageReader: SessionStorageReader;
-  copilotUsageReader: CopilotUsageReader;
   copilotQuotaReader: CopilotQuotaReader;
   sessionList: SessionList;
   deleteSessionWithOwnedState(sessionId: string, reason: string, opts?: { deferInvalidation?: boolean }): Promise<void>;
@@ -62,17 +58,6 @@ export function createApiServices(ctx: AppContext, options: ApiServiceOptions = 
   const getBridgeGitRevisions = createBridgeGitRevisionReader();
   const sessionStorageReader = options.sessionStorageReader
     ?? createSessionStorageReader(join(copilotHome, "session-state"));
-  let copilotUsageReader = ctx.copilotUsageReader;
-  if (!copilotUsageReader) {
-    const modelPriceLoader = createCopilotModelPriceLoader({
-      loadModels: () => ctx.sessionManager.listModels(), store: ctx.copilotModelPriceStore,
-    });
-    copilotUsageReader = createIncrementalCopilotUsageReader({
-      copilotHome, store: ctx.copilotUsageStore, modelPriceLoader,
-    });
-    ctx.copilotUsageReader = copilotUsageReader;
-  }
-  copilotUsageReader.startBackgroundRefresh?.();
   const copilotQuotaReader = options.copilotQuotaReader ?? createCopilotQuotaReader({
     load: () => ctx.sessionManager.getAccountQuota(),
   });
@@ -198,7 +183,7 @@ export function createApiServices(ctx: AppContext, options: ApiServiceOptions = 
   return {
     shutdownCoordinator,
     voiceRuntime, voiceGateway: ctx.voiceGateway, transcriptionService, voiceJobManager, getBridgeGitRevisions,
-    sessionStorageReader, copilotUsageReader, copilotQuotaReader, sessionList,
+    sessionStorageReader, copilotQuotaReader, sessionList,
     deleteSessionWithOwnedState, resolveReadThroughActivityAt, emitReadStateChanged,
   };
 }

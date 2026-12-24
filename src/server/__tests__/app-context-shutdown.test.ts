@@ -61,7 +61,6 @@ function createShutdownSpies() {
     overlayStop: vi.fn(),
     deferredPromptShutdown: vi.fn(),
     chatTriggerShutdown: vi.fn(),
-    usageReaderShutdown: vi.fn(async () => {}),
     searchShutdown: vi.fn(async () => {}),
     sessionManagerStopAdmitting: vi.fn(),
     sessionManagerShutdown: vi.fn(async (_deadline?: Deadline) => {}),
@@ -80,7 +79,6 @@ function createFakeContext(spies: ReturnType<typeof createShutdownSpies>): AppCo
     sessionOverlayMaintenance: { stop: spies.overlayStop },
     deferredPromptRunner: { shutdown: spies.deferredPromptShutdown },
     triggerChatRunner: { shutdown: spies.chatTriggerShutdown },
-    copilotUsageReader: { shutdown: spies.usageReaderShutdown },
     searchIndex: { shutdown: spies.searchShutdown },
     sessionManager: { stopAdmittingWork: spies.sessionManagerStopAdmitting, gracefulShutdown: spies.sessionManagerShutdown },
     voiceGateway: { shutdown: spies.voiceGatewayShutdown },
@@ -186,7 +184,6 @@ describe("shutdownAppContextServices", () => {
     await shutdownAppContextServices(createFakeContext(spies), createDeadline(0));
 
     expect(spies.searchShutdown).toHaveBeenCalledTimes(1);
-    expect(spies.usageReaderShutdown).toHaveBeenCalledTimes(1);
   });
 
   it("closes admission immediately and shares one shutdown across repeated requests", async () => {
@@ -210,7 +207,6 @@ describe("shutdownAppContextServices", () => {
     expect(spies.overlayStop).toHaveBeenCalledTimes(1);
     expect(spies.deferredPromptShutdown).toHaveBeenCalledTimes(1);
     expect(spies.chatTriggerShutdown).toHaveBeenCalledTimes(1);
-    expect(spies.usageReaderShutdown).toHaveBeenCalledTimes(1);
     expect(spies.searchShutdown).toHaveBeenCalledTimes(1);
     expect(spies.sessionManagerShutdown).toHaveBeenCalledWith(deadline);
     expect(spies.voiceShutdown).toHaveBeenCalledTimes(1);
@@ -235,7 +231,6 @@ describe("shutdownAppContextServices", () => {
 
   it("keeps shutting services down when one of them rejects", async () => {
     const spies = createShutdownSpies();
-    spies.usageReaderShutdown.mockRejectedValueOnce(new Error("usage reader boom"));
     spies.searchShutdown.mockRejectedValueOnce(new Error("search index boom"));
     spies.sessionManagerShutdown.mockRejectedValueOnce(new Error("session manager boom"));
     spies.voiceShutdown.mockRejectedValueOnce(new Error("voice boom"));

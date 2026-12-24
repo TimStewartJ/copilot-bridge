@@ -10,7 +10,6 @@ import type {
   ModelComparisonView,
 } from "../shared/model-ab-test.js";
 import type { BestModels } from "../shared/best-models.js";
-import type { ChatGradesFilters, ChatGradesRunStatus, ChatGradesView } from "../shared/chat-grades.js";
 import { createTelemetryBatcher } from "./telemetry-batcher";
 import { isValidImageDimensions, type ImageDimensions } from "../shared/image-dimensions.js";
 import { seedImageDimensions } from "./lib/image-dimensions";
@@ -32,8 +31,6 @@ import { maxIsoTime } from "../shared/session-activity.js";
 import { isRecord } from "../shared/is-record.js";
 import { ConditionalGetCache, readEtagHeader } from "./conditional-get-cache";
 import type { McpServerConfig } from "../mcp-config";
-import type { CopilotPricingModelResolutionStatus } from "../shared/copilot-pricing.js";
-import type { CopilotUsageRangeKey } from "../shared/copilot-usage-range.js";
 import type { CopilotAccountsStatus } from "../shared/copilot-accounts.js";
 export type { CopilotAccount, CopilotAccountsStatus } from "../shared/copilot-accounts.js";
 import type {
@@ -335,7 +332,6 @@ export interface TriggerWorkerRun {
   usageCaptured?: boolean;
   totalTokens?: number;
   meteredAiCredits?: number;
-  estimatedAiCredits?: number;
 }
 
 export interface SessionTriggers {
@@ -2546,177 +2542,6 @@ export async function fetchWorkMapProgress(options: {
   return data.progress;
 }
 
-export type CopilotUsageSkipReason = "no_events" | "no_shutdown" | "empty_model_metrics" | "parse_error";
-
-export interface CopilotUsageTotals {
-  requests: number;
-  /** Inclusive of cacheReadTokens and cacheWriteTokens. Use uncachedInputTokens for pricing. */
-  inputTokens: number;
-  uncachedInputTokens: number;
-  outputTokens: number;
-  cacheReadTokens: number;
-  cacheWriteTokens: number;
-  /** Already counted inside outputTokens. */
-  reasoningTokens: number;
-  totalTokens: number;
-  /** GitHub's own metered cost in AI credits. Zero for sessions older than the field. */
-  meteredAiCredits: number;
-  /** Portion of totalTokens covered by GitHub metering, for partial-coverage ranges. */
-  meteredTokens: number;
-}
-
-export type CopilotUsageReasoningPricingAssumption =
-  | "reasoning_tokens_priced_at_output_rate"
-  | "reasoning_tokens_included_in_output";
-
-export interface CopilotUsageCostBreakdownUsd {
-  input: number;
-  cachedInput: number;
-  cacheWrite: number;
-  output: number;
-  reasoning: number;
-  total: number;
-}
-
-export interface CopilotUsageCostEstimate {
-  estimatedCostUsd: number;
-  estimatedAiCredits: number;
-  costBreakdownUsd: CopilotUsageCostBreakdownUsd;
-  billableOutputTokens: number;
-  reasoningPricingAssumption: CopilotUsageReasoningPricingAssumption;
-}
-
-export interface CopilotUsageSummaryTotals extends CopilotUsageTotals, CopilotUsageCostEstimate {
-  unpricedModelCount: number;
-  unpricedTokens: CopilotUsageTotals;
-}
-
-export interface CopilotUsageDeferWorkerSummary extends CopilotUsageTotals {
-  capturedRuns: number;
-  parentSessions: number;
-  retentionDays: number;
-}
-
-export interface CopilotUsageModelPricingMetadata {
-  pricingKey: string | null;
-  pricedAs: string | null;
-  pricingStatus: CopilotPricingModelResolutionStatus;
-  normalizedPricingModel: string | null;
-  contextTier?: CopilotContextTier;
-  contextTierLabel?: string;
-}
-
-export interface CopilotUsageUnpricedModelRow extends CopilotUsageTotals, CopilotUsageModelPricingMetadata {
-  model: string;
-  sessions: number;
-  pricingKey: null;
-  pricedAs: null;
-  pricingStatus: "unpriced";
-}
-
-export interface CopilotUsageModelRow extends CopilotUsageTotals, CopilotUsageCostEstimate, CopilotUsageModelPricingMetadata {
-  model: string;
-  sessions: number;
-}
-
-export interface CopilotUsageChatModelRow extends CopilotUsageTotals, CopilotUsageCostEstimate {
-  selection: {
-    model: string;
-    reasoningEffort?: string;
-    contextTier?: CopilotContextTier;
-  };
-  sessions: number;
-  models: CopilotUsageModelRow[];
-}
-
-export interface CopilotUsageDayRow extends CopilotUsageTotals, CopilotUsageCostEstimate {
-  date: string;
-  models: CopilotUsageModelRow[];
-}
-
-export interface CopilotUsageSessionRow extends CopilotUsageTotals, CopilotUsageCostEstimate {
-  sessionId: string;
-  shutdownAt: string | null;
-  models: CopilotUsageModelRow[];
-  days: CopilotUsageDayRow[];
-  unpricedModels: CopilotUsageUnpricedModelRow[];
-}
-
-export interface CopilotUsageCoverage {
-  sessionsSeen: number;
-  sessionsWithEvents: number;
-  sessionsIncluded: number;
-  sessionsSkipped: number;
-  skippedByReason: Record<CopilotUsageSkipReason, number>;
-  earliestIncludedAt: string | null;
-  latestIncludedAt: string | null;
-  earliestSkippedAt: string | null;
-  latestSkippedAt: string | null;
-}
-
-export type CopilotUsageIndexState = "idle" | "scanning" | "error";
-
-export interface CopilotUsageIndexStatus {
-  state: CopilotUsageIndexState;
-  startedAt: string | null;
-  completedAt: string | null;
-  sessionsTotal: number;
-  sessionsProcessed: number;
-  sessionsUpdated: number;
-  sessionsFailed: number;
-  cachedSessions: number;
-  requestedSessions?: number;
-  requestedSessionsCached?: number;
-  warning: string | null;
-  error: string | null;
-}
-
-export interface CopilotUsageRangeSummary {
-  key: CopilotUsageRangeKey;
-  label: string;
-  startAt: string | null;
-  startDate: string | null;
-}
-
-export interface CopilotUsageSummary {
-  generatedAt: string;
-  range: CopilotUsageRangeSummary;
-  index: CopilotUsageIndexStatus;
-  totals: CopilotUsageSummaryTotals;
-  coverage: CopilotUsageCoverage;
-  models: CopilotUsageModelRow[];
-  chatModels?: CopilotUsageChatModelRow[];
-  days: CopilotUsageDayRow[];
-  sessions: CopilotUsageSessionRow[];
-  unpricedModels: CopilotUsageUnpricedModelRow[];
-  deferWorkers: CopilotUsageDeferWorkerSummary;
-}
-
-export async function fetchCopilotUsage(options?: {
-  refresh?: boolean;
-  signal?: AbortSignal;
-  taskId?: string;
-  includeSessions?: boolean;
-  range?: CopilotUsageRangeKey;
-}): Promise<CopilotUsageSummary> {
-  const params = new URLSearchParams();
-  if (options?.refresh) {
-    params.set("refresh", "1");
-  }
-  if (options?.range && options.range !== "all") {
-    params.set("range", options.range);
-  }
-  if (options?.taskId) {
-    params.set("taskId", options.taskId);
-  } else if (options?.includeSessions === false) {
-    params.set("sessions", "none");
-  }
-  const query = params.toString();
-  return apiFetch<CopilotUsageSummary>(`/api/copilot-usage${query ? `?${query}` : ""}`, undefined, {
-    signal: options?.signal,
-  });
-}
-
 export type CopilotQuotaUnit = "ai_credits" | "premium_requests";
 
 export interface CopilotQuotaSnapshot {
@@ -3431,22 +3256,6 @@ export async function voteModelComparison(
   const { comparison } = await apiFetch<{ comparison: ModelComparisonView }>(
     `/api/model-comparisons/${encodeURIComponent(comparisonId)}/vote`, { sessionId, winner });
   return comparison;
-}
-
-/** The chats matching the filters, their grades and the grading run (the Usage page). */
-export async function fetchChatGrades(filters: ChatGradesFilters, signal?: AbortSignal): Promise<ChatGradesView> {
-  const params = new URLSearchParams();
-  if (filters.from) params.set("from", filters.from);
-  if (filters.to) params.set("to", filters.to);
-  for (const model of filters.models ?? []) params.append("models", model);
-  if (filters.includeScheduled) params.set("includeScheduled", "true");
-  const query = params.toString();
-  return apiFetch<ChatGradesView>(`/api/chat-grades${query ? `?${query}` : ""}`, undefined, { signal });
-}
-
-/** Grades the matching chats with Copilot's trajectory classifiers; billed as AI credits. */
-export async function startChatGrading(filters: ChatGradesFilters, regrade: boolean): Promise<ChatGradesRunStatus> {
-  return apiFetch<ChatGradesRunStatus>("/api/chat-grades/runs", { ...filters, regrade }, { method: "POST" });
 }
 
 export async function fetchModels(): Promise<ModelInfo[]> {

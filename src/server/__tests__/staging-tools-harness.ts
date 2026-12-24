@@ -67,30 +67,6 @@ export function createProductionDataDir(): string {
     );
     INSERT INTO schedules (id, enabled) VALUES ('daily', 1);
 
-    CREATE TABLE copilot_usage_sessions (
-      sessionId TEXT PRIMARY KEY,
-      parserVersion INTEGER NOT NULL,
-      fingerprintJson TEXT NOT NULL,
-      resultJson TEXT NOT NULL,
-      updatedAt TEXT NOT NULL
-    );
-    INSERT INTO copilot_usage_sessions (
-      sessionId, parserVersion, fingerprintJson, resultJson, updatedAt
-    ) VALUES (
-      'production-session',
-      1,
-      '{"events":{"state":"missing"},"modelState":{"state":"missing"}}',
-      '{"hasEvents":false,"included":false,"includedUsageAts":[],"skippedAt":null,"modelRows":[],"totals":{}}',
-      '2026-01-01T00:00:00.000Z'
-    );
-
-    CREATE TABLE copilot_usage_scan_state (
-      id INTEGER PRIMARY KEY CHECK (id = 1),
-      completedAt TEXT
-    );
-    INSERT INTO copilot_usage_scan_state (id, completedAt)
-    VALUES (1, '2026-01-01T00:00:00.000Z');
-
     CREATE TABLE settings (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL

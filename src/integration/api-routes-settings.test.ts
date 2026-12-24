@@ -331,9 +331,9 @@ describe("Model comparison routes", () => {
 });
 
 describe("Chat grades routes", () => {
-  it("GET /api/chat-grades validates filters, and POST /api/chat-grades/runs starts one run at a time", async () => {
+  it("grades one run at a time, reports its progress and returns its units, with validated filters", async () => {
     const local = createTestApp();
-    expect((await request(local.app).get("/api/chat-grades").query({ from: "March" })).status).toBe(400);
+    expect((await request(local.app).get("/api/chat-grades/units").query({ from: "March" })).status).toBe(400);
     expect((await request(local.app).post("/api/chat-grades/runs").send({})).status).toBe(503);
 
     let finish!: () => void;
@@ -351,14 +351,13 @@ describe("Chat grades routes", () => {
     local.ctx.chatGrades = createChatGradesService({
       store,
       grader,
-      readUsageSessions: async () => [
-        { sessionId: "chat-a", models: [{ model: "model-a", outputTokens: 10, totalTokens: 100 }], days: [{ date: "2026-03-02" }] },
-        { sessionId: "chat-b", models: [{ model: "model-b", outputTokens: 10, totalTokens: 100 }], days: [{ date: "2026-03-02" }] },
+      activeChats: () => [
+        { sessionId: "chat-a", model: "model-a", date: "2026-03-02" },
+        { sessionId: "chat-b", model: "model-b", date: "2026-03-02" },
       ],
       scheduledSessionIds: () => new Set(),
       hasEventsLog: async () => true,
       chatTitles: async (sessionIds) => new Map(sessionIds.map((sessionId) => [sessionId, `Title ${sessionId}`])),
-      modelNames: async () => new Map([["model-a", "Model A"]]),
       chatContext: (sessionIds) => new Map(sessionIds.map((sessionId) => [sessionId, { playbook: "feature" }])),
       twinSourceOf: () => undefined,
       readEvents: async () => ({ kind: "missing" }),
@@ -371,16 +370,9 @@ describe("Chat grades routes", () => {
     finish();
     await grader.settled();
 
-    const view = await request(local.app).get("/api/chat-grades").query({ from: "2026-03-01", models: "model-a" });
-    expect(view.status).toBe(200);
-    expect(view.body).toMatchObject({
-      matching: 1,
-      graded: 1,
-      ungraded: 0,
-      models: [{ id: "model-a", name: "Model A", chats: 1 }, { id: "model-b", name: "model-b", chats: 1 }],
-      run: { running: false, total: 1, done: 1 },
-      report: { classifiers: [], chats: [{ sessionId: "chat-a", title: "Title chat-a", model: "model-a" }] },
-    });
+    const run = await request(local.app).get("/api/chat-grades/runs");
+    expect(run.status).toBe(200);
+    expect(run.body).toMatchObject({ running: false, total: 1, done: 1, judgeTokens: 0 });
 
     const units = await request(local.app).get("/api/chat-grades/units").query({ from: "2026-03-01" });
     expect(units.status).toBe(200);

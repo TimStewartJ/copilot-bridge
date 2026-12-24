@@ -16,17 +16,12 @@ import { isComparisonTwinSessionId } from "./comparison-twin.js";
 import { isCanonicalSessionId } from "./outbound-attachments.js";
 import type {
   ChatGradeSkipReason,
-  ChatGradesChat,
-  ChatGradesClassifier,
   ChatGradesFilters,
-  ChatGradesModelOption,
-  ChatGradesReport,
   ChatGradesRunStatus,
   ChatGradesExcerpt,
   ChatGradesUnit,
   ChatGradesUnitChat,
   ChatGradesUnits,
-  ChatGradesView,
 } from "../shared/chat-grades.js";
 
 /** Largest log sent: it goes as one JSON-RPC request on the stdio channel all live chats share. */
@@ -201,220 +196,43 @@ export type ChatGradeStore = ReturnType<typeof createChatGradeStore>;
 
 // ── Choosing chats ─────────────────────────────────────────────
 
-export interface ChatGradeUsageSession {
-  sessionId: string;
-  models: readonly { model: string; outputTokens: number; totalTokens: number }[];
-  /** Local days (YYYY-MM-DD) the chat recorded work on. */
-  days?: readonly { date: string }[];
-}
-
 export interface ChatGradeCandidate {
   sessionId: string;
   /** The model that did most of the chat's work: the most output tokens, sub-agents included. */
   model: string;
-  /** The chat's last active day in the range, or "" when the usage has no dates. */
+  /** The chat's last active local day (YYYY-MM-DD) in the range. */
   date: string;
 }
 
-export function mainModelOf(models: ChatGradeUsageSession["models"]): string | undefined {
-  let best: ChatGradeUsageSession["models"][number] | undefined;
-  for (const row of models) {
-    if (!best
-      || row.outputTokens > best.outputTokens
-      || (row.outputTokens === best.outputTokens && row.totalTokens > best.totalTokens)
-      || (row.outputTokens === best.outputTokens && row.totalTokens === best.totalTokens && row.model < best.model)) {
-      best = row;
-    }
-  }
-  return best?.model;
-}
-
-export interface ChatGradeSelection {
-  /** Chats in the date range, by model, before the model filter; the models the filter offers. */
-  modelCounts: Map<string, number>;
-  matching: ChatGradeCandidate[];
-}
-
-/** Chats with a log active in range, user-started unless `includeScheduled`, model in `models`. */
+/** Of the chats active in range, those with a log, user-started unless `includeScheduled`. */
 export async function selectChatsForGrading(input: {
-  sessions: readonly ChatGradeUsageSession[];
+  active: readonly ChatGradeCandidate[];
   scheduled: ReadonlySet<string>;
   hasEventsLog: (sessionId: string) => Promise<boolean>;
   filters: ChatGradesFilters;
-}): Promise<ChatGradeSelection> {
-  const { from, to, includeScheduled } = input.filters;
-  const bounded = Boolean(from || to);
-  const inRange: ChatGradeCandidate[] = [];
-  for (const session of input.sessions) {
-    // A/B twins are graded so both arms of a pair can be compared.
-    if (isUnlistedSessionId(session.sessionId) && !isComparisonTwinSessionId(session.sessionId)) continue;
-    if (!includeScheduled && input.scheduled.has(session.sessionId)) continue;
-    const model = mainModelOf(session.models);
-    if (!model) continue;
-    const days = (session.days ?? [])
-      .map((day) => day.date)
-      .filter((date) => (!from || date >= from) && (!to || date <= to))
-      .sort();
-    if (bounded && days.length === 0) continue;
-    inRange.push({ sessionId: session.sessionId, model, date: days.at(-1) ?? "" });
-  }
-
-  const withLog: ChatGradeCandidate[] = [];
-  for (let start = 0; start < inRange.length; start += LOG_CHECK_CONCURRENCY) {
-    const batch = inRange.slice(start, start + LOG_CHECK_CONCURRENCY);
-    const exists = await Promise.all(batch.map((candidate) => input.hasEventsLog(candidate.sessionId).catch(() => false)));
-    batch.forEach((candidate, index) => { if (exists[index]) withLog.push(candidate); });
-  }
-
-  const modelCounts = new Map<string, number>();
-  for (const candidate of withLog) modelCounts.set(candidate.model, (modelCounts.get(candidate.model) ?? 0) + 1);
+}): Promise<ChatGradeCandidate[]> {
   const models = new Set(input.filters.models ?? []);
   const ids = input.filters.sessionIds ? new Set(input.filters.sessionIds) : undefined;
-  const matching = withLog
-    .filter((candidate) => models.size === 0 || models.has(candidate.model))
-    .filter((candidate) => !ids || ids.has(candidate.sessionId));
-  return { modelCounts, matching };
-}
+  const candidates = input.active.filter(({ sessionId, model }) =>
+    // A/B twins are graded so both arms of a pair can be compared.
+    (!isUnlistedSessionId(sessionId) || isComparisonTwinSessionId(sessionId))
+    && (input.filters.includeScheduled || !input.scheduled.has(sessionId))
+    && (models.size === 0 || models.has(model))
+    && (!ids || ids.has(sessionId)));
 
-// ── Report ─────────────────────────────────────────────────────
-
-const SCOPE_RANK: Readonly<Record<string, number>> = { session: 4, task: 3, turn: 2, prompt: 1 };
-const scopeRank = (scope: string): number => SCOPE_RANK[scope] ?? 0;
-
-/** A taxonomy classifier's top level. */
-const TAXONOMY_TOP_KEY = "l1";
-
-/** Keys about the judgment, not the thing judged; charted only when nothing else exists. */
-const JUDGMENT_DETAIL_KEYS: ReadonlySet<string> = new Set(["confidence", "prompt_id"]);
-/** A classifier's yes/no style answer, as task_completion_criteria reports it. */
-const VERDICT_KEY = "verdict";
-
-/** Chart key: the classifier's last word, else `l1`, else `verdict`, else first non-detail key. */
-export function chartLabelKey(classifier: string, keys: Iterable<string>): string | undefined {
-  const sorted = [...new Set(keys)].sort();
-  const lastWord = classifier.split("_").at(-1);
-  return sorted.find((key) => key === lastWord)
-    ?? sorted.find((key) => key === TAXONOMY_TOP_KEY)
-    ?? sorted.find((key) => key === VERDICT_KEY)
-    ?? sorted.find((key) => !JUDGMENT_DETAIL_KEYS.has(key))
-    ?? sorted[0];
-}
-
-export interface ChatGradeReportChat extends ChatGradeCandidate {
-  title: string;
-  twinOf?: string;
-}
-
-interface CountedUnit {
-  classifier: string;
-  labels: Record<string, string>;
-}
-
-/** Label counts per classifier and model at its broadest reported scope; each unit once, if ok. */
-export function buildChatGradesReport(chats: readonly ChatGradeReportChat[], grades: readonly ChatGrade[]): ChatGradesReport {
-  const gradeById = new Map(grades.map((grade) => [grade.sessionId, grade]));
-  const graded = chats.flatMap((chat) => {
-    const grade = gradeById.get(chat.sessionId);
-    return grade?.status === "graded" && grade.result ? [{ chat, rows: grade.result.classifications }] : [];
-  });
-
-  const scopeByClassifier = new Map<string, string>();
-  for (const { rows } of graded) {
-    for (const row of rows) {
-      const current = scopeByClassifier.get(row.classifier);
-      if (current === undefined || scopeRank(row.scope) > scopeRank(current)) scopeByClassifier.set(row.classifier, row.scope);
-    }
+  const matching: ChatGradeCandidate[] = [];
+  for (let start = 0; start < candidates.length; start += LOG_CHECK_CONCURRENCY) {
+    const batch = candidates.slice(start, start + LOG_CHECK_CONCURRENCY);
+    const exists = await Promise.all(batch.map((candidate) => input.hasEventsLog(candidate.sessionId).catch(() => false)));
+    matching.push(...batch.filter((_candidate, index) => exists[index]));
   }
-
-  const unitsByChat = new Map<string, CountedUnit[]>();
-  const keysByClassifier = new Map<string, Set<string>>();
-  for (const { chat, rows } of graded) {
-    const latestByUnit = new Map<string, AgentTrajectoryClassification>();
-    for (const row of rows) {
-      if (row.scope !== scopeByClassifier.get(row.classifier)) continue;
-      const key = `${row.classifier}\u0000${row.unitId}`;
-      const kept = latestByUnit.get(key);
-      if (!kept || row.ordinal >= kept.ordinal) latestByUnit.set(key, row);
-    }
-    const units: CountedUnit[] = [];
-    for (const row of latestByUnit.values()) {
-      if (row.status !== "success") continue;
-      const labels = Object.fromEntries(Object.entries(row.labels).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
-      if (Object.keys(labels).length === 0) continue;
-      units.push({ classifier: row.classifier, labels });
-      const keys = keysByClassifier.get(row.classifier) ?? new Set<string>();
-      for (const key of Object.keys(labels)) keys.add(key);
-      keysByClassifier.set(row.classifier, keys);
-    }
-    unitsByChat.set(chat.sessionId, units);
-  }
-
-  const chartKeys = new Map<string, string>();
-  for (const [classifier, keys] of keysByClassifier) {
-    const key = chartLabelKey(classifier, keys);
-    if (key) chartKeys.set(classifier, key);
-  }
-
-  interface SeriesAccumulator { chats: number; units: number; judgeTokens: number; values: Map<string, number> }
-  const series = new Map<string, Map<string, SeriesAccumulator>>();
-  const accumulator = (classifier: string, model: string): SeriesAccumulator => {
-    const byModel = series.get(classifier) ?? new Map<string, SeriesAccumulator>();
-    series.set(classifier, byModel);
-    const entry = byModel.get(model) ?? { chats: 0, units: 0, judgeTokens: 0, values: new Map<string, number>() };
-    byModel.set(model, entry);
-    return entry;
-  };
-
-  const reportChats: ChatGradesChat[] = [];
-  for (const { chat, rows } of graded) {
-    for (const row of rows) {
-      if (!chartKeys.has(row.classifier)) continue;
-      accumulator(row.classifier, chat.model).judgeTokens += (row.inputTokens ?? 0) + (row.outputTokens ?? 0);
-    }
-    const labels: Record<string, string[]> = {};
-    for (const unit of unitsByChat.get(chat.sessionId) ?? []) {
-      const key = chartKeys.get(unit.classifier);
-      const value = key ? unit.labels[key] : undefined;
-      if (value === undefined) continue;
-      const entry = accumulator(unit.classifier, chat.model);
-      entry.units += 1;
-      entry.values.set(value, (entry.values.get(value) ?? 0) + 1);
-      const values = labels[unit.classifier] ?? [];
-      if (!values.includes(value)) values.push(value);
-      labels[unit.classifier] = values;
-    }
-    for (const classifier of Object.keys(labels)) accumulator(classifier, chat.model).chats += 1;
-    reportChats.push({
-      sessionId: chat.sessionId, title: chat.title, model: chat.model, date: chat.date, labels,
-      ...(chat.twinOf ? { twinOf: chat.twinOf } : {}),
-    });
-  }
-
-  const classifiers: ChatGradesClassifier[] = [...series.entries()]
-    .map(([classifier, byModel]) => ({
-      classifier,
-      scope: scopeByClassifier.get(classifier) ?? "",
-      label: chartKeys.get(classifier) ?? "",
-      models: [...byModel.entries()]
-        .filter(([, entry]) => entry.units > 0)
-        .map(([model, entry]) => ({
-          model,
-          chats: entry.chats,
-          units: entry.units,
-          judgeTokens: entry.judgeTokens,
-          values: [...entry.values.entries()]
-            .map(([value, count]) => ({ value, count }))
-            .sort((left, right) => right.count - left.count || left.value.localeCompare(right.value)),
-        }))
-        .sort((left, right) => left.model.localeCompare(right.model)),
-    }))
-    .filter((classifier) => classifier.models.length > 0)
-    .sort((left, right) => left.classifier.localeCompare(right.classifier));
-  reportChats.sort((left, right) => right.date.localeCompare(left.date) || left.sessionId.localeCompare(right.sessionId));
-  return { classifiers, chats: reportChats };
+  return matching;
 }
 
 // ── Units ──────────────────────────────────────────────────────
+
+const SCOPE_RANK: Readonly<Record<string, number>> = { session: 4, task: 3, turn: 2, prompt: 1 };
+const scopeRank = (scope: string): number => SCOPE_RANK[scope] ?? 0;
 
 const stringEntries = (values: Record<string, string | undefined>): Record<string, string> =>
   Object.fromEntries(Object.entries(values).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
@@ -506,7 +324,7 @@ interface GradingRun extends ChatGradesRunStatus {
   promise: Promise<void>;
 }
 
-function tokenTotals(result: AgentTrajectoryClassifyResult): Pick<ChatGrade, "inputTokens" | "outputTokens" | "cachedInputTokens"> {
+function tokenTotals(result: Pick<AgentTrajectoryClassifyResult, "classifications">): Pick<ChatGrade, "inputTokens" | "outputTokens" | "cachedInputTokens"> {
   let inputTokens = 0;
   let outputTokens = 0;
   let cachedInputTokens = 0;
@@ -526,8 +344,7 @@ const sumTokens = (left: TokenTotals, right: TokenTotals): TokenTotals => ({
   cachedInputTokens: left.cachedInputTokens + right.cachedInputTokens,
 });
 
-const hasRetryableRows = (result: AgentTrajectoryClassifyResult): boolean =>
-  result.classifications.some((row) => row.status === "failed" || row.status === "abandoned");
+const isRetryable = (row: AgentTrajectoryClassification): boolean => row.status === "failed" || row.status === "abandoned";
 
 /** Judged one user message at a time, so another judge cannot move task boundaries. */
 const JUDGE_FALLBACK_CLASSIFIER = "user_message_sentiment";
@@ -591,16 +408,18 @@ export function createChatGrader(deps: ChatGraderDeps) {
     }
   }
 
-  async function gradeChat(sessionId: string, previous: ChatGrade | undefined): Promise<void> {
+  /** Returns the tokens the judges used on the chat in this run. */
+  async function gradeChat(sessionId: string, previous: ChatGrade | undefined): Promise<number> {
     const base = { sessionId, inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 };
     // A regrade that cannot grade the chat now keeps the grade it had.
     const keptGrade = previous?.status === "graded" && previous.result ? previous : undefined;
-    const skip = (reason: ChatGradeSkipReason, eventCount: number, detail?: string): void => {
+    const skip = (reason: ChatGradeSkipReason, eventCount: number, detail?: string): number => {
       if (keptGrade) {
         if (reason === "invalid") logger.warn(`[chat-grading] [${sessionId.slice(0, 8)}] Kept the earlier grade: ${detail ?? reason}`);
-        return;
+        return 0;
       }
       deps.store.save({ ...base, status: "skipped", reason, ...(detail ? { detail: detail.slice(0, MAX_DETAIL_CHARS) } : {}), gradedAt: now().toISOString(), eventCount });
+      return 0;
     };
 
     const read = await deps.readEvents(sessionId);
@@ -618,15 +437,15 @@ export function createChatGrader(deps: ChatGraderDeps) {
         if (check.trajectoryFingerprint === keptGrade.trajectoryFingerprint) {
           const saved = keptGrade.result!;
           // The runtime replays only a validated analysis, and saved grades leave that part out.
-          if (hasRetryableRows(saved)) previousResult = { ...saved, ...(check.validation ? { validation: check.validation } : {}) };
+          if (saved.classifications.some(isRetryable)) previousResult = { ...saved, ...(check.validation ? { validation: check.validation } : {}) };
           else if (fallbackJudgeFor(saved)) unchanged = saved;
-          else return;
+          else return 0;
         }
       }
       const graded = unchanged ?? await deps.classify({ events, ...(previousResult ? { previousResult } : {}) });
       if (graded.validation && !graded.validation.valid) return skip("invalid", eventCount, graded.validation.errors.join("; "));
       const judged = await judgeWithFallback(sessionId, events, graded);
-      if (unchanged && !judged) return;
+      if (unchanged && !judged) return 0;
       const result = judged?.result ?? graded;
       // The extra call judges every message; the declined rows it replaces had cost nothing.
       const tokens = judged ? sumTokens(tokenTotals(graded), tokenTotals(judged.extra)) : tokenTotals(result);
@@ -640,10 +459,14 @@ export function createChatGrader(deps: ChatGraderDeps) {
         eventCount,
         result: kept,
       });
+      // Rows carried over from the saved grade were paid for by an earlier run.
+      const carried = unchanged?.classifications ?? previousResult?.classifications.filter((row) => !isRetryable(row)) ?? [];
+      const earlier = tokenTotals({ classifications: carried });
+      return tokens.inputTokens + tokens.outputTokens - earlier.inputTokens - earlier.outputTokens;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       logger.warn(`[chat-grading] [${sessionId.slice(0, 8)}] Could not grade this chat: ${message}`);
-      skip("error", eventCount, message);
+      return skip("error", eventCount, message);
     }
   }
 
@@ -654,7 +477,9 @@ export function createChatGrader(deps: ChatGraderDeps) {
       while (next < sessionIds.length) {
         const sessionId = sessionIds[next++]!;
         try {
-          await gradeChat(sessionId, previous.get(sessionId));
+          // Awaited first: `+= await` would read the total before other chats add to it.
+          const judgeTokens = await gradeChat(sessionId, previous.get(sessionId));
+          current.judgeTokens += judgeTokens;
         } catch (error) {
           logger.warn(`[chat-grading] [${sessionId.slice(0, 8)}] Grading stopped on this chat: ${error instanceof Error ? error.message : String(error)}`);
         }
@@ -668,7 +493,7 @@ export function createChatGrader(deps: ChatGraderDeps) {
     if (run?.running) return "running";
     const chats = pending(sessionIds, options.regrade === true);
     if (chats.length === 0) return "nothing";
-    const current: GradingRun = { total: chats.length, done: 0, running: true, promise: Promise.resolve() };
+    const current: GradingRun = { total: chats.length, done: 0, judgeTokens: 0, running: true, promise: Promise.resolve() };
     run = current;
     logger.log(`[chat-grading] Grading ${chats.length} chat(s)${options.regrade ? " again" : ""}`);
     current.promise = runAll(current, chats).finally(() => {
@@ -684,6 +509,7 @@ export function createChatGrader(deps: ChatGraderDeps) {
       running: run?.running ?? false,
       total: run?.total ?? 0,
       done: run?.done ?? 0,
+      judgeTokens: run?.judgeTokens ?? 0,
       ...(run?.finishedAt ? { finishedAt: run.finishedAt } : {}),
     };
   }
@@ -693,12 +519,12 @@ export function createChatGrader(deps: ChatGraderDeps) {
     return run?.promise ?? Promise.resolve();
   }
 
-  return { start, status, pending, settled };
+  return { start, status, settled };
 }
 
 export type ChatGrader = ReturnType<typeof createChatGrader>;
 
-// ── The view and runs the API serves ───────────────────────────
+// ── The runs and units the API serves ──────────────────────────
 
 const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -742,15 +568,13 @@ export function parseChatGradesFilters(source: Record<string, unknown>): { filte
 
 export interface ChatGradesServiceDeps {
   store: Pick<ChatGradeStore, "listFor">;
-  grader: Pick<ChatGrader, "start" | "status" | "pending">;
-  /** Every chat's usage row (copilot-usage.ts), for its main model and active days. */
-  readUsageSessions: () => Promise<readonly ChatGradeUsageSession[]>;
+  grader: Pick<ChatGrader, "start" | "status">;
+  /** Chats active on a local day in the range, each with its main model. */
+  activeChats: (range: Pick<ChatGradesFilters, "from" | "to">) => readonly ChatGradeCandidate[];
   /** Of these chats, the ones a trigger or schedule started. */
   scheduledSessionIds: (sessionIds: readonly string[]) => ReadonlySet<string>;
   hasEventsLog: (sessionId: string) => Promise<boolean>;
   chatTitles: (sessionIds: readonly string[]) => Promise<ReadonlyMap<string, string>>;
-  /** Model id to the catalog's name. */
-  modelNames: () => Promise<ReadonlyMap<string, string>>;
   /** Each chat's playbook and linked task, when it has them. */
   chatContext: (sessionIds: readonly string[]) => ReadonlyMap<string, Pick<ChatGradesUnitChat, "playbook" | "taskId" | "taskTitle">>;
   /** For an A/B test's second chat, the user's chat it was paired with. */
@@ -759,11 +583,11 @@ export interface ChatGradesServiceDeps {
 }
 
 export function createChatGradesService(deps: ChatGradesServiceDeps) {
-  async function select(filters: ChatGradesFilters): Promise<ChatGradeSelection> {
-    const sessions = await deps.readUsageSessions();
+  async function select(filters: ChatGradesFilters): Promise<ChatGradeCandidate[]> {
+    const active = deps.activeChats(filters);
     return selectChatsForGrading({
-      sessions,
-      scheduled: deps.scheduledSessionIds(sessions.map((session) => session.sessionId)),
+      active,
+      scheduled: deps.scheduledSessionIds(active.map((chat) => chat.sessionId)),
       hasEventsLog: deps.hasEventsLog,
       filters,
     });
@@ -784,36 +608,9 @@ export function createChatGradesService(deps: ChatGradesServiceDeps) {
     }));
   }
 
-  async function view(filters: ChatGradesFilters): Promise<ChatGradesView> {
-    const [{ modelCounts, matching }, names] = await Promise.all([select(filters), deps.modelNames().catch(() => new Map<string, string>())]);
-    const ids = matching.map((chat) => chat.sessionId);
-    const grades = deps.store.listFor(ids);
-    const gradedIds = grades.filter((grade) => grade.status === "graded" && grade.result).map((grade) => grade.sessionId);
-    const described = await describe(gradedIds);
-    const gradedSet = new Set(gradedIds);
-    const models: ChatGradesModelOption[] = [...modelCounts.entries()]
-      .map(([id, chats]) => ({ id, name: names.get(id) ?? id, chats }))
-      .sort((left, right) => right.chats - left.chats || left.name.localeCompare(right.name));
-    return {
-      matching: matching.length,
-      graded: gradedIds.length,
-      ungraded: deps.grader.pending(ids, false).length,
-      skipped: grades.filter((grade) => grade.status === "skipped" && grade.reason !== "error").length,
-      models,
-      run: deps.grader.status(),
-      report: buildChatGradesReport(
-        matching.filter((chat) => gradedSet.has(chat.sessionId)).map((chat) => {
-          const about = described.get(chat.sessionId);
-          return { ...chat, title: about?.title ?? "", ...(about?.twinOf ? { twinOf: about.twinOf } : {}) };
-        }),
-        grades,
-      ),
-    };
-  }
-
   /** Graded chats' units with their Bridge context; excerpts need named chats. */
   async function units(filters: ChatGradesFilters, options: { excerpts?: boolean } = {}): Promise<ChatGradesUnits> {
-    const { matching } = await select(filters);
+    const matching = await select(filters);
     const grades = deps.store.listFor(matching.map((chat) => chat.sessionId))
       .filter((grade) => grade.status === "graded" && grade.result);
     const gradedIds = new Set(grades.map((grade) => grade.sessionId));
@@ -854,11 +651,11 @@ export function createChatGradesService(deps: ChatGradesServiceDeps) {
   }
 
   async function startRun(filters: ChatGradesFilters, regrade: boolean): Promise<ChatGradingStart> {
-    const { matching } = await select(filters);
+    const matching = await select(filters);
     return deps.grader.start(matching.map((chat) => chat.sessionId), { regrade });
   }
 
-  return { view, units, startRun, status: () => deps.grader.status() };
+  return { units, startRun, status: () => deps.grader.status() };
 }
 
 export type ChatGradesService = ReturnType<typeof createChatGradesService>;

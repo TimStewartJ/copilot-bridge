@@ -207,8 +207,7 @@ hover/selected rows and constrained panes.
 | A self-contained object to act on | `Panel` (never nested) |
 | A proportion | `DS.meter` (neutral fill; a chart is not a call to action) |
 | The steps an automation takes (when, check, decide, then) | `DS.flow`; triggers use `components/triggers/TriggerParts` |
-| Copilot amounts, tokens, and metering coverage | `lib/usage-presentation.ts`, `components/usage/UsageModelList`, `TokenBreakdown` |
-| A usage line with several figures that opens for more | `components/usage/UsageRow` in an `@container/usage-models` surface; `Details` keeps its detail on one line and clips figures on a phone |
+| Copilot amounts and tokens | `lib/usage-presentation.ts`, `components/usage/TokenBreakdown` |
 | A user's tag | `TagPill` (`DS.tag`) |
 | A row in a list, a menu, a dialog, a sheet | `DS.row`, `DS.surface.floating`, `.dialog` + `.scrim`, `.sheet` |
 | A short menu or list opened from a button (a sheet from the bottom on a phone) | `Sheet` (`design/Sheet.tsx`), rows from `DS.menu.item` |
@@ -288,7 +287,7 @@ loaded/empty/error states, both themes and phone/container widths before publish
   section that search and `?group=<category>&section=<id>` links can open; each renders its anchor
   with `settingsSectionAnchor`. Unknown categories open General. System separates Bridge controls
   from **Host power**, which hibernates the computer running the Bridge; its Refresh reads host
-  power status too. Reports such as Copilot usage and chat grades live on the Usage page, not here.
+  power status too.
 - Mobile category selection must expose every category without a sideways hunt. Live quota remains
   one tap away in the mobile header. Row actions stay in the shared overflow menu or the opened
   row instead of crowding phone layouts.
@@ -309,14 +308,13 @@ loaded/empty/error states, both themes and phone/container widths before publish
 
 ## Copilot usage presentation
 
-- Live account quota is a separate source from local, shutdown-based usage. Say which is being shown.
-- SDK-reported metered amounts carry their recorded coverage; price-card estimates are labelled as
-  estimates. Neither is presented as an invoice.
+- Live account quota is a separate source from the metered cost of a session or run. Say which is
+  being shown. Neither is presented as an invoice.
 - No reading is `Not recorded` or `Unavailable`, never a manufactured zero. A recorded free run is
   a real zero. Small positive costs and credits retain precision so they do not look free.
-- Model summaries open onto the full token and pricing breakdown. Cache reads and writes remain
-  separate; reasoning is identified as included in output.
+- Cache reads and writes remain separate in a token breakdown; reasoning is identified as included
+  in output.
 - Ordinary usage bars are neutral. Calendar-month pace is a labelled reference, not a prediction.
 - Failed refreshes keep the cached reading visible and explicitly mark it as the previous reading.
-- Usage sources, units and coverage qualifiers use `DS.usage.meta` / `DS.usage.prose`, not faint
+- Usage sources, units and qualifiers use `DS.usage.meta` / `DS.usage.prose`, not faint
   decorative text. They are essential to interpreting the amount and must remain readable in both themes.

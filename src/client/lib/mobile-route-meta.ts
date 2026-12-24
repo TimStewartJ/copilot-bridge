@@ -15,7 +15,6 @@ export type MobileRouteKind =
   | "task-session"
   | "quick-chat"
   | "settings"
-  | "usage"
   | "helm"
   | "calendar"
   | "docs-root"
@@ -134,17 +133,6 @@ export function getMobileRouteMeta(pathname: string, search = ""): MobileRouteMe
       showBottomNav: true,
       isRoot: true,
       isDetail: false,
-    });
-  }
-
-  if (normalizedPath === "/usage") {
-    return buildMeta({
-      route: "usage",
-      activeTab: "settings",
-      showBottomNav: true,
-      showSharedHeader: true,
-      upTarget: { to: "/settings", label: "Settings" },
-      detailHeader: { title: "Usage" },
     });
   }
 

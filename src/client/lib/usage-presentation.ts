@@ -1,6 +1,3 @@
-import type { CopilotUsageTotals } from "../api";
-import { COPILOT_AI_CREDIT_USD } from "../../shared/copilot-pricing";
-
 const NUMBER = new Intl.NumberFormat();
 const CREDITS = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 const SMALL_CREDITS = new Intl.NumberFormat(undefined, { maximumFractionDigits: 4 });
@@ -30,23 +27,4 @@ export function formatUsageCredits(value: number | null | undefined): string {
   if (value === 0) return "0";
   if (value < 0.0001) return "<0.0001";
   return value < 1 ? SMALL_CREDITS.format(value) : CREDITS.format(value);
-}
-
-export function hasMeteredUsage(totals: Pick<CopilotUsageTotals, "meteredAiCredits" | "meteredTokens">): boolean {
-  // Credits without tokens, or tokens with zero credits (a free run), both count as readings.
-  return totals.meteredAiCredits > 0 || totals.meteredTokens > 0;
-}
-
-export function meteredCostUsd(totals: Pick<CopilotUsageTotals, "meteredAiCredits" | "meteredTokens">): number | null {
-  return hasMeteredUsage(totals) ? totals.meteredAiCredits * COPILOT_AI_CREDIT_USD : null;
-}
-
-export function describeMeteredCoverage(totals: Pick<CopilotUsageTotals, "meteredTokens" | "totalTokens">): string {
-  if (!Number.isFinite(totals.totalTokens) || !Number.isFinite(totals.meteredTokens)
-    || totals.totalTokens < 0 || totals.meteredTokens < 0) return "Coverage unavailable";
-  if (totals.totalTokens === 0) return "Token coverage not recorded";
-  const fraction = totals.meteredTokens / totals.totalTokens;
-  if (fraction >= 1) return "covers all tokens in range";
-  // Rounding a partial reading up to 100% would silently erase its coverage warning.
-  return `covers ${Math.min(99, Math.round(fraction * 100))}% of tokens in range`;
 }

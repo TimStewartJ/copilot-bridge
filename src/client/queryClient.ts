@@ -27,8 +27,6 @@ export const queryKeys = {
   /** Keyed by the test's start, so a new test never shows the last one's results. */
   modelAbTest: (startedAt: string | null, judges: string) => ["model-ab-test", startedAt, judges] as const,
   modelComparison: (sessionId: string) => ["model-comparison", sessionId] as const,
-  chatGrades: (filters: { from?: string; to?: string; models?: readonly string[]; includeScheduled?: boolean }) =>
-    ["chat-grades", filters.from ?? null, filters.to ?? null, [...(filters.models ?? [])].sort(), filters.includeScheduled ?? false] as const,
   tags: ["tags"] as const,
   playbooks: ["playbooks"] as const,
   skills: ["skills"] as const,
@@ -81,21 +79,7 @@ export const queryKeys = {
   workMapRoot: ["work-map"] as const,
   workMap: (includeArchived: boolean, assignedToMe: boolean) =>
     ["work-map", { includeArchived, assignedToMe }] as const,
-  copilotUsage: (scope?: {
-    taskId?: string;
-    includeSessions?: boolean;
-    /** Task link revision: the task's usage covers a different set of sessions when it changes. */
-    sessionLinksRevision?: string;
-    range?: string;
-  }) =>
-    [
-      "copilot-usage",
-      scope?.taskId ?? null,
-      scope?.includeSessions ?? true,
-      scope?.range ?? "all",
-      ...(scope?.sessionLinksRevision ? [scope.sessionLinksRevision] : []),
-    ] as const,
-  copilotQuota: ["copilot-usage", "quota"] as const,
+  copilotQuota: ["copilot-quota"] as const,
   copilotAccounts: ["copilot-accounts"] as const,
   updates: (channel?: string) => ["updates", channel ?? "default"] as const,
   relatedDocs: (tagIds: string[]) => ["related-docs", ...tagIds] as const,

@@ -45,31 +45,6 @@ export function installApiRouteTestHooks(assign?: (state: ApiRouteTestState) => 
   });
 }
 
-export function createCopilotUsageTestHome(options?: { dotDir?: boolean }): string {
-  const rootDir = makeTestDir("api-copilot-usage");
-  if (options?.dotDir) {
-    const copilotHome = join(rootDir, ".copilot");
-    mkdirSync(copilotHome, { recursive: true });
-    return copilotHome;
-  }
-  return rootDir;
-}
-
-export function writeCopilotUsageEvents(copilotHome: string, sessionId: string, events: unknown[]): void {
-  const sessionDir = join(copilotHome, "session-state", sessionId);
-  mkdirSync(sessionDir, { recursive: true });
-  writeFileSync(
-    join(sessionDir, "events.jsonl"),
-    `${events.map((event) => JSON.stringify(event)).join("\n")}\n`,
-  );
-}
-
-export function writeRawCopilotUsageEvents(copilotHome: string, sessionId: string, lines: string[]): void {
-  const sessionDir = join(copilotHome, "session-state", sessionId);
-  mkdirSync(sessionDir, { recursive: true });
-  writeFileSync(join(sessionDir, "events.jsonl"), `${lines.join("\n")}\n`);
-}
-
 export function createRestartRuntimePaths() {
   return makeTestRuntimePaths("api-restart");
 }

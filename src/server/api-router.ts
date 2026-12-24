@@ -96,14 +96,12 @@ import {
   sessionVisualOwner,
   type VisualArtifactOwner,
 } from "./visual-artifacts.js";
-import { normalizeCopilotUsageRangeKey } from "../shared/copilot-usage-range.js";
 import {
   matchesAdoOrganization,
   parseAdoWorkReferenceUrl,
 } from "../shared/ado-work-reference.js";
 import { isRecord } from "../shared/is-record.js";
 import type { BusSnapshot, StreamEvent } from "./event-bus.js";
-import { serializeCopilotUsageSummary } from "./copilot-usage-serializer.js";
 import { DEFAULT_CONTEXT_EVENT_LIMIT, MAX_CONTEXT_EVENT_LIMIT } from "./session-context-store.js";
 import {
   isCopilotContextTier,
@@ -827,7 +825,7 @@ export function createApiRouter(
   const {
     shutdownCoordinator,
     voiceRuntime, voiceGateway, transcriptionService, voiceJobManager, getBridgeGitRevisions,
-    sessionStorageReader, copilotUsageReader, copilotQuotaReader, sessionList,
+    sessionStorageReader, copilotQuotaReader, sessionList,
     deleteSessionWithOwnedState, resolveReadThroughActivityAt, emitReadStateChanged,
   } = services;
   router.use(createRequestTelemetryMiddleware(ctx.telemetryStore));
@@ -1226,38 +1224,6 @@ export function createApiRouter(
     });
   });
 
-  router.get("/copilot-usage", async (req, res) => {
-    try {
-      const refresh = req.query.refresh === "1";
-      const range = normalizeCopilotUsageRangeKey(req.query.range);
-      const taskId = typeof req.query.taskId === "string" ? req.query.taskId.trim() : "";
-      let sessionIds: readonly string[] | undefined;
-      if (taskId) {
-        const task = ctx.taskStore.getTask(taskId);
-        if (!task) {
-          res.status(404).json({ error: "Task not found" });
-          return;
-        }
-        sessionIds = task.sessionIds;
-      } else if (req.query.sessions === "none") {
-        sessionIds = [];
-      }
-      const summary = await timeRequestOperation(
-        res,
-        "copilot-usage.readSummary",
-        () => copilotUsageReader.readSummary({ refresh, sessionIds, range }),
-        { refresh, taskId: taskId || undefined, sessionCount: sessionIds?.length, range },
-      );
-      const serialized = serializeCopilotUsageSummary(summary);
-      res.json(serialized);
-    } catch (err) {
-      console.error("[copilot-usage] Error:", err);
-      res.status(500).json({
-        error: err instanceof Error ? err.message : "Unable to read local Copilot usage history.",
-      });
-    }
-  });
-
   // GET /model-ab-test — the running side-by-side comparison: wins, ties and cost per arm.
   router.get("/model-ab-test", async (_req, res) => {
     try {
@@ -1322,23 +1288,13 @@ export function createApiRouter(
     res.json({ comparison });
   });
 
-  // GET /chat-grades — matching chats, graded count, the grading run and label counts per model.
-  router.get("/chat-grades", async (req, res) => {
-    const parsed = parseChatGradesFilters(req.query);
-    if ("error" in parsed) {
-      res.status(400).json({ error: parsed.error });
-      return;
-    }
+  // GET /chat-grades/runs — the current or last grading run.
+  router.get("/chat-grades/runs", (_req, res) => {
     if (!ctx.chatGrades) {
       res.status(503).json({ error: "Grading is not available on this server." });
       return;
     }
-    try {
-      res.json(await ctx.chatGrades.view(parsed.filters));
-    } catch (err) {
-      console.error("[chat-grades] Error:", err);
-      res.status(500).json({ error: err instanceof Error ? err.message : "Unable to read chat grades." });
-    }
+    res.json(ctx.chatGrades.status());
   });
 
   // GET /chat-grades/units — graded chats' units and context; excerpts on request.

@@ -54,12 +54,6 @@ export function shutdownAppContextServices(
     }
 
     try {
-      await ctx.copilotUsageReader?.shutdown();
-    } catch (error) {
-      console.error("[web] Copilot usage index shutdown failed:", error);
-    }
-
-    try {
       await ctx.sessionManager.gracefulShutdown(deadline);
     } catch (error) {
       console.error("[web] Session manager shutdown failed:", error);

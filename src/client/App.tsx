@@ -130,7 +130,6 @@ import { FileViewerHost } from "./components/FilePreview";
 
 const HelmView = lazy(() => import("./helm/HelmView"));
 const HelmMemory = lazy(() => import("./helm/HelmMemory"));
-const UsageView = lazy(() => import("./components/UsageView"));
 import CalendarScreen from "./calendar/CalendarScreen";
 import { useCalendarPresentation } from "./calendar/calendar-entry";
 import { helmStateQueryKey, refreshHelmState, useHelmStateQuery, type HelmConversation } from "./helm/helm-api";
@@ -1887,7 +1886,6 @@ function AppShell() {
     taskPanel: mobileRouteMeta.route === "task-session",
     chat: mobileRouteMeta.route === "task-session" || mobileRouteMeta.route === "quick-chat",
     settings: mobileRouteMeta.route === "settings",
-    usage: mobileRouteMeta.route === "usage",
     docs: mobileRouteMeta.route === "docs-root" || mobileRouteMeta.route === "docs-detail",
     search: location.pathname === "/search",
     helm: mobileRouteMeta.route === "helm",
@@ -2182,8 +2180,8 @@ function AppShell() {
       <div className={`
         flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden
         ${/* Desktop: always visible */""}
-        ${/* Mobile: visible for chat, settings, usage, and task dashboard */""}
-        ${isMobileRoute.dashboard || isMobileRoute.chat || isMobileRoute.settings || isMobileRoute.usage || isMobileRoute.taskDashboard || isMobileRoute.docs || isMobileRoute.search || isMobileRoute.helm || isMobileRoute.calendar ? "flex" : "hidden md:flex"}
+        ${/* Mobile: visible for chat, settings, and task dashboard */""}
+        ${isMobileRoute.dashboard || isMobileRoute.chat || isMobileRoute.settings || isMobileRoute.taskDashboard || isMobileRoute.docs || isMobileRoute.search || isMobileRoute.helm || isMobileRoute.calendar ? "flex" : "hidden md:flex"}
       `.trim()}>
         {mobileRouteMeta.showSharedHeader && (
           <MobileDetailHeader
@@ -2365,7 +2363,6 @@ function AppShell() {
                     task={selectedTask}
                     taskGroups={taskGroups}
                     sessions={sessions}
-                    onSelectSession={(id) => navigate(`/tasks/${activeTaskId}/sessions/${id}`)}
                     onNewSession={handleNewSession}
                     onUpdateTask={handleUpdateTask}
                     onUpdateGroup={handleUpdateGroup}
@@ -2445,14 +2442,6 @@ function AppShell() {
             />
             <Route path="docs/*" element={<DocsView onDocTitleChange={setDocTitle} />} />
             <Route path="settings" element={<SettingsView />} />
-            <Route
-              path="usage"
-              element={
-                <Suspense fallback={<div className="flex flex-1 items-center justify-center text-sm text-text-muted">Loading…</div>}>
-                  <UsageView />
-                </Suspense>
-              }
-            />
             <Route path="calendar" element={calendarScreen} />
             <Route
               path="helm"

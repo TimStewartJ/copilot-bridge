@@ -161,18 +161,15 @@ describe("CopilotQuotaMenu", () => {
     expect(harness.dom.container.textContent).not.toContain("of 10,000,000 this period");
   });
 
-  it.each([
-    ["Usage", "/usage"],
-    ["Accounts", "/settings?group=connections&section=accounts"],
-  ])("closes the details and opens %s", async (label, path) => {
+  it("closes the details and opens Accounts", async () => {
     harness = await createReactDomHarness();
     await harness.render(createElement(MemoryRouter, null,
       createElement(CopilotQuotaMenu), createElement(LocationProbe)));
     const trigger = findAllByTag(harness.dom.container, "BUTTON")[0];
     await harness.act(async () => { getReactProps(trigger)?.onClick?.(); });
-    const button = findAllByTag(harness.dom.container, "BUTTON").find((candidate) => candidate.textContent === label);
+    const button = findAllByTag(harness.dom.container, "BUTTON").find((candidate) => candidate.textContent === "Accounts");
     await harness.act(async () => { getReactProps(button)?.onClick?.(); });
-    expect(findAllByTag(harness.dom.container, "OUTPUT")[0].textContent).toBe(path);
+    expect(findAllByTag(harness.dom.container, "OUTPUT")[0].textContent).toBe("/settings?group=connections&section=accounts");
     expect(harness.dom.container.textContent).not.toContain("Live account quota");
   });
 

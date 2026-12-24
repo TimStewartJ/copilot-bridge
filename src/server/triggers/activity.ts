@@ -70,7 +70,6 @@ export interface TriggerWorkerRun {
   usageCaptured?: boolean;
   totalTokens?: number;
   meteredAiCredits?: number;
-  estimatedAiCredits?: number;
 }
 
 export function toTriggerView(trigger: Trigger, options: { failedDelivery?: boolean; retired?: boolean } = {}): TriggerView {
@@ -175,7 +174,6 @@ function parseWorkerRun(span: TelemetrySpan): TriggerWorkerRun | undefined {
     ...(typeof metadata.usageCaptured === "boolean" ? { usageCaptured: metadata.usageCaptured } : {}),
     ...(optionalNumber(metadata, "totalTokens") !== undefined ? { totalTokens: optionalNumber(metadata, "totalTokens") } : {}),
     ...(optionalNumber(metadata, "meteredAiCredits") !== undefined ? { meteredAiCredits: optionalNumber(metadata, "meteredAiCredits") } : {}),
-    ...(optionalNumber(metadata, "estimatedAiCredits") !== undefined ? { estimatedAiCredits: optionalNumber(metadata, "estimatedAiCredits") } : {}),
   };
 }
 

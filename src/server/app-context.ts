@@ -32,9 +32,6 @@ import type { SearchIndex } from "./search-index.js";
 import type { DocsSnapshotStore } from "./docs-snapshot-store.js";
 import type { TagStore } from "./tag-store.js";
 import type { McpServerStore } from "./mcp-server-store.js";
-import type { CopilotModelPriceStore } from "./copilot-model-price-store.js";
-import type { CopilotUsageStore } from "./copilot-usage-store.js";
-import type { CopilotUsageReader } from "./copilot-usage.js";
 import type { TelemetryStore } from "./telemetry-store.js";
 import type { SessionContextStore } from "./session-context-store.js";
 import type { ContextHygieneController } from "./context-hygiene.js";
@@ -94,7 +91,7 @@ export interface AppContext {
   readStateStore: ReadStateStore;
   /** Side-by-side model comparison: twins, judging and the report (Settings › Models). */
   modelComparisons?: ModelComparisonService;
-  /** Grades chats with Copilot's trajectory classifiers when the user asks (the Usage page). */
+  /** Grades chats with Copilot's trajectory classifiers, for the `improve` playbook. */
   chatGrades?: ChatGradesService;
   chatGradeStore?: ChatGradeStore;
   checklistStore: ChecklistStore;
@@ -106,9 +103,6 @@ export interface AppContext {
   docsSnapshotStore?: DocsSnapshotStore;
   tagStore?: TagStore;
   mcpServerStore?: McpServerStore;
-  copilotModelPriceStore?: CopilotModelPriceStore;
-  copilotUsageStore: CopilotUsageStore;
-  copilotUsageReader?: CopilotUsageReader;
   telemetryStore?: TelemetryStore;
   sessionContextStore?: SessionContextStore;
   /** Automatic compaction at verified phase boundaries and cold automated wakes. */

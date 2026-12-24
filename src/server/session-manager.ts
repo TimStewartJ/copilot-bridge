@@ -299,11 +299,6 @@ import {
   type DisposableTriggerWorker,
 } from "./triggers/worker.js";
 import { cancelScheduledRestartResume, type InterruptedRun } from "./restart-resume.js";
-import {
-  COPILOT_USAGE_PARSER_VERSION,
-  type CopilotUsageSessionScanResult,
-} from "./copilot-usage.js";
-import { createRetainedCopilotUsageEntry } from "./copilot-usage-store.js";
 import { deleteCliSessionStoreRows, sweepLeakedCliSessionStoreRows } from "./cli-session-store.js";
 import { createDisposableTitleSessionId, DISPOSABLE_TITLE_SESSION_ID_PREFIX } from "./session-name-generator.js";
 import { createListedSessionId } from "./unlisted-sessions.js";
@@ -626,10 +621,6 @@ export interface SessionManagerDeps {
   bridgeToolsMcpServer?: BridgeToolsMcpServer;
   telemetryStore?: TelemetryStore;
   sessionContextStore?: SessionContextStore;
-  recordCopilotUsage?(
-    sessionId: string,
-    result: CopilotUsageSessionScanResult,
-  ): void;
   /** Custom env for the agent backend — use to set COPILOT_HOME for session isolation */
   clientEnv?: Record<string, string | undefined>;
   /** Test seam; defaults to a real Copilot backend from `createAgentBackend`. */
@@ -883,19 +874,6 @@ export function createSessionManager(ctx: AppContext, opts: CreateSessionManager
     browserLifecycle: createBridgeBrowserLifecycle(browser.broker),
     telemetryStore: ctx.telemetryStore,
     sessionContextStore: ctx.sessionContextStore,
-    recordCopilotUsage: (sessionId, result) => {
-      if (ctx.copilotUsageReader?.retainSessionUsage) {
-        ctx.copilotUsageReader.retainSessionUsage(sessionId, result);
-        return;
-      }
-      ctx.copilotUsageStore.upsertEntries([
-        createRetainedCopilotUsageEntry(
-          sessionId,
-          COPILOT_USAGE_PARSER_VERSION,
-          result,
-        ),
-      ]);
-    },
     config: opts.config,
     builtInMcpServers: opts.builtInMcpServers,
     bridgeToolsMcpServer: ctx.bridgeToolsMcpServer,
@@ -1306,8 +1284,6 @@ export class SessionManager {
       getCopilotHome: () => this.getCopilotHome(),
       recordSpan: (name, duration, sessionId, metadata) =>
         this.recordSpan(name, duration, sessionId, metadata),
-      recordUsage: (sessionId, result) =>
-        this.deps.recordCopilotUsage?.(sessionId, result),
       logger: console,
     });
     this.imageHints = new ImageHintTracker((sessionId) => this.getSessionEventsPath(sessionId));

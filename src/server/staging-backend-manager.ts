@@ -439,20 +439,6 @@ function applyStagingSeedOverrides(dbPath: string): void {
       );
     }
 
-    try {
-      db.exec("BEGIN");
-      try {
-        if (hasTable("copilot_usage_sessions")) db.exec("DELETE FROM copilot_usage_sessions");
-        if (hasTable("copilot_usage_scan_state")) db.exec("DELETE FROM copilot_usage_scan_state");
-        db.exec("COMMIT");
-      } catch (err) {
-        try { db.exec("ROLLBACK"); } catch {}
-        throw err;
-      }
-    } catch (err) {
-      log(`Warning: could not clear the Copilot usage index in the staging DB: ${err}`);
-    }
-
     // The copied index lists production's chats; pruning them would stall the first search.
     try {
       clearSearchIndex(db);

@@ -66,6 +66,25 @@ describe("session context telemetry store", () => {
     }
   });
 
+  it("lists chats active on the local days asked for, each with its whole chat's main model", () => {
+    const store = createSessionContextStore(setupTestDb());
+    const use = (sessionId: string, at: Date, model: string, outputTokens: number, attribution: "turn" | "subagent_turn" = "turn") =>
+      store.recordContextEvent({
+        sessionId, provider: "copilot", providerEventId: `${sessionId}-${at.getTime()}-${model}`, attribution,
+        type: "context_snapshot", occurredAt: at.toISOString(), model, modelUsage: { inputTokens: 10, outputTokens },
+      });
+    // Local wall-clock times, so the day boundaries hold in any time zone.
+    use("chat-a", new Date(2026, 2, 1, 12), "model-b", 400, "subagent_turn");
+    use("chat-a", new Date(2026, 2, 3, 23, 59), "model-a", 100);
+    use("chat-b", new Date(2026, 2, 4, 0, 0), "model-a", 50);
+
+    expect(store.listActiveChats({ from: "2026-03-02", to: "2026-03-03" })).toEqual([
+      { sessionId: "chat-a", model: "model-b", date: "2026-03-03" },
+    ]);
+    expect(store.listActiveChats({ from: "2026-03-04" }).map((chat) => chat.sessionId)).toEqual(["chat-b"]);
+    expect(store.listActiveChats({}).map((chat) => chat.sessionId)).toEqual(["chat-a", "chat-b"]);
+  });
+
   it("counts Copilot cache and reasoning subsets once without inventing context occupancy", () => {
     const store = createSessionContextStore(setupTestDb());
     const options = { sessionId: "inclusive", provider: "copilot", bridgeTurnId: "turn-inclusive" };

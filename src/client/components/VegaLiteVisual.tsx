@@ -10,7 +10,7 @@ interface VegaLiteVisualProps {
 }
 
 type VegaSpecObject = Record<string, unknown>;
-export type VegaEmbedResult = {
+type VegaEmbedResult = {
   finalize?: () => void;
   view?: {
     finalize: () => void;
@@ -141,22 +141,20 @@ export function prepareResponsiveVegaSpec(
   };
 }
 
-/** Renders a spec with vega-embed, loaded on first use; also used for the app's own charts. */
-export async function renderVegaLite(
+/** Renders a spec with vega-embed, loaded on first use. */
+async function renderVegaLite(
   container: HTMLElement,
   spec: VegaSpecObject,
-  options: { tooltipTheme?: "light" | "dark" } = {},
 ): Promise<VegaEmbedResult> {
   const vegaEmbed = (await import("vega-embed")).default;
   const result = await vegaEmbed(container, spec as Parameters<typeof vegaEmbed>[1], {
     actions: false,
     renderer: "canvas",
-    ...(options.tooltipTheme ? { tooltip: { theme: options.tooltipTheme } } : {}),
   });
   return result as VegaEmbedResult;
 }
 
-export function finalizeVegaEmbed(result: VegaEmbedResult | null): void {
+function finalizeVegaEmbed(result: VegaEmbedResult | null): void {
   if (!result) return;
   if (result.finalize) {
     result.finalize();

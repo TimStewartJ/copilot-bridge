@@ -334,10 +334,8 @@ export function WorkerRunRow({ run, label }: { run: TriggerWorkerRun; label?: st
   const cancelled = run.deliveryStatus === "cancelled";
   const action = cancelled ? "Delivery cancelled" : RUN_LABEL[run.action];
   const kind = cancelled ? "closed" : runKind(run);
-  const credits = run.usageCaptured
-    ? run.meteredAiCredits !== undefined
-      ? `${formatUsageCredits(run.meteredAiCredits)} credits`
-      : run.estimatedAiCredits !== undefined ? `~${formatUsageCredits(run.estimatedAiCredits)} credits` : null
+  const credits = run.usageCaptured && run.meteredAiCredits !== undefined
+    ? `${formatUsageCredits(run.meteredAiCredits)} credits`
     : null;
   return (
     <div className="flex items-start gap-2.5 py-2">

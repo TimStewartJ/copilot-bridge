@@ -1,21 +1,14 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import type {
   BatchAction,
-  CopilotUsageCostBreakdownUsd,
-  CopilotUsageCostEstimate,
-  CopilotUsageModelRow,
-  CopilotUsageSessionRow,
-  CopilotUsageTotals,
   Session,
   Task,
   TaskGroup,
   TaskPatch,
 } from "../api";
-import { getSessionActivityTime, isSessionActive } from "../api";
-import { COPILOT_USAGE_UNATTRIBUTED_MODEL } from "../../shared/copilot-usage";
+import { getSessionActivityTime } from "../api";
 import { timeAgo } from "../time";
 import { useTaskWorkspace } from "../hooks/useTaskWorkspace";
-import { useCopilotUsageQuery } from "../hooks/queries/useCopilotUsage";
 import { useTaskSessionStorageQuery } from "../hooks/queries/useTaskSessionStorage";
 import {
   getTaskCompletionCounts,
@@ -30,11 +23,8 @@ import TaskKindBadge from "./TaskKindBadge";
 import { formatRevisit } from "../lib/task-revisit";
 import { LoadingSkeletonRegion, Skeleton, SkeletonText } from "./shared/Skeleton";
 import { DS, cx } from "../design/tokens";
-import { Badge, Button, EmptyHint, Field, FieldList, FormRow, IconButton, Notice, Section, StatRow, TextInput, IdentitySwatch } from "../design/primitives";
-import { describeMeteredCoverage, formatUsageCredits as formatAiCredits, formatUsageNumber as formatNumber, formatUsageUsd as formatUsd, meteredCostUsd } from "../lib/usage-presentation";
-import UsageModelList from "./usage/UsageModelList";
+import { Badge, Button, Field, FieldList, FormRow, IconButton, Notice, Section, StatRow, TextInput, IdentitySwatch } from "../design/primitives";
 import {
-  AlertTriangle,
   CheckCircle2,
   ClipboardCheck,
   FolderOpen,
@@ -51,7 +41,6 @@ interface TaskDashboardProps {
   task: Task;
   taskGroups?: TaskGroup[];
   sessions: Session[];
-  onSelectSession: (sessionId: string) => void;
   onNewSession: (taskId: string) => void;
   onUpdateTask: (taskId: string, updates: TaskPatch) => Promise<Task | null>;
   onUpdateGroup?: (groupId: string, updates: Partial<Pick<TaskGroup, "name" | "color" | "collapsed" | "notes">>) => void;
@@ -104,19 +93,6 @@ const LIFECYCLE_TONE: Record<ReturnType<typeof getTaskLifecycleDisplayState>, "s
   active: "info",
 };
 
-const ZERO_USAGE_TOTALS: CopilotUsageTotals = {
-  requests: 0,
-  inputTokens: 0,
-  uncachedInputTokens: 0,
-  outputTokens: 0,
-  cacheReadTokens: 0,
-  cacheWriteTokens: 0,
-  reasoningTokens: 0,
-  totalTokens: 0,
-  meteredAiCredits: 0,
-  meteredTokens: 0,
-};
-
 export function TaskDashboardRouteSkeleton() {
   return (
     <LoadingSkeletonRegion
@@ -138,7 +114,7 @@ export function TaskDashboardRouteSkeleton() {
               <SkeletonText lines={1} widths={["64%"]} className="max-w-3xl" />
             </header>
 
-            <StatRowSkeleton count={6} />
+            <StatRowSkeleton count={7} />
 
             <div className="grid grid-cols-1 gap-x-12 gap-y-8 lg:grid-cols-[1.05fr_0.95fr]">
               <section className="space-y-4">
@@ -151,11 +127,6 @@ export function TaskDashboardRouteSkeleton() {
                 <FieldListSkeleton rows={3} />
               </section>
             </div>
-
-            <section className="space-y-5">
-              <Skeleton width={104} height={12} shape="pill" />
-              <SessionUsageSkeleton />
-            </section>
           </div>
         </div>
       </div>
@@ -192,7 +163,6 @@ export default function TaskDashboard({
   task,
   taskGroups = [],
   sessions,
-  onSelectSession,
   onUpdateTask,
   onRefresh,
   scrollRestoration,
@@ -271,12 +241,6 @@ export default function TaskDashboard({
     refresh,
   } = ws;
   const {
-    data: copilotUsage,
-    isLoading: copilotUsageLoading,
-    error: copilotUsageError,
-    refresh: refreshCopilotUsage,
-  } = useCopilotUsageQuery({ taskId: task.id, sessionLinksRevision: task.sessionLinksRevision });
-  const {
     data: sessionStorage,
     isLoading: sessionStorageLoading,
     refetch: refetchSessionStorage,
@@ -314,19 +278,6 @@ export default function TaskDashboard({
     completionState,
   }), [checklistLoaded, completionCounts, completionState, task]);
 
-  const sessionUsage = useMemo(() => buildSessionUsageAnalytics({
-    taskSessionCount: task.sessionCount,
-    linkedSessions,
-    usageSessions: copilotUsage?.sessions ?? [],
-    totalDiskSizeBytes: sessionStorage?.totalDiskSizeBytes ?? 0,
-  }), [copilotUsage?.sessions, linkedSessions, sessionStorage?.totalDiskSizeBytes, task.sessionCount]);
-  const isSessionUsageLoading = (copilotUsageLoading && !copilotUsage)
-    || Boolean(
-      copilotUsage?.index.state === "scanning"
-      && (copilotUsage.index.requestedSessionsCached ?? 0)
-        < (copilotUsage.index.requestedSessions ?? task.sessionCount),
-    );
-
   const inheritedTagSet = inheritedTagIds instanceof Set
     ? inheritedTagIds
     : new Set<string>(inheritedTagIds ?? []);
@@ -338,12 +289,17 @@ export default function TaskDashboard({
     { label: "Work items", value: task.workItems.length },
     { label: "Triggers", value: triggers.triggers.length },
     { label: "Docs", value: relatedDocs.length },
+    {
+      label: "Storage",
+      value: sessionStorage || task.sessionCount === 0
+        ? formatBytes(sessionStorage?.totalDiskSizeBytes ?? 0)
+        : sessionStorageLoading ? "..." : "—",
+    },
   ];
 
   const handleRefresh = async () => {
     await Promise.all([
       refresh(),
-      refreshCopilotUsage(),
       task.sessionCount > 0 ? refetchSessionStorage() : undefined,
       onRefresh?.(),
     ]);
@@ -490,218 +446,9 @@ export default function TaskDashboard({
               </div>
             </Section>
           </div>
-
-          <Section
-            surface
-            level="page"
-            label="Session usage"
-            count={isSessionUsageLoading
-              ? undefined
-              : `${sessionUsage.includedSessions.length}/${Math.max(task.sessionCount, sessionUsage.includedSessions.length)} tokenized`}
-          >
-            {copilotUsageError && (
-              <Notice tone="danger" icon={<AlertTriangle size={14} />} className="mb-3">
-                Could not refresh task usage: {copilotUsageError instanceof Error ? copilotUsageError.message : String(copilotUsageError)}.
-                {copilotUsage ? " The previous reading is still shown." : " No usage totals are available."}
-              </Notice>
-            )}
-            {copilotUsage?.index.state === "error" && (
-              <Notice tone="danger" icon={<AlertTriangle size={14} />} className="mb-3">
-                {copilotUsage.index.error ?? "Task usage indexing failed; cached readings are shown."}
-              </Notice>
-            )}
-            {copilotUsage?.index.warning && (
-              <Notice tone="warning" icon={<AlertTriangle size={14} />} className="mb-3">{copilotUsage.index.warning}</Notice>
-            )}
-            {isSessionUsageLoading ? (
-              <LoadingSkeletonRegion
-                isLoading
-                label="Loading session usage"
-                className="space-y-6"
-              >
-                <SessionUsageSkeleton />
-              </LoadingSkeletonRegion>
-            ) : copilotUsageError && !copilotUsage ? null : (
-              <div className="space-y-7">
-                {copilotUsage?.index.state === "scanning" && (
-                  <Notice tone="info" icon={<Info size={14} />}>
-                    Usage is still indexing; these totals may rise.
-                  </Notice>
-                )}
-                <StatRow
-                  stats={[
-                    { label: "Tokens", value: formatNumber(sessionUsage.totals.totalTokens), detail: "posted" },
-                    ...(sessionUsage.cost.hasCostEstimate
-                      ? [{
-                        label: "Est. cost",
-                        value: formatUsd(sessionUsage.cost.estimatedCostUsd),
-                        detail: `${formatAiCredits(sessionUsage.cost.estimatedAiCredits)} AI credits`,
-                      }]
-                      : []),
-                    {
-                      label: "Metered cost",
-                      value: formatUsd(meteredCostUsd(sessionUsage.totals)),
-                      detail: meteredCostUsd(sessionUsage.totals) !== null ? describeMeteredCoverage(sessionUsage.totals) : "No SDK metering recorded",
-                    },
-                    { label: "Requests", value: formatNumber(sessionUsage.totals.requests), detail: "completed" },
-                    { label: "Tokenized", value: String(sessionUsage.includedSessions.length), detail: "sessions" },
-                    { label: "Pending", value: String(sessionUsage.sessionsWithoutUsage), detail: "no shutdown yet" },
-                    { label: "Busy", value: String(sessionUsage.busySessions), detail: "running/stalled" },
-                    {
-                      label: "Storage",
-                      value: sessionStorageLoading && !sessionStorage ? "..." : formatBytes(sessionUsage.totalDiskSizeBytes),
-                      detail: "session files",
-                    },
-                  ]}
-                />
-
-                <Section
-                  label="Tokens by day"
-                  action={sessionUsage.latestUsageAt
-                    ? <span className={DS.usage.meta}>Updated {timeAgo(sessionUsage.latestUsageAt)}</span>
-                    : undefined}
-                >
-                  {sessionUsage.dayBuckets.length > 0 ? (
-                    <div className="space-y-2">
-                      {sessionUsage.dayBuckets.map((bucket) => (
-                        <div key={bucket.key} className="grid grid-cols-[4.5rem_1fr_auto] items-center gap-3 text-xs tabular-nums">
-                          <div className="text-text-secondary">{bucket.label}</div>
-                          <div className={DS.meter.track}>
-                            <div
-                              className={DS.meter.fill}
-                              style={{ width: `${(bucket.totalTokens / sessionUsage.maxDayTokens) * 100}%`, minWidth: bucket.totalTokens > 0 ? 2 : undefined }}
-                            />
-                          </div>
-                          <div className="min-w-[5.5rem] text-right text-text-primary">
-                            {formatNumber(bucket.totalTokens)}
-                            {bucket.hasCostEstimate && (
-                              <span className="ml-2 text-text-secondary">{formatUsd(bucket.estimatedCostUsd)} est.</span>
-                            )}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <EmptyHint>
-                      No token totals yet.
-                    </EmptyHint>
-                  )}
-                </Section>
-
-                <div className="grid grid-cols-1 gap-x-12 gap-y-7 lg:grid-cols-2">
-                  <Section label="Heaviest sessions">
-                    {sessionUsage.topSessions.length > 0 ? (
-                      <div className={DS.surface.divided}>
-                        {sessionUsage.topSessions.map((row) => {
-                          const body = (
-                            <>
-                              <div className="min-w-0 flex-1">
-                                <div className="truncate text-[13px] font-medium text-text-primary">
-                                  {row.label}
-                                </div>
-                                <div className="mt-0.5 truncate text-xs text-text-muted">
-                                  {row.shutdownAt ? `Usage posted ${timeAgo(row.shutdownAt)}` : "Usage posted without a timestamp"}
-                                  {row.models.length > 0 ? ` · ${row.models.map((model) => model.model).join(", ")}` : ""}
-                                </div>
-                              </div>
-                              <div className="shrink-0 text-right tabular-nums">
-                                <div className="text-[13px] font-medium text-text-primary">{formatNumber(row.totalTokens)}</div>
-                                <div className={DS.usage.meta}>
-                                  {formatNumber(row.requests)} req
-                                  {row.hasCostEstimate ? ` · ${formatUsd(row.estimatedCostUsd)} est.` : ""}
-                                </div>
-                              </div>
-                            </>
-                          );
-                          return row.hasLoadedSession ? (
-                            <button
-                              key={row.sessionId}
-                              type="button"
-                              onClick={() => onSelectSession(row.sessionId)}
-                              title="Open session"
-                              className={cx("-mx-2 flex w-[calc(100%+1rem)] items-center gap-3 rounded-md px-2 py-2 text-left transition-colors hover:bg-bg-hover/60", DS.focus)}
-                            >
-                              {body}
-                            </button>
-                          ) : (
-                            <div key={row.sessionId} className="flex items-center gap-3 py-2">
-                              {body}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    ) : (
-                      <EmptyHint>Linked sessions do not have token summaries yet.</EmptyHint>
-                    )}
-                  </Section>
-
-                  <Section label="Models used">
-                    {sessionUsage.modelRows.length > 0 ? <UsageModelList models={sessionUsage.modelRows} /> : (
-                      <EmptyHint>No usage yet.</EmptyHint>
-                    )}
-                  </Section>
-                </div>
-
-                {(sessionUsage.sessionsWithoutUsage > 0 || sessionUsage.cost.unpricedModelNames.length > 0) && (
-                  <div className="space-y-2">
-                    {sessionUsage.sessionsWithoutUsage > 0 && (
-                      <Notice tone="info" icon={<Info size={14} />}>
-                        {sessionUsage.sessionsWithoutUsage} linked {sessionUsage.sessionsWithoutUsage === 1 ? "session has" : "sessions have"} no token total yet.
-                      </Notice>
-                    )}
-                    {sessionUsage.cost.unpricedModelNames.length > 0 && (
-                      <Notice tone="warning" role="status" icon={<AlertTriangle size={14} />}>
-                        Estimated cost excludes {formatNumber(sessionUsage.cost.unpricedTokens.totalTokens)} tokens from unpriced linked{" "}
-                        {sessionUsage.cost.unpricedModelNames.length === 1 ? "model" : "models"}: {sessionUsage.cost.unpricedModelNames.slice(0, 3).join(", ")}
-                        {sessionUsage.cost.unpricedModelNames.length > 3 ? ` +${sessionUsage.cost.unpricedModelNames.length - 3} more` : ""}.
-                      </Notice>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-          </Section>
         </div>
       </PullToRefresh>
     </div>
-  );
-}
-function SessionUsageSkeleton() {
-  return (
-    <>
-      <StatRowSkeleton count={6} />
-
-      <div className="space-y-3">
-        <Skeleton height={10} width={96} shape="pill" />
-        {Array.from({ length: 4 }, (_, index) => (
-          <div key={index} className="grid grid-cols-[4.5rem_1fr_auto] items-center gap-3">
-            <Skeleton height={9} width={52} shape="pill" />
-            <Skeleton height={6} width="100%" shape="pill" />
-            <Skeleton height={9} width={56} shape="pill" />
-          </div>
-        ))}
-      </div>
-
-      <div className="grid grid-cols-1 gap-x-12 gap-y-7 lg:grid-cols-2">
-        {["Heaviest sessions", "Models used"].map((label) => (
-          <div key={label} className="space-y-1">
-            {/* agent-text-audit: bridge-text (its own skeleton labels) */}
-            <Skeleton height={10} width={label === "Models used" ? 78 : 110} shape="pill" />
-            <div className={DS.surface.divided}>
-              {Array.from({ length: 3 }, (_, index) => (
-                <div key={index} className="flex items-center gap-3 py-2.5">
-                  <div className="min-w-0 flex-1 space-y-2">
-                    <Skeleton height={10} width="74%" shape="pill" />
-                    <Skeleton height={9} width="52%" shape="pill" />
-                  </div>
-                  <Skeleton height={12} width={48} shape="pill" />
-                </div>
-              ))}
-            </div>
-          </div>
-        ))}
-      </div>
-    </>
   );
 }
 function buildReadinessInsight({
@@ -825,149 +572,6 @@ function buildReadinessInsight({
   };
 }
 
-interface SessionUsageCostFields extends CopilotUsageCostEstimate {
-  hasCostEstimate: boolean;
-}
-
-interface SessionUsageCostRollup extends SessionUsageCostFields {
-  unpricedModelNames: string[];
-  unpricedTokens: CopilotUsageTotals;
-}
-
-interface SessionUsageDisplayRow extends CopilotUsageTotals, CopilotUsageCostEstimate {
-  sessionId: string;
-  label: string;
-  shutdownAt: string | null;
-  models: CopilotUsageModelRow[];
-  hasLoadedSession: boolean;
-  hasCostEstimate: boolean;
-  hasUnpricedUsage: boolean;
-}
-
-interface SessionUsageModelDisplayRow extends CopilotUsageTotals, CopilotUsageCostEstimate {
-  model: string;
-  sessions: number;
-  hasCostEstimate: boolean;
-  hasUnpricedUsage: boolean;
-}
-
-interface SessionUsageDayBucket extends CopilotUsageTotals, CopilotUsageCostEstimate {
-  key: string;
-  label: string;
-  sessionIds: Set<string>;
-  hasCostEstimate: boolean;
-}
-
-/** `usageSessions` must be the task-scoped response: every linked session, archived included. */
-export function buildSessionUsageAnalytics({
-  taskSessionCount,
-  linkedSessions,
-  usageSessions,
-  totalDiskSizeBytes,
-}: {
-  taskSessionCount: number;
-  linkedSessions: Session[];
-  usageSessions: CopilotUsageSessionRow[];
-  totalDiskSizeBytes: number;
-}) {
-  const linkedSessionMap = new Map(linkedSessions.map((session) => [session.sessionId, session]));
-  const includedSessions = usageSessions;
-  const includedSessionIds = new Set(includedSessions.map((row) => row.sessionId));
-  const totals = { ...ZERO_USAGE_TOTALS };
-  const costTotals = createSessionUsageCostFields();
-  const unpricedTokens = { ...ZERO_USAGE_TOTALS };
-  const unpricedModelNames = new Set<string>();
-  const modelTotals = new Map<string, SessionUsageModelDisplayRow>();
-  const dayBuckets = new Map<string, SessionUsageDayBucket>();
-
-  for (const row of includedSessions) {
-    addUsageTotals(totals, row);
-    addUsageCostEstimate(costTotals, row);
-    for (const unpricedModel of getUnpricedModelRows(row)) {
-      addUsageTotals(unpricedTokens, unpricedModel);
-      unpricedModelNames.add(unpricedModel.model);
-    }
-
-    for (const model of row.models ?? []) {
-      const existing = modelTotals.get(model.model) ?? createSessionUsageModelRow(model.model);
-      existing.sessions += model.sessions;
-      addUsageTotals(existing, model);
-      addUsageCostEstimate(existing, model);
-      existing.hasUnpricedUsage ||= isUnpricedUsageModel(model);
-      modelTotals.set(model.model, existing);
-    }
-
-    for (const day of row.days ?? []) {
-      const bucket = dayBuckets.get(day.date) ?? {
-        ...ZERO_USAGE_TOTALS,
-        ...createZeroCostEstimate(),
-        key: day.date,
-        label: formatUsageDayLabel(day.date),
-        sessionIds: new Set<string>(),
-        hasCostEstimate: false,
-      };
-      addUsageTotals(bucket, day);
-      addUsageCostEstimate(bucket, day);
-      bucket.sessionIds.add(row.sessionId);
-      dayBuckets.set(day.date, bucket);
-    }
-  }
-
-  const topSessions: SessionUsageDisplayRow[] = includedSessions
-    .map((row) => {
-      const session = linkedSessionMap.get(row.sessionId);
-      const { estimate, hasCostEstimate } = normalizeUsageCostEstimate(row);
-      return {
-        ...row,
-        ...estimate,
-        models: row.models ?? [],
-        label: session?.summary || session?.intentText || `Session ${row.sessionId.slice(0, 8)}`,
-        hasLoadedSession: Boolean(session),
-        hasCostEstimate,
-        hasUnpricedUsage: getUnpricedModelRows(row).length > 0,
-      };
-    })
-    .sort((left, right) => (
-      right.totalTokens - left.totalTokens
-      || compareNullableTimestampStringsDesc(left.shutdownAt, right.shutdownAt)
-      || left.sessionId.localeCompare(right.sessionId)
-    ))
-    .slice(0, 5);
-
-  const modelRows = [...modelTotals.values()].sort((left, right) => (
-    right.totalTokens - left.totalTokens
-    || right.requests - left.requests
-    || left.model.localeCompare(right.model)
-  ));
-
-  const sortedDayBuckets = [...dayBuckets.values()]
-    .sort((left, right) => right.key.localeCompare(left.key));
-  const maxDayTokens = Math.max(1, ...sortedDayBuckets.map((bucket) => bucket.totalTokens));
-  const latestUsageAt = includedSessions.reduce<string | null>(
-    (latest, row) => row.shutdownAt ? maxNullableTimestamp(latest, row.shutdownAt) : latest,
-    null,
-  );
-  const sessionsWithoutUsage = Math.max(0, taskSessionCount - includedSessionIds.size);
-
-  return {
-    totals,
-    cost: {
-      ...costTotals,
-      unpricedTokens,
-      unpricedModelNames: [...unpricedModelNames].sort((left, right) => left.localeCompare(right)),
-    } satisfies SessionUsageCostRollup,
-    includedSessions,
-    sessionsWithoutUsage,
-    busySessions: linkedSessions.filter((session) => isSessionActive(session)).length,
-    totalDiskSizeBytes,
-    dayBuckets: sortedDayBuckets,
-    maxDayTokens,
-    modelRows,
-    topSessions,
-    latestUsageAt,
-  };
-}
-
 function getLatestActivity(values: Array<string | undefined>): string {
   const valid = values.filter((value): value is string => (
     typeof value === "string" && !Number.isNaN(Date.parse(value))
@@ -993,36 +597,6 @@ function formatFollowUp(value?: string): string {
   return value ? formatRevisit(value) : "No revisit date set.";
 }
 
-function formatDateTime(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
-}
-
-function formatDateLabel(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-  });
-}
-
-function formatUsageDayLabel(value: string): string {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-  if (!match) return formatDateLabel(value);
-  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
-  return date.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-  });
-}
-
 function formatBytes(value: number): string {
   if (value <= 0) return "0 B";
   const units = ["B", "KB", "MB", "GB"] as const;
@@ -1033,127 +607,4 @@ function formatBytes(value: number): string {
     unitIndex += 1;
   }
   return `${size >= 10 || unitIndex === 0 ? Math.round(size) : size.toFixed(1)} ${units[unitIndex]}`;
-}
-
-function createSessionUsageModelRow(model: string): SessionUsageModelDisplayRow {
-  return {
-    ...ZERO_USAGE_TOTALS,
-    ...createZeroCostEstimate(),
-    model,
-    sessions: 0,
-    hasCostEstimate: false,
-    hasUnpricedUsage: false,
-  };
-}
-
-function createSessionUsageCostFields(): SessionUsageCostFields {
-  return {
-    ...createZeroCostEstimate(),
-    hasCostEstimate: false,
-  };
-}
-
-function createZeroCostEstimate(): CopilotUsageCostEstimate {
-  return {
-    estimatedCostUsd: 0,
-    estimatedAiCredits: 0,
-    costBreakdownUsd: createZeroCostBreakdownUsd(),
-    billableOutputTokens: 0,
-    reasoningPricingAssumption: "reasoning_tokens_priced_at_output_rate",
-  };
-}
-
-function createZeroCostBreakdownUsd(): CopilotUsageCostBreakdownUsd {
-  return {
-    input: 0,
-    cachedInput: 0,
-    cacheWrite: 0,
-    output: 0,
-    reasoning: 0,
-    total: 0,
-  };
-}
-
-function addUsageTotals(target: CopilotUsageTotals, delta: CopilotUsageTotals): void {
-  target.requests += delta.requests;
-  target.inputTokens += delta.inputTokens;
-  target.uncachedInputTokens += delta.uncachedInputTokens ?? 0;
-  target.outputTokens += delta.outputTokens;
-  target.cacheReadTokens += delta.cacheReadTokens;
-  target.cacheWriteTokens += delta.cacheWriteTokens;
-  target.reasoningTokens += delta.reasoningTokens;
-  target.totalTokens += delta.totalTokens;
-  target.meteredAiCredits += delta.meteredAiCredits ?? 0;
-  target.meteredTokens += delta.meteredTokens ?? 0;
-}
-
-function addUsageCostEstimate(target: SessionUsageCostFields, delta: Partial<CopilotUsageCostEstimate>): void {
-  const { estimate, hasCostEstimate } = normalizeUsageCostEstimate(delta);
-  if (!hasCostEstimate) return;
-
-  target.hasCostEstimate = true;
-  target.estimatedCostUsd += estimate.estimatedCostUsd;
-  target.estimatedAiCredits += estimate.estimatedAiCredits;
-  target.billableOutputTokens += estimate.billableOutputTokens;
-  target.reasoningPricingAssumption = estimate.reasoningPricingAssumption;
-  target.costBreakdownUsd.input += estimate.costBreakdownUsd.input;
-  target.costBreakdownUsd.cachedInput += estimate.costBreakdownUsd.cachedInput;
-  target.costBreakdownUsd.cacheWrite += estimate.costBreakdownUsd.cacheWrite;
-  target.costBreakdownUsd.output += estimate.costBreakdownUsd.output;
-  target.costBreakdownUsd.reasoning += estimate.costBreakdownUsd.reasoning;
-  target.costBreakdownUsd.total += estimate.costBreakdownUsd.total;
-}
-
-function normalizeUsageCostEstimate(source: Partial<CopilotUsageCostEstimate>): { estimate: CopilotUsageCostEstimate; hasCostEstimate: boolean } {
-  const breakdown = source.costBreakdownUsd;
-  if (
-    !isFiniteNumber(source.estimatedCostUsd)
-    || !isFiniteNumber(source.estimatedAiCredits)
-    || !breakdown
-    || !isFiniteNumber(breakdown.input)
-    || !isFiniteNumber(breakdown.cachedInput)
-    || !isFiniteNumber(breakdown.cacheWrite)
-    || !isFiniteNumber(breakdown.output)
-    || !isFiniteNumber(breakdown.reasoning)
-    || !isFiniteNumber(breakdown.total)
-  ) {
-    return { estimate: createZeroCostEstimate(), hasCostEstimate: false };
-  }
-
-  return {
-    estimate: {
-      estimatedCostUsd: source.estimatedCostUsd,
-      estimatedAiCredits: source.estimatedAiCredits,
-      costBreakdownUsd: { ...breakdown },
-      billableOutputTokens: isFiniteNumber(source.billableOutputTokens) ? source.billableOutputTokens : 0,
-      reasoningPricingAssumption: source.reasoningPricingAssumption ?? "reasoning_tokens_priced_at_output_rate",
-    },
-    hasCostEstimate: true,
-  };
-}
-
-function getUnpricedModelRows(row: CopilotUsageSessionRow): Array<CopilotUsageModelRow | CopilotUsageSessionRow["unpricedModels"][number]> {
-  const reported = Array.isArray(row.unpricedModels) ? row.unpricedModels : [];
-  if (reported.length > 0) return reported;
-  return (row.models ?? []).filter(isUnpricedUsageModel);
-}
-
-function isUnpricedUsageModel(model: Pick<CopilotUsageModelRow, "model" | "pricingStatus">): boolean {
-  return model.pricingStatus === "unpriced"
-    && model.model !== COPILOT_USAGE_UNATTRIBUTED_MODEL;
-}
-
-function isFiniteNumber(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value);
-}
-
-function maxNullableTimestamp(current: string | null, candidate: string): string {
-  return !current || candidate > current ? candidate : current;
-}
-
-function compareNullableTimestampStringsDesc(left: string | null, right: string | null): number {
-  if (left && right) return right.localeCompare(left);
-  if (left) return -1;
-  if (right) return 1;
-  return 0;
 }
