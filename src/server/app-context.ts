@@ -1,7 +1,6 @@
 // The app's dependency container; a staging preview builds a second, isolated one.
 
 import type { TaskStore } from "./task-store.js";
-import type { TaskGroupStore } from "./task-group-store.js";
 import type { SettingsStore } from "./settings-store.js";
 import type { SessionMetaStore } from "./session-meta-store.js";
 import type { InterruptedRunStore } from "./interrupted-run-store.js";
@@ -58,7 +57,6 @@ import type { CuaDriverInstaller } from "./cua-driver.js";
 
 export interface AppContext {
   taskStore: TaskStore;
-  taskGroupStore: TaskGroupStore;
   settingsStore: SettingsStore;
   sessionMetaStore: SessionMetaStore;
   sessionWorkspaceStore: SessionWorkspaceStore;

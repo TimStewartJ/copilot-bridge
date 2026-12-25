@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTaskStore } from "../task-store.js";
-import { createTaskGroupStore } from "../task-group-store.js";
 import { createSessionMetaStore } from "../session-meta-store.js";
 import { createDeferredPromptStore } from "../deferred-prompt-store.js";
 import { createTriggerStore } from "../triggers/store.js";
@@ -24,7 +23,7 @@ describe("task continuation evidence", () => {
       getSessionContinuationState: vi.fn((_sessionId: string) => ({ runningAgentCount: 0, runningCommandCount: 0, held: false })),
     };
     const ctx = {
-      taskStore: createTaskStore(db, bus), taskGroupStore: createTaskGroupStore(db, bus),
+      taskStore: createTaskStore(db, bus),
       sessionMetaStore: createSessionMetaStore(db),
       deferredPromptStore: createDeferredPromptStore(db), triggerStore: createTriggerStore(db),
       managementJobStore: createManagementJobStore(db, { dataDir: makeTestDir("task-attention-jobs") }),
@@ -38,6 +37,32 @@ describe("task continuation evidence", () => {
     };
     return { ctx, task, read, manager };
   }
+
+  it("marks tasks that stand for their subtasks, and names each task's path through archived parents", () => {
+    const { ctx, task } = setup();
+    const { taskStore } = ctx;
+    vi.setSystemTime(NOW - 90 * 86_400_000);
+    const trips = taskStore.createTask("Trips");
+    const chicago = taskStore.createTask("Chicago", trips.id);
+    const flights = taskStore.createTask("Flights", chicago.id);
+    const finished = taskStore.createTask("Finished parts");
+    taskStore.updateTask(taskStore.createTask("Part", finished.id).id, { status: "archived" });
+    taskStore.updateTask(taskStore.createTask("Old step", task.id).id, { status: "archived" });
+    taskStore.updateTask(chicago.id, { status: "archived" });
+    vi.setSystemTime(NOW);
+    const read = () => new Map(buildTaskOverview(ctx, [{ sessionId: "conversation", archived: false, activity: "" }], NOW).tasks.map((row) => [row.id, row]));
+
+    expect(read().get(flights.id)).toMatchObject({ parentId: chicago.id, path: "Trips › Chicago", state: "gone_quiet" });
+    expect(read().get(trips.id)?.path).toBeUndefined();
+    // Only archived subtasks, but no chats of its own.
+    for (const id of [trips.id, finished.id]) {
+      expect(read().get(id)).toMatchObject({ state: "no_next_step", activity: { holdsSubtasks: true } });
+    }
+    // Chats of its own and nothing active under it: an ordinary task.
+    expect(read().get(task.id)?.activity?.holdsSubtasks).toBeUndefined();
+    taskStore.createTask("Next step", task.id);
+    expect(read().get(task.id)?.activity?.holdsSubtasks).toBe(true);
+  });
 
   it("shows a task’s pending results without changing the task or counting finished deliveries", () => {
     const { ctx, task, read } = setup();

@@ -10,10 +10,8 @@ export interface ScenarioWorld {
   createTask(title: string, extra?: Record<string, unknown>): Promise<any>;
   getTask(id: string): Promise<any>;
   updateTask(id: string, patch: Record<string, unknown>): Promise<any>;
-  createGroup(name: string, extra?: Record<string, unknown>): Promise<any>;
   createTag(name: string, extra?: Record<string, unknown>): Promise<any>;
   assignTaskTags(taskId: string, tagIds: string[]): Promise<any>;
-  assignGroupTags(groupId: string, tagIds: string[]): Promise<any>;
   createChecklistItem(taskId: string, text: string, deadline?: string): Promise<any>;
   writePage(path: string, content: string): Promise<any>;
   readPage(path: string): Promise<any>;
@@ -48,10 +46,6 @@ export function createScenarioWorld(): ScenarioWorld {
       const response = await request(app).patch(`/api/tasks/${id}`).send(patch);
       return bodyOrThrow(response, 200, "update task").task;
     },
-    async createGroup(name, extra = {}) {
-      const response = await request(app).post("/api/task-groups").send({ name, ...extra });
-      return bodyOrThrow(response, 200, "create group").group;
-    },
     async createTag(name, extra = {}) {
       const response = await request(app).post("/api/tags").send({ name, ...extra });
       return bodyOrThrow(response, 200, "create tag").tag;
@@ -59,10 +53,6 @@ export function createScenarioWorld(): ScenarioWorld {
     async assignTaskTags(taskId, tagIds) {
       const response = await request(app).put(`/api/tasks/${taskId}/tags`).send({ tagIds });
       return bodyOrThrow(response, 200, "assign task tags");
-    },
-    async assignGroupTags(groupId, tagIds) {
-      const response = await request(app).put(`/api/task-groups/${groupId}/tags`).send({ tagIds });
-      return bodyOrThrow(response, 200, "assign group tags");
     },
     async createChecklistItem(taskId, text, deadline) {
       const response = await request(app)

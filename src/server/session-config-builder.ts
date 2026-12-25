@@ -6,8 +6,9 @@ import type { ShellAuthHandler } from "./shell-auth-requests.js";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveBridgeControlRoot } from "./control-root.js";
-import type { Task } from "./task-store.js";
+import type { Task, TaskStore } from "./task-store.js";
 import type { ChecklistStore } from "./checklist-store.js";
+import { escapePromptLiteral } from "./session-formatting.js";
 import { isImageGenerationEnabled, type SettingsStore } from "./settings-store.js";
 import { buildBridgeCustomAgents } from "../shared/bridge-subagents.js";
 import { buildSubagentPlan, type SubagentPlan } from "../shared/subagent-settings.js";
@@ -115,7 +116,7 @@ export interface SessionConfigOptions {
   sessionId?: string;
   task?: Task | null;
   /** Inherited task tags for MCP servers, without the task prompt or cwd. */
-  mcpServerTask?: Pick<Task, "id" | "groupId"> | null;
+  mcpServerTask?: Pick<Task, "id"> | null;
   /** The worker's final cwd, when it inherits a workspace rather than resolving its own. */
   cwdOverride?: string;
   scheduleContext?: ScheduleContext;
@@ -134,6 +135,8 @@ export interface SessionConfigOptions {
 }
 
 export interface SessionConfigBuilderDeps {
+  /** Reads the tasks above the chat's task, whose instructions it inherits. */
+  taskStore?: Pick<TaskStore, "listAncestors">;
   checklistStore?: ChecklistStore;
   settingsStore?: SettingsStore;
   tagStore?: TagStore;
@@ -321,7 +324,7 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
   // Tags decide tag-linked MCP servers and tag instructions.
   const tagTask = task ?? params.options?.mcpServerTask;
   const resolvedTags = tagTask && deps.tagStore
-    ? deps.tagStore.resolveEffectiveTags(tagTask.id, tagTask.groupId)
+    ? deps.tagStore.resolveEffectiveTags(tagTask.id)
     : undefined;
   const catalogSkills = deps.skillCatalog?.current() ?? [];
   const playbookIds = catalogSkills.length || deps.skillCatalog?.scannedAt
@@ -526,8 +529,14 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
       "A peer message has no fresh task context. Check task_get_info before acting on one.",
       "Use the task tools to manage linked resources when you discover relevant work items or PRs.",
     );
-    if (task.instructions?.trim()) {
-      contextParts.push(`<task_instructions>\nStanding rules for this task. Follow them in every session.\n${task.instructions.trim()}\n</task_instructions>`);
+    const instructions = [
+      ...(deps.taskStore?.listAncestors(task.id) ?? [])
+        .filter((ancestor) => ancestor.instructions.trim())
+        .map((ancestor) => `From the parent task "${escapePromptLiteral(ancestor.title)}":\n${ancestor.instructions.trim()}`),
+      ...(task.instructions?.trim() ? [task.instructions.trim()] : []),
+    ];
+    if (instructions.length > 0) {
+      contextParts.push(`<task_instructions>\nStanding rules for this task. Follow them in every session.\n${instructions.join("\n\n")}\n</task_instructions>`);
     }
   }
 

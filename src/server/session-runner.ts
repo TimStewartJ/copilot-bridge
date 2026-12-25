@@ -478,7 +478,6 @@ export interface SessionRunnerDeps {
   ): Promise<AgentSession>;
   notifySessionCapacityChanged(): void;
   findLinkedTask(sessionId: string): Task | undefined;
-  lookupGroupNotes(groupId?: string): { groupName: string; notes: string } | null;
   /** The bridge_context block for the next user message; commit once the SDK accepted it. */
   prepareTurnContext?(sessionId: string): { block?: string; commit(): void };
   dispatchPeerMessage?(target: AgentSession, dispatch: PeerDispatch, claimSend: () => void): Promise<void>;

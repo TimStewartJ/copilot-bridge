@@ -722,7 +722,7 @@ describe("Telemetry routes", () => {
     const payload = {
       spans: [
         { id: "span-1", name: "api.tasks", duration: 12 },
-        { id: "span-2", name: "api.task-groups", duration: 18 },
+        { id: "span-2", name: "api.tags", duration: 18 },
       ],
     };
 

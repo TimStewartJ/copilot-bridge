@@ -3,6 +3,7 @@ import type { McpServerConfig } from "./mcp-config.js";
 import { createMcpServerStore } from "./mcp-server-store.js";
 import { normalizeTagNameKey } from "./tag-name.js";
 import { runTransaction } from "./db-transaction.js";
+import { TASK_CHAIN_CTE } from "./task-tree-sql.js";
 import type { RecordTaskEdit, TaskEditActor } from "./task-edit-telemetry.js";
 
 // ── Types ─────────────────────────────────────────────────────────
@@ -166,7 +167,7 @@ export function createTagStore(db: DatabaseSync, recordEdit?: RecordTaskEdit) {
 
   // ── Entity tag management ─────────────────────────────────────────
 
-  function setEntityTags(entityType: "task" | "task_group", entityId: string, tagIds: string[], actor?: TaskEditActor): void {
+  function setEntityTags(entityType: "task", entityId: string, tagIds: string[], actor?: TaskEditActor): void {
     // Validate all tagIds exist
     for (const tagId of tagIds) {
       const tag = getTag(tagId);
@@ -189,7 +190,7 @@ export function createTagStore(db: DatabaseSync, recordEdit?: RecordTaskEdit) {
     }
   }
 
-  function getEntityTags(entityType: "task" | "task_group", entityId: string): Tag[] {
+  function getEntityTags(entityType: "task", entityId: string): Tag[] {
     const rows = db.prepare(`
       SELECT t.* FROM tags t
       JOIN entity_tags et ON et.tagId = t.id
@@ -199,27 +200,22 @@ export function createTagStore(db: DatabaseSync, recordEdit?: RecordTaskEdit) {
     return rows.map(hydrate);
   }
 
-  function getEntitiesByTag(tagId: string, entityType?: "task" | "task_group"): { entityType: string; entityId: string }[] {
-    if (entityType) {
-      return db.prepare("SELECT entityType, entityId FROM entity_tags WHERE tagId = ? AND entityType = ?").all(tagId, entityType) as Array<{ entityType: string; entityId: string }>;
-    }
-    return db.prepare("SELECT entityType, entityId FROM entity_tags WHERE tagId = ?").all(tagId) as Array<{ entityType: string; entityId: string }>;
+  function getEntitiesByTag(tagId: string): { entityType: string; entityId: string }[] {
+    // Rows of retired task groups stay for a rollback; nothing reads them.
+    return db.prepare("SELECT entityType, entityId FROM entity_tags WHERE tagId = ? AND entityType = 'task'")
+      .all(tagId) as Array<{ entityType: string; entityId: string }>;
   }
 
-  function getEffectiveTaskTags(taskId: string, groupId?: string): Tag[] {
-    const taskTags = getEntityTags("task", taskId);
-    if (!groupId) return taskTags;
-
-    const groupTags = getEntityTags("task_group", groupId);
-    // Deduplicate by tag id
-    const seen = new Set(taskTags.map((t) => t.id));
-    for (const tag of groupTags) {
-      if (!seen.has(tag.id)) {
-        taskTags.push(tag);
-        seen.add(tag.id);
-      }
-    }
-    return taskTags;
+  /** The task's own tags, then those of each task above it, nearest first. */
+  function getEffectiveTaskTags(taskId: string): Tag[] {
+    const rows = db.prepare(`${TASK_CHAIN_CTE}
+      SELECT t.* FROM chain
+      JOIN entity_tags et ON et.entityType = 'task' AND et.entityId = chain.id
+      JOIN tags t ON t.id = et.tagId
+      ORDER BY chain.depth, t."order"`).all(taskId) as TagRow[];
+    const byId = new Map<string, Tag>();
+    for (const row of rows) if (!byId.has(row.id)) byId.set(row.id, hydrate(row));
+    return [...byId.values()];
   }
 
   // ── Tag MCP server management ────────────────────────────────────
@@ -298,8 +294,8 @@ export function createTagStore(db: DatabaseSync, recordEdit?: RecordTaskEdit) {
 
   // ── Tag resolution ───────────────────────────────────────────────
 
-  function resolveEffectiveTags(taskId: string, groupId?: string): ResolvedTagConfig {
-    const tags = getEffectiveTaskTags(taskId, groupId);
+  function resolveEffectiveTags(taskId: string): ResolvedTagConfig {
+    const tags = getEffectiveTaskTags(taskId);
 
     const instructionParts: string[] = [];
     const mcpServerIds: string[] = [];

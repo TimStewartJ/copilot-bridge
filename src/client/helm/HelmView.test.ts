@@ -78,7 +78,6 @@ vi.mock("../api", async () => ({
   ...await vi.importActual<typeof import("../api")>("../api"),
   createTaskSession: api.createTaskSession,
   setSessionContext: api.setSessionContext,
-  fetchTaskGroups: async () => [],
   sendChatMessage: api.sendChatMessage,
   patchSettings: api.patchSettings,
 }));

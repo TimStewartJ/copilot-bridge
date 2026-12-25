@@ -710,7 +710,8 @@ export interface Task {
   muted: boolean;
   deferred: boolean;
   status: "active" | "archived";
-  groupId?: string;
+  /** The task this one sits under; absent at the top level. */
+  parentId?: string;
   cwd?: string;
   /** Standing rules every agent session for this task follows. */
   instructions?: string;
@@ -750,25 +751,12 @@ export interface TaskPatch {
   instructions?: string;
   priority?: Task["priority"];
   cwd?: Task["cwd"];
-  groupId?: Task["groupId"];
   doneWhen?: Task["doneWhen"] | null;
   playbook?: string | null;
   nextAction?: Task["nextAction"] | null;
   waitingOn?: Task["waitingOn"] | null;
   nextTouchAt?: Task["nextTouchAt"] | null;
   completionAction?: TaskCompletionAction;
-}
-
-export interface TaskGroup {
-  id: string;
-  name: string;
-  color: string;
-  notes: string;
-  order: number;
-  collapsed: boolean;
-  createdAt: string;
-  updatedAt: string;
-  tags?: Tag[];
 }
 
 // ── Tag types ─────────────────────────────────────────────────────
@@ -1863,7 +1851,7 @@ export async function fetchTasks(): Promise<Task[]> {
 export async function createTask(
   title: string,
   options: {
-    groupId?: string;
+    parentId?: string;
     kind?: Task["kind"];
     workItem?: { workItemId: string; provider?: ProviderName };
     /** Links the new task to each of these work items. */
@@ -1906,6 +1894,8 @@ export async function patchTask(
 
 /** Server-computed: the client's session list is filtered and lacks archived sessions. */
 export interface TaskDeletionPreview {
+  /** Direct subtasks, which move up a level when the task goes. */
+  subtaskCount: number;
   sessionCount: number;
   archivedCount: number;
   unarchivedCount: number;
@@ -1952,18 +1942,19 @@ export async function deleteTask(
   throw new ApiError(message || res.statusText, res.status, body ?? undefined);
 }
 
-export async function reorderTasks(taskIds: string[]): Promise<Task[]> {
-  const res = await fetch(`${API_BASE}/api/tasks/reorder`, {
+/** `beforeId` undefined puts the task first among its new siblings, null puts it last. */
+export async function moveTask(id: string, move: { parentId: string | null; beforeId?: string | null }): Promise<Task> {
+  const res = await fetch(`${API_BASE}/api/tasks/${id}/move`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ taskIds }),
+    body: JSON.stringify(move),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }));
     throw new Error(err.error || res.statusText);
   }
   const data = await res.json();
-  return data.tasks;
+  return data.task;
 }
 
 export async function linkResource(
@@ -2041,53 +2032,6 @@ export async function startTaskTidy(taskId: string): Promise<{ sessionId: string
 /** Starts a chat on the task that makes its page; resolves once the chat has its first message. */
 export async function startTaskPageChat(taskId: string): Promise<{ sessionId: string; error?: string }> {
   return apiFetch<{ sessionId: string; error?: string }>(`/api/tasks/${encodeURIComponent(taskId)}/page/start`, {});
-}
-
-// ── Task Group API ────────────────────────────────────────────────
-
-export async function fetchTaskGroups(): Promise<TaskGroup[]> {
-  const data = await apiFetch<{ groups: TaskGroup[] }>("/api/task-groups");
-  return data.groups;
-}
-
-export async function createTaskGroup(name: string, color?: string): Promise<TaskGroup> {
-  const data = await apiFetch<{ group: TaskGroup }>("/api/task-groups", { name, color });
-  return data.group;
-}
-
-export async function patchTaskGroup(
-  id: string,
-  updates: Partial<Pick<TaskGroup, "name" | "color" | "collapsed" | "notes">>,
-): Promise<TaskGroup> {
-  const res = await fetch(`${API_BASE}/api/task-groups/${id}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(updates),
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ error: res.statusText }));
-    throw new Error(err.error || res.statusText);
-  }
-  const data = await res.json();
-  return data.group;
-}
-
-export async function deleteTaskGroup(id: string): Promise<void> {
-  await requestDelete(`/api/task-groups/${id}`);
-}
-
-export async function reorderTaskGroups(groupIds: string[]): Promise<TaskGroup[]> {
-  const res = await fetch(`${API_BASE}/api/task-groups/reorder`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ groupIds }),
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ error: res.statusText }));
-    throw new Error(err.error || res.statusText);
-  }
-  const data = await res.json();
-  return data.groups;
 }
 
 // ── MCP Server Registry API ───────────────────────────────────────
@@ -2249,20 +2193,6 @@ export async function deleteTag(id: string): Promise<void> {
 
 export async function setTaskTags(taskId: string, tagIds: string[]): Promise<Tag[]> {
   const res = await fetch(`${API_BASE}/api/tasks/${taskId}/tags`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ tagIds }),
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ error: res.statusText }));
-    throw new Error(err.error || res.statusText);
-  }
-  const data = await res.json();
-  return data.tags;
-}
-
-export async function setGroupTags(groupId: string, tagIds: string[]): Promise<Tag[]> {
-  const res = await fetch(`${API_BASE}/api/task-groups/${groupId}/tags`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ tagIds }),

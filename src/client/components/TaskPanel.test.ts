@@ -249,7 +249,7 @@ function createWorkspace(overrides: Record<string, unknown> = {}) {
     linkedSessions: [],
     taskOwnTags: [],
     inheritedTagIds: new Set(),
-    effectiveTags: [],
+    ancestors: [], effectiveTags: [],
     relatedDocs: [],
     relatedDocsSettled: true,
     refresh: async () => {},
@@ -284,7 +284,6 @@ async function renderTaskPanelHtml(task: Task, workspaceOverrides: Record<string
     null,
     createElement(TaskPanel, {
       task,
-      taskGroups: [],
       sessions: [],
       activeSessionId: null,
       onSelectSession: () => {},
@@ -322,7 +321,7 @@ describe("TaskPanel", () => {
     const task = createTask({ activeSessionIds: ["session-1"], sessionCount: 1 });
     let unread = true;
     const panel = () => createElement(MemoryRouter, null, createElement(TaskPanel, {
-      task, taskGroups: [], sessions, activeSessionId: null,
+      task, sessions, activeSessionId: null,
       isUnread: () => unread, readStateReady: true,
       onSelectSession: vi.fn(), onNewSession: vi.fn(), onUpdateTask: async () => null,
     }));
@@ -368,7 +367,6 @@ describe("TaskPanel", () => {
           null,
           createElement(TaskPanel, {
             task: createTask(),
-            taskGroups: [],
             sessions: [],
             activeSessionId: null,
             onSelectSession: () => {},
@@ -417,7 +415,6 @@ describe("TaskPanel", () => {
     try {
       const { default: TaskPanel } = await import("./TaskPanel");
       const baseProps = {
-        taskGroups: [],
         sessions: [],
         activeSessionId: null,
         onSelectSession: () => {},
@@ -513,7 +510,6 @@ describe("TaskPanel", () => {
         null,
         createElement(TaskPanel, {
           task: createTask({ activeSessionIds: [...loadedSessions.map((session) => session.sessionId), "missing"], sessionCount: 6, archivedSessionCount: 2, sessionLinksRevision }),
-          taskGroups: [],
           sessions: loadedSessions,
           activeSessionId: null,
           onSelectSession: () => {},
@@ -601,7 +597,6 @@ describe("TaskPanel", () => {
           null,
           createElement(TaskPanel, {
             task: createTask({ cwd: "/workspace/copilot-bridge", activeSessionIds: [linkedSession.sessionId] }),
-            taskGroups: [],
             sessions: [linkedSession],
             activeSessionId: linkedSession.sessionId,
             onSelectSession: () => {},
@@ -686,7 +681,7 @@ describe("TaskPanel", () => {
       const { default: TaskPanel } = await import("./TaskPanel");
       const harness = await createReactDomHarness();
       const panel = (taskId: string) => createElement(MemoryRouter, null, createElement(TaskPanel, {
-        task: createTask({ id: taskId }), taskGroups: [], sessions: [], activeSessionId: null,
+        task: createTask({ id: taskId }), sessions: [], activeSessionId: null,
         onSelectSession: vi.fn(), onNewSession: vi.fn(), onUpdateTask: async () => null,
       }));
       const lowerElement = () => findAllByTag(harness.dom.container, "DIV")

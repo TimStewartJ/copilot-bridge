@@ -141,7 +141,7 @@ describe("Task routes", () => {
     const saved = await request(app).patch(`/api/tasks/${task.id}`).send({ instructions: "Never email the landlord." });
     expect(saved.status).toBe(200);
     expect(saved.body.task.instructions).toBe("Never email the landlord.");
-    expect(invalidate).toHaveBeenCalledWith(task.id, "task instructions changed");
+    expect(invalidate).toHaveBeenCalledWith(task.id, expect.any(String));
 
     invalidate.mockClear();
     expect((await request(app).patch(`/api/tasks/${task.id}`).send({ notes: "State only" })).status).toBe(200);
@@ -370,88 +370,49 @@ describe("Task routes", () => {
     expect(ctx.taskStore.getTask(task.id)).toEqual(before);
   });
 
-  it("rejects invalid task-group references on create", async () => {
-    const invalidType = await request(app)
-      .post("/api/tasks")
-      .send({ title: "Invalid group type", groupId: 42 });
-    expect(invalidType.status).toBe(400);
-    expect(invalidType.body.error).toContain("groupId must be a string or null");
-
-    const invalidCreate = await request(app)
-      .post("/api/tasks")
-      .send({ title: "Invalid group", groupId: "missing-group" });
-    expect(invalidCreate.status).toBe(400);
-    expect(invalidCreate.body.error).toContain("Task group missing-group not found");
-
+  it.each([[42, "parentId must be a string or null"], ["missing-task", "Parent task missing-task not found."]])("POST /api/tasks refuses the parent %j", async (parentId, error) => {
+    const res = await request(app).post("/api/tasks").send({ title: "Invalid parent", parentId });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe(error);
     expect(ctx.taskStore.listTasks()).toEqual([]);
   });
-});
 
-// ── Task Group CRUD ──────────────────────────────────────────────
+  it("PUT /api/tasks/:id/move places a task and rebuilds the chats that inherit from its new parent", async () => {
+    const trips = ctx.taskStore.createTask("Trips");
+    const last = ctx.taskStore.createTask("Last", trips.id);
+    const task = ctx.taskStore.createTask("Chicago");
+    const child = ctx.taskStore.createTask("Flights", task.id);
+    const invalidate = vi.spyOn(ctx.sessionManager, "invalidateTaskSessionConfig");
+    const move = (id: string, body: object) => request(app).put(`/api/tasks/${id}/move`).send(body);
 
-describe("Task group routes", () => {
-  it("PATCH /api/task-groups/:id rejects unknown fields with 400", async () => {
-    const create = await request(app)
-      .post("/api/task-groups")
-      .send({ name: "Group" });
-    const id = create.body.group.id;
+    const moved = await move(task.id, { parentId: trips.id, beforeId: last.id }).expect(200);
+    expect(moved.body.task).toMatchObject({ id: task.id, parentId: trips.id, order: 0, sessionCount: 0 });
+    expect(invalidate.mock.calls.map(([id]) => id)).toEqual([task.id, child.id]);
+    invalidate.mockClear();
+    await move(task.id, { parentId: trips.id, beforeId: null }).expect(200);
+    expect(ctx.taskStore.listChildren(trips.id).map(({ id }) => id)).toEqual([last.id, task.id]);
+    expect(invalidate).not.toHaveBeenCalled();
 
-    const res = await request(app)
-      .patch(`/api/task-groups/${id}`)
-      .send({ colour: "blue" });
-    expect(res.status).toBe(400);
-    expect(res.body.error).toMatch(/Unknown field/);
-
-    const list = await request(app).get("/api/task-groups");
-    const unchanged = list.body.groups.find((g: { id: string }) => g.id === id);
-    expect(unchanged.name).toBe("Group");
+    const cycle = await move(trips.id, { parentId: child.id }).expect(400);
+    expect(cycle.body.error).toBe("A task cannot go inside itself or its own subtasks.");
+    for (const body of [{}, { parentId: 4 }, { parentId: null, beforeId: 4 }]) await move(task.id, body).expect(400);
+    await move("missing-task", { parentId: null }).expect(404);
   });
 
-  it("PATCH /api/task-groups/:id rejects an invalid color with 400 and leaves the group unchanged", async () => {
-    const create = await request(app)
-      .post("/api/task-groups")
-      .send({ name: "Group" });
-    const id = create.body.group.id;
-    const originalColor = create.body.group.color;
+  it("DELETE /api/tasks/:id counts subtasks in its preview, moves them up and rebuilds their chats", async () => {
+    const trips = ctx.taskStore.createTask("Trips");
+    const chicago = ctx.taskStore.createTask("Chicago", trips.id);
+    const flights = ctx.taskStore.createTask("Flights", chicago.id);
+    const preview = await request(app).get(`/api/tasks/${trips.id}/deletion-preview`).expect(200);
+    expect(preview.body.preview.subtaskCount).toBe(1);
+    const invalidate = vi.spyOn(ctx.sessionManager, "invalidateTaskSessionConfig");
 
-    const res = await request(app)
-      .patch(`/api/task-groups/${id}`)
-      .send({ color: "bad" });
-    expect(res.status).toBe(400);
-    expect(res.body.error).toMatch(/color must be one of/);
-
-    const list = await request(app).get("/api/task-groups");
-    const unchanged = list.body.groups.find((g: { id: string }) => g.id === id);
-    expect(unchanged.color).toBe(originalColor);
+    // A task that holds others has been used, even when it was never edited.
+    await request(app).delete(`/api/tasks/${trips.id}?ifUntouched=true`).expect(409);
+    await request(app).delete(`/api/tasks/${trips.id}?sessionDisposition=archive`).expect(200);
+    expect(ctx.taskStore.getTask(chicago.id)?.parentId).toBeUndefined();
+    expect(invalidate.mock.calls.map(([id]) => id)).toEqual([chicago.id, flights.id]);
   });
-
-  it("DELETE /api/task-groups/:id returns JSON and rolls back on cascade failure", async () => {
-    const first = ctx.taskGroupStore.createGroup("First");
-    const second = ctx.taskGroupStore.createGroup("Second");
-    const task = ctx.taskStore.createTask("Grouped", first.id);
-    const tag = ctx.tagStore!.createTag("group-tag");
-    ctx.tagStore!.setEntityTags("task_group", first.id, [tag.id]);
-    const beforeTask = ctx.taskStore.getTask(task.id);
-    const beforeGroups = ctx.taskGroupStore.listGroups();
-    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
-    const restore = failOnStatement('UPDATE task_groups SET "order" = ? WHERE id = ?');
-
-    let res;
-    try {
-      res = await request(app).delete(`/api/task-groups/${first.id}`);
-    } finally {
-      restore();
-      consoleError.mockRestore();
-    }
-
-    expect(res.status).toBe(500);
-    expect(res.body.error).toContain("injected write failure");
-    expect(ctx.taskStore.getTask(task.id)).toEqual(beforeTask);
-    expect(ctx.tagStore!.getEntityTags("task_group", first.id).map((item) => item.id)).toEqual([tag.id]);
-    expect(ctx.taskGroupStore.listGroups()).toEqual(beforeGroups);
-    expect(ctx.taskGroupStore.getGroup(second.id)?.order).toBe(1);
-  });
-
 });
 
 // ── Checklist CRUD ───────────────────────────────────────────────

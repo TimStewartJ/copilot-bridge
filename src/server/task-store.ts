@@ -8,7 +8,9 @@ import type { RuntimePaths } from "./runtime-paths.js";
 // ── Types ─────────────────────────────────────────────────────────
 
 import type { ProviderName } from "./providers/types.js";
-import { runTransaction } from "./db-transaction.js";
+import { runImmediateTransaction, runTransaction } from "./db-transaction.js";
+import { buildTaskForest, compareSiblings, flattenTaskForest, type TaskTreeItem } from "../shared/task-tree.js";
+import { TASK_CHAIN_CTE, TASK_SUBTREE_CTE } from "./task-tree-sql.js";
 import type { RecordTaskEdit, TaskEditActor } from "./task-edit-telemetry.js";
 import { normalizeWorkItemIdValue } from "./work-item-id.js";
 
@@ -40,8 +42,8 @@ export interface Task {
   muted: boolean;
   deferred: boolean;
   status: TaskStatus;
-  /** When the user last opened the task in the UI. Not a task change: it never bumps updatedAt. */
-  groupId?: string;
+  /** The task this one sits under; unset at the top level. */
+  parentId?: string;
   cwd?: string;
   /** Current state of the work, delivered with user messages. */
   notes: string;
@@ -164,7 +166,7 @@ export const TASK_UPDATE_FIELDS = [
   "playbook",
   "priority",
   "cwd",
-  "groupId",
+  "parentId",
   "doneWhen",
   "nextAction",
   "waitingOn",
@@ -185,7 +187,7 @@ type TaskUpdate = {
   playbook?: string | null;
   priority?: number;
   cwd?: string | null;
-  groupId?: string | null;
+  parentId?: string | null;
   doneWhen?: string | null;
   nextAction?: string | null;
   waitingOn?: string | null;
@@ -198,14 +200,17 @@ const STATUS_ORDER: Record<Task["status"], number> = {
   archived: 1,
 };
 
-function compareOngoingFirst(a: Pick<Task, "kind">, b: Pick<Task, "kind">): number {
-  if (a.kind === b.kind) return 0;
-  return a.kind === "ongoing" ? -1 : 1;
+/** Active before archived, then the user's order. */
+function compareLinkedTasks(a: TaskTreeItem, b: TaskTreeItem): number {
+  return STATUS_ORDER[a.status] - STATUS_ORDER[b.status] || compareSiblings(a, b);
 }
 
-/** The order of the task list: active before archived, ongoing first, then the user's order. */
-function compareTaskListOrder(a: Pick<Task, "status" | "kind" | "order">, b: Pick<Task, "status" | "kind" | "order">): number {
-  return STATUS_ORDER[a.status] - STATUS_ORDER[b.status] || compareOngoingFirst(a, b) || a.order - b.order;
+/** The task list: active tasks as the tree shows them, then archived ones, latest change first. */
+function sortAsTaskList<T extends TaskTreeItem & Pick<Task, "updatedAt">>(tasks: readonly T[]): T[] {
+  return [
+    ...flattenTaskForest(buildTaskForest(tasks)).map((node) => node.task).filter((task) => task.status === "active"),
+    ...tasks.filter((task) => task.status === "archived").sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+  ];
 }
 
 export function normalizeOptionalText(value: unknown): string | undefined {
@@ -249,19 +254,11 @@ function normalizeTaskPriority(value: unknown): number {
   throw new InvalidTaskUpdateError("priority must be a finite integer");
 }
 
-function normalizeTaskGroupId(value: unknown): string | null | undefined {
+function normalizeTaskIdOrNull(field: "parentId" | "beforeId", value: unknown): string | null | undefined {
   if (value === undefined) return undefined;
   if (value === null) return null;
-  if (typeof value !== "string") throw new InvalidTaskUpdateError("groupId must be a string or null");
-  const groupId = value.trim();
-  return groupId === "" ? null : groupId;
-}
-
-function assertTaskGroupExists(db: DatabaseSync, groupId: string | null | undefined): void {
-  if (groupId === undefined || groupId === null) return;
-  if (!db.prepare("SELECT 1 FROM task_groups WHERE id = ?").get(groupId)) {
-    throw new InvalidTaskUpdateError(`Task group ${groupId} not found`);
-  }
+  if (typeof value !== "string") throw new InvalidTaskUpdateError(`${field} must be a string or null`);
+  return value.trim() || null;
 }
 
 function isLeapYear(year: number): boolean {
@@ -445,7 +442,7 @@ type TaskRow = {
   muted: number;
   deferred: number;
   status: string;
-  groupId: string | null;
+  parentId: string | null;
   cwd: string | null;
   notes: string;
   instructions: string | null;
@@ -506,7 +503,7 @@ export function createTaskStore(
       muted: row.muted === 1,
       deferred: row.deferred === 1,
       status: normalizeStoredTaskStatus(row.status),
-      groupId: row.groupId ?? undefined,
+      parentId: row.parentId ?? undefined,
       cwd: row.cwd ?? undefined,
       notes: row.notes,
       instructions: row.instructions ?? "",
@@ -527,43 +524,96 @@ export function createTaskStore(
     bus.emit({ type: "task:changed", taskId });
   }
 
+  /** The task's ancestors, outermost first. */
+  function listAncestors(id: string): TaskAncestor[] {
+    return db.prepare(`${TASK_CHAIN_CTE}
+      SELECT t.id, t.title, t.instructions FROM chain JOIN tasks t ON t.id = chain.id
+      WHERE chain.depth > 0 ORDER BY chain.depth DESC`).all(id) as TaskAncestor[];
+  }
+
+  /** The task and everything under it. */
+  function listSubtreeIds(id: string): string[] {
+    return (db.prepare(`${TASK_SUBTREE_CTE} SELECT id FROM subtree`).all(id) as Array<{ id: string }>).map((row) => row.id);
+  }
+
+  /** Direct children in the user's order; the top level also shows tasks whose parent is gone. */
+  function listChildren(id: string | null): TaskChild[] {
+    const where = id === null ? "parentId IS NULL OR parentId NOT IN (SELECT id FROM tasks)" : "parentId = ?";
+    const rows = db.prepare(`SELECT id, title, status, "order" FROM tasks WHERE ${where}`)
+      .all(...(id === null ? [] : [id])) as Array<Omit<TaskChild, "status"> & { status: string }>;
+    return rows.map((row) => ({ ...row, status: normalizeStoredTaskStatus(row.status) })).sort(compareSiblings);
+  }
+
+  function listSiblingIds(parentId: string | null): string[] {
+    return listChildren(parentId).map((child) => child.id);
+  }
+
+  function renumber(ids: readonly string[]): void {
+    const place = db.prepare('UPDATE tasks SET "order" = ? WHERE id = ?');
+    ids.forEach((id, index) => place.run(index, id));
+  }
+
+  function assertCanHold(parentId: string | null, childId?: string): void {
+    if (parentId === null) return;
+    if (!db.prepare("SELECT 1 FROM tasks WHERE id = ?").get(parentId)) {
+      throw new InvalidTaskUpdateError(`Parent task ${parentId} not found.`);
+    }
+    if (childId !== undefined && listSubtreeIds(childId).includes(parentId)) {
+      throw new InvalidTaskUpdateError("A task cannot go inside itself or its own subtasks.");
+    }
+  }
+
+  function makeRoomAtTop(parentId: string | null, exceptId: string): void {
+    renumber([exceptId, ...listSiblingIds(parentId).filter((id) => id !== exceptId)]);
+  }
+
+  /** Puts a task's children where the task stands, before it is deleted; returns their ids. */
+  function spliceChildrenIntoPlace(id: string): string[] {
+    const childIds = listSiblingIds(id);
+    if (childIds.length === 0) return childIds;
+    const parentId = listAncestors(id).at(-1)?.id ?? null;
+    const siblingIds = listSiblingIds(parentId);
+    db.prepare("UPDATE tasks SET parentId = ? WHERE parentId = ?").run(parentId, id);
+    renumber(siblingIds.flatMap((siblingId) => siblingId === id ? childIds : [siblingId]));
+    return childIds;
+  }
+
   // ── CRUD ──────────────────────────────────────────────────────────
 
   function listTasks(): Task[] {
     const rows = db.prepare('SELECT * FROM tasks ORDER BY status, "order"').all() as TaskRow[];
-    return rows.map(hydrate).sort(compareTaskListOrder);
+    return sortAsTaskList(rows.map(hydrate));
   }
 
   /** The task list without each task's session links, for readers that send or use none of them. */
   function listTasksWithoutSessions(): TaskWithoutSessions[] {
     const rows = db.prepare('SELECT * FROM tasks ORDER BY status, "order"').all() as TaskRow[];
-    return rows.map(hydrateWithoutSessions).sort(compareTaskListOrder);
+    return sortAsTaskList(rows.map(hydrateWithoutSessions));
   }
 
-  /** Each given session's linked tasks in list order; with no sessions named, reads every link. */
+  /** Each given session's linked tasks, active first; with no sessions named, reads every link. */
   function listTaskLinksBySession(sessionIds?: readonly string[]): Map<string, SessionTaskLink[]> {
-    const links = new Map<string, Array<SessionTaskLink & Pick<Task, "status" | "kind" | "order">>>();
+    const links = new Map<string, Array<SessionTaskLink & Pick<Task, "order">>>();
     if (sessionIds?.length === 0) return links;
-    const select = `SELECT ts.sessionId, t.id, t.cwd, t.status, t.kind, t."order"
+    const select = `SELECT ts.sessionId, t.id, t.cwd, t.status, t."order"
       FROM task_sessions ts JOIN tasks t ON t.id = ts.taskId`;
     const rows = (sessionIds
       ? db.prepare(`${select} WHERE ts.sessionId IN (SELECT value FROM json_each(?))`).all(JSON.stringify(sessionIds))
       : db.prepare(select).all()) as Array<{
-      sessionId: string; id: string; cwd: string | null; status: string; kind: string; order: number;
+      sessionId: string; id: string; cwd: string | null; status: string; order: number;
     }>;
     for (const row of rows) {
       const link = {
         id: row.id as string,
         cwd: (row.cwd ?? undefined) as string | undefined,
         status: normalizeStoredTaskStatus(row.status),
-        kind: normalizeTaskKind(row.kind),
         order: row.order as number,
       };
       const existing = links.get(row.sessionId);
       if (existing) existing.push(link);
       else links.set(row.sessionId, [link]);
     }
-    for (const linked of links.values()) linked.sort(compareTaskListOrder);
+    for (const linked of links.values()) linked.sort(compareLinkedTasks);
     return links;
   }
 
@@ -632,27 +682,26 @@ export function createTaskStore(
 
   function createTask(
     title: string,
-    groupId?: string | null,
+    parentId?: string | null,
     kind?: TaskKind,
     workItems: ReadonlyArray<{ workItemId: string; provider: ProviderName }> = [],
   ): Task {
     const normalizedKind = kind === undefined ? "task" : normalizeTaskKind(kind, { strict: true });
-    const normalizedGroupId = normalizeTaskGroupId(groupId);
+    const normalizedParentId = normalizeTaskIdOrNull("parentId", parentId) ?? null;
 
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
     const cwd = defaultTaskCwd();
 
     // One unit: a failure must not leave the order bump or a task without its links.
-    runTransaction(db, () => {
-      assertTaskGroupExists(db, normalizedGroupId);
-      // Bump order of all existing active tasks to make room at top
-      db.prepare('UPDATE tasks SET "order" = "order" + 1 WHERE status = \'active\'').run();
+    runImmediateTransaction(db, () => {
+      assertCanHold(normalizedParentId);
+      makeRoomAtTop(normalizedParentId, id);
 
       db.prepare(`
-        INSERT INTO tasks (id, title, kind, status, notes, priority, "order", groupId, cwd, createdAt, updatedAt)
+        INSERT INTO tasks (id, title, kind, status, notes, priority, "order", parentId, cwd, createdAt, updatedAt)
         VALUES (?, ?, ?, 'active', '', 0, 0, ?, ?, ?, ?)
-      `).run(id, title, normalizedKind, normalizedGroupId ?? null, cwd ?? null, now, now);
+      `).run(id, title, normalizedKind, normalizedParentId, cwd ?? null, now, now);
 
       const link = db.prepare("INSERT OR IGNORE INTO task_work_items (taskId, itemId, provider) VALUES (?, ?, ?)");
       for (const item of workItems) link.run(id, normalizeWorkItemId(item.workItemId), item.provider);
@@ -676,7 +725,7 @@ export function createTaskStore(
     const oldCompletedAt = normalizeOptionalTimestamp(row.completedAt);
     const completionAction = normalizeCompletionAction(updates.completionAction);
     const priority = updates.priority !== undefined ? normalizeTaskPriority(updates.priority) : undefined;
-    const groupId = normalizeTaskGroupId(updates.groupId);
+    const parentId = normalizeTaskIdOrNull("parentId", updates.parentId);
     if (completionAction && updates.status !== undefined) {
       throw new InvalidTaskUpdateError("completionAction cannot be combined with status");
     }
@@ -751,7 +800,7 @@ export function createTaskStore(
     }
     if (priority !== undefined) { fields.push("priority = ?"); values.push(priority); }
     if (updates.cwd !== undefined) { fields.push("cwd = ?"); values.push(updates.cwd || null); }
-    if (groupId !== undefined) { fields.push("groupId = ?"); values.push(groupId); }
+    if (parentId !== undefined) { fields.push("parentId = ?"); values.push(parentId); }
     const nextAction = hasNextActionUpdate ? normalizeOptionalText(updates.nextAction) ?? null : undefined;
     const waitingOn = hasWaitingOnUpdate ? normalizeOptionalText(updates.waitingOn) ?? null : undefined;
     const nextTouchAt = hasNextTouchAtUpdate
@@ -776,9 +825,10 @@ export function createTaskStore(
       if (!hasNextTouchAtUpdate) { fields.push("nextTouchAt = ?"); values.push(null); }
     }
 
-    // When status changes, place task at top of new group
-    const shouldBumpCohort = shouldPersistStatus && targetStatus !== oldStatus;
-    if (shouldBumpCohort) {
+    // A new parent puts the task first there; archiving and reopening keep its place.
+    const targetParentId = parentId === undefined ? row.parentId : parentId;
+    const parentChanged = targetParentId !== row.parentId;
+    if (parentChanged) {
       fields.push('"order" = ?');
       values.push(0);
     }
@@ -799,13 +849,13 @@ export function createTaskStore(
     }
 
     values.push(id);
-    // One unit, so the cohort is never shifted without the moved task landing at 0.
-    runTransaction(db, () => {
-      assertTaskGroupExists(db, groupId);
-      const momentumBefore = readMomentumSnapshot(db, id);
-      if (shouldBumpCohort) {
-        db.prepare(`UPDATE tasks SET "order" = "order" + 1 WHERE status = ? AND id != ?`).run(targetStatus, id);
+    // One unit, so the siblings are never shifted without the moved task landing at 0.
+    runImmediateTransaction(db, () => {
+      if (parentChanged) {
+        assertCanHold(targetParentId, id);
+        makeRoomAtTop(targetParentId, id);
       }
+      const momentumBefore = readMomentumSnapshot(db, id);
       db.prepare(`UPDATE tasks SET ${fields.join(", ")} WHERE id = ?`).run(...values);
       if (updates.title !== undefined) recordTitleChange(db, id, now, actor, String(row.title), updates.title);
       const momentumAfter = readMomentumSnapshot(db, id);
@@ -825,9 +875,37 @@ export function createTaskStore(
     return task;
   }
 
-  function deleteTask(id: string): void {
-    db.prepare("DELETE FROM tasks WHERE id = ?").run(id);
+  /** Places a task under a parent; `beforeId` unset is first, null is last. Not an edit. */
+  function moveTask(
+    id: string,
+    to: { parentId: string | null; beforeId?: string | null },
+    actor: TaskEditActor = { source: "system" },
+  ): Task {
+    const parentId = normalizeTaskIdOrNull("parentId", to.parentId) ?? null;
+    const beforeId = normalizeTaskIdOrNull("beforeId", to.beforeId);
+    const parentChanged = runImmediateTransaction(db, () => {
+      const row = db.prepare("SELECT parentId FROM tasks WHERE id = ?").get(id) as Pick<TaskRow, "parentId"> | undefined;
+      if (!row) throw new Error(`Task ${id} not found`);
+      assertCanHold(parentId, id);
+      const siblingIds = listSiblingIds(parentId).filter((siblingId) => siblingId !== id);
+      const index = beforeId === undefined ? 0 : beforeId === null ? siblingIds.length : siblingIds.indexOf(beforeId);
+      if (index < 0) throw new InvalidTaskUpdateError("The task to place this one before is not in the same place.");
+      db.prepare("UPDATE tasks SET parentId = ? WHERE id = ?").run(parentId, id);
+      renumber([...siblingIds.slice(0, index), id, ...siblingIds.slice(index)]);
+      return row.parentId !== parentId;
+    });
+    if (parentChanged) opts.recordEdit?.(actor, { operation: "task.update", taskId: id, fields: ["parentId"] });
     emitChange(id);
+    return getTask(id)!;
+  }
+
+  function deleteTask(id: string): void {
+    const movedIds = runImmediateTransaction(db, () => {
+      const childIds = spliceChildrenIntoPlace(id);
+      db.prepare("DELETE FROM tasks WHERE id = ?").run(id);
+      return childIds;
+    });
+    for (const changedId of [id, ...movedIds]) emitChange(changedId);
   }
 
   /** Session IDs linked to a task, oldest link first. */
@@ -942,7 +1020,8 @@ export function createTaskStore(
   }
 
   /** Caller holds the transaction: triggers/tags have no FK and SQLite can't nest transactions. */
-  function cascadeWithinTransaction(id: string): string[] {
+  function cascadeWithinTransaction(id: string): { deletedTriggerIds: string[]; movedIds: string[] } {
+    const movedIds = spliceChildrenIntoPlace(id);
     const deletedTriggerIds = (db
       .prepare("SELECT id FROM triggers WHERE taskId = ?")
       .all(id) as Array<{ id: string }>).map((row) => row.id);
@@ -958,21 +1037,13 @@ export function createTaskStore(
     db.prepare("DELETE FROM triggers WHERE taskId = ?").run(id);
     db.prepare("DELETE FROM entity_tags WHERE entityType = 'task' AND entityId = ?").run(id);
     db.prepare("DELETE FROM tasks WHERE id = ?").run(id);
-    return deletedTriggerIds;
+    return { deletedTriggerIds, movedIds };
   }
 
   /** Deletes a task with its triggers and their runs in one transaction; returns trigger ids. */
   function deleteTaskCascade(id: string): { deletedTriggerIds: string[] } {
-    db.exec("BEGIN");
-    let deletedTriggerIds: string[];
-    try {
-      deletedTriggerIds = cascadeWithinTransaction(id);
-      db.exec("COMMIT");
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
-    emitChange(id);
+    const { deletedTriggerIds, movedIds } = runImmediateTransaction(db, () => cascadeWithinTransaction(id));
+    for (const changedId of [id, ...movedIds]) emitChange(changedId);
     return { deletedTriggerIds };
   }
 
@@ -981,11 +1052,8 @@ export function createTaskStore(
     deletedTriggerIds: string[];
     archivedSessionIds: string[];
   } {
-    db.exec("BEGIN");
-    let deletedTriggerIds: string[];
-    let archivedSessionIds: string[];
-    try {
-      archivedSessionIds = (db
+    const { deletedTriggerIds, movedIds, archivedSessionIds } = runImmediateTransaction(db, () => {
+      const archivedSessionIds = (db
         .prepare("SELECT sessionId FROM task_sessions WHERE taskId = ? ORDER BY linkedAt ASC")
         .all(id) as Array<{ sessionId: string }>).map((row) => row.sessionId);
       const now = new Date().toISOString();
@@ -998,13 +1066,9 @@ export function createTaskStore(
           updatedAt = excluded.updatedAt
       `);
       for (const sessionId of archivedSessionIds) archive.run(sessionId, now, now, now);
-      deletedTriggerIds = cascadeWithinTransaction(id);
-      db.exec("COMMIT");
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
-    emitChange(id);
+      return { ...cascadeWithinTransaction(id), archivedSessionIds };
+    });
+    for (const changedId of [id, ...movedIds]) emitChange(changedId);
     return { deletedTriggerIds, archivedSessionIds };
   }
 
@@ -1051,17 +1115,6 @@ export function createTaskStore(
     });
     for (const taskId of affected) emitChange(taskId);
     return [...affected];
-  }
-
-  function reorderTasks(taskIds: string[]): Task[] {
-    runTransaction(db, () => {
-      const stmt = db.prepare('UPDATE tasks SET "order" = ? WHERE id = ?');
-      for (let i = 0; i < taskIds.length; i++) {
-        stmt.run(i, taskIds[i]);
-      }
-    });
-    for (const id of taskIds) emitChange(id);
-    return listTasks();
   }
 
   // ── Link/Unlink ───────────────────────────────────────────────────
@@ -1225,7 +1278,8 @@ export function createTaskStore(
   }
 
   return {
-    listTasks, listTasksWithoutSessions, listTaskLinksBySession, listArchivedSessionIdsForTask, getTask, findTaskIdsByShortId, createTask, updateTask, deleteTask, deleteTaskCascade, reorderTasks,
+    listTasks, listTasksWithoutSessions, listTaskLinksBySession, listArchivedSessionIdsForTask, getTask, findTaskIdsByShortId, createTask, updateTask, deleteTask, deleteTaskCascade,
+    moveTask, listAncestors, listSubtreeIds, listChildren,
     archiveSessionsAndDeleteTask, listSessionIdsForTask, listExclusiveSessionIdsForTask, listOpenSessionIdsWithoutActiveTask,
     getTaskSessionCounts, listTaskSessionSummaries,
     linkSession, unlinkSession, unlinkSessionFromAllTasks, setSessionTask, listSessionLinks, removeSessionLinks, linkWorkItem, unlinkWorkItem,
@@ -1233,6 +1287,11 @@ export function createTaskStore(
     getMomentumFieldStamps,
   };
 }
+
+/** What a chat inherits from, or names, above its task. */
+export type TaskAncestor = Pick<Task, "id" | "title"> & { instructions: string };
+
+export type TaskChild = Pick<Task, "id" | "title" | "status" | "order">;
 
 export type TaskStore = ReturnType<typeof createTaskStore>;
 

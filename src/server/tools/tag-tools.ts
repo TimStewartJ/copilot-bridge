@@ -31,7 +31,7 @@ export function createTagToolDefinitions(ctx: AppContext): BridgeToolDefinition[
     },
   }),
   defineBridgeTool("tag_create", {
-    description: "Create a new tag for organizing tasks, groups, and docs",
+    description: "Create a new tag for organizing tasks and docs",
     parameters: { type: "object", properties: { name: { type: "string", description: "Tag name (e.g., 'python', 'frontend', 'urgent')" }, color: { type: "string", description: "Optional color: blue, purple, amber, rose, cyan, orange, slate, emerald, indigo, pink" } }, required: ["name"] },
     handler: async (args: TagCreateArgs) => {
       const tagStore = ensureTagStore(ctx);

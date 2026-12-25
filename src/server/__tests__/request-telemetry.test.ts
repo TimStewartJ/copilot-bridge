@@ -95,7 +95,7 @@ describe("request telemetry middleware", () => {
       now: () => currentTime,
       requestIdFactory: () => "aborted-id",
     });
-    const req = createMockRequest("/api/task-groups");
+    const req = createMockRequest("/api/tags");
     const res = createMockResponse();
 
     middleware(req, res, vi.fn());
@@ -106,7 +106,7 @@ describe("request telemetry middleware", () => {
     expect(spans).toHaveLength(1);
     expect(spans[0].metadata).toMatchObject({
       requestId: "aborted-id",
-      path: "/api/task-groups",
+      path: "/api/tags",
       statusCode: 200,
     });
     expect(getActiveRequestTelemetrySnapshots({ now: () => currentTime })).toEqual([]);

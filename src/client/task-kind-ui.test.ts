@@ -127,7 +127,7 @@ function createWorkspace(overrides: Record<string, unknown> = {}) {
     setNewChecklistItemText: vi.fn(),
     linkedSessions: [],
     taskOwnTags: [],
-    taskGroup: undefined,
+    ancestors: [],
     inheritedTagIds: [],
     effectiveTags: [],
     relatedDocs: [],
@@ -141,7 +141,6 @@ function renderTaskDashboard(task: Task, workspaceOverrides: Record<string, unkn
   return renderToStaticMarkup(createElement(MemoryRouter, null,
     createElement(TaskDashboard, {
       task,
-      taskGroups: [],
       sessions: [],
       onNewSession: vi.fn(),
       onUpdateTask: vi.fn(),
@@ -157,7 +156,6 @@ function renderTaskContextMenu(task: Task): string {
     createElement(TaskContextMenu, {
       task,
       position: { x: 32, y: 48 },
-      taskGroups: [],
       sessionMap: new Map(),
       actions: { onUpdateTask: vi.fn() },
       onClose: vi.fn(),
@@ -187,7 +185,6 @@ describe("kind-aware task UI", () => {
     try {
       await harness.render(createElement(MemoryRouter, null, createElement(TaskDashboard, {
         task,
-        taskGroups: [],
         sessions: [],
         onNewSession: vi.fn(),
         onUpdateTask,
@@ -234,7 +231,6 @@ describe("kind-aware task UI", () => {
     try {
       await harness.render(createElement(MemoryRouter, null, createElement(TaskDashboard, {
         task,
-        taskGroups: [],
         sessions: [],
         onNewSession: vi.fn(),
         onUpdateTask,
@@ -385,7 +381,6 @@ describe("TaskDashboard unique overview", () => {
     renderToStaticMarkup(createElement(MemoryRouter, null,
       createElement(TaskDashboard, {
         task: createTask({ sessionCount: 1 }),
-        taskGroups: [],
         sessions: [],
         onNewSession: vi.fn(),
         onUpdateTask: vi.fn(),

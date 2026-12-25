@@ -174,7 +174,7 @@ export function createTriggerToolDefinitions(ctx: AppContext): BridgeToolDefinit
         "- worker (default): temporary model runs prompt as one bounded check. For recurring runs specify quiet/notify and continue/stop. Each result wakes and re-reads this chat; notify only for actionable or requested changes. No trigger_cancel, task_complete, sleep or polling.",
         "- message: prompt and check output to this chat; no worker. Best with exact checks. Pending questions are set aside and asked again.",
         "- new_chat: fresh task chat with prompt for durable work.",
-        `- new_task: create task (title) in taskId's group and start its first chat. Needs maxRuns (max ${TRIGGER_MAX_NEW_TASK_RUNS}) or expiresAt; waits while its last task is open.`,
+        `- new_task: create task (title) under taskId and start its first chat. Needs maxRuns (max ${TRIGGER_MAX_NEW_TASK_RUNS}) or expiresAt; waits while its last task is open.`,
         "Recurring chat triggers default to 7 days without maxRuns or expiresAt. decision handles clear interpretations without a worker; keep prompt usable for fallback.",
       ].join("\n"),
       parameters: {
@@ -247,7 +247,7 @@ export function createTriggerToolDefinitions(ctx: AppContext): BridgeToolDefinit
       description:
         "Edit between runs; then is fixed. Once: delaySeconds or runAt (ISO); recur: intervalSeconds or cron, not chained one-shots. " +
         "worker: bounded check; no trigger_cancel, task_complete, sleep or poll. message: send prompt/output to its chat, no worker. new_chat: start in its task. " +
-        `new_task: title in its task's group; waits while last task is open and needs maxRuns (max ${TRIGGER_MAX_NEW_TASK_RUNS}) or expiresAt. ` +
+        `new_task: title under its task; waits while last task is open and needs maxRuns (max ${TRIGGER_MAX_NEW_TASK_RUNS}) or expiresAt. ` +
         "Recurring chat triggers default to 7 days without limits. Null clears check/decision/maxRuns/expiresAt; remove any decision with its check. " +
         "active: false pauses; true resumes or restarts a cancelled, expired, failed or completed trigger.",
       parameters: {

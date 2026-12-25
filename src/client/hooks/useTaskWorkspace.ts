@@ -1,7 +1,8 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
-import type { Task, TaskGroup, Session } from "../api";
+import type { Tag, Task, Session } from "../api";
 import { fetchRelatedDocs } from "../api";
+import { taskAncestors } from "../../shared/task-tree";
 import { queryKeys } from "../queryClient";
 import { isChecklistItemsReadyForFocus } from "../task-detail-focus";
 import { useTaskEnrichment } from "./useTaskEnrichment";
@@ -19,7 +20,7 @@ import { isSessionLinkedToTask } from "../lib/task-session-links";
 /** Setup shared by TaskPanel and TaskDashboard. */
 export function useTaskWorkspace(
   task: Task | undefined,
-  taskGroups: TaskGroup[],
+  tasks: readonly Task[],
   sessions: Session[],
 ) {
   // ── Enrichment ──────────────────────────────────────────────
@@ -69,14 +70,20 @@ export function useTaskWorkspace(
   // ── Linked sessions ─────────────────────────────────────────
   const linkedSessions = task ? sessions.filter((s) => isSessionLinkedToTask(task, s)) : [];
 
-  // ── Effective tags (own + group, deduplicated) ──────────────
+  // ── Place in the tree, and the tags it brings (nearest parent first) ──
+  const ancestors = useMemo(
+    () => task ? taskAncestors(new Map(tasks.map((candidate) => [candidate.id, candidate])), task.id) : [],
+    [task, tasks],
+  );
   const taskOwnTags = task?.tags ?? [];
-  const taskGroup = taskGroups.find((g) => g.id === task?.groupId);
-  const groupTags = taskGroup?.tags ?? [];
-  const inheritedTagIds = new Set(groupTags.map((t) => t.id));
+  const inheritedTags = new Map<string, Tag>();
+  for (const ancestor of [...ancestors].reverse()) {
+    for (const tag of ancestor.tags ?? []) if (!inheritedTags.has(tag.id)) inheritedTags.set(tag.id, tag);
+  }
+  const inheritedTagIds = new Set(inheritedTags.keys());
   const effectiveTags = [
     ...taskOwnTags,
-    ...groupTags.filter((gt) => !taskOwnTags.some((tt) => tt.id === gt.id)),
+    ...[...inheritedTags.values()].filter((tag) => !taskOwnTags.some((own) => own.id === tag.id)),
   ];
 
   // ── Related docs ────────────────────────────────────────────
@@ -128,8 +135,7 @@ export function useTaskWorkspace(
     linkedSessions,
     // Tags
     taskOwnTags,
-    taskGroup,
-    groupTags,
+    ancestors,
     inheritedTagIds,
     effectiveTags,
     // Docs

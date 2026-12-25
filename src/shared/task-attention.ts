@@ -14,6 +14,8 @@ export interface TaskActivity {
   taskTriggerCount: number;
   pendingDeliveryCount: number;
   managementJobCount: number;
+  /** It stands for its subtasks, so being idle itself is not something to review. */
+  holdsSubtasks?: boolean;
 }
 
 export type TaskAttentionKind = "needs-input" | "unread" | "revisit" | "review" | "unavailable" | "stalled";
@@ -58,5 +60,5 @@ export function deriveTaskAttention(input: TaskAttentionInput, now = Date.now())
     + activity.pendingDeliveryCount + activity.managementJobCount > 0) return null;
   if (!input.readStateKnown || !input.sessionStateKnown || activity.sessionIndexKnown === false) return "unavailable";
   if (!activity.known) return "unavailable";
-  return "review";
+  return activity.holdsSubtasks ? null : "review";
 }

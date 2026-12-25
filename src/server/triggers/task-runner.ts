@@ -185,7 +185,7 @@ export function createTriggerTaskRunner(deps: TriggerTaskRunnerDeps) {
     let target = owner;
     let createdTaskId: string | undefined;
     if (action.kind === "new_task") {
-      target = taskStore.createTask(action.title, owner.groupId ?? null);
+      target = taskStore.createTask(action.title, owner.id);
       createdTaskId = target.id;
     }
     const context: ScheduleContext = {

@@ -83,6 +83,11 @@ function createMcpRegistryDeps() {
   return {
     mcpServerStore: createMcpServerStore(db),
     tagStore: createTagStore(db),
+    nestTask: (id: string, parentId: string) => {
+      const insert = db.prepare("INSERT INTO tasks (id, title, parentId, createdAt, updatedAt) VALUES (?, ?, ?, '', '')");
+      insert.run(parentId, "Parent", null);
+      insert.run(id, "Task", parentId);
+    },
   };
 }
 
@@ -1011,8 +1016,8 @@ describe("session-config-builder", () => {
       });
     }
   });
-  it("combines default-enabled, task-tag, and group-tag MCP selections", () => {
-    const { mcpServerStore, tagStore } = createMcpRegistryDeps();
+  it("combines default-enabled, task-tag, and parent-tag MCP selections", () => {
+    const { mcpServerStore, tagStore, nestTask } = createMcpRegistryDeps();
     mcpServerStore.createMcpServer({
       name: "Default MCP",
       config: { command: "default-mcp", args: [] },
@@ -1022,27 +1027,28 @@ describe("session-config-builder", () => {
       name: "Task MCP",
       config: { command: "task-mcp", args: [] },
     });
-    const groupServer = mcpServerStore.createMcpServer({
-      name: "Group MCP",
-      config: { type: "sse", url: "https://group.example/sse" },
+    const parentServer = mcpServerStore.createMcpServer({
+      name: "Parent MCP",
+      config: { type: "sse", url: "https://parent.example/sse" },
     });
     const taskTag = tagStore.createTag("Task tools");
-    const groupTag = tagStore.createTag("Group tools");
+    const parentTag = tagStore.createTag("Parent tools");
     tagStore.addTagMcpServerRef(taskTag.id, taskServer.id);
-    tagStore.addTagMcpServerRef(groupTag.id, groupServer.id);
+    tagStore.addTagMcpServerRef(parentTag.id, parentServer.id);
     tagStore.setEntityTags("task", "task-1", [taskTag.id]);
-    tagStore.setEntityTags("task_group", "group-1", [groupTag.id]);
+    tagStore.setEntityTags("task", "parent-1", [parentTag.id]);
+    nestTask("task-1", "parent-1");
 
     const cfg = buildSessionConfig({
       deps: createDeps({ mcpServerStore, tagStore }),
-      options: { task: createTask({ groupId: "group-1" }) },
+      options: { task: createTask({ parentId: "parent-1" }) },
       callbacks: createCallbacks(),
     });
 
     expect(cfg.mcpServers).toEqual({
       "Default MCP": { command: "default-mcp", args: [] },
       "Task MCP": { command: "task-mcp", args: [] },
-      "Group MCP": { type: "sse", url: "https://group.example/sse" },
+      "Parent MCP": { type: "sse", url: "https://parent.example/sse" },
     });
     expect(cfg.githubMcpToolConfig).toEqual(createGitHubCopilotMcpToolConfig());
   });
@@ -1103,18 +1109,41 @@ describe("session-config-builder", () => {
     expect(taggedTask.githubMcpToolConfig).toBeUndefined();
   });
 
-  it("deduplicates one registry server selected by 'task and group tags on resume'", () => {
-    const { mcpServerStore, tagStore } = createMcpRegistryDeps();
+  it("puts instructions from the tasks above first, outermost first, even when the task has none", () => {
+    const taskStore = { listAncestors: () => [
+      { id: "top", title: "Trips", instructions: "Book refundable fares." },
+      { id: "quiet", title: "Quiet", instructions: "  " },
+      { id: "near", title: "Chicago", instructions: "Stay downtown.\n" },
+    ] };
+    const content = (instructions: string) => buildSessionConfig({
+      deps: { ...createDeps(), taskStore },
+      options: { task: createTask({ instructions }) },
+      callbacks: createCallbacks(),
+    }).systemMessage.content;
+    const inherited = `<task_instructions>
+Standing rules for this task. Follow them in every session.
+From the parent task "Trips":
+Book refundable fares.
+
+From the parent task "Chicago":
+Stay downtown.`;
+    expect(content("")).toContain(`${inherited}\n</task_instructions>`);
+    expect(content("Never email the landlord.")).toContain(`${inherited}\n\nNever email the landlord.\n</task_instructions>`);
+  });
+
+  it("deduplicates one registry server selected by 'task and parent tags on resume'", () => {
+    const { mcpServerStore, tagStore, nestTask } = createMcpRegistryDeps();
     const sharedServer = mcpServerStore.createMcpServer({
       name: "Shared MCP",
       config: { command: "shared-mcp", args: ["serve"] },
     });
     const taskTag = tagStore.createTag("Task tools");
-    const groupTag = tagStore.createTag("Group tools");
+    const parentTag = tagStore.createTag("Parent tools");
     tagStore.addTagMcpServerRef(taskTag.id, sharedServer.id);
-    tagStore.addTagMcpServerRef(groupTag.id, sharedServer.id);
+    tagStore.addTagMcpServerRef(parentTag.id, sharedServer.id);
     tagStore.setEntityTags("task", "task-1", [taskTag.id]);
-    tagStore.setEntityTags("task_group", "group-1", [groupTag.id]);
+    tagStore.setEntityTags("task", "parent-1", [parentTag.id]);
+    nestTask("task-1", "parent-1");
 
     const cfg = buildSessionConfig({
       deps: createDeps({
@@ -1125,7 +1154,7 @@ describe("session-config-builder", () => {
           getMcpServers: () => ({}),
         } as unknown as SettingsStore,
       }),
-      options: { task: createTask({ groupId: "group-1" }), forResume: true },
+      options: { task: createTask({ parentId: "parent-1" }), forResume: true },
       callbacks: createCallbacks(),
     });
 

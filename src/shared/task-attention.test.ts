@@ -26,6 +26,14 @@ describe("task attention", () => {
     expect(deriveTaskAttention(input({ activity, unreadCount: 1 }), NOW)).toBe("unread");
   });
 
+  it("does not ask for a review of a task that stands for its subtasks, but keeps its explicit requests", () => {
+    const activity = createTaskActivity({ holdsSubtasks: true });
+    expect(deriveTaskAttention(input({ activity }), NOW)).toBeNull();
+    expect(deriveTaskAttention(input({ activity, stalled: true }), NOW)).toBe("stalled");
+    expect(deriveTaskAttention(input({ activity, unreadCount: 1 }), NOW)).toBe("unread");
+    expect(deriveTaskAttention(input({ activity, nextTouchAt: "2026-10-19T22:00:00Z" }), NOW)).toBe("revisit");
+  });
+
   it("keeps dated or checked waits and future revisits quiet, marks a bare wait, and marks reached dates", () => {
     expect(deriveTaskAttention(input({ waitingOn: "Reviewer approval" }), NOW)).toBe("review");
     expect(deriveTaskAttention(input({ waitingOn: "Reviewer approval", nextTouchAt: "2026-10-20T22:00:00Z" }), NOW)).toBeNull();

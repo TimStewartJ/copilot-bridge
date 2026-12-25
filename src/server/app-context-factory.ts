@@ -5,7 +5,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { openDatabase } from "./db.js";
 import { createTaskStore } from "./task-store.js";
 import { recordTaskEdit, type RecordTaskEdit } from "./task-edit-telemetry.js";
-import { createTaskGroupStore } from "./task-group-store.js";
+import { migrateTaskGroupsToTree } from "./task-tree-migration.js";
 import { createSessionMetaStore } from "./session-meta-store.js";
 import { createSessionWorkspaceStore } from "./session-workspace-store.js";
 import { createSessionPlaybookStore } from "./session-playbook-store.js";
@@ -88,11 +88,12 @@ export function createAppContext(options: CreateAppContextOptions): CreatedAppCo
 
   const dataDir = runtimePaths.dataDir;
   const db = openDatabase(dataDir);
+  // Not part of openDatabase: job runners open it while an older server may still be running.
+  migrateTaskGroupsToTree(db);
   const globalBus = createGlobalBus();
   const eventBusRegistry = createEventBusRegistry();
   const recordEdit: RecordTaskEdit = (actor, edit) => recordTaskEdit(ctx, actor, edit);
   const taskStore = createTaskStore(db, globalBus, { runtimePaths, recordEdit });
-  const taskGroupStore = createTaskGroupStore(db, globalBus);
   const settingsStore = createSettingsStore(db);
   const sessionMetaStore = createSessionMetaStore(db);
   const sessionWorkspaceStore = createSessionWorkspaceStore(db);
@@ -171,7 +172,6 @@ export function createAppContext(options: CreateAppContextOptions): CreatedAppCo
 
   const ctx: AppContext = {
     taskStore,
-    taskGroupStore,
     settingsStore,
     sessionMetaStore,
     sessionWorkspaceStore,

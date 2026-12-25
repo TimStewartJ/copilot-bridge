@@ -690,7 +690,7 @@ export function StatusIcon({
   );
 }
 
-/** A group's or tag's colour beside its name; decorative, the name is what identifies it. */
+/** A tag's colour beside its name; decorative, the name is what identifies it. */
 export function IdentitySwatch({
   color,
   size = "sm",

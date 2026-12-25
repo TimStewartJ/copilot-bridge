@@ -55,10 +55,6 @@ export const BRIDGE_TOOL_CATALOG = {
   task_link_work_item: { surfaces: ORDINARY, effect: "write", loading: "deferred", helmLook: "exclude" },
   task_unlink_work_item: { surfaces: ORDINARY, effect: "write", loading: "deferred", helmLook: "exclude" },
   task_page_publish: { surfaces: ORDINARY, effect: "write", loading: "deferred", helmLook: "exclude" },
-  task_group_list: { surfaces: ORDINARY, effect: "read", loading: "deferred", helmLook: "allow", annexParent: true },
-  task_group_create: { surfaces: ORDINARY, effect: "write", loading: "deferred", helmLook: "exclude" },
-  task_group_update: { surfaces: ORDINARY, effect: "write", loading: "deferred", helmLook: "exclude" },
-  task_group_delete: { surfaces: ORDINARY, effect: "write", loading: "deferred", helmLook: "exclude" },
 
   // Actions
   action_add: { surfaces: ORDINARY, effect: "write", loading: "eager", helmLook: "routine-scoped", annexParent: true },

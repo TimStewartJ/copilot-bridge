@@ -73,7 +73,7 @@ describe("bridge context sections", () => {
       pullRequests: [{ repoId: "r", repoName: "owner/repo", prId: 42, provider: "github" }],
     });
 
-    const [state, notes] = buildBridgeContextSections({ checklistStore }, task, { groupName: "Home", notes: "Budget $3k" });
+    const [state, notes] = buildBridgeContextSections({ checklistStore }, task);
     const content = state!.content;
 
     expect(content.startsWith("<task_state>\nTask: \"Find a rental\" (taskId: task-1, status: active, kind: task)")).toBe(true);
@@ -84,8 +84,6 @@ describe("bridge context sections", () => {
     expect(notes!.content).toBe([
       "<task_notes>",
       "Task notes [17 of 6,000 characters] (where the work stands, kept by earlier chats and possibly out of date: check facts your work depends on; standing rules belong in the task instructions):\nTwo strong leads.",
-      "",
-      'Group notes [10 of 6,000 characters] (task group "Home"):\nBudget $3k',
       "</task_notes>",
     ].join("\n"));
     expect(content).toContain("Checklist: 1 open, 1 completed. Use action_list for the full checklist.");
@@ -94,6 +92,21 @@ describe("bridge context sections", () => {
     expect(content.endsWith("</task_state>")).toBe(true);
     // Instructions live in the system prompt, not in the changing state.
     expect(sectionContent({}, createTask({ instructions: "Never email" }), "task_state")).not.toContain("Never email");
+  });
+
+  it("says where a task sits and names its active subtasks, and adds nothing for a task with neither", () => {
+    const children = Array.from({ length: 12 }, (_unused, index) => ({ id: `sub-${index}`, title: `Leg ${index}`, status: "active" as const, order: index }));
+    const nested = sectionContent({ taskStore: {
+      listAncestors: () => [{ id: "t1", title: "Trips", instructions: "" }, { id: "t2", title: "Chicago", instructions: "" }],
+      listChildren: () => [...children, { id: "old", title: "Old leg", status: "archived", order: 12 }],
+    } }, createTask(), "task_state");
+    expect(nested).toContain('Under: "Trips" (taskId: t1) › "Chicago" (taskId: t2)');
+    expect(nested).toContain('Subtasks: 12 active, 1 archived: "Leg 0" (taskId: sub-0)');
+    expect(nested).toContain('"Leg 9" (taskId: sub-9), and 2 more');
+    expect(nested).not.toContain("Old leg");
+
+    const alone = sectionContent({ taskStore: { listAncestors: () => [], listChildren: () => [] } }, createTask(), "task_state");
+    expect(alone).toBe(sectionContent({}, createTask(), "task_state"));
   });
 
   it("keeps open item order and full task requirements without replaying completed text", () => {
@@ -255,7 +268,6 @@ describe("bridge context block", () => {
     const sections = buildBridgeContextSections(
       {},
       createTask(),
-      null,
       { playbook: "decide", source: "agent", label: "Decide", installed: true, extensions: [] },
     );
     const playbook = sections.find((candidate) => candidate.name === "playbook")!;

@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { setupTestDb, createTestBus } from "./helpers.js";
 import {
   createTaskStore,
+  InvalidTaskUpdateError,
   PLACEHOLDER_TASK_TITLE,
   TASK_MOMENTUM_EVENT_PREVIEW_CHARS,
   TASK_MOMENTUM_EVENTS_KEEP,
@@ -100,21 +101,11 @@ describe("task-store", () => {
       expect(store.listTasks().map((task) => ({ id: task.id, order: task.order }))).toEqual([{ id: first.id, order: 0 }]);
     });
 
-    it("listTasks floats ongoing tasks above normal tasks within status buckets", () => {
-      const normal = store.createTask("Normal");
-      expect(normal).toMatchObject({ kind: "task", status: "active", notes: "", muted: false, deferred: false });
-      const ongoing = store.createTask("Ongoing", undefined, "ongoing");
-      const newerNormal = store.createTask("Newer normal");
-
-      const active = store.listTasks().filter((task) => task.status === "active");
-      expect(active.map((task) => task.id)).toEqual([ongoing.id, newerNormal.id, normal.id]);
-    });
-
     it("hydrates task kind from stored rows and defaults missing or invalid kinds to task", () => {
       const now = new Date().toISOString();
       db.prepare(`
         INSERT INTO tasks (
-          id, title, status, groupId, cwd, notes, priority, "order", createdAt, updatedAt
+          id, title, status, parentId, cwd, notes, priority, "order", createdAt, updatedAt
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         "task-kind-default",
@@ -130,7 +121,7 @@ describe("task-store", () => {
       );
       db.prepare(`
         INSERT INTO tasks (
-          id, title, kind, status, groupId, cwd, notes, priority, "order", createdAt, updatedAt
+          id, title, kind, status, parentId, cwd, notes, priority, "order", createdAt, updatedAt
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         "task-kind-ongoing",
@@ -147,7 +138,7 @@ describe("task-store", () => {
       );
       db.prepare(`
         INSERT INTO tasks (
-          id, title, kind, status, groupId, cwd, notes, priority, "order", createdAt, updatedAt
+          id, title, kind, status, parentId, cwd, notes, priority, "order", createdAt, updatedAt
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         "task-kind-invalid",
@@ -234,7 +225,7 @@ describe("task-store", () => {
       // null and empty-string fields become undefined
       db.prepare(`
         INSERT INTO tasks (
-          id, title, status, groupId, cwd, notes, doneWhen, nextAction, waitingOn, nextTouchAt,
+          id, title, status, parentId, cwd, notes, doneWhen, nextAction, waitingOn, nextTouchAt,
           priority, "order", createdAt, updatedAt
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
@@ -264,7 +255,7 @@ describe("task-store", () => {
       // invalid nextTouchAt becomes undefined
       db.prepare(`
         INSERT INTO tasks (
-          id, title, status, groupId, cwd, notes, doneWhen, nextAction, waitingOn, nextTouchAt,
+          id, title, status, parentId, cwd, notes, doneWhen, nextAction, waitingOn, nextTouchAt,
           priority, "order", createdAt, updatedAt
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
@@ -293,14 +284,13 @@ describe("task-store", () => {
       expect(() => store.updateTask("nope", { title: "x" })).toThrow("not found");
     });
 
-    it("completes a task at the top of its archive and preserves completion until reopening", () => {
+    it("completes a task and preserves completion until reopening", () => {
       vi.useFakeTimers({ toFake: ["Date"] });
       const task = store.createTask("Complete me");
       store.createTask("Still active");
       vi.setSystemTime(new Date("2026-04-01T10:00:00.000Z"));
       const archived = store.updateTask(task.id, { completionAction: "complete-and-archive" });
       expect(archived).toMatchObject({ status: "archived", completedAt: "2026-04-01T10:00:00.000Z" });
-      expect(store.listTasks().filter((candidate) => candidate.status === "archived")).toMatchObject([{ id: task.id, order: 0 }]);
 
       vi.setSystemTime(new Date("2026-04-01T11:00:00.000Z"));
       expect(store.updateTask(task.id, { status: "archived" }).completedAt).toBe(archived.completedAt);
@@ -472,17 +462,91 @@ describe("task-store", () => {
         nextTouchAt: null,
       });
     });
+  });
 
-    it("reorders tasks by given id array", () => {
-      const t1 = store.createTask("A");
-      const t2 = store.createTask("B");
-      const t3 = store.createTask("C");
-      store.reorderTasks([t1.id, t3.id, t2.id]);
-      const list = store.listTasks();
-      const orders = list.map((t) => ({ id: t.id, order: t.order }));
-      expect(orders.find((o) => o.id === t1.id)!.order).toBe(0);
-      expect(orders.find((o) => o.id === t3.id)!.order).toBe(1);
-      expect(orders.find((o) => o.id === t2.id)!.order).toBe(2);
+  describe("tree", () => {
+    const titles = () => store.listTasks().map((task) => task.title);
+    const add = (title: string, parentId?: string) => store.createTask(title, parentId).id;
+
+    it("lists active tasks as the tree shows them, then archived ones, and keeps a new or moved task first", () => {
+      const b = add("B");
+      const a = add("A");
+      const a2 = add("A2", a);
+      add("A1", a);
+      add("A2x", a2);
+      store.updateTask(b, { kind: "ongoing" });
+      expect(titles()).toEqual(["A", "A1", "A2", "A2x", "B"]);
+      expect(store.listTasksWithoutSessions().map((task) => task.title)).toEqual(titles());
+
+      store.updateTask(b, { parentId: a });
+      expect(titles()).toEqual(["A", "B", "A1", "A2", "A2x"]);
+      store.updateTask(a2, { status: "archived" });
+      expect(titles()).toEqual(["A", "B", "A1", "A2x", "A2"]);
+      store.updateTask(a2, { status: "active" });
+      expect(titles(), "reopened where it was").toEqual(["A", "B", "A1", "A2", "A2x"]);
+      expect(store.updateTask(a2, { parentId: "" }).parentId).toBeUndefined();
+    });
+
+    it("moves a task to the start, the end or before a sibling without marking it edited", () => {
+      const recordEdit = vi.fn();
+      store = createTaskStore(db, createTestBus(), { recordEdit });
+      const parent = add("P");
+      const [z, y, x] = [add("Z", parent), add("Y", parent), add("X", parent)];
+      const task = store.createTask("T");
+      db.prepare("UPDATE tasks SET updatedAt = '2020-01-01' WHERE id = ?").run(task.id);
+      const under = () => store.listChildren(parent).map((child) => child.title).join("");
+
+      expect(store.moveTask(task.id, { parentId: parent }, { source: "user" })).toMatchObject({ parentId: parent, updatedAt: "2020-01-01" });
+      expect(under()).toBe("TXYZ");
+      store.moveTask(task.id, { parentId: parent, beforeId: null });
+      expect(under()).toBe("XYZT");
+      store.moveTask(task.id, { parentId: parent, beforeId: y });
+      expect(under()).toBe("XTYZ");
+      expect(store.listChildren(parent).map((child) => child.order)).toEqual([0, 1, 2, 3]);
+      expect(recordEdit.mock.calls).toEqual([[{ source: "user" }, { operation: "task.update", taskId: task.id, fields: ["parentId"] }]]);
+
+      const before = store.listTasks();
+      expect(() => store.moveTask(z, { parentId: null, beforeId: x })).toThrow(InvalidTaskUpdateError);
+      expect(store.listTasks()).toEqual(before);
+    });
+
+    it("refuses a missing parent and a parent inside the task", () => {
+      const top = add("Top");
+      const bottom = add("Bottom", add("Middle", top));
+      for (const parentId of [top, bottom, "missing"]) {
+        expect(() => store.moveTask(top, { parentId })).toThrow(InvalidTaskUpdateError);
+        expect(() => store.updateTask(top, { parentId })).toThrow(InvalidTaskUpdateError);
+      }
+      expect(store.getTask(top)!.parentId).toBeUndefined();
+      expect(store.listAncestors(bottom).map((task) => task.title)).toEqual(["Top", "Middle"]);
+      expect(store.listSubtreeIds(top)).toHaveLength(3);
+    });
+
+    it("reads a stored cycle or a missing parent without looping or losing a task", () => {
+      const a = add("A");
+      const b = add("B", a);
+      const orphan = add("Orphan");
+      db.prepare("UPDATE tasks SET parentId = ? WHERE id = ?").run(b, a);
+      db.prepare("UPDATE tasks SET parentId = 'gone' WHERE id = ?").run(orphan);
+      expect(titles().sort()).toEqual(["A", "B", "Orphan"]);
+      expect(store.listAncestors(a).map((task) => task.id)).toEqual([b]);
+      expect(store.listSubtreeIds(a).sort()).toEqual([a, b].sort());
+      expect(store.listChildren(null).map((task) => task.id)).toEqual([orphan]);
+    });
+
+    it.each(["deleteTask", "deleteTaskCascade", "archiveSessionsAndDeleteTask"] as const)("%s leaves the task's children in its place", (remove) => {
+      const changed: Array<string | undefined> = [];
+      const bus = createTestBus();
+      store = createTaskStore(db, bus);
+      const parent = add("P");
+      add("Z", parent);
+      const middle = add("M", parent);
+      add("X", parent);
+      const [second, first] = [add("M2", middle), add("M1", middle)];
+      bus.subscribe((event) => changed.push(event.taskId));
+      store[remove](middle);
+      expect(store.listChildren(parent).map((child) => [child.title, child.order])).toEqual([["X", 0], ["M1", 1], ["M2", 2], ["Z", 3]]);
+      expect(changed).toEqual([middle, first, second]);
     });
   });
 
@@ -792,11 +856,10 @@ describe("task-store", () => {
         VALUES (?, ?, ?, ?, '2026-05-01T00:00:00.000Z', '2026-05-01T00:00:00.000Z')`)
         .run(sessionId, state.archived ? 1 : 0, state.visible ?? null, state.attention ?? null);
 
-    it("lists the tasks of the given sessions in task-list order, with each task's folder", () => {
+    it("lists the tasks of the given sessions in the user's order, with each task's folder", () => {
       const second = store.createTask("Second");
       const first = store.createTask("First");
       store.updateTask(first.id, { cwd: "/work/first" });
-      store.reorderTasks([first.id, second.id]);
       store.linkSession(second.id, "shared");
       store.linkSession(first.id, "shared");
       store.linkSession(second.id, "single");

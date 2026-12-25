@@ -37,6 +37,7 @@ const task = {
 
 function makePreview(overrides: Partial<TaskDeletionPreview> = {}): TaskDeletionPreview {
   return {
+    subtaskCount: 0,
     sessionCount: 3,
     archivedCount: 1,
     unarchivedCount: 2,

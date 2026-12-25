@@ -2,6 +2,7 @@
 
 import type { AppContext } from "./app-context.js";
 import type { Task } from "./task-store.js";
+import { captureSubtasksForDeletion } from "./task-tree-config.js";
 
 export type SessionDisposition = "archive" | "delete";
 
@@ -13,6 +14,7 @@ export function isTaskUntouched(ctx: AppContext, task: Task): boolean {
     && task.workItems.length === 0
     && task.pullRequests.length === 0
     && (ctx.triggerStore?.list({ taskId: task.id, includeInactive: true }).length ?? 0) === 0
+    && ctx.taskStore.listChildren(task.id).length === 0
     && ctx.checklistStore.listChecklistItems(task.id).length === 0
     && (ctx.taskHistoryStore?.countEntries(task.id) ?? 0) === 0
     && (ctx.taskHistoryStore?.listArchives(task.id).length ?? 0) === 0
@@ -57,8 +59,10 @@ export async function deleteTaskWithOwnedState(
   const { sessionDisposition, deleteSession, onSessionsChanged } = options;
 
   if (sessionDisposition === "archive") {
+    const refreshSubtasks = captureSubtasksForDeletion(ctx, taskId);
     const { deletedTriggerIds, archivedSessionIds } =
       ctx.taskStore.archiveSessionsAndDeleteTask(taskId);
+    refreshSubtasks();
     if (archivedSessionIds.length > 0) {
       onSessionsChanged?.("task-deletion:sessions-archived");
       ctx.globalBus.emit({ type: "sessions:changed" });
@@ -134,7 +138,9 @@ export async function deleteTaskWithOwnedState(
     };
   }
 
+  const refreshSubtasks = captureSubtasksForDeletion(ctx, taskId);
   const { deletedTriggerIds } = ctx.taskStore.deleteTaskCascade(taskId);
+  refreshSubtasks();
   for (const sessionId of unlinkedSharedSessionIds) ctx.sessionManager.invalidateSessionConfig(sessionId, "task deleted");
   finishTaskDeletion(ctx, taskId, deletedTriggerIds);
 

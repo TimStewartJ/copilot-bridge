@@ -1,7 +1,7 @@
 import { useState, useMemo, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { getSessionActivityTime, type EnrichedTaskData, type Task, type TaskGroup, type Session, type TaskPatch } from "../../api";
-import { Bell, BellOff, Eye, Play, CheckCircle, Archive, ArchiveRestore, Trash2, FolderOpen, FolderMinus, CalendarDays, X, ArrowUpDown } from "lucide-react";
+import { getSessionActivityTime, type EnrichedTaskData, type Task, type Session, type TaskPatch } from "../../api";
+import { Bell, BellOff, Eye, Play, CheckCircle, Archive, ArchiveRestore, Trash2, CalendarDays, X, ArrowUpDown, FolderTree, Pencil, Plus } from "lucide-react";
 import { queryKeys } from "../../queryClient";
 import { useTaskChecklistItemsQuery } from "../../hooks/queries/useChecklistItems";
 import {
@@ -14,7 +14,6 @@ import { countTaskUnread } from "../../hooks/useTaskIndicators";
 import { getTaskKindLabel, getTaskKindUpdate, isOngoingTask } from "../../task-kind";
 import TaskDeferralDialog from "../TaskDeferralDialog";
 import { revisitInDays } from "../../lib/task-revisit";
-import { IdentitySwatch } from "../../design/primitives";
 
 type TaskMenuUpdates = {
   kind?: TaskPatch["kind"];
@@ -29,16 +28,17 @@ interface TaskContextMenuActions {
   markRead?: (sessionId: string, readThroughActivityAt?: string) => void;
   onUpdateTask?: (taskId: string, updates: TaskMenuUpdates) => void;
   onDeleteTask?: (taskId: string) => void;
-  onMoveTaskToGroup?: (taskId: string, groupId: string | undefined) => void;
-  onCreateGroup?: (name: string, color?: string) => Promise<TaskGroup | null>;
-  /** Enter the list's reorder mode. Passed only when the list can be reordered. */
+  onAddSubtask?: () => void;
+  onRename?: () => void;
+  /** Opens the picker for the task this one goes under. */
+  onMoveTo?: () => void;
+  /** Shows drag handles. Passed only when the list can be arranged. */
   onStartReorder?: () => void;
 }
 
 interface TaskContextMenuProps {
   task: Task;
   position: { x: number; y: number };
-  taskGroups: TaskGroup[];
   sessionMap: Map<string, Session>;
   isUnread?: (sessionId: string, modifiedTime?: string) => boolean;
   activeSessionId?: string | null;
@@ -51,7 +51,6 @@ interface TaskContextMenuProps {
 export default function TaskContextMenu({
   task,
   position,
-  taskGroups,
   sessionMap,
   isUnread,
   activeSessionId,
@@ -59,7 +58,7 @@ export default function TaskContextMenu({
   onClose: closeMenu,
   renderLeadingItems,
 }: TaskContextMenuProps) {
-  const { markRead, onUpdateTask, onDeleteTask, onMoveTaskToGroup, onCreateGroup, onStartReorder } = actions;
+  const { markRead, onUpdateTask, onDeleteTask, onAddSubtask, onRename, onMoveTo, onStartReorder } = actions;
   const queryClient = useQueryClient();
   const checklistItemsQuery = useTaskChecklistItemsQuery(task.id);
 
@@ -100,6 +99,15 @@ export default function TaskContextMenu({
       {renderLeadingItems && (
         <>
           {renderLeadingItems(closeMenu)}
+          <CtxDivider />
+        </>
+      )}
+      {(onAddSubtask || onRename || onMoveTo || onStartReorder) && (
+        <>
+          {onAddSubtask && <CtxItem icon={<Plus size={14} />} label="New subtask" onClick={() => { closeMenu(); onAddSubtask(); }} />}
+          {onRename && <CtxItem icon={<Pencil size={14} />} label="Rename" onClick={() => { closeMenu(); onRename(); }} />}
+          {onMoveTo && <CtxItem icon={<FolderTree size={14} />} label="Move under…" onClick={() => { closeMenu(); onMoveTo(); }} />}
+          {onStartReorder && <CtxItem icon={<ArrowUpDown size={14} />} label="Arrange tasks" onClick={() => { closeMenu(); onStartReorder(); }} />}
           <CtxDivider />
         </>
       )}
@@ -206,61 +214,6 @@ export default function TaskContextMenu({
             label="Clear revisit date"
             disabled={!task.nextTouchAt}
             onClick={() => { onUpdateTask(task.id, { nextTouchAt: null }); closeMenu(); }}
-          />
-        </>
-      )}
-
-      {onStartReorder && task.status === "active" && (
-        <>
-          <CtxDivider />
-          <CtxItem
-            icon={<ArrowUpDown size={14} />}
-            label="Reorder tasks"
-            onClick={() => { closeMenu(); onStartReorder(); }}
-          />
-        </>
-      )}
-
-      {/* Move to Group */}
-      {onMoveTaskToGroup && taskGroups.length > 0 && (
-        <>
-          <CtxDivider />
-          <div className="px-3 py-1 text-xs font-medium text-text-muted">Move to group</div>
-          {taskGroups.map((g) => (
-            <CtxItem
-              key={g.id}
-              icon={<IdentitySwatch color={g.color} size="md" />}
-              label={g.name}
-              tone={task.groupId === g.id ? "current" : undefined}
-              onClick={() => {
-                if (task.groupId !== g.id) onMoveTaskToGroup(task.id, g.id);
-                closeMenu();
-              }}
-            />
-          ))}
-          {task.groupId && (
-            <CtxItem
-              icon={<FolderMinus size={14} />}
-              label="Remove from group"
-              onClick={() => { onMoveTaskToGroup(task.id, undefined); closeMenu(); }}
-            />
-          )}
-        </>
-      )}
-      {onMoveTaskToGroup && onCreateGroup && (
-        <>
-          {taskGroups.length === 0 && <CtxDivider />}
-          <CtxItem
-            icon={<FolderOpen size={14} />}
-            label="New Group..."
-            onClick={async () => {
-              closeMenu();
-              const name = window.prompt("Group name:");
-              if (name?.trim()) {
-                const group = await onCreateGroup(name.trim());
-                if (group) onMoveTaskToGroup(task.id, group.id);
-              }
-            }}
           />
         </>
       )}

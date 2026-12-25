@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import type { Task } from "../api";
 import { CornerDownLeft, Search, X } from "lucide-react";
+import { formatTaskPath, taskAncestors } from "../../shared/task-tree";
 import TaskKindBadge from "./TaskKindBadge";
 import { useModalDialog } from "./shared/useModalDialog";
 import { EmptyHint, IconButton } from "../design/primitives";
@@ -50,9 +51,13 @@ export default function TaskPickerDialog({
 
   const pickable = useMemo(() => tasks.filter((t) => t.status === "active"), [tasks]);
   const terms = useMemo(() => parseTaskSearchTerms(search), [search]);
+  const paths = useMemo(() => {
+    const byId = new Map(tasks.map((task) => [task.id, task]));
+    return new Map(tasks.map((task) => [task.id, formatTaskPath(taskAncestors(byId, task.id))]));
+  }, [tasks]);
   const filtered = useMemo(
-    () => pickable.filter((t) => matchesTaskSearch(terms, [t.title])),
-    [pickable, terms],
+    () => pickable.filter((t) => matchesTaskSearch(terms, [t.title, paths.get(t.id) ?? ""])),
+    [paths, pickable, terms],
   );
   const selectableIds = useMemo(() => filtered.map((t) => t.id), [filtered]);
   const activeTaskId = resolveActiveTaskId(selectableIds, preferredId, terms.length > 0);
@@ -203,6 +208,7 @@ export default function TaskPickerDialog({
                     {isActive && <CornerDownLeft size={13} aria-hidden="true" className="shrink-0 text-text-faint" />}
                   </div>
                   <div className="text-[10px] text-text-faint">
+                    {paths.get(task.id) && `${paths.get(task.id)} · `}
                     {task.sessionCount} session{task.sessionCount !== 1 ? "s" : ""}
                     {task.workItems.length > 0 &&
                       ` · ${task.workItems.length} work item${task.workItems.length !== 1 ? "s" : ""}`}

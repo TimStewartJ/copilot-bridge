@@ -3,7 +3,6 @@ import type {
   BatchAction,
   Session,
   Task,
-  TaskGroup,
   TaskPatch,
 } from "../api";
 import { getSessionActivityTime } from "../api";
@@ -19,11 +18,12 @@ import {
 import PullToRefresh, { type PullToRefreshScrollRestoration } from "./PullToRefresh";
 import TaskGitStatusSummary from "./TaskGitStatusSummary";
 import { TagPillList } from "./TagPill";
+import { SubtasksSection, TaskPath } from "./TaskPlace";
 import TaskKindBadge from "./TaskKindBadge";
 import { formatRevisit } from "../lib/task-revisit";
 import { LoadingSkeletonRegion, Skeleton, SkeletonText } from "./shared/Skeleton";
 import { DS, cx } from "../design/tokens";
-import { Badge, Button, Field, FieldList, FormRow, IconButton, Notice, Section, StatRow, TextInput, IdentitySwatch } from "../design/primitives";
+import { Badge, Button, Field, FieldList, FormRow, IconButton, Notice, Section, StatRow, TextInput } from "../design/primitives";
 import {
   CheckCircle2,
   ClipboardCheck,
@@ -39,11 +39,12 @@ import {
 
 interface TaskDashboardProps {
   task: Task;
-  taskGroups?: TaskGroup[];
+  tasks?: Task[];
+  onSelectTask?: (taskId: string) => void;
+  onNewTask?: (parentId?: string) => void;
   sessions: Session[];
   onNewSession: (taskId: string) => void;
   onUpdateTask: (taskId: string, updates: TaskPatch) => Promise<Task | null>;
-  onUpdateGroup?: (groupId: string, updates: Partial<Pick<TaskGroup, "name" | "color" | "collapsed" | "notes">>) => void;
   onTasksChanged?: () => void;
   isUnread?: (sessionId: string, modifiedTime?: string) => boolean;
   onSetTaskTags?: (taskId: string, tagIds: string[]) => void;
@@ -161,7 +162,9 @@ function FieldListSkeleton({ rows }: { rows: number }) {
 }
 export default function TaskDashboard({
   task,
-  taskGroups = [],
+  tasks = [],
+  onSelectTask,
+  onNewTask,
   sessions,
   onUpdateTask,
   onRefresh,
@@ -225,7 +228,7 @@ export default function TaskDashboard({
     }
   };
 
-  const ws = useTaskWorkspace(task, taskGroups, sessions);
+  const ws = useTaskWorkspace(task, tasks, sessions);
   const {
     enrichedWIs,
     enrichedPRs,
@@ -234,7 +237,7 @@ export default function TaskDashboard({
     checklistItems,
     checklistLoaded,
     linkedSessions,
-    taskGroup: group,
+    ancestors,
     inheritedTagIds,
     effectiveTags,
     relatedDocs,
@@ -314,13 +317,8 @@ export default function TaskDashboard({
       >
         <div className={cx(DS.layout.pageColumn, "space-y-8")}>
           <header className="space-y-2">
+            <TaskPath ancestors={ancestors} onSelectTask={onSelectTask} />
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-text-muted">
-              {group && (
-                <span className="inline-flex items-center gap-1.5">
-                  <IdentitySwatch color={group.color} />
-                  {group.name}
-                </span>
-              )}
               <Badge tone={LIFECYCLE_TONE[getTaskLifecycleDisplayState(task)]}>{getTaskStatusLabel(task)}</Badge>
               <TaskKindBadge kind={task.kind} showTask />
               <span className={DS.text.meta}>Last activity {timeAgo(lastActivity)}</span>
@@ -377,6 +375,8 @@ export default function TaskDashboard({
           </header>
 
           <StatRow stats={contextStats} />
+
+          <SubtasksSection level="page" taskId={task.id} tasks={tasks} onSelectTask={onSelectTask} onNewSubtask={onNewTask && (() => onNewTask(task.id))} />
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1.05fr_0.95fr]">
             <Section level="page" label="Task brief" surface>

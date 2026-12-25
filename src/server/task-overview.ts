@@ -2,11 +2,12 @@ import type { AppContext } from "./app-context.js";
 import type { Task } from "./task-store.js";
 import type { TaskOverview, TaskOverviewRow, TaskTouchKind } from "../shared/task-overview.js";
 import { deriveTaskState, latestTime, TASK_STATE_ORDER, type TaskState } from "../shared/task-state.js";
+import { formatTaskPath, taskAncestors } from "../shared/task-tree.js";
 import { isRecord } from "../shared/is-record.js";
 import { maxIsoTime } from "../shared/session-activity.js";
 import type { TaskActivity } from "../shared/task-attention.js";
 
-export type TaskOverviewContext = Pick<AppContext, "taskStore" | "taskGroupStore"> &
+export type TaskOverviewContext = Pick<AppContext, "taskStore"> &
   Partial<Pick<AppContext, "triggerStore" | "deferredPromptStore" | "sessionMetaStore" | "managementJobStore" | "isStaging">> & {
   sessionManager: Pick<AppContext["sessionManager"], "getSessionRunState" | "getPendingUserInputCount">
     & Partial<Pick<AppContext["sessionManager"], "getSessionContinuationState">>;
@@ -25,10 +26,13 @@ export function toOverviewSessions(raw: unknown[]): { sessions: OverviewSession[
   return { sessions, invalid };
 }
 
-/** Derives every active task's state from one read of each source; no per-task queries. */
+/** Every active task's state, one read per source; `tasks` includes archived ones, for paths. */
 export function buildTaskOverview(ctx: TaskOverviewContext, sessions: OverviewSession[] | null, now = Date.now(), tasks?: Task[], invalidSessions = 0): TaskOverview {
-  const active = (tasks ?? ctx.taskStore.listTasks()).filter(task => task.status === "active");
-  const groups = new Map(ctx.taskGroupStore.listGroups().map(group => [group.id, group]));
+  const allTasks = tasks ?? ctx.taskStore.listTasks();
+  const active = allTasks.filter(task => task.status === "active");
+  const taskById = new Map(allTasks.map(task => [task.id, task]));
+  const parentIds = new Set(allTasks.map(task => task.parentId));
+  const activeParentIds = new Set(active.map(task => task.parentId));
   const momentum = ctx.taskStore.listMomentumSignals();
   // Task triggers that will run again; a paused one still counts as automation the task has.
   const taskTriggersByTask = new Map<string, number>();
@@ -66,12 +70,14 @@ export function buildTaskOverview(ctx: TaskOverviewContext, sessions: OverviewSe
       .reduce((total, id) => total + ctx.sessionManager.getPendingUserInputCount(id), 0);
     const automationCount = (taskTriggersByTask.get(task.id) ?? 0)
       + task.sessionIds.filter(id => chatTriggers.has(id)).length;
+    const holdsSubtasks = activeParentIds.has(task.id) || (parentIds.has(task.id) && task.sessionIds.length === 0);
     const activity: TaskActivity = {
       known: true,
       sessionIndexKnown: true,
       runCount: 0, runningAgentCount: 0, runningCommandCount: 0, heldCount: 0, externalCount: 0,
       chatTriggerCount: 0, taskTriggerCount: continuingTaskTriggers.get(task.id) ?? 0,
       pendingDeliveryCount: 0, managementJobCount: 0,
+      ...(holdsSubtasks ? { holdsSubtasks } : {}),
     };
     const unavailable = (scope: "source" | "task", reason: string, expectedInPreview = false) => {
       activity.known = false;
@@ -117,14 +123,14 @@ export function buildTaskOverview(ctx: TaskOverviewContext, sessions: OverviewSe
     const derived = deriveTaskState({
       muted: task.muted, deferred: task.deferred, nextAction: task.nextAction, waitingOn: task.waitingOn,
       nextTouchAt: task.nextTouchAt, lastEngagedAt, waitingSince: signals?.waitingChangedAt,
-      busyCount, stalledCount, inputCount, automationCount,
+      busyCount, stalledCount, inputCount, automationCount, holdsSubtasks,
       sessionSignalsUnknown: !sessionsComplete && task.sessionIds.length > 0,
     }, now);
-    const group = task.groupId ? groups.get(task.groupId) : undefined;
+    const path = formatTaskPath(taskAncestors(taskById, task.id));
     return {
       id: task.id, title: task.title, kind: task.kind, muted: task.muted, deferred: task.deferred, order: task.order,
       ...(task.completedAt ? { completedAt: task.completedAt } : {}),
-      ...(group ? { groupId: group.id, groupName: group.name, groupColor: group.color } : {}),
+      ...(task.parentId ? { parentId: task.parentId } : {}), ...(path ? { path } : {}),
       ...(task.nextAction ? { nextAction: task.nextAction } : {}), ...(task.waitingOn ? { waitingOn: task.waitingOn } : {}),
       ...(task.nextTouchAt ? { nextTouchAt: task.nextTouchAt } : {}),
       ...(task.waitingOn && signals?.waitingChangedAt ? { waitingSince: signals.waitingChangedAt } : {}),
@@ -142,12 +148,12 @@ export function buildTaskOverview(ctx: TaskOverviewContext, sessions: OverviewSe
 
 const engagedTime = (row: TaskOverviewRow) => (row.lastEngagedAt ? Date.parse(row.lastEngagedAt) : 0);
 
-/** Most recently engaged first; working agents float up within the same moment. */
+/** Most recently engaged first, then working agents; ties keep the rows' tree order. */
 export function byRecentEngagement(a: TaskOverviewRow, b: TaskOverviewRow): number {
-  return engagedTime(b) - engagedTime(a) || b.busyCount - a.busyCount || a.order - b.order;
+  return engagedTime(b) - engagedTime(a) || b.busyCount - a.busyCount;
 }
 
-/** Longest untouched first, so the stalest task is reviewed first. */
+/** Longest untouched first, so the stalest is reviewed first; ties keep the tree order. */
 export function byLongestIdle(a: TaskOverviewRow, b: TaskOverviewRow): number {
-  return engagedTime(a) - engagedTime(b) || a.order - b.order;
+  return engagedTime(a) - engagedTime(b);
 }

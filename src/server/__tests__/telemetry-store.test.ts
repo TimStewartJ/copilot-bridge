@@ -50,7 +50,7 @@ describe("telemetry-store", () => {
 
     store.recordSpans([
       { name: "api.tasks", duration: 20, source: "client" },
-      { name: "api.task-groups", duration: 30, sessionId: "s-1", source: "client" },
+      { name: "api.tags", duration: 30, sessionId: "s-1", source: "client" },
       // Repeating an ingestKey must not create a second row.
       { name: "api.dup", duration: 20, source: "client", ingestKey: "dup-1" },
       { name: "api.dup", duration: 20, source: "client", ingestKey: "dup-1" },
@@ -58,7 +58,7 @@ describe("telemetry-store", () => {
     const clientSpans = store.querySpans({ source: "client", limit: 10 });
     expect(clientSpans.map((span) => span.name).sort()).toEqual([
       "api.dup",
-      "api.task-groups",
+      "api.tags",
       "api.tasks",
     ]);
   });

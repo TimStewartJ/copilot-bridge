@@ -25,7 +25,7 @@ export type HomeInput = HomeSessionRef & (
 export interface HomeInputSummary extends HomeSessionRef {
   kind: HomeInput["kind"]; requestId: string; question: string; pendingCount: number; requestedAt?: string;
 }
-export interface HomeAction { id: string; taskId: string | null; taskTitle?: string; groupColor?: string; text: string; deadline?: string }
+export interface HomeAction { id: string; taskId: string | null; taskTitle?: string; text: string; deadline?: string }
 /** Open checklist counts across every page, measured against the server's local date. */
 export interface HomeActionCounts { open: number; overdue: number; dueToday: number }
 export interface HomeReply extends HomeSessionRef {

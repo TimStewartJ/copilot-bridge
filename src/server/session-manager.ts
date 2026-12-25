@@ -23,8 +23,6 @@ import { homedir } from "node:os";
 import { createTaskStore } from "./task-store.js";
 import type { WorkItemRef } from "./task-store.js";
 import type { Task } from "./task-store.js";
-import type { TaskGroupStore } from "./task-group-store.js";
-import { createTaskGroupStore } from "./task-group-store.js";
 import {
   emptyPendingInteractions,
   type PendingInteractionSnapshot,
@@ -601,7 +599,6 @@ export interface SessionManagerDeps {
   onBackgroundCommandsStopped?(sessionId: string): void;
   cliSessionCatalog?: Pick<CopilotCliSessionCatalog, "hasSession">;
   taskStore: TaskStore;
-  taskGroupStore?: TaskGroupStore;
   checklistStore?: ChecklistStore;
   settingsStore?: SettingsStore;
   tagStore?: TagStore;
@@ -858,7 +855,6 @@ export function createSessionManager(ctx: AppContext, opts: CreateSessionManager
     },
     cliSessionCatalog: ctx.cliSessionCatalog,
     taskStore: ctx.taskStore,
-    taskGroupStore: ctx.taskGroupStore,
     checklistStore: ctx.checklistStore,
     settingsStore: ctx.settingsStore,
     tagStore: ctx.tagStore,
@@ -1310,7 +1306,6 @@ export class SessionManager {
       buildSessionConfig: (opts) => this.buildSessionConfig(opts),
       awaitPendingSessionCreation: (sessionId) => this.awaitPendingSessionCreation(sessionId),
       findLinkedTask: (sessionId) => this.findLinkedTask(sessionId),
-      lookupGroupNotes: (groupId) => this.lookupGroupNotes(groupId),
       prepareTurnContext: (sessionId) => this.prepareTurnContext(sessionId),
       dispatchPeerMessage: (target, dispatch, claim) => this.dispatchPeerMessage(target, dispatch, claim),
       resetTurnContext: (sessionId) => this.resetTurnContext(sessionId),
@@ -2226,13 +2221,6 @@ export class SessionManager {
 
   hasPlan(sessionId: string): boolean {
     return existsSync(this.getSessionPlanPath(sessionId));
-  }
-
-  private lookupGroupNotes(groupId?: string): { groupName: string; notes: string } | null {
-    if (!groupId || !this.deps.taskGroupStore) return null;
-    const group = this.deps.taskGroupStore.getGroup(groupId);
-    if (!group?.notes?.trim()) return null;
-    return { groupName: group.name, notes: group.notes };
   }
 
   private findLinkedTask(sessionId: string): Task | undefined {
@@ -3608,7 +3596,7 @@ export class SessionManager {
     systemPrompt: string;
     tools: BridgeNativeTool[];
     /** Its tag-linked MCP servers and working folder; not its prompt. */
-    task?: Pick<Task, "id" | "groupId" | "cwd">;
+    task?: Pick<Task, "id" | "cwd">;
   }): Promise<{ session: AgentSession; model?: string; reasoningEffort?: string; dispose(): Promise<void> }> {
     if (this.shuttingDown) throw new Error(PROMPT_DELIVERY_SHUTDOWN_MESSAGE);
     const completeLifetime = this.beginSessionCreationLifetime();
@@ -6059,7 +6047,7 @@ export class SessionManager {
         muted: fullTask?.muted ?? false,
         deferred: fullTask?.deferred ?? false,
         status: fullTask?.status ?? "active" as const,
-        groupId: fullTask?.groupId,
+        parentId: fullTask?.parentId,
         cwd: fullTask?.cwd ?? cwd,
         notes: notes || "",
         instructions: fullTask?.instructions ?? "",
@@ -6877,7 +6865,6 @@ export class SessionManager {
     const all = buildBridgeContextSections(
       this.deps,
       task,
-      this.lookupGroupNotes(task?.groupId),
       this.playbookContext(sessionId, task, skills, bundledFallback),
       choices.filter((skill) => !!profile || skill.id !== HELM_PLAYBOOK),
     );

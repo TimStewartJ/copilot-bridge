@@ -914,7 +914,7 @@ describe("trigger worker", () => {
       }] as any,
       buildSessionConfig,
       getParentWorkingDirectory: () => parentCwd,
-      getParentTask: (sessionId) => sessionId === "parent-session" ? { id: "task-1", groupId: "group-1" } : undefined,
+      getParentTask: (sessionId) => sessionId === "parent-session" ? { id: "task-1" } : undefined,
       isParentHelmSession: (sessionId) => sessionId === "parent-session",
       beginLifecycle: lifecycle.beginLifecycle,
       reserveCapacity: async () => () => undefined,
@@ -944,7 +944,7 @@ describe("trigger worker", () => {
       contextTierOverride: "long_context",
       cwdOverride: parentCwd,
       // The parent chat's task decides the tag-linked MCP servers.
-      mcpServerTask: { id: "task-1", groupId: "group-1" },
+      mcpServerTask: { id: "task-1" },
       includeHelmMcpServers: true,
     }));
     expect(buildSessionConfig.mock.calls[0]?.[0]).not.toHaveProperty("task");

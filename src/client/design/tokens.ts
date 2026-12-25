@@ -179,7 +179,7 @@ export const DS = {
       xs: "px-1.5 py-[3px] text-[10px]",
       sm: "px-2 py-1 text-xs",
     },
-    /** A tag that comes from the task's group and cannot be removed here. */
+    /** A tag that comes from a parent task and cannot be removed here. */
     inherited: "opacity-75 ring-1 ring-current/20",
   },
 
@@ -231,7 +231,7 @@ export const DS = {
     corner: "absolute -right-1 -top-1 flex items-center justify-center rounded-full bg-surface-pane p-px",
   },
 
-  /** A user's group or tag colour beside its name: a small square, so it never reads as a state. */
+  /** A user's tag colour beside its name: a small square, so it never reads as a state. */
   swatch: {
     base: "inline-block shrink-0 rounded-[2px]",
     size: {

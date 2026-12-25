@@ -35,6 +35,43 @@ describe("phone task list sections", () => {
   }
   const text = () => harness!.dom.container.textContent ?? "";
 
+  const row = (id: string) => findAllByTag(harness!.dom.container, "DIV").find((node) => getReactProps(node)?.["data-task-id"] === id);
+  const rowIds = () => findAllByTag(harness!.dom.container, "DIV").map((node) => getReactProps(node)?.["data-task-id"]).filter(Boolean);
+  const press = (id: string, key: string, altKey = false) => harness!.act(async () => {
+    getReactProps(row(id))!.onKeyDown({ key, altKey, target: row(id), currentTarget: row(id), preventDefault: vi.fn() });
+    await waitTick();
+  });
+
+  it("folds a branch onto its parent's status, moves tasks by keyboard, and finds archived ones by name", async () => {
+    const onMoveTask = vi.fn();
+    await renderList({
+      onMoveTask,
+      tasks: [
+        createTask({ id: "trip", title: "Trip" }),
+        createTask({ id: "city", title: "City", parentId: "trip" }),
+        createTask({ id: "hotel", title: "Hotel", parentId: "city", activeSessionIds: ["ask"] }),
+        createTask({ id: "tram", title: "Tram", parentId: "city", order: 1 }),
+        createTask({ id: "map", title: "Old map", parentId: "city", order: 2, status: "archived" }),
+      ],
+      sessions: [{ ...createSession("ask"), needsUserInput: true }],
+      isUnread: () => false,
+    });
+    expect(rowIds()).toEqual(["trip", "city", "hotel", "tram"]);
+    await press("hotel", "ArrowDown", true);
+    expect(onMoveTask).toHaveBeenCalledExactlyOnceWith("hotel", { parentId: "city", beforeId: "map" });
+
+    await press("trip", "ArrowLeft");
+    expect(rowIds()).toEqual(["trip"]);
+    expect(getReactProps(row("trip"))).toMatchObject({ "aria-expanded": false, "data-task-status": "needs-input" });
+
+    const filter = findAllByTag(harness!.dom.container, "INPUT")[0];
+    await harness!.act(async () => { getReactProps(filter)!.onChange({ target: { value: "map" } }); await waitTick(); });
+    expect(rowIds()).toEqual(["trip", "city", "map"]);
+    await harness!.act(async () => { getReactProps(filter)!.onChange({ target: { value: "" } }); await waitTick(); });
+    await press("trip", "ArrowRight");
+    expect(rowIds()).toEqual(["trip", "city", "hotel", "tram"]);
+  });
+
   it("shows due tasks with current work and names unread tasks inside the collapsed sections", async () => {
     await renderList({
       tasks: [
@@ -48,19 +85,19 @@ describe("phone task list sections", () => {
       sessions: [createSession("parked-chat", LATER), createSession("feed-chat", LATER), createSession("late-chat", LATER), createSession("old-chat")],
       isUnread: (_sessionId, time) => time === LATER,
     });
-    expect(text()).toContain("Active (2)");
     expect(text()).toContain("Parked idea");
-    expect(findAllByTag(harness!.dom.container, "SPAN").map((node) => getReactProps(node)?.title)).toContain("Deferred · ready to revisit");
+    const due = findAllByTag(harness!.dom.container, "DIV").find((node) => getReactProps(node)?.["data-task-id"] === "due");
+    expect(getReactProps(due)?.title).toContain("Deferred · ready to revisit");
     expect(text()).not.toContain("Next year");
     expect(text()).not.toContain("Quiet feed");
     expect(text()).toContain("Set aside (2)1 unread");
-    expect(text()).toContain("Closed (2)1 unread");
+    expect(text()).toContain("Archived (2)1 unread");
 
-    for (const label of ["Set aside (2)", "Closed (2)"]) {
+    for (const label of ["Set aside (2)", "Archived (2)"]) {
       const toggle = findAllByTag(harness!.dom.container, "BUTTON").find((node) => node.textContent?.includes(label));
       await harness!.act(async () => { getReactProps(toggle)!.onClick(); await waitTick(); });
     }
-    const unreadRows = findAllByTag(harness!.dom.container, "BUTTON")
+    const unreadRows = findAllByTag(harness!.dom.container, "DIV")
       .map((node) => getReactProps(node)?.["data-unread-task-id"]).filter(Boolean);
     expect(unreadRows).toEqual(["deferred", "closed"]);
   });

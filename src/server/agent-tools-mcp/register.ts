@@ -14,7 +14,6 @@ import { registerSessionAgentTools } from "../tools/session-agent-tools.js";
 import { registerSessionTools } from "../tools/session-tools.js";
 import { registerTagTools } from "../tools/tag-tools.js";
 import { registerTaskTools } from "../tools/task-tools.js";
-import { registerTaskGroupTools } from "../tools/task-group-tools.js";
 import { registerVisualTools } from "../tools/visual-tools.js";
 import { registerWorkflowTools } from "../tools/workflow-tools.js";
 import { registerCompletionTools } from "../tools/completion-tools.js";
@@ -49,7 +48,6 @@ export function registerAllBridgeTools(
   registerReportIntentTool(server, ctx);
   registerManagementJobTools(server, ctx, { hiddenTools });
   registerTaskTools(server, ctx, { hiddenTools });
-  registerTaskGroupTools(server, ctx, { hiddenTools });
   registerTagTools(server, ctx, { hiddenTools });
   registerActionTools(server, ctx, { hiddenTools });
   registerCalendarTools(server, ctx, { hiddenTools });

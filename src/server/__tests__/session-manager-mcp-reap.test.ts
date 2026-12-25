@@ -73,6 +73,8 @@ function createManager(options: { telemetry?: boolean } = {}): {
     taskStore: {
       findTaskBySessionId: vi.fn().mockReturnValue(null),
       getTask: vi.fn().mockReturnValue(null),
+      listAncestors: () => [],
+      listChildren: () => [],
     } as any,
     settingsStore: {
       getMcpServers: () => ({}),

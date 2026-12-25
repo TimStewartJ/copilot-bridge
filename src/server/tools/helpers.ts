@@ -6,7 +6,6 @@ import type { AppContext } from "../app-context.js";
 import type { Task } from "../task-store.js";
 import type { ChecklistStore } from "../checklist-store.js";
 import type { TagStore } from "../tag-store.js";
-import type { TaskGroupStore } from "../task-group-store.js";
 
 export const BRIDGE_TOOLS_REPO_ROOT = resolveBridgeControlRoot(
   join(dirname(fileURLToPath(import.meta.url)), "..", "..", ".."),
@@ -28,12 +27,12 @@ export function ensureTask(ctx: AppContext, taskId: string): Result<Task> {
   return match ? ok(match) : err(`Task ${taskId} not found`);
 }
 
-export function ensureTaskGroup(
-  ctx: AppContext,
-  groupId: string,
-): Result<NonNullable<ReturnType<TaskGroupStore["getGroup"]>>> {
-  const group = ctx.taskGroupStore.getGroup(groupId);
-  return group ? ok(group) : err(`Group ${groupId} not found`);
+/** The parent an agent named, by full or short ID; null or blank is the top level. */
+export function resolveParentId(ctx: AppContext, parentId: unknown): Result<string | null> {
+  if (parentId === null || (typeof parentId === "string" && !parentId.trim())) return ok(null);
+  if (typeof parentId !== "string") return err("parentId must be a string or null");
+  const parent = ensureTask(ctx, parentId.trim());
+  return parent.ok ? ok(parent.value.id) : parent;
 }
 
 export function ensureTagStore(ctx: AppContext): Result<TagStore> {

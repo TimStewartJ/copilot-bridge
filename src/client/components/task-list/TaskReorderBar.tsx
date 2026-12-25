@@ -66,7 +66,7 @@ export function TaskReorderBar({ onDone }: { onDone: () => void }) {
       className={cx(DS.surface.pane, "sticky top-0 z-10 flex items-center gap-2 border-b border-border-subtle py-1.5 pl-3 pr-1")}
     >
       <p role="status" className={cx(DS.text.meta, "min-w-0 flex-1")}>
-        Drag the handles to reorder.
+        Drag onto a task to nest it.
       </p>
       <Button ref={doneRef} size="sm" onClick={onDone}>
         Done

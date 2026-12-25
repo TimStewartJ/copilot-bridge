@@ -95,6 +95,7 @@ export function getTaskActivityDescription(task: SignalTask, indicator?: TaskInd
   if (lifecycle === "archived") return "Archived";
   if (task.muted) return "Muted";
   if (task.deferred) return "Intentionally set aside";
+  if (activity?.holdsSubtasks) return "Holds subtasks";
   if (!activity?.known) return "Task activity unavailable";
   return "No running work or planned continuation";
 }

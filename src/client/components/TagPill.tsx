@@ -17,7 +17,7 @@ export default function TagPill({ tag, size = "xs", inherited, onRemove }: TagPi
   return (
     <span
       className={cx(DS.tag.base, DS.tag.size[size], bg, text, inherited && DS.tag.inherited)}
-      title={inherited ? `Inherited from group` : tag.name}
+      title={inherited ? "From a parent task" : tag.name}
     >
       <span className="truncate max-w-[100px]">{tag.name}</span>
       {onRemove && (

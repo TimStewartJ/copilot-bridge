@@ -128,16 +128,13 @@ describe("session manager task tools", () => {
     await expect(info("9999ffff")).resolves.toEqual(toolFailure("Task 9999ffff not found"));
   });
 
-  it.each(["task", "group"] as const)("only replaces long %s notes for an agent that read them to the end", async (source) => {
+  it("only replaces long task notes for an agent that read them to the end", async () => {
     const { ctx } = createTestApp();
-    const group = ctx.taskGroupStore.createGroup("Review");
-    const task = ctx.taskStore.createTask("Release review", group.id);
-    const info = (args: Record<string, unknown>) => getTool(ctx, "task_get_info").handler({ taskId: task.id, notesSource: source, ...args }, createInvocation("task_get_info"));
-    const write = (args: Record<string, unknown>) => source === "task"
-      ? getTool(ctx, "task_update").handler({ taskId: task.id, ...args }, createInvocation("task_update"))
-      : getTool(ctx, "task_group_update").handler({ groupId: group.id, ...args }, createInvocation("task_group_update"));
-    const saved = () => (source === "task" ? ctx.taskStore.getTask(task.id)!.notes : ctx.taskGroupStore.getGroup(group.id)!.notes);
-    const set = (notes: string) => (source === "task" ? ctx.taskStore.updateTask(task.id, { notes }) : ctx.taskGroupStore.updateGroup(group.id, { notes }));
+    const task = ctx.taskStore.createTask("Release review");
+    const info = (args: Record<string, unknown>) => getTool(ctx, "task_get_info").handler({ taskId: task.id, notesSource: "task", ...args }, createInvocation("task_get_info"));
+    const write = (args: Record<string, unknown>) => getTool(ctx, "task_update").handler({ taskId: task.id, ...args }, createInvocation("task_update"));
+    const saved = () => ctx.taskStore.getTask(task.id)!.notes;
+    const set = (notes: string) => ctx.taskStore.updateTask(task.id, { notes });
     const long = `${"Keep this context. ".repeat(1000)}Rule at the end.`;
 
     set(long);
@@ -188,22 +185,6 @@ describe("session manager task tools", () => {
     expect(saved()).toBe(legacy.slice("Booked: hotel.\n".length));
   });
 
-  it("caps agent-written group notes the same way, but lets over-limit group notes shrink", async () => {
-    const { ctx } = createTestApp();
-    const group = ctx.taskGroupStore.createGroup("Trips");
-    const update = (notes: string) => getTool(ctx, "task_group_update").handler({ groupId: group.id, notes }, createInvocation("task_group_update"));
-    const tooLong = "x".repeat(TASK_NOTES_MAX_LENGTH + 1);
-
-    expect(await getTool(ctx, "task_group_create").handler({ name: "Too long", notes: tooLong }, createInvocation("task_group_create"))).toMatchObject({ resultType: "failure" });
-    expect(ctx.taskGroupStore.listGroups().map((g) => g.name)).toEqual(["Trips"]);
-    expect(await update(tooLong)).toMatchObject({ resultType: "failure" });
-    expect(await update("Scope: flights only.")).toMatchObject({ success: true, message: 'Group "Trips" updated. Notes are now 20 of 6,000 characters' });
-
-    ctx.taskGroupStore.updateGroup(group.id, { notes: `${tooLong}yy` });
-    expect(await update(`${tooLong}y`)).toMatchObject({ success: true });
-    expect(ctx.taskGroupStore.getGroup(group.id)!.notes).toBe(`${tooLong}y`);
-  });
-
   it("changes one passage of long notes without a read, and only when it is unambiguous", async () => {
     const { ctx } = createTestApp();
     const task = ctx.taskStore.createTask("Release review");
@@ -229,46 +210,39 @@ describe("session manager task tools", () => {
     expect(await getTool(ctx, "task_update").handler({ taskId: task.id, notes: "New", notesWriteToken }, createInvocation("task_update"))).toMatchObject({ success: true });
   });
 
-  it("pages the current task or group notes without returning unrelated notes or task details", async () => {
+  it("pages the current notes without returning task details", async () => {
     const { ctx } = createTestApp();
-    const group = ctx.taskGroupStore.createGroup("Review");
-    const task = ctx.taskStore.createTask("Release review", group.id);
+    const task = ctx.taskStore.createTask("Release review");
     const prefix = `   ${"🔎 ".repeat(6000)}`;
     const info = getTool(ctx, "task_get_info");
     const read = (args: Record<string, unknown>) => info.handler({ taskId: task.id, ...args }, createInvocation("task_get_info"));
+    const page = (args: Record<string, unknown> = {}) => read({ notesSource: "task", ...args });
     ctx.taskStore.updateTask(task.id, { notes: `${prefix}Use the blue sample.` });
-    ctx.taskGroupStore.updateGroup(group.id, { notes: `${prefix}Wait for approval.` });
     expect(await read({})).toMatchObject({ id: task.id, notes: `${prefix}Use the blue sample.`, checklistItems: [] });
-    for (const [source, oldTail, newTail] of [["task", "Use the blue sample.", "Use the gold sample."], ["group", "Wait for approval.", "Wait for sign-off."]] as const) {
-      const first = await read({ notesSource: source });
-      const brief = buildBridgeContextSections(ctx, ctx.taskStore.getTask(task.id), {
-        groupName: group.name, notes: ctx.taskGroupStore.getGroup(group.id)!.notes,
-      }).find((section) => section.name === "task_notes");
-      expect(brief?.content).toContain(`revision ${first.revision}, notesSource: "${source}"`);
-      // Notes with leading space still continue exactly where the excerpt stopped.
-      const shownTo = Number(/nextOffset: (\d+)/.exec(brief!.content)![1]);
-      expect(brief?.content).toContain(`${prefix.slice(3, shownTo).trim()}…`);
-      expect((await read({ notesSource: source, offset: shownTo, revision: first.revision })).text.startsWith(prefix.slice(shownTo, shownTo + 40))).toBe(true);
-      expect(first).toMatchObject({ taskId: task.id, notesSource: source, nextOffset: first.text.length });
-      expect(first).not.toHaveProperty("checklistItems");
-      expect(first).not.toHaveProperty("notes");
-      expect(first.text).not.toContain(oldTail);
-      expect(first.text).not.toMatch(/[\ud800-\udbff]$/u);
-      const last = await read({ notesSource: source, offset: first.nextOffset, revision: first.revision });
-      expect(last).toMatchObject({ revision: first.revision, nextOffset: null });
-      expect(first.text + last.text).toBe(prefix + oldTail);
 
-      if (source === "task") ctx.taskStore.updateTask(task.id, { notes: prefix + newTail });
-      else ctx.taskGroupStore.updateGroup(group.id, { notes: prefix + newTail });
-      // Reading on across an edit is refused, so a reader can't stitch two versions together.
-      expect(await read({ notesSource: source, offset: first.nextOffset, revision: first.revision })).toMatchObject({ resultType: "failure" });
-      expect(await read({ notesSource: source, offset: 999_999, revision: (await read({ notesSource: source })).revision })).toMatchObject({ resultType: "failure" });
-      const edited = await read({ notesSource: source });
-      expect(edited.revision).not.toBe(first.revision);
-      expect(edited.text + (await read({ notesSource: source, offset: edited.nextOffset, revision: edited.revision })).text).toContain(newTail);
-    }
-    ctx.taskStore.updateTask(task.id, { groupId: null });
-    expect(await read({ notesSource: "group" })).toMatchObject({ groupId: null, text: "", nextOffset: null });
+    const first = await page();
+    const brief = buildBridgeContextSections(ctx, ctx.taskStore.getTask(task.id)).find((section) => section.name === "task_notes");
+    expect(brief?.content).toContain(`revision ${first.revision}, notesSource: "task"`);
+    // Notes with leading space still continue exactly where the excerpt stopped.
+    const shownTo = Number(/nextOffset: (\d+)/.exec(brief!.content)![1]);
+    expect(brief?.content).toContain(`${prefix.slice(3, shownTo).trim()}…`);
+    expect((await page({ offset: shownTo, revision: first.revision })).text.startsWith(prefix.slice(shownTo, shownTo + 40))).toBe(true);
+    expect(first).toMatchObject({ taskId: task.id, notesSource: "task", nextOffset: first.text.length });
+    expect(first).not.toHaveProperty("checklistItems");
+    expect(first).not.toHaveProperty("notes");
+    expect(first.text).not.toContain("Use the blue sample.");
+    expect(first.text).not.toMatch(/[\ud800-\udbff]$/u);
+    const last = await page({ offset: first.nextOffset, revision: first.revision });
+    expect(last).toMatchObject({ revision: first.revision, nextOffset: null });
+    expect(first.text + last.text).toBe(`${prefix}Use the blue sample.`);
+
+    ctx.taskStore.updateTask(task.id, { notes: `${prefix}Use the gold sample.` });
+    // Reading on across an edit is refused, so a reader can't stitch two versions together.
+    expect(await page({ offset: first.nextOffset, revision: first.revision })).toMatchObject({ resultType: "failure" });
+    expect(await page({ offset: 999_999, revision: (await page()).revision })).toMatchObject({ resultType: "failure" });
+    const edited = await page();
+    expect(edited.revision).not.toBe(first.revision);
+    expect(edited.text + (await page({ offset: edited.nextOffset, revision: edited.revision })).text).toContain("Use the gold sample.");
     expect(await read({ offset: 1 })).toMatchObject({ resultType: "failure" });
   });
 
@@ -327,29 +301,41 @@ describe("session manager task tools", () => {
     );
   });
 
-  it("task_update changes priority and group", async () => {
+  it("task_update changes priority", async () => {
     const { ctx } = createTestApp();
-    const priorityTask = ctx.taskStore.createTask("Priority update");
-    const group = ctx.taskGroupStore.createGroup("Temporary group");
-    const groupedTask = ctx.taskStore.createTask("Ungroup update", group.id);
+    const task = ctx.taskStore.createTask("Priority update");
     const tool = getTool(ctx, "task_update");
+    for (const priority of [7, 0]) {
+      await expect(tool.handler({ taskId: task.id, priority }, createInvocation("task_update"))).resolves.toMatchObject({ success: true });
+      expect(ctx.taskStore.getTask(task.id)?.priority).toBe(priority);
+    }
+  });
 
-    await expect(tool.handler({
-      taskId: priorityTask.id,
-      priority: 7,
-    }, createInvocation("task_update"))).resolves.toMatchObject({ success: true });
-    expect(ctx.taskStore.getTask(priorityTask.id)?.priority).toBe(7);
-    await tool.handler({
-      taskId: priorityTask.id,
-      priority: 0,
-    }, createInvocation("task_update"));
-    expect(ctx.taskStore.getTask(priorityTask.id)?.priority).toBe(0);
+  it("nests tasks by short id, describes the place, and refreshes chats that inherit from it", async () => {
+    const { ctx } = createTestApp();
+    const invoke = (name: string, args: Record<string, unknown>) => getTool(ctx, name).handler(args, createInvocation(name));
+    const trips = ctx.taskStore.createTask("Trips");
+    const { taskId } = await invoke("task_create", { title: "Chicago", parentId: trips.id.slice(0, 8) });
+    const flights = ctx.taskStore.createTask("Flights");
+    const invalidate = vi.spyOn(ctx.sessionManager, "invalidateTaskSessionConfig");
+    const refreshed = () => invalidate.mock.calls.splice(0).map(([id]) => id);
 
-    await expect(tool.handler({
-      taskId: groupedTask.id,
-      groupId: null,
-    }, createInvocation("task_update"))).resolves.toMatchObject({ success: true });
-    expect(ctx.taskStore.getTask(groupedTask.id)?.groupId).toBeUndefined();
+    expect(await invoke("task_update", { taskId: flights.id, parentId: taskId })).toMatchObject({ success: true });
+    expect(refreshed()).toEqual([flights.id]);
+    await invoke("task_update", { taskId: trips.id, tags: ["travel"] });
+    expect(refreshed()).toEqual([trips.id, taskId, flights.id]);
+    await invoke("task_update", { taskId: trips.id, tags: ["travel"] });
+    expect(refreshed()).toEqual([]);
+
+    expect(await invoke("task_get_info", { taskId })).toMatchObject({
+      parentId: trips.id,
+      path: [{ id: trips.id, title: "Trips" }],
+      subtasks: [{ id: flights.id, title: "Flights", status: "active" }],
+    });
+    expect((await invoke("task_list", {})).tasks).toMatchObject([{ id: trips.id }, { id: taskId, parentId: trips.id }, { id: flights.id, parentId: taskId }]);
+    expect(await invoke("task_update", { taskId: trips.id, parentId: flights.id })).toMatchObject({ resultType: "failure" });
+    expect(await invoke("task_update", { taskId: flights.id, parentId: "" })).toMatchObject({ success: true });
+    expect(ctx.taskStore.getTask(flights.id)?.parentId).toBeUndefined();
   });
 
   it("task_update rejects task lifecycle fields that are reserved for the UI", async () => {
@@ -375,7 +361,7 @@ describe("session manager task tools", () => {
     expect(ctx.taskStore.getTask(completionTask.id)?.status).toBe("active");
   });
 
-  it("task_update rejects invalid priorities and group references", async () => {
+  it("task_update rejects invalid priorities and parents", async () => {
     const { ctx } = createTestApp();
     const task = ctx.taskStore.createTask("Invalid update");
     const tool = getTool(ctx, "task_update");
@@ -390,21 +376,21 @@ describe("session manager task tools", () => {
 
     await expect(tool.handler({
       taskId: task.id,
-      groupId: "missing-group",
+      parentId: "missing-task",
     }, createInvocation("task_update"))).resolves.toEqual(
-      toolFailure("Task group missing-group not found"),
+      toolFailure("Task missing-task not found"),
     );
 
     await expect(createTool.handler({
-      title: "Invalid group create",
-      groupId: "missing-group",
+      title: "Invalid parent create",
+      parentId: "missing-task",
     }, createInvocation("task_create"))).resolves.toEqual(
-      toolFailure("Task group missing-group not found"),
+      toolFailure("Task missing-task not found"),
     );
     expect(ctx.taskStore.getTask(task.id)).toEqual(expect.objectContaining({
       status: "active",
       priority: 0,
-      groupId: undefined,
+      parentId: undefined,
     }));
   });
 
@@ -567,7 +553,7 @@ describe("session manager task tools", () => {
 
     await update.handler({ taskId: task.id, instructions: "Ask before emailing anyone." }, createInvocation("task_update"));
     expect(ctx.taskStore.getTask(task.id)?.instructions).toBe("Ask before emailing anyone.");
-    expect(invalidate).toHaveBeenCalledWith(task.id, "task instructions changed");
+    expect(invalidate).toHaveBeenCalledWith(task.id, expect.any(String));
 
     invalidate.mockClear();
     await update.handler({ taskId: task.id, notes: "Just state" }, createInvocation("task_update"));

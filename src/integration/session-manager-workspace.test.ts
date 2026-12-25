@@ -12,7 +12,6 @@ import { createTaskStore } from "../server/task-store.js";
 import { createSessionTitlesStore } from "../server/session-titles.js";
 import { createSessionWorkspaceStore } from "../server/session-workspace-store.js";
 import { openMemoryDatabase } from "../server/db.js";
-import { createTaskGroupStore } from "../server/task-group-store.js";
 import { makeAgentSessionStub } from "../server/__tests__/helpers.js";
 import { createSettingsStore } from "../server/settings-store.js";
 import { createSessionMetaStore } from "../server/session-meta-store.js";
@@ -87,14 +86,12 @@ describe("SessionManager workspace resolution", () => {
       sessionTitles,
       sessionWorkspaceStore,
       taskStore,
-      taskGroupStore: createTaskGroupStore(db, globalBus),
       settingsStore: createSettingsStore(db),
       checklistStore,
       config: { sessionMcpServers: {} },
     } as any) as any;
     const ctx = {
       taskStore,
-      taskGroupStore: createTaskGroupStore(db, globalBus),
       settingsStore: createSettingsStore(db),
       sessionMetaStore: createSessionMetaStore(db),
       sessionWorkspaceStore,
@@ -108,7 +105,6 @@ describe("SessionManager workspace resolution", () => {
       transcriptionService: { getStatus: vi.fn(), transcribe: vi.fn() },
       voiceJobManager: {} as any,
     } as AppContext;
-    manager.deps.taskGroupStore = ctx.taskGroupStore;
     manager.deps.settingsStore = ctx.settingsStore;
     manager.deps.checklistStore = ctx.checklistStore;
     return { ctx, manager, taskStore, sessionWorkspaceStore };

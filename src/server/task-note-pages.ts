@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 
-export type TaskNotesSource = "task" | "group";
 /** Notes up to this length go whole with a chat's messages; longer ones go as their start. */
 export const TASK_NOTES_BRIEF_LENGTH = 8000;
 /** Agents may not grow notes past this; it stays under the brief so every chat sees them whole. */
@@ -28,18 +27,16 @@ export function notesWriteRefusal(current: string, token: unknown): string | und
   const { notesWriteToken } = notesWriteTokenField(current);
   if (!notesWriteToken || token === notesWriteToken) return undefined;
   return token === undefined
-    ? "These notes are longer than the excerpt in your context. To change part of task notes use notesEdit; to replace them, read them to the end with task_get_info (task_group_list for group notes) and pass its notesWriteToken."
+    ? "These notes are longer than the excerpt in your context. To change part of task notes use notesEdit; to replace them, read them to the end with task_get_info and pass its notesWriteToken."
     : "These notes changed since you read them. Read them again and pass the new notesWriteToken.";
 }
 
 /** Why an agent may not save these notes; notes over the limit may still shrink step by step. */
-export function notesLengthRefusal(current: string, next: string, source: TaskNotesSource = "task"): string | undefined {
+export function notesLengthRefusal(current: string, next: string): string | undefined {
   if (next.length <= TASK_NOTES_MAX_LENGTH || next.length <= current.length) return undefined;
   const limit = TASK_NOTES_MAX_LENGTH.toLocaleString("en-US");
   const size = next.length.toLocaleString("en-US");
-  return source === "task"
-    ? `Task notes not saved: ${size} characters, limit ${limit}. ${CURRENT_NOTES_GUIDANCE} Read the full notes before a rewrite; retry only if current state needs an edit.`
-    : `Group notes not saved: ${size} characters, limit ${limit}. Retain only current constraints shared by the group. Drop stale and duplicate detail; do not copy it to Docs. If an unrecorded decision still matters to one task, use that task's history.`;
+  return `Task notes not saved: ${size} characters, limit ${limit}. ${CURRENT_NOTES_GUIDANCE} Read the full notes before a rewrite; retry only if current state needs an edit.`;
 }
 
 /** Notes length against the cap, so an agent knows its room before an edit is refused. */

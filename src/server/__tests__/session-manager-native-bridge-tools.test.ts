@@ -150,6 +150,8 @@ function createManager() {
     findTaskBySessionId: vi.fn().mockReturnValue(null),
     getTask: vi.fn().mockReturnValue(null),
     listTasks: vi.fn().mockReturnValue([]),
+    listAncestors: () => [],
+    listChildren: () => [],
     unlinkSession: vi.fn(),
   };
   const manager = new SessionManager({

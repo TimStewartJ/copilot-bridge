@@ -13,7 +13,8 @@ import type { ProvidersConfig } from "../providers/types.js";
 import type { TagStore } from "../tag-store.js";
 import { describeMomentumStamp, type MomentumFieldStamp } from "../../shared/momentum-age.js";
 import { applyNotesEdit, notesContinuationRefusal, notesLengthLabel, notesLengthRefusal, notesWriteRefusal, notesWriteTokenField, readTaskNotesPage, TASK_NOTES_MAX_LENGTH } from "../task-note-pages.js";
-import { ensureTagStore, ensureTask } from "./helpers.js";
+import { inheritedTaskConfigChanged, invalidateTaskSubtreeConfig } from "../task-tree-config.js";
+import { ensureTagStore, ensureTask, resolveParentId } from "./helpers.js";
 import {
   InvalidTaskHistoryEntryError,
   MAX_TASK_HISTORY_LIST_LIMIT,
@@ -93,7 +94,7 @@ type TaskUpdateArgs = {
   notesEdit?: { old_str: string; new_str: string };
   notesWriteToken?: string;
   cwd?: string;
-  groupId?: string | null;
+  parentId?: string | null;
   doneWhen?: string | null;
   playbook?: string | null;
   tags?: string[];
@@ -108,10 +109,10 @@ type TaskUpdateMomentumArgs = {
   deferred?: boolean;
   followUp: { mode: "set" | "keep" | "clear"; nextTouchAt?: string };
 };
-type TaskGetInfoArgs = { taskId: string; notesSource?: "task" | "group"; offset?: number; revision?: string };
+type TaskGetInfoArgs = { taskId: string; notesSource?: "task"; offset?: number; revision?: string };
 type TaskHistoryAddArgs = { taskId: string; text: string };
 type TaskHistoryListArgs = { taskId: string; limit?: number; before?: number; query?: string };
-type TaskCreateArgs = { title: string; kind?: "task" | "ongoing"; tags?: string[]; groupId?: string | null };
+type TaskCreateArgs = { title: string; kind?: "task" | "ongoing"; tags?: string[]; parentId?: string | null };
 
 export function createTaskToolDefinitions(ctx: AppContext): BridgeToolDefinition[] {
   return [
@@ -211,7 +212,7 @@ export function createTaskToolDefinitions(ctx: AppContext): BridgeToolDefinition
         },
         notesWriteToken: { type: "string", description: "Required to replace long notes; take from task_get_info's last page or your last task_update." },
         cwd: { type: "string", description: "Task working directory." },
-        groupId: { anyOf: [{ type: "string" }, { type: "null" }], description: "Task group ID; empty string/null ungroups." },
+        parentId: { anyOf: [{ type: "string" }, { type: "null" }], description: "Parent task ID; null or empty for the top level." },
         doneWhen: { anyOf: [{ type: "string" }, { type: "null" }], description: "Definition of done; null clears." },
         playbook: { anyOf: [{ type: "string" }, { type: "null" }], description: "Default skill for task chats unless overridden. Pin on request or if the work clearly fits one playbook. Null clears." },
         tags: { type: "array", items: { type: "string" }, description: "Replace tag names; creates missing tags." },
@@ -233,7 +234,11 @@ export function createTaskToolDefinitions(ctx: AppContext): BridgeToolDefinition
       if (args.notes !== undefined) updates.notes = args.notes;
       if (args.instructions !== undefined) updates.instructions = args.instructions;
       if (args.cwd !== undefined) updates.cwd = args.cwd;
-      if (args.groupId !== undefined) updates.groupId = args.groupId;
+      if (args.parentId !== undefined) {
+        const parent = resolveParentId(ctx, args.parentId);
+        if (!parent.ok) return toolFailure(parent.error);
+        updates.parentId = parent.value;
+      }
       if (args.doneWhen !== undefined) updates.doneWhen = args.doneWhen;
       if (args.playbook !== undefined) {
         if (args.playbook !== null && args.playbook !== "" && !ctx.skillCatalog?.findPlaybook(args.playbook)) {
@@ -243,7 +248,7 @@ export function createTaskToolDefinitions(ctx: AppContext): BridgeToolDefinition
       }
       const hasTags = Array.isArray(args.tags);
       if (args.notes !== undefined && args.notesEdit !== undefined) return toolFailure("Pass notes or notesEdit, not both.");
-      if (Object.keys(updates).length === 0 && !hasTags && args.notesEdit === undefined) return toolFailure("No fields to update. Provide at least one of: title, kind, muted, priority, instructions, notes, notesEdit, cwd, groupId, doneWhen, playbook, tags");
+      if (Object.keys(updates).length === 0 && !hasTags && args.notesEdit === undefined) return toolFailure("No fields to update. Provide at least one of: title, kind, muted, priority, instructions, notes, notesEdit, cwd, parentId, doneWhen, playbook, tags");
       const task = ensureTask(ctx, args.taskId);
       if (!task.ok) return toolFailure(task.error);
       const refusal = args.notes === undefined ? undefined : notesWriteRefusal(task.value.notes, args.notesWriteToken);
@@ -273,8 +278,8 @@ export function createTaskToolDefinitions(ctx: AppContext): BridgeToolDefinition
         }
       }
       // Instructions are part of the system prompt, which cached chats only rebuild on resume.
-      if ((updatedTask.instructions ?? "") !== (task.value.instructions ?? "")) {
-        ctx.sessionManager.invalidateTaskSessionConfig(task.value.id, "task instructions changed");
+      if (inheritedTaskConfigChanged(task.value, updatedTask)) {
+        invalidateTaskSubtreeConfig(ctx, task.value.id, "task instructions or parent changed");
       }
       if (Array.isArray(args.tags) && tagStore) {
         const tagIds = args.tags.map((name: string) => {
@@ -282,7 +287,11 @@ export function createTaskToolDefinitions(ctx: AppContext): BridgeToolDefinition
           if (existing) return existing.id;
           return tagStore.createTag(name).id;
         });
+        const previousTagIds = new Set(tagStore.getEntityTags("task", task.value.id).map((tag) => tag.id));
         tagStore.setEntityTags("task", task.value.id, tagIds, toolEditActor(invocation));
+        if (previousTagIds.size !== tagIds.length || tagIds.some((id) => !previousTagIds.has(id))) {
+          invalidateTaskSubtreeConfig(ctx, task.value.id, "task tags changed");
+        }
       }
       const fields = [...Object.keys(updates), ...(hasTags ? ["tags"] : [])].join(", ");
       const notesSize = updates.notes === undefined ? "" : `. Notes are now ${notesLengthLabel(updatedTask.notes)}${updatedTask.notes.length > TASK_NOTES_MAX_LENGTH ? "; edits may only shorten them until they fit" : ""}.`;
@@ -443,12 +452,12 @@ export function createTaskToolDefinitions(ctx: AppContext): BridgeToolDefinition
     },
   }),
   defineBridgeTool("task_get_info", {
-    description: "Read task details, instructions, notes, links, checklist, nextAction/waitingOn stamps (who/when) and history count. Entries: task_history_list.",
+    description: "Read task details, path, subtasks, instructions, notes, links, checklist, nextAction/waitingOn stamps (who/when) and history count. Entries: task_history_list.",
     parameters: {
       type: "object",
       properties: {
         taskId: { type: "string", description: "Exact ID from task_list or chat context; never guess." },
-        notesSource: { type: "string", enum: ["task", "group"], description: "Page only task or current group notes." },
+        notesSource: { type: "string", enum: ["task"], description: "Page only the notes." },
         offset: { type: "integer", minimum: 0, description: "nextOffset from excerpt or page." },
         revision: { type: "string", description: "Required with offset: revision from that nextOffset. If notes changed, restart without offset." },
       },
@@ -460,13 +469,11 @@ export function createTaskToolDefinitions(ctx: AppContext): BridgeToolDefinition
       const task = ensureTask(ctx, args.taskId);
       if (!task.ok) return toolFailure(task.error);
       if (args.notesSource) {
-        const group = args.notesSource === "group" && task.value.groupId ? ctx.taskGroupStore.getGroup(task.value.groupId) : undefined;
-        const notes = args.notesSource === "group" ? group?.notes ?? "" : task.value.notes;
+        const notes = task.value.notes;
         const refusal = notesContinuationRefusal(notes, args.offset ?? 0, args.revision);
         if (refusal) return toolFailure(refusal);
         return {
           taskId: task.value.id, notesSource: args.notesSource,
-          ...(args.notesSource === "group" ? { groupId: group?.id ?? null } : {}),
           ...readTaskNotesPage(notes, args.offset ?? 0),
         };
       }
@@ -485,6 +492,8 @@ export function createTaskToolDefinitions(ctx: AppContext): BridgeToolDefinition
         ...(task.value.waitingOn ? { waitingOnSet: stampView(stamps.waitingOn) } : {}),
         ...notesWriteTokenField(task.value.notes),
         ...compactTaskInfoSessionIds(task.value.sessionIds),
+        path: ctx.taskStore.listAncestors(task.value.id).map(({ id, title }) => ({ id, title })),
+        subtasks: ctx.taskStore.listChildren(task.value.id).map(({ id, title, status }) => ({ id, title, status })),
         tags,
         checklistItems: checklistItems.map((t) => ({ id: t.id, text: t.text, done: t.done, deadline: t.deadline ?? null })),
         historyCount: ctx.taskHistoryStore?.countEntries(task.value.id) ?? 0,
@@ -550,15 +559,15 @@ export function createTaskToolDefinitions(ctx: AppContext): BridgeToolDefinition
     },
   }),
   defineBridgeTool("task_list", {
-    description: "List all tasks with their IDs, titles, kinds, muted and deferred states, statuses, and group IDs",
+    description: "List all tasks with their IDs, titles, kinds, muted and deferred states, statuses, and parent IDs. Tasks can nest.",
     parameters: { type: "object", properties: {} },
     handler: async () => {
-      return { tasks: ctx.taskStore.listTasks().map((t) => ({ id: t.id, title: t.title, kind: t.kind, muted: t.muted, deferred: t.deferred, status: t.status, groupId: t.groupId })) };
+      return { tasks: ctx.taskStore.listTasks().map((t) => ({ id: t.id, title: t.title, kind: t.kind, muted: t.muted, deferred: t.deferred, status: t.status, parentId: t.parentId })) };
     },
   }),
   defineBridgeTool("task_create", {
     description: "Create a new task",
-    parameters: { type: "object", properties: { title: { type: "string", description: "The task title" }, kind: { type: "string", enum: ["task", "ongoing"], description: "Task kind. Defaults to task." }, tags: { type: "array", items: { type: "string" }, description: "Tag names to set on this task. Creates tags if they don't exist." }, groupId: { anyOf: [{ type: "string" }, { type: "null" }], description: "Optional task group ID to create the task in" } }, required: ["title"] },
+    parameters: { type: "object", properties: { title: { type: "string", description: "The task title" }, kind: { type: "string", enum: ["task", "ongoing"], description: "Task kind. Defaults to task." }, tags: { type: "array", items: { type: "string" }, description: "Tag names to set on this task. Creates tags if they don't exist." }, parentId: { anyOf: [{ type: "string" }, { type: "null" }], description: "Parent task ID; null or empty for the top level." } }, required: ["title"] },
     handler: async (args: TaskCreateArgs) => {
       let tagStore: TagStore | undefined;
       if (Array.isArray(args.tags) && args.tags.length > 0) {
@@ -566,9 +575,11 @@ export function createTaskToolDefinitions(ctx: AppContext): BridgeToolDefinition
         if (!tagStoreResult.ok) return toolFailure(tagStoreResult.error);
         tagStore = tagStoreResult.value;
       }
+      const parent = resolveParentId(ctx, args.parentId ?? null);
+      if (!parent.ok) return toolFailure(parent.error);
       let task;
       try {
-        task = ctx.taskStore.createTask(args.title, args.groupId, args.kind);
+        task = ctx.taskStore.createTask(args.title, parent.value, args.kind);
       } catch (error) {
         if (error instanceof InvalidTaskUpdateError) return toolFailure(error.message);
         throw error;

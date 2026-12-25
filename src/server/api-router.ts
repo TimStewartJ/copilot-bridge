@@ -125,6 +125,7 @@ import {
   resolveWorkItemUnlink,
 } from "./task-link-identity.js";
 import { deleteTaskWithOwnedState, isTaskUntouched } from "./task-deletion.js";
+import { captureSubtasksForDeletion, inheritedTaskConfigChanged, invalidateTaskSubtreeConfig } from "./task-tree-config.js";
 import type { GitWorktreeHead, TaskGitStatusResponse } from "./git-worktree-status.js";
 import { PendingInteractionError } from "./pending-interaction-validation.js";
 import { getDeviceHibernateCommand, requestDeviceHibernate, type DeviceHibernateCommand } from "./platform.js";
@@ -1126,6 +1127,7 @@ export function createApiRouter(
       sharedSessionCount: counts.shared,
       busySessionIds,
       triggerCount: ctx.triggerStore?.list({ taskId, includeInactive: true }).length ?? 0,
+      subtaskCount: ctx.taskStore.listChildren(taskId).length,
       fingerprint: createHash("sha1").update([...sessionIds].sort().join("\n")).digest("hex"),
     };
   }
@@ -3349,19 +3351,8 @@ export function createApiRouter(
     }
   });
 
-  router.put("/tasks/reorder", (req, res) => {
-    const { taskIds } = req.body;
-    if (!Array.isArray(taskIds)) return res.status(400).json({ error: "taskIds array is required" });
-    try {
-      const tasks = ctx.taskStore.reorderTasks(taskIds);
-      res.json({ tasks: toClientTasks(tasks) });
-    } catch (err) {
-      res.status(400).json({ error: String(err) });
-    }
-  });
-
   router.post("/tasks", (req, res) => {
-    const { title, groupId, kind, workItem, workItems } = req.body;
+    const { title, parentId, kind, workItem, workItems } = req.body;
     if (!title) return res.status(400).json({ error: "title is required" });
     if (workItems !== undefined && (!Array.isArray(workItems) || workItems.length > MAX_INITIAL_WORK_ITEMS)) {
       return res.status(400).json({ error: `workItems must be an array of at most ${MAX_INITIAL_WORK_ITEMS} work items` });
@@ -3379,7 +3370,7 @@ export function createApiRouter(
       initialWorkItems.push(resolved.value);
     }
     try {
-      const task = ctx.taskStore.createTask(title, groupId, kind, initialWorkItems);
+      const task = ctx.taskStore.createTask(title, parentId, kind, initialWorkItems);
       res.json({ task: toClientTaskResponse(task) });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -3528,7 +3519,6 @@ export function createApiRouter(
         return res.status(400).json({ error: formatUnknownFieldsError(unknownFields) });
       }
       const previous = ctx.taskStore.getTask(req.params.id);
-      const previousInstructions = previous?.instructions ?? "";
       const task = ctx.taskStore.updateTask(req.params.id, {
         title: req.body?.title,
         kind: req.body?.kind,
@@ -3541,15 +3531,15 @@ export function createApiRouter(
         playbook: req.body?.playbook,
         priority: req.body?.priority,
         cwd: req.body?.cwd,
-        groupId: req.body?.groupId,
+        parentId: req.body?.parentId,
         doneWhen: req.body?.doneWhen,
         nextAction: req.body?.nextAction,
         waitingOn: req.body?.waitingOn,
         nextTouchAt: req.body?.nextTouchAt,
       }, requestEditActor(req.headers));
       // Instructions are part of the system prompt, which cached chats only rebuild on resume.
-      if ((task.instructions ?? "") !== previousInstructions) {
-        ctx.sessionManager.invalidateTaskSessionConfig(task.id, "task instructions changed");
+      if (previous && inheritedTaskConfigChanged(previous, task)) {
+        invalidateTaskSubtreeConfig(ctx, task.id, "task instructions or parent changed");
       }
       if (previous?.status === "active" && task.status === "archived") {
         try {
@@ -3573,6 +3563,26 @@ export function createApiRouter(
           ? 404
           : 400;
       res.status(status).json({ error: message });
+    }
+  });
+
+  router.put("/tasks/:id/move", (req, res) => {
+    const previous = ctx.taskStore.getTask(req.params.id);
+    if (!previous) return res.status(404).json({ error: "Task not found" });
+    const { parentId, beforeId } = isRecord(req.body) ? req.body : {};
+    if (parentId !== null && typeof parentId !== "string") {
+      return res.status(400).json({ error: "parentId must be a string or null" });
+    }
+    if (beforeId !== undefined && beforeId !== null && typeof beforeId !== "string") {
+      return res.status(400).json({ error: "beforeId must be a string or null" });
+    }
+    try {
+      const task = ctx.taskStore.moveTask(previous.id, { parentId, beforeId }, requestEditActor(req.headers));
+      if (inheritedTaskConfigChanged(previous, task)) invalidateTaskSubtreeConfig(ctx, task.id, "task parent changed");
+      res.json({ task: toClientTaskResponse(task) });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      res.status(err instanceof InvalidTaskUpdateError ? 400 : 500).json({ error: message });
     }
   });
 
@@ -3680,7 +3690,9 @@ export function createApiRouter(
         ? isTaskUntouched(ctx, task)
         : preview.sessionCount === 0;
       if (nothingToDecide) {
+        const refreshSubtasks = captureSubtasksForDeletion(ctx, taskId);
         const { deletedTriggerIds } = ctx.taskStore.deleteTaskCascade(taskId);
+        refreshSubtasks();
         for (const triggerId of deletedTriggerIds) {
           ctx.globalBus.emit({ type: "trigger:changed", taskId, triggerId });
         }

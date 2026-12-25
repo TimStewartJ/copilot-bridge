@@ -26,7 +26,7 @@ quiet, dense with information, and calm until something needs attention.
    warning does not turn its section yellow (`Notice`, `Badge`, `DS.tone`). A state shown without
    words is a `StatusIcon` glyph, never a bare coloured dot, so states stay apart for colour-blind
    readers and at small sizes. Something healthy or ordinary has no colour. A user's own colours
-   (groups, tags) mark identity with an `IdentitySwatch` square or a tag, never a tinted box and
+   (tags) mark identity with an `IdentitySwatch` square or a tag, never a tinted box and
    never a circle, which is kept for status.
 5. **Accent is never a fill.** It marks what is waiting on the reader (`DS.text.attention`), links,
    and keyboard focus (`DS.focus`). Selection is a neutral fill (`DS.row.selected`,
@@ -89,7 +89,7 @@ The palette is neutral grey with no tint. Text has three levels: `text-primary` 
 `text-secondary` for labels and detail, `text-faint` for metadata. `text-muted` is an alias of
 secondary, kept so existing screens stay readable. Each state colour has a text value, a badge
 surface (`*-surface`) and a brighter glyph value (`icon-*`) that only needs 3:1 because it is a
-graphic. Group and tag colours are `identity-*` swatches and are never used for state.
+graphic. Tag colours are `identity-*` swatches and are never used for state.
 `surface-contrast.test.ts` holds the numbers: 4.5:1 for text and badges, 3:1 for glyphs and input
 edges, minimum steps between text levels and between surfaces, and an APCA floor for dark text.
 
@@ -124,12 +124,15 @@ as urgency when it means that more is still coming.
 Task navigation, the phone task list and task headers show attention rather than routine
 activity. A question gets `needs-input` and "Needs you"; unread information gets "New replies", drawn
 as `unread`, or as `unread-working` while a turn is running. A known lack of continuation gets `review` and
-"Needs a look" ("Review" in narrow rows); a saved wait with no revisit date and nothing checking on it
-counts as no continuation. Reached revisits retain their cue. In task rows, a task with no attention
-mark and a turn running shows the `working` spinner, which is not counted as attention. A reached
-revisit gives the leading slot to the spinner while a turn runs and keeps its "Revisit" badge. Scheduled,
-deferred tasks and waits with a date or a check otherwise leave the leading slot blank. Show that context
-in hover text, metadata or task details, and keep lifecycle labels separate from attention.
+"Needs a look"; a saved wait with no revisit date and nothing checking on it counts as no continuation,
+and a task that only holds subtasks never gets it. Reached revisits retain their cue.
+The task tree draws the mark alone, in one column at the end of each row so it can be scanned at any
+depth, with its words in hover text; `review` is dimmed there because it marks nothing going on. A folded
+task shows the most pressing mark under it and how many tasks it hides. A task with no attention mark and
+a turn running shows the `working` spinner, which is not counted as attention, and so does a reached
+revisit while a turn runs. Scheduled, deferred tasks and waits with a date or a check otherwise have no
+mark. Show that context in hover text, metadata or task details, and keep lifecycle labels separate from
+attention.
 Loading has one message per view. Shared source gaps use one activity-data disclosure with affected
 tasks, rather than repeating Unknown badges. Individual `unknown` marks are for task-specific
 problems. A failed refresh keeps the previous reading, explicitly labelled stale; incomplete
@@ -198,8 +201,8 @@ hover/selected rows and constrained panes.
 | A state in a word or two | `Badge` (put the matching `StatusIcon decorative` inside it) |
 | A message or run that used Autopilot | `AutopilotBadge`; `AutopilotIcon` where only the mark fits |
 | A state with no room for words: a row, a tile corner, a nav icon | `StatusIcon` (`DS.status.corner` on a tile) |
-| A group's or tag's colour beside its name | `IdentitySwatch`; tag names use `IDENTITY_TINT` + `IDENTITY_TEXT` |
-| Choosing a group's, tag's or other named thing's colour | `IdentityColorChoice` |
+| A tag's colour beside its name | `IdentitySwatch`; tag names use `IDENTITY_TINT` + `IDENTITY_TEXT` |
+| Choosing a tag's or other named thing's colour | `IdentityColorChoice` |
 | How many things want attention | `CountBadge` |
 | Facts on one quiet line | `MetaLine` |
 | Something the reader should know | `Notice` (neutral surface, toned icon and title) |
@@ -211,6 +214,7 @@ hover/selected rows and constrained panes.
 | A user's tag | `TagPill` (`DS.tag`) |
 | A row in a list, a menu, a dialog, a sheet | `DS.row`, `DS.surface.floating`, `.dialog` + `.scrim`, `.sheet` |
 | A short menu or list opened from a button (a sheet from the bottom on a phone) | `Sheet` (`design/Sheet.tsx`), rows from `DS.menu.item` |
+| Tasks in their tree | `TaskTree` (`components/task-tree/`); a task's place as text is `TaskPath` |
 | A right-click or long-press action | `CtxItem` in `ContextMenu`; `CtxCopyId` for copying an ID. Use `tone` for danger, warning or the current choice, not a custom button style. |
 
 When a selector's choices already explain its purpose, `FormRow hideLabel` keeps the label available

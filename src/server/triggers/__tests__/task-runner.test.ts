@@ -4,7 +4,6 @@ import { LEASE_MS } from "../../chat-work-runner.js";
 import type { DatabaseSync } from "../../db.js";
 import { createGlobalBus, type StatusEvent } from "../../global-bus.js";
 import { SessionCapacityError } from "../../session-manager.js";
-import { createTaskGroupStore } from "../../task-group-store.js";
 import { createTaskHistoryStore } from "../../task-history-store.js";
 import { createTaskStore } from "../../task-store.js";
 import { createTriggerStore } from "../store.js";
@@ -31,8 +30,7 @@ function setup(input: Partial<TriggerCreate> = {}) {
   const events: StatusEvent[] = [];
   bus.subscribe((event) => events.push(event));
   const taskStore = createTaskStore(db, bus);
-  const group = createTaskGroupStore(db, bus).createGroup("Ops");
-  const owner = taskStore.createTask("Release train", group.id);
+  const owner = taskStore.createTask("Release train");
   const store = createTriggerStore(db);
   const trigger = store.create({
     name: "Daily review",
@@ -63,7 +61,7 @@ function setup(input: Partial<TriggerCreate> = {}) {
     sessionMetaStore: sessionMetaStore as any,
     globalBus: bus,
   });
-  return { bus, events, taskStore, owner, group, store, trigger, sm, sessionMetaStore, runner };
+  return { bus, events, taskStore, owner, store, trigger, sm, sessionMetaStore, runner };
 }
 
 async function runOnce(runner: ReturnType<typeof createTriggerTaskRunner>) {
@@ -147,8 +145,8 @@ describe("trigger task runner", () => {
     runner.shutdown();
   });
 
-  it("creates tasks in the owner's group, one open task at a time", async () => {
-    const { taskStore, group, store, trigger, sm, runner } = setup({
+  it("creates tasks under the owner task, one open task at a time", async () => {
+    const { taskStore, owner, store, trigger, sm, runner } = setup({
       action: { kind: "new_task", title: "Triage new alerts" },
       when: { kind: "every", seconds: 300 },
       maxRuns: 5,
@@ -156,7 +154,7 @@ describe("trigger task runner", () => {
 
     await runOnce(runner);
     const made = store.get(trigger.id)!.lastTaskId!;
-    expect(taskStore.getTask(made)).toMatchObject({ title: "Triage new alerts", groupId: group.id, sessionIds: ["chat-1"] });
+    expect(taskStore.getTask(made)).toMatchObject({ title: "Triage new alerts", parentId: owner.id, sessionIds: ["chat-1"] });
     expect(store.isTriggerMadeTask(made)).toBe(true);
 
     await vi.advanceTimersByTimeAsync(300_000);

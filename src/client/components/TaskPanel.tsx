@@ -2,7 +2,7 @@ import TaskDatesSection, { useTaskDatesQuery } from "../calendar/TaskDatesSectio
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
-import type { Task, TaskGroup, Session } from "../api";
+import type { Task, Session } from "../api";
 import { fetchTaskGitStatus, patchTask, startTaskPageChat, startTaskTidy } from "../api";
 import { useToast } from "../useToast";
 import { useTaskWorkspace } from "../hooks/useTaskWorkspace";
@@ -24,6 +24,9 @@ import TaskPageSection, { RemoveTaskPageItem, TaskPageSlot, useTaskPageQuery } f
 import TaskHistorySheet, { describeHistoryActor, useTaskHistory } from "./TaskHistorySheet";
 import { TagPillList } from "./TagPill";
 import TagPicker from "./TagPicker";
+import MoveTaskDialog from "./task-tree/MoveTaskDialog";
+import type { TaskMove } from "./task-tree/task-tree-model";
+import { SubtasksSection, TaskPath } from "./TaskPlace";
 import TaskKindBadge from "./TaskKindBadge";
 import {
   FolderOpen,
@@ -53,7 +56,7 @@ import { CtxItem } from "./ContextMenu";
 import WorkspaceDetailsSheet from "./WorkspaceDetailsSheet";
 import { LoadingSkeletonRegion, Skeleton, SkeletonRow, SkeletonText } from "./shared/Skeleton";
 import { DS, cx } from "../design/tokens";
-import { Button, IconButton, Section, IdentitySwatch } from "../design/primitives";
+import { Button, IconButton, Section } from "../design/primitives";
 import {
   WorkItemList,
   PullRequestList,
@@ -75,7 +78,6 @@ function getPathTail(path: string): string {
 
 interface TaskPanelProps {
   task: Task | null;
-  taskGroups?: TaskGroup[];
   sessions: Session[];
   activeSessionId: string | null;
   onSelectSession: (sessionId: string) => void;
@@ -101,7 +103,11 @@ interface TaskPanelProps {
   onReloadSession?: (sessionId: string) => void;
   onMarkUnread?: (sessionId: string) => void;
   hasDraft?: (sessionId: string) => boolean;
-  onMoveTaskToGroup?: (taskId: string, groupId: string | undefined) => void;
+  onSelectTask?: (taskId: string) => void;
+  /** Off beside the task's overview, which lists the subtasks itself. */
+  showSubtasks?: boolean;
+  onNewTask?: (parentId?: string) => void;
+  onMoveTask?: (taskId: string, move: TaskMove) => void;
   onRefresh?: () => Promise<void>;
   onViewDashboard?: (taskId: string) => void;
   onMarkAllRead?: () => void;
@@ -155,7 +161,6 @@ export function TaskPanelRouteSkeleton() {
 }
 export default function TaskPanel({
   task,
-  taskGroups = [],
   sessions,
   activeSessionId,
   onSelectSession,
@@ -169,7 +174,7 @@ export default function TaskPanel({
   onArchiveSession,
   archivingIds,
   exitingIds,
-  tasks,
+  tasks = [],
   onLinkToTask,
   onUnlinkFromTask,
   onDeleteTask,
@@ -178,7 +183,10 @@ export default function TaskPanel({
   onReloadSession,
   onMarkUnread,
   hasDraft,
-  onMoveTaskToGroup,
+  onSelectTask,
+  showSubtasks = true,
+  onNewTask,
+  onMoveTask,
   onRefresh,
   onViewDashboard,
   onMarkAllRead,
@@ -210,7 +218,7 @@ export default function TaskPanel({
   const startPage = (taskId: string) => startPresetChat(() => startTaskPageChat(taskId), {
     starting: "Starting a chat to make the page", failed: "Couldn't start the page chat",
   });
-  const ws = useTaskWorkspace(task ?? undefined, taskGroups, sessions);
+  const ws = useTaskWorkspace(task ?? undefined, tasks, sessions);
   const {
     enrichedWIs,
     enrichedPRs,
@@ -230,7 +238,7 @@ export default function TaskPanel({
     setNewChecklistItemText,
     linkedSessions,
     taskOwnTags,
-    taskGroup: group,
+    ancestors,
     inheritedTagIds,
     effectiveTags,
     relatedDocs,
@@ -248,6 +256,7 @@ export default function TaskPanel({
   const [momentumTask, setMomentumTask] = useState(task);
   const [isUpdatingCompletion, setIsUpdatingCompletion] = useState(false);
   const [taskMenuPosition, setTaskMenuPosition] = useState<{ x: number; y: number } | null>(null);
+  const [moveOpen, setMoveOpen] = useState(false);
   const [checklistComposerOpen, setChecklistComposerOpen] = useState(false);
   const [agentSetupExpanded, setAgentSetupExpanded] = useState(getTaskPanelAgentSetupExpanded);
   const sessionMap = useMemo(() => new Map(sessions.map((session) => [session.sessionId, session])), [sessions]);
@@ -445,7 +454,7 @@ export default function TaskPanel({
   const completionFooterNote = completionState.ctaState === "ready"
     ? currentTask.doneWhen?.trim() || undefined
     : completionState.ctaDescription;
-  const hasHeaderMeta = currentTask.kind === "ongoing" || Boolean(group) || effectiveTags.length > 0;
+  const hasHeaderMeta = currentTask.kind === "ongoing" || effectiveTags.length > 0;
   const tagPicker = onSetTaskTags ? (
     <TagPicker
       selectedTagIds={taskOwnTags.map((tag) => tag.id)}
@@ -501,6 +510,7 @@ export default function TaskPanel({
       >
         <div className="mx-auto w-full max-w-3xl">
         <header className="space-y-1 px-4 pb-1 pt-4">
+          <TaskPath ancestors={ancestors} onSelectTask={onSelectTask} />
           <div className="flex items-start gap-1">
             {onViewDashboard ? (
               <button
@@ -541,12 +551,6 @@ export default function TaskPanel({
           {hasHeaderMeta && (
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
             <TaskKindBadge kind={currentTask.kind} />
-            {group && (
-              <div className="flex shrink-0 items-center gap-1.5 text-xs text-text-muted" title={`Group: ${group.name}`}>
-                <IdentitySwatch color={group.color} />
-                <span className="max-w-[140px] truncate">{group.name}</span>
-              </div>
-            )}
             {(effectiveTags.length > 0 || tagPicker) && (
               <div className="flex min-w-0 flex-wrap items-center gap-1">
                 {/* Tags are removed from the picker, not with a tiny inline ×. */}
@@ -641,6 +645,8 @@ export default function TaskPanel({
               className="-mx-3 min-w-0 overflow-x-hidden"
             />
           </Section>
+
+          {showSubtasks && <SubtasksSection taskId={task.id} tasks={tasks} onSelectTask={onSelectTask} onNewSubtask={onNewTask && (() => onNewTask(task.id))} />}
 
           <div
             data-testid="task-panel-lower"
@@ -877,18 +883,21 @@ export default function TaskPanel({
               onTaskUpdated={onTasksChanged}
             />
           )}
+          {moveOpen && onMoveTask && (
+            <MoveTaskDialog task={currentTask} tasks={tasks} onMove={(move) => onMoveTask(currentTask.id, move)} onClose={() => setMoveOpen(false)} />
+          )}
           {taskMenuPosition && (
             <TaskContextMenu
               task={currentTask}
               position={taskMenuPosition}
-              taskGroups={taskGroups}
               sessionMap={sessionMap}
               isUnread={isUnread}
               activeSessionId={activeSessionId}
               actions={{
                 onUpdateTask: (taskId, updates) => { void onUpdateTask(taskId, updates); },
                 onDeleteTask,
-                onMoveTaskToGroup,
+                onAddSubtask: onNewTask && currentTask.status === "active" ? () => onNewTask(currentTask.id) : undefined,
+                onMoveTo: onMoveTask ? () => setMoveOpen(true) : undefined,
               }}
               onClose={() => setTaskMenuPosition(null)}
               renderLeadingItems={(closeMenu) => (

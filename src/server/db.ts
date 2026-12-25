@@ -340,7 +340,7 @@ function initSchema(db: DatabaseSync): void {
       muted INTEGER NOT NULL DEFAULT 0,
       deferred INTEGER NOT NULL DEFAULT 0,
       status TEXT NOT NULL DEFAULT 'active',
-      groupId TEXT,
+      parentId TEXT,
       cwd TEXT,
       notes TEXT NOT NULL DEFAULT '',
       instructions TEXT NOT NULL DEFAULT '',
@@ -421,18 +421,6 @@ function initSchema(db: DatabaseSync): void {
       prId INTEGER NOT NULL,
       provider TEXT NOT NULL DEFAULT 'ado',
       PRIMARY KEY (taskId, repoId, prId, provider)
-    );
-
-    -- Task groups
-    CREATE TABLE IF NOT EXISTS task_groups (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      color TEXT NOT NULL DEFAULT 'blue',
-      notes TEXT NOT NULL DEFAULT '',
-      "order" INTEGER NOT NULL DEFAULT 0,
-      collapsed INTEGER NOT NULL DEFAULT 0,
-      createdAt TEXT NOT NULL,
-      updatedAt TEXT NOT NULL
     );
 
     -- Bridge-owned session UX state overlay
@@ -1163,6 +1151,17 @@ function initSchema(db: DatabaseSync): void {
       if (!/duplicate column name/i.test(error instanceof Error ? error.message : String(error))) throw error;
     }
   }
+  // Older databases keep task_groups and tasks.groupId, unread, so a rollback still finds them.
+  if (!taskColumns.some(column => column.name === "parentId")) {
+    try {
+      db.exec("ALTER TABLE tasks ADD COLUMN parentId TEXT");
+    } catch (error) {
+      // The management job runner opens the same database and may have added it first.
+      // agent-text-audit: error (SQLite errors)
+      if (!/duplicate column name/i.test(error instanceof Error ? error.message : String(error))) throw error;
+    }
+  }
+  db.exec("CREATE INDEX IF NOT EXISTS idx_tasks_parentId ON tasks(parentId)");
 
   const managementJobColumns = db.prepare("PRAGMA table_info(management_jobs)").all() as Array<{ name: string }>;
   if (!managementJobColumns.some((column) => column.name === "originSessionId")) {

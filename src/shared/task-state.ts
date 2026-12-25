@@ -22,6 +22,8 @@ export interface TaskStateInput {
   inputCount: number;
   /** Enabled schedules plus active session defers: automation still working on the task. */
   automationCount: number;
+  /** It stands for its subtasks, so it is never called quiet. */
+  holdsSubtasks?: boolean;
   /** Linked chat status is unreadable, so the task may be working or waiting on the user. */
   sessionSignalsUnknown?: boolean;
 }
@@ -64,7 +66,7 @@ export function deriveTaskState(input: TaskStateInput, now: number = Date.now())
   if (input.deferred) return result("set_aside");
   if (input.busyCount > 0 || (idleDays !== null && idleDays < IN_MOTION_DAYS)) return result("in_motion");
   // Never offer to close a task whose conversations might be working or asking something.
-  if ((idleDays === null || idleDays >= QUIET_DAYS) && !futureRevisit && input.automationCount === 0 && !input.sessionSignalsUnknown) return result("gone_quiet");
+  if ((idleDays === null || idleDays >= QUIET_DAYS) && !futureRevisit && input.automationCount === 0 && !input.holdsSubtasks && !input.sessionSignalsUnknown) return result("gone_quiet");
   // Waiting on someone else, or on a revisit date the user chose.
   if (hasWait || futureRevisit) return result("waiting");
   if (input.nextAction?.trim()) return result("up_next");

@@ -1,11 +1,12 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { Check, CornerDownLeft, Search, X } from "lucide-react";
 import type { Task } from "../api";
-import { EmptyHint, IconButton, IdentitySwatch, Section } from "../design/primitives";
+import { EmptyHint, IconButton, Section } from "../design/primitives";
 import { cx, DS } from "../design/tokens";
-import { useTaskGroupsQuery } from "../hooks/queries/useTaskGroups";
 import useDueSetAsideIds from "../hooks/useDueSetAsideIds";
-import { buildGroupSections, isSetAsideTask, sortTasksByStatusAndOrder } from "../task-helpers";
+import { taskAncestors } from "../../shared/task-tree";
+import { isSetAsideTask } from "../task-helpers";
+import { buildTaskTreeRows, type TaskTreeRow } from "./task-tree/task-tree-model";
 import {
   isPickerCompositionKey,
   matchesTaskSearch,
@@ -17,6 +18,9 @@ import {
 } from "./task-picker-nav";
 
 const STICKY_HEADER_CLEARANCE_PX = 28;
+const NOTHING_FOLDED: ReadonlySet<string> = new Set();
+/** Deeper levels stop moving right, so a title always keeps some room. */
+const MAX_INDENT = 6;
 
 function HighlightedTitle({ title, terms }: { title: string; terms: readonly string[] }) {
   if (terms.length === 0) return <>{title}</>;
@@ -49,7 +53,6 @@ export default function ContextTaskPicker({
   onSelect: (id: string) => void;
   overview?: ReactNode;
 }) {
-  const { data: groups } = useTaskGroupsQuery();
   const dueIds = useDueSetAsideIds(tasks);
   const [search, setSearch] = useState("");
   const [preferredId, setPreferredId] = useState<string | null>(null);
@@ -68,28 +71,22 @@ export default function ContextTaskPicker({
 
   const active = useMemo(() => tasks.filter((task) => task.status === "active"), [tasks]);
   const terms = useMemo(() => parseTaskSearchTerms(search), [search]);
-  const sections = useMemo(() => {
-    const groupNames = new Map(groups?.map((group) => [group.id, group.name]));
-    const working: Task[] = [];
-    const aside: Task[] = [];
-    for (const task of active) {
-      const shelved = isSetAsideTask(task) && !dueIds.has(task.id);
-      const name = groupNames.get(task.groupId ?? "") ?? "Ungrouped";
-      if (matchesTaskSearch(terms, [task.title, name, shelved ? "set aside" : ""])) {
-        (shelved ? aside : working).push(task);
-      }
-    }
-    const results = buildGroupSections(working, groups ?? [])
-      .filter(({ tasks }) => tasks.length > 0)
-      .map(({ group, tasks }) => ({ group, tasks, label: group?.name ?? "Ungrouped" }));
-    if (aside.length) results.push({ group: null, tasks: sortTasksByStatusAndOrder(aside), label: "Set aside" });
-    return results;
-  }, [active, groups, dueIds, terms]);
+  const { rows, aside } = useMemo(() => {
+    const byId = new Map(tasks.map((task) => [task.id, task]));
+    const shelved = (task: Task) => isSetAsideTask(task) && !dueIds.has(task.id);
+    const matches = (task: Task) => task.status === "active" && matchesTaskSearch(terms, [
+      ...taskAncestors(byId, task.id).map((ancestor) => ancestor.title), task.title, shelved(task) ? "set aside" : "",
+    ]);
+    return {
+      rows: buildTaskTreeRows(tasks, { isShown: (task) => matches(task) && !shelved(task), collapsed: NOTHING_FOLDED }),
+      aside: tasks.filter((task) => matches(task) && shelved(task)),
+    };
+  }, [dueIds, tasks, terms]);
 
   const selectableIds = useMemo(
-    () => sections.flatMap(({ tasks: groupTasks }) =>
-      groupTasks.filter((task) => task.id !== selectedTaskId).map((task) => task.id)),
-    [sections, selectedTaskId],
+    () => [...rows.filter((row) => !row.context).map((row) => row.task.id), ...aside.map((task) => task.id)]
+      .filter((id) => id !== selectedTaskId),
+    [aside, rows, selectedTaskId],
   );
   const activeTaskId = disabled
     ? null
@@ -139,6 +136,45 @@ export default function ContextTaskPicker({
     if (preferredId !== taskId) setPreferredId(taskId);
   };
 
+  const renderRow = ({ task, depth, context }: Pick<TaskTreeRow, "task" | "depth" | "context">) => {
+    const indent = { paddingLeft: `${12 + Math.min(depth, MAX_INDENT) * 16}px` };
+    // Here only to show where the matches under it sit.
+    if (context) {
+      return <div key={task.id} role="presentation" style={indent} className="truncate py-1.5 pr-3 text-xs text-text-faint">{task.title}</div>;
+    }
+    const selected = task.id === selectedTaskId;
+    const isActive = !selected && task.id === activeTaskId;
+    return (
+      <button
+        key={task.id}
+        id={optionId(task.id)}
+        ref={(node) => {
+          if (node) rowRefs.current.set(task.id, node);
+          else rowRefs.current.delete(task.id);
+        }}
+        type="button"
+        role="option"
+        aria-selected={isActive}
+        aria-current={selected ? "true" : undefined}
+        disabled={disabled || selected}
+        style={indent}
+        className={cx(
+          DS.menu.item,
+          (isActive || (selected && !activeTaskId)) && DS.row.selected,
+          Boolean(activeTaskId) && !isActive && "aria-[selected=false]:hover:bg-transparent!",
+        )}
+        onPointerMove={!selected ? (event) => handleRowPointerMove(task.id, event) : undefined}
+        onClick={() => onSelect(task.id)}
+      >
+        <span className={cx("min-w-0 flex-1 [overflow-wrap:anywhere]", (selected || isActive) && "text-text-primary")}>
+          <HighlightedTitle title={task.title} terms={terms} />
+        </span>
+        {selected && <Check size={16} aria-hidden="true" className="shrink-0 text-text-primary" />}
+        {isActive && <CornerDownLeft size={13} aria-hidden="true" className="shrink-0 text-text-faint" />}
+      </button>
+    );
+  };
+
   return (
     <>
       {active.length > 0 && (
@@ -156,7 +192,7 @@ export default function ContextTaskPicker({
             autoComplete="off"
             spellCheck={false}
             enterKeyHint={activeTaskId ? "go" : "search"}
-            placeholder="Filter tasks or groups…"
+            placeholder="Filter tasks…"
             className={cx(DS.field.inline, "min-h-10 md:min-h-8")}
             value={search}
             disabled={disabled}
@@ -192,55 +228,15 @@ export default function ContextTaskPicker({
           active.length > 2 ? "min-h-24" : "min-h-10",
         )}
       >
-        {sections.length === 0 && (
+        {rows.length + aside.length === 0 && (
           <EmptyHint className="px-3 py-2">{active.length ? "No matching tasks." : "No active tasks."}</EmptyHint>
         )}
-        {sections.map(({ group, label, tasks: groupTasks }) => (
-          <Section
-            key={group?.id ?? label}
-            role="group"
-            labelClassName="sticky top-0 bg-surface-overlay px-3"
-            label={
-              <span className="flex items-center gap-2 [overflow-wrap:anywhere]">
-                {group && <IdentitySwatch color={group.color} />}
-                {label}
-              </span>
-            }
-          >
-            {groupTasks.map((task) => {
-              const selected = task.id === selectedTaskId;
-              const isActive = !selected && task.id === activeTaskId;
-              return (
-                <button
-                  key={task.id}
-                  id={optionId(task.id)}
-                  ref={(node) => {
-                    if (node) rowRefs.current.set(task.id, node);
-                    else rowRefs.current.delete(task.id);
-                  }}
-                  type="button"
-                  role="option"
-                  aria-selected={isActive}
-                  aria-current={selected ? "true" : undefined}
-                  disabled={disabled || selected}
-                  className={cx(
-                    DS.menu.item,
-                    (isActive || (selected && !activeTaskId)) && DS.row.selected,
-                    Boolean(activeTaskId) && !isActive && "aria-[selected=false]:hover:bg-transparent!",
-                  )}
-                  onPointerMove={!selected ? (event) => handleRowPointerMove(task.id, event) : undefined}
-                  onClick={() => onSelect(task.id)}
-                >
-                  <span className={cx("min-w-0 flex-1 pl-4 [overflow-wrap:anywhere]", (selected || isActive) && "text-text-primary")}>
-                    <HighlightedTitle title={task.title} terms={terms} />
-                  </span>
-                  {selected && <Check size={16} aria-hidden="true" className="shrink-0 text-text-primary" />}
-                  {isActive && <CornerDownLeft size={13} aria-hidden="true" className="shrink-0 text-text-faint" />}
-                </button>
-              );
-            })}
+        {rows.length > 0 && <div role="group" aria-label="Tasks">{rows.map((row) => renderRow(row))}</div>}
+        {aside.length > 0 && (
+          <Section role="group" labelClassName="sticky top-0 bg-surface-overlay px-3" label="Set aside">
+            {aside.map((task) => renderRow({ task, depth: 0, context: false }))}
           </Section>
-        ))}
+        )}
       </div>
     </>
   );

@@ -12,7 +12,6 @@ import { createTaskStore } from "../task-store.js";
 import { recordTaskEdit, type RecordTaskEdit } from "../task-edit-telemetry.js";
 import { createTaskHistoryStore } from "../task-history-store.js";
 import { createCompletionReportStore } from "../completion-report-store.js";
-import { createTaskGroupStore } from "../task-group-store.js";
 import { createSettingsStore } from "../settings-store.js";
 import { createSessionMetaStore } from "../session-meta-store.js";
 import { createSessionWorkspaceStore } from "../session-workspace-store.js";
@@ -88,7 +87,6 @@ export function createTestApp(overrides?: Partial<AppContext>, routerOptions: Ap
   const sessionManager = createMockSessionManager();
   const recordEdit: RecordTaskEdit = (actor, edit) => recordTaskEdit(ctx, actor, edit);
   const taskStore = overrides?.taskStore ?? createTaskStore(db, globalBus, { runtimePaths, recordEdit });
-  const taskGroupStore = createTaskGroupStore(db, globalBus);
   const checklistStore = createChecklistStore(db, globalBus, recordEdit);
   const calendarStore = createCalendarStore(db, globalBus);
   const telemetryStore = createTelemetryStore(db);
@@ -99,7 +97,6 @@ export function createTestApp(overrides?: Partial<AppContext>, routerOptions: Ap
     taskHistoryStore: createTaskHistoryStore(db),
     completionReportStore,
     taskPageStore: createTaskPageStore(db),
-    taskGroupStore,
     settingsStore: createSettingsStore(db),
     sessionMetaStore: createSessionMetaStore(db),
     sessionWorkspaceStore: createSessionWorkspaceStore(db),

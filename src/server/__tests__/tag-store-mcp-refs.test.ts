@@ -22,6 +22,19 @@ function serverRefCount(serverId: string): number {
   return (db.prepare("SELECT COUNT(*) AS count FROM tag_mcp_server_refs WHERE serverId = ?").get(serverId) as any).count;
 }
 
+it("adds the tags of the tasks above to a task's own, nearest first and each once", () => {
+  const insert = db.prepare("INSERT INTO tasks (id, title, parentId, createdAt, updatedAt) VALUES (?, ?, ?, '', '')");
+  insert.run("top", "Top", null);
+  insert.run("middle", "Middle", "top");
+  insert.run("task", "Task", "middle");
+  const [far, near, own] = ["far", "near", "own"].map((name) => tagStore.createTag(name).id);
+  tagStore.setEntityTags("task", "top", [far, own]);
+  tagStore.setEntityTags("task", "middle", [near]);
+  tagStore.setEntityTags("task", "task", [own]);
+  expect(tagStore.getEffectiveTaskTags("task").map((tag) => tag.name)).toEqual(["own", "near", "far"]);
+  expect(tagStore.getEffectiveTaskTags("top").map((tag) => tag.name)).toEqual(["far", "own"]);
+});
+
 describe("tag-store MCP server references", () => {
   it("replaces a tag’s old registry references and removes individual selected servers", () => {
     const tag = tagStore.createTag("AI");

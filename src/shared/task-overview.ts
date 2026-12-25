@@ -10,9 +10,9 @@ export interface TaskOverviewRow {
   id: string;
   title: string;
   kind: "task" | "ongoing";
-  groupId?: string;
-  groupName?: string;
-  groupColor?: string;
+  parentId?: string;
+  /** Titles of the tasks above it, outermost first, joined by `formatTaskPath`. */
+  path?: string;
   muted: boolean;
   deferred: boolean;
   completedAt?: string;

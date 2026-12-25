@@ -78,6 +78,7 @@ export default function ConfirmTaskDeleteDialog({
         <div className="p-4 space-y-3 text-sm">
           <p className="text-text-secondary">
             Delete <span className="font-medium text-text-primary">{task.title}</span>?
+            {(preview?.subtaskCount ?? 0) > 0 && ` ${plural(preview!.subtaskCount, "subtask")} will move up a level.`}
           </p>
 
           {previewError ? (

@@ -3,11 +3,12 @@ import type { ChecklistStore } from "./checklist-store.js";
 import type { DocsIndex } from "./docs-index.js";
 import type { DocsStore } from "./docs-store.js";
 import type { TagStore } from "./tag-store.js";
-import { PLACEHOLDER_TASK_TITLE, type Task } from "./task-store.js";
+import { PLACEHOLDER_TASK_TITLE, type Task, type TaskStore } from "./task-store.js";
 import type { TaskHistoryStore } from "./task-history-store.js";
 import { escapePromptLiteral, formatLinkedPullRequest, formatRelatedDocManifestEntry } from "./session-formatting.js";
-import { notesLengthLabel, sliceTaskNotes, TASK_NOTES_BRIEF_LENGTH, taskNotesRevision, type TaskNotesSource } from "./task-note-pages.js";
+import { notesLengthLabel, sliceTaskNotes, TASK_NOTES_BRIEF_LENGTH, taskNotesRevision } from "./task-note-pages.js";
 import { formatTaskMomentumContext } from "./session-task-momentum.js";
+import { TASK_PATH_SEPARATOR } from "../shared/task-tree.js";
 import { NO_PLAYBOOK, type PlaybookSource } from "../shared/workflow-vocabulary.js";
 
 /** Sent with user messages to keep the prompt cache; every section always sent so removals show. */
@@ -20,6 +21,7 @@ export interface BridgeContextSection {
 }
 
 export interface BridgeContextDeps {
+  taskStore?: Pick<TaskStore, "listAncestors" | "listChildren">;
   checklistStore?: Pick<ChecklistStore, "listChecklistItems">;
   tagStore?: Pick<TagStore, "getEffectiveTaskTags">;
   docsIndex?: Pick<DocsIndex, "findDocsByTagNames">;
@@ -31,6 +33,7 @@ export const BRIDGE_CONTEXT_HISTORY_ENTRIES = 3;
 /** Not in the system prompt: it leaves once the task is renamed, and sub-agents skip it. */
 export const PLACEHOLDER_TITLE_GUIDANCE = `This task still has the placeholder title "${PLACEHOLDER_TASK_TITLE}". After reading the user's message, use task_update to give it a concise, descriptive title (3-6 words). Do this silently without mentioning it to the user.`;
 const HISTORY_LINE_LENGTH = 200;
+const SUBTASKS_SHOWN = 10;
 
 const RELATED_DOCS_LIMIT = 3;
 
@@ -45,10 +48,24 @@ function section(name: BridgeContextSectionName, lines: string[], empty: string)
   return { name, content, hash: createHash("sha256").update(content).digest("hex") };
 }
 
+function describeTaskPlace(taskStore: NonNullable<BridgeContextDeps["taskStore"]>, taskId: string): string[] {
+  const named = (task: { id: string; title: string }) => `"${escapePromptLiteral(oneLine(task.title, 80))}" (taskId: ${task.id})`;
+  const ancestors = taskStore.listAncestors(taskId);
+  const subtasks = taskStore.listChildren(taskId);
+  const active = subtasks.filter((task) => task.status === "active");
+  const shown = active.slice(0, SUBTASKS_SHOWN).map(named).join(", ");
+  const more = active.length > SUBTASKS_SHOWN ? `, and ${active.length - SUBTASKS_SHOWN} more` : "";
+  return [
+    ...(ancestors.length ? [`Under: ${ancestors.map(named).join(TASK_PATH_SEPARATOR)}`] : []),
+    ...(subtasks.length ? [`Subtasks: ${active.length} active, ${subtasks.length - active.length} archived${shown ? `: ${shown}${more}` : ""}`] : []),
+  ];
+}
+
 function buildTaskState(deps: BridgeContextDeps, task: Task | null | undefined): BridgeContextSection {
   if (!task) return section("task_state", [], "This chat is not linked to a Bridge task.");
   const lines: string[] = [`Task: "${task.title}" (taskId: ${task.id}, status: ${task.status}, kind: ${task.kind})`];
   if (task.title === PLACEHOLDER_TASK_TITLE) lines.push(PLACEHOLDER_TITLE_GUIDANCE);
+  if (deps.taskStore) lines.push(...describeTaskPlace(deps.taskStore, task.id));
   if (task.workItems.length > 0) {
     lines.push(`Linked work items: ${task.workItems.map((w) => `#${w.id} (${w.provider})`).join(", ")}`);
   }
@@ -82,30 +99,21 @@ function buildTaskState(deps: BridgeContextDeps, task: Task | null | undefined):
 const NO_TASK_NOTES = "This chat is not linked to a Bridge task.";
 const EMPTY_TASK_NOTES = "This task has no notes.";
 
-function buildTaskNotes(
-  task: Task | null | undefined,
-  groupNotes: { groupName: string; notes: string } | null | undefined,
-): BridgeContextSection {
+const TASK_NOTES_ABOUT = " (where the work stands, kept by earlier chats and possibly out of date: check facts your work depends on; standing rules belong in the task instructions)";
+
+function buildTaskNotes(task: Task | null | undefined): BridgeContextSection {
   if (!task) return section("task_notes", [], NO_TASK_NOTES);
-  const lines: string[] = [];
-  let hasExcerpt = false;
-  function addNotes(source: TaskNotesSource, name: string, about: string, raw: string) {
-    if (!raw.trim()) return;
-    if (raw.length <= TASK_NOTES_BRIEF_LENGTH) {
-      lines.push(`${name} [${notesLengthLabel(raw)}]${about}:\n${raw.trim()}`);
-    } else {
-      hasExcerpt = true;
-      // Cut the stored text, not a trimmed copy, so nextOffset continues where this stops.
-      const shown = sliceTaskNotes(raw, 0, TASK_NOTES_BRIEF_LENGTH);
-      lines.push(`${name}${about} [first ${shown.length} of ${raw.length} characters, revision ${taskNotesRevision(raw)}, notesSource: "${source}", nextOffset: ${shown.length}]:\n${shown.trim()}…`);
-    }
+  const raw = task.notes;
+  if (!raw.trim()) return section("task_notes", [], EMPTY_TASK_NOTES);
+  if (raw.length <= TASK_NOTES_BRIEF_LENGTH) {
+    return section("task_notes", [`Task notes [${notesLengthLabel(raw)}]${TASK_NOTES_ABOUT}:\n${raw.trim()}`], EMPTY_TASK_NOTES);
   }
-  addNotes("task", "Task notes", " (where the work stands, kept by earlier chats and possibly out of date: check facts your work depends on; standing rules belong in the task instructions)", task.notes);
-  if (groupNotes) addNotes("group", "Group notes", ` (task group "${escapePromptLiteral(oneLine(groupNotes.groupName, 80))}")`, groupNotes.notes);
-  if (hasExcerpt) {
-    lines.push(`Excerpts can omit rules and decisions. When your work depends on them, read the rest with task_get_info (taskId: ${task.id}, with the notesSource, nextOffset as offset, and revision shown; repeat until nextOffset is null). To change part of task notes, use task_update with notesEdit.`);
-  }
-  return section("task_notes", lines, EMPTY_TASK_NOTES);
+  // Cut the stored text, not a trimmed copy, so nextOffset continues where this stops.
+  const shown = sliceTaskNotes(raw, 0, TASK_NOTES_BRIEF_LENGTH);
+  return section("task_notes", [
+    `Task notes${TASK_NOTES_ABOUT} [first ${shown.length} of ${raw.length} characters, revision ${taskNotesRevision(raw)}, notesSource: "task", nextOffset: ${shown.length}]:\n${shown.trim()}…`,
+    `Excerpts can omit rules and decisions. When your work depends on them, read the rest with task_get_info (taskId: ${task.id}, with the notesSource, nextOffset as offset, and revision shown; repeat until nextOffset is null). To change part of task notes, use task_update with notesEdit.`,
+  ], EMPTY_TASK_NOTES);
 }
 
 function buildKnowledgeBase(deps: BridgeContextDeps, task: Task | null | undefined): BridgeContextSection {
@@ -113,7 +121,7 @@ function buildKnowledgeBase(deps: BridgeContextDeps, task: Task | null | undefin
   if (!deps.docsStore || !deps.docsIndex) return section("knowledge_base", [], "Knowledge base tools are unavailable.");
   const lines = ["Find pages with docs_search or browse with docs_list. Use docs_read for current text and docs_db_schema for collection fields."];
   if (task && deps.tagStore) {
-    const tags = deps.tagStore.getEffectiveTaskTags(task.id, task.groupId).map((tag) => tag.name);
+    const tags = deps.tagStore.getEffectiveTaskTags(task.id).map((tag) => tag.name);
     const pointers = tags.length ? deps.docsIndex.findDocsByTagNames(tags, RELATED_DOCS_LIMIT)
       .map(formatRelatedDocManifestEntry).filter((entry) => entry !== undefined) : [];
     if (pointers.length) lines.push(`Pages related to this task's tags:\n${pointers.join("\n")}`);
@@ -182,13 +190,12 @@ function buildPlaybook(playbook: PlaybookContext | undefined, choices: readonly 
 export function buildBridgeContextSections(
   deps: BridgeContextDeps,
   task: Task | null | undefined,
-  groupNotes?: { groupName: string; notes: string } | null,
   playbook?: PlaybookContext,
   playbookChoices: readonly PlaybookChoice[] = [],
 ): BridgeContextSection[] {
   return [
     buildTaskState(deps, task),
-    buildTaskNotes(task, groupNotes),
+    buildTaskNotes(task),
     buildKnowledgeBase(deps, task),
     buildPlaybook(playbook, playbookChoices),
   ];

@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { setupTestDb, createTestBus } from "../server/__tests__/helpers.js";
 import { createTaskStore, type TaskStore } from "../server/task-store.js";
-import { createTaskGroupStore, type TaskGroupStore } from "../server/task-group-store.js";
 import { createChecklistStore, type ChecklistStore } from "../server/checklist-store.js";
 import { createTagStore, type TagStore } from "../server/tag-store.js";
 import { NestedTransactionError } from "../server/db-transaction.js";
@@ -9,7 +8,6 @@ import type { DatabaseSync } from "../server/db.js";
 
 let db: DatabaseSync;
 let taskStore: TaskStore;
-let groupStore: TaskGroupStore;
 let checklistStore: ChecklistStore;
 let tagStore: TagStore;
 let bus: ReturnType<typeof createTestBus>;
@@ -18,7 +16,6 @@ beforeEach(() => {
   db = setupTestDb();
   bus = createTestBus();
   taskStore = createTaskStore(db, bus);
-  groupStore = createTaskGroupStore(db, bus);
   checklistStore = createChecklistStore(db, bus);
   tagStore = createTagStore(db);
 });
@@ -83,9 +80,9 @@ describe("store write transactions", () => {
       expect(taskStore.getTask(a.id)!.status).toBe(moved.status);
     });
 
-    it("rolls back every order write when a reorder fails mid-sequence", () => {
-      const a = taskStore.createTask("A");
-      const b = taskStore.createTask("B");
+    it("rolls back every order write when a move fails mid-sequence", () => {
+      taskStore.createTask("A");
+      taskStore.createTask("B");
       const c = taskStore.createTask("C");
       const before = taskOrders();
 
@@ -107,7 +104,7 @@ describe("store write transactions", () => {
         });
       };
       try {
-        expect(() => taskStore.reorderTasks([c.id, b.id, a.id])).toThrow(/injected write failure/);
+        expect(() => taskStore.moveTask(c.id, { parentId: null, beforeId: null })).toThrow(/injected write failure/);
       } finally {
         (db as any).prepare = original;
       }
@@ -115,7 +112,7 @@ describe("store write transactions", () => {
       expect(taskOrders()).toEqual(before);
     });
 
-    it("rejects missing task-group references before task writes or events", () => {
+    it("rejects missing parents before task writes or events", () => {
       const task = taskStore.createTask("Existing");
       const beforeOrders = taskOrders();
       const beforeTask = taskStore.getTask(task.id);
@@ -123,10 +120,10 @@ describe("store write transactions", () => {
       const unsubscribe = bus.subscribe((event) => events.push(event));
 
       try {
-        expect(() => taskStore.createTask("Invalid create", "missing-group"))
-          .toThrow("Task group missing-group not found");
-        expect(() => taskStore.updateTask(task.id, { groupId: "missing-group" }))
-          .toThrow("Task group missing-group not found");
+        expect(() => taskStore.createTask("Invalid create", "missing-task"))
+          .toThrow("Parent task missing-task not found");
+        expect(() => taskStore.updateTask(task.id, { parentId: "missing-task" }))
+          .toThrow("Parent task missing-task not found");
       } finally {
         unsubscribe();
       }
@@ -136,36 +133,6 @@ describe("store write transactions", () => {
       expect(taskStore.listTasks()).toHaveLength(1);
       expect(events).toEqual([]);
     });
-  });
-
-  describe("task-group-store", () => {
-    it("rolls back the full cascade when group recompact fails", () => {
-      const first = groupStore.createGroup("First");
-      const second = groupStore.createGroup("Second");
-      const task = taskStore.createTask("Grouped", first.id);
-      const tag = tagStore.createTag("group-tag");
-      tagStore.setEntityTags("task_group", first.id, [tag.id]);
-      const beforeTask = taskStore.getTask(task.id);
-      const beforeGroups = groupStore.listGroups();
-      const events: unknown[] = [];
-      const unsubscribe = bus.subscribe((event) => events.push(event));
-
-      const restore = failOnStatement('UPDATE task_groups SET "order" = ? WHERE id = ?');
-      try {
-        expect(() => groupStore.deleteGroup(first.id)).toThrow(/injected write failure/);
-      } finally {
-        restore();
-        unsubscribe();
-      }
-
-      expect(taskStore.getTask(task.id)).toEqual(beforeTask);
-      expect(tagStore.getEntityTags("task_group", first.id).map((item) => item.id)).toEqual([tag.id]);
-      expect(groupStore.listGroups()).toEqual(beforeGroups);
-      expect(groupStore.getGroup(first.id)?.id).toBe(first.id);
-      expect(groupStore.getGroup(second.id)?.id).toBe(second.id);
-      expect(events).toEqual([]);
-    });
-
   });
 
   describe("checklist-store", () => {

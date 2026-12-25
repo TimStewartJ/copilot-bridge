@@ -60,7 +60,7 @@ export interface PacketTask {
   nextTouchAt?: string;
   lastEngagedAt?: string;
   idleDays?: number | null;
-  group?: string;
+  under?: string;
   agentWorking?: boolean;
   changed: boolean;
   /** Helm's existing thread line for this task, if any, with its structured part. */
@@ -244,7 +244,7 @@ async function readBridge(source: HelmSource, options: { watermark: string | nul
     return changed
       ? {
         taskId: row.id, title: row.title, state: row.state, ...(row.reasons.length ? { reasons: row.reasons } : {}),
-        ...fields, ...dates, ...(row.groupName ? { group: row.groupName } : {}), ...(row.busyCount > 0 ? { agentWorking: true } : {}),
+        ...fields, ...dates, ...(row.path ? { under: row.path } : {}), ...(row.busyCount > 0 ? { agentWorking: true } : {}),
         changed: true, ...flags, ...threadParts, basis,
       }
       // A task needing the user always shows its next step and wait, not just its thread line.

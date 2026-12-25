@@ -133,11 +133,11 @@ describe("createCoalescedInvalidator", () => {
     const hidden = createEndpoint(queryKeys.tasks);
     void queryClient.prefetchQuery({ queryKey: hidden.queryKey, queryFn: hidden.queryFn });
     await hidden.answer();
-    const disabled = await showQuery(queryKeys.taskGroups, { enabled: false });
+    const disabled = await showQuery(queryKeys.tags, { enabled: false });
     const events = createCoalescedInvalidator(queryClient);
 
     await events.invalidateQueries({ queryKey: queryKeys.tasks });
-    await events.invalidateQueries({ queryKey: queryKeys.taskGroups });
+    await events.invalidateQueries({ queryKey: queryKeys.tags });
     await vi.advanceTimersByTimeAsync(EVENT_REFETCH_GAP_MS);
 
     expect(hidden.requests()).toBe(1);

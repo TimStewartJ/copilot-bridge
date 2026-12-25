@@ -8,7 +8,6 @@ import { createSessionTitlesStore } from "../server/session-titles.js";
 import { createSessionWorkspaceStore } from "../server/session-workspace-store.js";
 import { createSettingsStore } from "../server/settings-store.js";
 import { createTaskStore } from "../server/task-store.js";
-import { createTaskGroupStore } from "../server/task-group-store.js";
 import type { RuntimePaths } from "../server/runtime-paths.js";
 import { createTestBus, makeTestRuntimePaths, setupTestDb } from "../server/__tests__/helpers.js";
 
@@ -88,7 +87,6 @@ function createManager(copilotHome: string): TestSessionManager {
     sessionTitles: createSessionTitlesStore(db),
     sessionWorkspaceStore: createSessionWorkspaceStore(db),
     taskStore: createTaskStore(db, globalBus, { runtimePaths }),
-    taskGroupStore: createTaskGroupStore(db, globalBus),
     settingsStore: createSettingsStore(db),
     config: { sessionMcpServers: {} },
     clientEnv: runtimePaths.env,

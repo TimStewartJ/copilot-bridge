@@ -35,7 +35,6 @@ const MUTATING_OR_CONTROL_TOOL_PATTERNS = [
   /(?:^|[-_])staging_preview$/,
   /(?:^|[-_])staging_deploy$/,
   /(?:^|[-_])task_(?:create|update|update_momentum|link|unlink)/,
-  /(?:^|[-_])task_group_(?:create|update|delete)/,
   /(?:^|[-_])checklist_(?:add|update|remove)/,
   /(?:^|[-_])docs_(?:write|edit|delete|db_create|db_add|db_update|db_delete|snapshot_create|snapshot_restore)/,
   /(?:^|[-_])feed_save$/,

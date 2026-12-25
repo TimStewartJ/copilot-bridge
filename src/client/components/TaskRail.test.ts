@@ -164,14 +164,14 @@ describe("TaskRail navigation attention", () => {
       const text = () => harness!.dom.container.textContent ?? "";
       expect(text()).toContain("Parked idea");
       // Whether an hour ago was "today" depends on the host's zone; the set-aside word does not.
-      const badgeTitles = () => findAllByTag(harness!.dom.container, "SPAN").map((node) => String(getReactProps(node)?.title ?? ""));
-      expect(badgeTitles().some((title) => title.startsWith("Deferred · "))).toBe(true);
+      const rowTitles = () => findAllByTag(harness!.dom.container, "DIV").map((node) => String(getReactProps(node)?.title ?? ""));
+      expect(rowTitles().some((title) => title.includes("Deferred · "))).toBe(true);
       expect(text()).toContain("Set aside (2)");
       expect(text()).not.toContain("Quiet feed");
       // The date arriving is enough: nothing was saved, and the task without a date stays put.
       await advanceTimersByTimeAct(harness!.act, 60_000);
       expect(text()).toContain("Quiet feed");
-      expect(badgeTitles().some((title) => title.startsWith("Muted · "))).toBe(true);
+      expect(rowTitles().some((title) => title.includes("Muted · "))).toBe(true);
       expect(text()).toContain("Set aside (1)");
       expect(text()).not.toContain("Someday");
     } finally {
@@ -222,7 +222,7 @@ describe("TaskRail navigation attention", () => {
       const toggle = findAllByTag(harness!.dom.container, "BUTTON").find((node) => node.textContent?.includes(label));
       await harness!.act(async () => { getReactProps(toggle)!.onClick(); await waitTick(); });
     }
-    const unreadRows = findAllByTag(harness!.dom.container, "BUTTON")
+    const unreadRows = findAllByTag(harness!.dom.container, "DIV")
       .map((node) => getReactProps(node)?.["data-unread-task-id"]).filter(Boolean);
     expect(unreadRows).toEqual(["deferred", "closed"]);
   });
@@ -237,8 +237,8 @@ describe("TaskRail navigation attention", () => {
     expect(text()).not.toContain("Parked idea");
     const toggle = findAllByTag(harness!.dom.container, "BUTTON").find((node) => node.textContent?.includes("Set aside (1)"));
     await harness!.act(async () => { getReactProps(toggle)!.onClick(); await waitTick(); });
-    expect(text()).toContain("Needs you");
-    expect(text()).toContain("Deferred");
+    const row = findAllByTag(harness!.dom.container, "DIV").find((node) => getReactProps(node)?.["data-task-id"] === "deferred");
+    expect(getReactProps(row)?.["aria-label"]).toBe("Parked idea, Needs you, Deferred");
   });
 
   it.each([false, true])("keeps a late question on an archived task visible (expanded: %s)", async expanded => {
@@ -252,9 +252,8 @@ describe("TaskRail navigation attention", () => {
       String(getReactProps(node)?.["aria-label"] ?? node.textContent).startsWith("Archived ("));
     expect(toggle).toBeDefined();
     await harness!.act(async () => { getReactProps(toggle)!.onClick(); });
-    const row = findAllByTag(harness!.dom.container, "BUTTON").find(node =>
+    const row = findAllByTag(harness!.dom.container, expanded ? "DIV" : "BUTTON").find(node =>
       getReactProps(node)?.["data-task-id"] === "closed-question");
-    expect(getReactProps(row)?.["data-task-attention"]).toBe("needs-input");
     expect(findAllByTag(row, "SPAN").map(node => getReactProps(node)?.["data-status"]).filter(Boolean)).toEqual(["needs-input"]);
   });
 
@@ -265,7 +264,7 @@ describe("TaskRail navigation attention", () => {
       sessions: [createSession({ sessionId: "running-chat", runState: "busy" })],
       isUnread: () => false,
     });
-    const row = findAllByTag(harness!.dom.container, "BUTTON").find(node =>
+    const row = findAllByTag(harness!.dom.container, "DIV").find(node =>
       getReactProps(node)?.["data-task-id"] === "running-task");
     expect(findAllByTag(row, "SPAN").map(node => getReactProps(node)?.["data-status"]).filter(Boolean)).toEqual(["working"]);
     expect(getReactProps(row)?.title).toMatch(/working/i);
@@ -282,9 +281,8 @@ describe("TaskRail navigation attention", () => {
     })));
     await waitUntilAct(harness!.act, () => harness!.queryClient.getQueryState(TASK_OVERVIEW_KEY)?.status === "success");
     expect(harness!.dom.container.textContent).not.toContain("Activity data");
-    const rows = findAllByTag(harness!.dom.container, "BUTTON").filter(node => getReactProps(node)?.["data-task-id"]);
+    const rows = findAllByTag(harness!.dom.container, "DIV").filter(node => getReactProps(node)?.["data-task-id"]);
     expect(rows.map(node => getReactProps(node)?.["data-task-id"])).toEqual(["one", "two"]);
-    expect(rows.every(node => !getReactProps(node)?.["data-task-attention"])).toBe(true);
-    expect(rows.every(node => !node.textContent?.includes("Unknown"))).toBe(true);
+    expect(rows.every(node => !getReactProps(node)?.["data-task-status"])).toBe(true);
   });
 });

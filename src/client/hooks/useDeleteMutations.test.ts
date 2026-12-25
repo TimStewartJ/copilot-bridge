@@ -4,7 +4,6 @@ import {
   deleteChecklistItem,
   deleteTag,
   deleteTask,
-  deleteTaskGroup,
   deleteTrigger,
   markSessionUnread,
 } from "../api";
@@ -32,7 +31,6 @@ afterEach(() => {
 
 const DELETE_HELPERS: Array<[string, () => Promise<void>]> = [
   ["deleteTask", () => deleteTask("task-1")],
-  ["deleteTaskGroup", () => deleteTaskGroup("group-1")],
   ["deleteTag", () => deleteTag("tag-1")],
   ["markSessionUnread (read-state DELETE)", () => markSessionUnread("session-1")],
   ["deleteTrigger", () => deleteTrigger("trigger-1")],

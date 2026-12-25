@@ -156,7 +156,7 @@ async function fixture(
     buildSessionConfig: () => config, awaitPendingSessionCreation: async () => undefined,
     beginSessionResume: async (id) => ({ sessionId: id, token: Symbol() }), endSessionResume: () => {},
     resumeSessionWithTimeout: (_backend, _id, resume) => resume,
-    notifySessionCapacityChanged: () => {}, findLinkedTask: () => undefined, lookupGroupNotes: () => null,
+    notifySessionCapacityChanged: () => {}, findLinkedTask: () => undefined,
     persistAndRouteAttachments: () => undefined,
     persistSessionAttachments: () => ({ routed: undefined, saved: [], imageFiles: [] }),
     resumeRuntimeSession: (backend: any, sessionId: string, config: any) => backend.resumeSession(sessionId, config),

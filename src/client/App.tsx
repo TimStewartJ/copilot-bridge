@@ -14,15 +14,9 @@ import {
   reloadSession,
   createTaskSession,
   setSessionContext,
-  reorderTasks,
-  reorderTaskGroups,
-  fetchTaskGroups,
-  createTaskGroup,
-  patchTaskGroup,
-  deleteTaskGroup,
+  moveTask,
   batchSessionAction,
   setTaskTags,
-  setGroupTags,
   getSessionActivityTime,
   getSessionReadThroughActivityTime,
   isSessionActive,
@@ -39,7 +33,6 @@ import {
   type Task,
   type TaskDeletionErrorBody,
   type TaskDeletionPreview,
-  type TaskGroup,
   type EnrichedWorkItem,
   type CreateSessionOptions,
   type ForkSessionOptions,
@@ -88,10 +81,10 @@ import { modelUsesDynamicSelection, type CopilotContextTier } from "../shared/co
 import { useTasksQuery } from "./hooks/queries/useTasks";
 import { usePlaybooksQuery } from "./hooks/queries/usePlaybooks";
 import { useActiveTask } from "./hooks/queries/useActiveTask";
-import { useTaskGroupsQuery } from "./hooks/queries/useTaskGroups";
 import { addOptimisticSessionToCache, mergeActiveAndArchivedSessions, patchSessionQueryData, useSessionsQuery } from "./hooks/queries/useSessions";
 import { projectSessionEvent, projectVoiceSessionActivity, settleVoiceSessionActivity } from "./hooks/queries/session-events";
 import { useCachedTaskArchivedSessions } from "./hooks/queries/useTaskArchivedSessions";
+import { applyTaskMove, type TaskMove } from "./components/task-tree/task-tree-model";
 import PaneResizeHandle, { usePaneWidth, useViewportWidth } from "./components/shared/PaneResizeHandle";
 import { useExternalSessionUseQuery } from "./hooks/queries/useExternalSessionUse";
 import useTaskIndicators, {
@@ -260,7 +253,6 @@ export default function App() {
   const tasks = tasksQuery.data ?? [];
   const sessionLinksRef = useRef({ tasks, sessions });
   sessionLinksRef.current = { tasks, sessions };
-  const { data: taskGroups = [] } = useTaskGroupsQuery();
 
   const [railExpanded, setRailExpanded] = useState(true);
   const taskPanelPane = usePaneWidth({
@@ -269,11 +261,12 @@ export default function App() {
     minWidth: 240,
     maxWidth: 480,
   });
+  const railPane = usePaneWidth({ storageKey: "bridge-task-rail-width", defaultWidth: 256, minWidth: 208, maxWidth: 420 });
   const viewportWidth = useViewportWidth();
   // The chat keeps a usable width even if a wide panel was saved on a bigger screen.
   const taskPanelMaxWidth = Math.max(
     taskPanelPane.minWidth,
-    Math.min(taskPanelPane.maxWidth, viewportWidth - (railExpanded ? 224 : 56) - 420),
+    Math.min(taskPanelPane.maxWidth, viewportWidth - (railExpanded ? railPane.width : 56) - 420),
   );
   const taskPanelWidth = Math.min(taskPanelPane.width, taskPanelMaxWidth);
   const [quickChatsExpanded, setQuickChatsExpanded] = useState(() => {
@@ -496,8 +489,6 @@ export default function App() {
   ]).then(() => undefined), [queryClient]);
   const invalidateTasks = useCallback(() =>
     queryClient.invalidateQueries({ queryKey: queryKeys.tasks }), [queryClient]);
-  const invalidateTaskGroups = useCallback(() =>
-    queryClient.invalidateQueries({ queryKey: queryKeys.taskGroups }), [queryClient]);
 
   const requestArchivedSessions = useCallback(() => {
     if (archivedLoaded) return;
@@ -925,6 +916,11 @@ export default function App() {
     const checklistItemParam = opts?.checklistItemId ? `?checklistItem=${opts.checklistItemId}` : "";
     if (!isMobile) {
       const task = tasks.find((t) => t.id === id);
+      // One that only holds subtasks opens on them, not on an empty new chat.
+      if (task && !opts?.checklistItemId && task.activeSessionIds.length === 0 && tasks.some((t) => t.parentId === id)) {
+        navigate(`/tasks/${id}/overview`);
+        return;
+      }
       if (task) {
         navigate(`${getTaskChatPath({
           task,
@@ -1178,9 +1174,9 @@ export default function App() {
     clearLastActiveQuickChat(sessionId);
   }, [clearDraft, clearDraftSessionBySessionId, discardVoiceRecording]);
 
-  const handleNewTask = async (groupId?: string) => {
+  const handleNewTask = async (parentId?: string) => {
     try {
-      const task = await createTask("New Task", { groupId });
+      const task = await createTask("New Task", { parentId });
       queryClient.setQueryData<Task[]>(queryKeys.tasks, (prev) => prev ? [task, ...prev] : [task]);
       navigate(`/tasks/${task.id}/sessions/new`);
     } catch (err) {
@@ -1226,24 +1222,14 @@ export default function App() {
     }
   };
 
-  const handleReorderTasks = async (taskIds: string[]) => {
-    // Optimistic: reorder in cache immediately
-    queryClient.setQueryData<Task[]>(queryKeys.tasks, (prev) => {
-      if (!prev) return prev;
-      const map = new Map(prev.map((t) => [t.id, t]));
-      const reordered = taskIds.map((id, i) => {
-        const t = map.get(id);
-        return t ? { ...t, order: i } : null;
-      }).filter(Boolean) as Task[];
-      const reorderedIds = new Set(taskIds);
-      const rest = prev.filter((t) => !reorderedIds.has(t.id));
-      return [...reordered, ...rest];
-    });
+  const handleMoveTask = async (taskId: string, move: TaskMove) => {
+    queryClient.setQueryData<Task[]>(queryKeys.tasks, (prev) => prev && applyTaskMove(prev, taskId, move));
     taskChangeInvalidator.beginTaskMutation();
     try {
-      await reorderTasks(taskIds);
+      const moved = await moveTask(taskId, move);
+      updateTaskInQueryCaches(queryClient, taskId, (task) => ({ ...task, parentId: moved.parentId, order: moved.order }));
     } catch (err) {
-      console.error("Failed to reorder tasks:", err);
+      showToast({ tone: "error", title: "Could not move the task", description: err instanceof Error ? err.message : undefined });
       await queryClient.refetchQueries({ queryKey: queryKeys.tasks });
     } finally {
       taskChangeInvalidator.endTaskMutation();
@@ -1354,80 +1340,6 @@ export default function App() {
     }
   };
 
-  // ── Task Group handlers ─────────────────────────────────────────
-
-  const handleCreateGroup = async (name: string, color?: string) => {
-    try {
-      const group = await createTaskGroup(name, color);
-      queryClient.setQueryData<TaskGroup[]>(queryKeys.taskGroups, (prev) =>
-        prev ? [...prev, group] : [group],
-      );
-      return group;
-    } catch (err) {
-      console.error("Failed to create group:", err);
-      return null;
-    }
-  };
-
-  const handleUpdateGroup = async (groupId: string, updates: Partial<Pick<TaskGroup, "name" | "color" | "collapsed" | "notes">>) => {
-    try {
-      const updated = await patchTaskGroup(groupId, updates);
-      queryClient.setQueryData<TaskGroup[]>(queryKeys.taskGroups, (prev) =>
-        prev?.map((g) => (g.id === groupId ? updated : g)),
-      );
-    } catch (err) {
-      console.error("Failed to update group:", err);
-    }
-  };
-
-  const handleDeleteGroup = async (groupId: string) => {
-    try {
-      await deleteTaskGroup(groupId);
-      queryClient.setQueryData<TaskGroup[]>(queryKeys.taskGroups, (prev) =>
-        prev?.filter((g) => g.id !== groupId),
-      );
-      // Tasks in this group become ungrouped — refetch
-      await queryClient.refetchQueries({ queryKey: queryKeys.tasks });
-    } catch (err) {
-      console.error("Failed to delete group:", err);
-    }
-  };
-
-  const handleReorderGroups = async (groupIds: string[]) => {
-    // Optimistic update
-    queryClient.setQueryData<TaskGroup[]>(queryKeys.taskGroups, (prev) => {
-      if (!prev) return prev;
-      const map = new Map(prev.map((g) => [g.id, g]));
-      const reordered = groupIds.map((id, i) => {
-        const g = map.get(id);
-        return g ? { ...g, order: i } : null;
-      }).filter(Boolean) as TaskGroup[];
-      const reorderedIds = new Set(groupIds);
-      const rest = prev.filter((g) => !reorderedIds.has(g.id));
-      return [...reordered, ...rest];
-    });
-    try {
-      await reorderTaskGroups(groupIds);
-    } catch (err) {
-      console.error("Failed to reorder groups:", err);
-      await queryClient.refetchQueries({ queryKey: queryKeys.taskGroups });
-    }
-  };
-
-  const handleMoveTaskToGroup = async (taskId: string, groupId: string | undefined) => {
-    // Optimistic update
-    updateTaskInQueryCaches(queryClient, taskId, (task) => ({ ...task, groupId }));
-    taskChangeInvalidator.beginTaskMutation();
-    try {
-      await patchTask(taskId, { groupId: groupId ?? "" });
-    } catch (err) {
-      console.error("Failed to move task to group:", err);
-      await queryClient.refetchQueries({ queryKey: queryKeys.tasks });
-    } finally {
-      taskChangeInvalidator.endTaskMutation();
-    }
-  };
-
   const dismissTaskCompletionFeedback = useCallback((taskId: string) => {
     setTaskCompletionFeedback((current) => (current?.taskId === taskId ? null : current));
     dismissToast(`task-completion-${taskId}`);
@@ -1463,31 +1375,6 @@ export default function App() {
     ));
   }, [taskCompletionFeedback, showToast]);
 
-  const handleMoveAndReorder = async (taskId: string, groupId: string | undefined, taskIds: string[]) => {
-    updateTaskInQueryCaches(queryClient, taskId, (task) => ({ ...task, groupId }));
-    queryClient.setQueryData<Task[]>(queryKeys.tasks, (prev) => {
-      if (!prev) return prev;
-      const map = new Map(prev.map((t) => [t.id, t]));
-      const reordered = taskIds.map((id, i) => {
-        const t = map.get(id);
-        return t ? { ...t, order: i } : null;
-      }).filter(Boolean) as Task[];
-      const reorderedIds = new Set(taskIds);
-      const rest = prev.filter((t) => !reorderedIds.has(t.id));
-      return [...reordered, ...rest];
-    });
-    taskChangeInvalidator.beginTaskMutation();
-    try {
-      await patchTask(taskId, { groupId: groupId ?? "" });
-      await reorderTasks(taskIds);
-    } catch (err) {
-      console.error("Failed to move and reorder:", err);
-      await queryClient.refetchQueries({ queryKey: queryKeys.tasks });
-    } finally {
-      taskChangeInvalidator.endTaskMutation();
-    }
-  };
-
   // ── Tag handlers ────────────────────────────────────────────────
 
   const handleSetTaskTags = async (taskId: string, tagIds: string[]) => {
@@ -1496,17 +1383,6 @@ export default function App() {
       updateTaskInQueryCaches(queryClient, taskId, (task) => ({ ...task, tags }));
     } catch (err) {
       console.error("Failed to set task tags:", err);
-    }
-  };
-
-  const handleSetGroupTags = async (groupId: string, tagIds: string[]) => {
-    try {
-      const tags = await setGroupTags(groupId, tagIds);
-      queryClient.setQueryData<TaskGroup[]>(queryKeys.taskGroups, (prev) =>
-        prev?.map((g) => (g.id === groupId ? { ...g, tags } : g)),
-      );
-    } catch (err) {
-      console.error("Failed to set group tags:", err);
     }
   };
 
@@ -1928,7 +1804,6 @@ export default function App() {
       {/* ── Task Rail (desktop only) ──────────────────────── */}
       <TaskRail
         tasks={tasks}
-        taskGroups={taskGroups}
         activeTaskId={activeTaskId}
         onSelectTask={handleSelectTask}
         onNewTask={handleNewTask}
@@ -1944,6 +1819,7 @@ export default function App() {
         homeMark={homeMark}
         expanded={railExpanded}
         onToggleExpanded={() => setRailExpanded((v) => !v)}
+        pane={{ ...railPane, onResize: railPane.setWidth }}
         sessions={sessions}
         isUnread={isUnread}
         readStateReady={readStateHydrated}
@@ -1952,14 +1828,7 @@ export default function App() {
         markRead={markRead}
         onUpdateTask={handleUpdateTask}
         onDeleteTask={handleDeleteTask}
-        onReorderTasks={handleReorderTasks}
-        onCreateGroup={handleCreateGroup}
-        onUpdateGroup={handleUpdateGroup}
-        onDeleteGroup={handleDeleteGroup}
-        onReorderGroups={handleReorderGroups}
-        onSetGroupTags={handleSetGroupTags}
-        onMoveTaskToGroup={handleMoveTaskToGroup}
-        onMoveAndReorder={handleMoveAndReorder}
+        onMoveTask={handleMoveTask}
         orphanSessions={globalSessions}
         activeSessionId={activeSessionId}
         onSelectSession={(id) => navigate(`/sessions/${id}`)}
@@ -2009,18 +1878,11 @@ export default function App() {
                   markRead={markRead}
                   onUpdateTask={handleUpdateTask}
                   onDeleteTask={handleDeleteTask}
-                  onReorderTasks={handleReorderTasks}
                   quickChatsMode={quickChatsMode}
                   taskAttention={mobileTaskAttention}
                   chatAttention={mobileChatAttention}
                   onSelectWorkSegment={handleSelectMobileWorkSegment}
-                  taskGroups={taskGroups}
-                  onMoveTaskToGroup={handleMoveTaskToGroup}
-                  onMoveAndReorder={handleMoveAndReorder}
-                  onCreateGroup={handleCreateGroup}
-                  onUpdateGroup={handleUpdateGroup}
-                  onDeleteGroup={handleDeleteGroup}
-                  onReorderGroups={handleReorderGroups}
+                  onMoveTask={handleMoveTask}
                   orphanSessions={globalSessions}
                   activeSessionId={activeSessionId}
                   onSelectSession={(id) => navigate(`/sessions/${id}`)}
@@ -2034,7 +1896,7 @@ export default function App() {
                   onForkSession={handleForkSession}
                   onReloadSession={handleReloadSession}
                   markUnread={markUnreadAndHold}
-                  onRefresh={async () => { await Promise.all([invalidateTasks(), invalidateAllSessionQueries(), invalidateTaskGroups()]); }}
+                  onRefresh={async () => { await Promise.all([invalidateTasks(), invalidateAllSessionQueries()]); }}
                   onOpenSearch={() => navigate(`/search?from=${encodeURIComponent(`${location.pathname}${location.search}`)}`)}
                   hasDraft={hasDraft}
                   onMarkAllRead={handleMarkAllRead}
@@ -2063,7 +1925,9 @@ export default function App() {
                 />
                 <TaskPanel
                   task={selectedTask}
-                  taskGroups={taskGroups}
+                  showSubtasks={mobileRouteMeta.route !== "task-dashboard"}
+                  onSelectTask={handleSelectTask}
+                  onNewTask={handleNewTask}
                   sessions={sessions}
                   activeSessionId={activeSessionId}
                   onSelectSession={handleSelectSession}
@@ -2085,8 +1949,8 @@ export default function App() {
                   onReloadSession={handleReloadSession}
                   onMarkUnread={markUnreadAndHold}
                   hasDraft={hasDraft}
-                  onMoveTaskToGroup={handleMoveTaskToGroup}
-                  onRefresh={async () => { await Promise.all([invalidateTasks(), invalidateAllSessionQueries(), invalidateTaskGroups()]); }}
+                  onMoveTask={handleMoveTask}
+                  onRefresh={async () => { await Promise.all([invalidateTasks(), invalidateAllSessionQueries()]); }}
                   onViewDashboard={(taskId) => navigate(`/tasks/${taskId}/overview`)}
                   onMarkAllRead={handleMarkAllRead}
                   onBulkAction={handleBulkAction}
@@ -2160,7 +2024,8 @@ export default function App() {
                 selectedTask ? (
                   <TaskPanel
                     task={selectedTask}
-                    taskGroups={taskGroups}
+                    onSelectTask={handleSelectTask}
+                    onNewTask={handleNewTask}
                     sessions={sessions}
                     activeSessionId={activeSessionId}
                     onSelectSession={handleSelectSession}
@@ -2182,8 +2047,8 @@ export default function App() {
                     onReloadSession={handleReloadSession}
                     onMarkUnread={markUnreadAndHold}
                     hasDraft={hasDraft}
-                    onMoveTaskToGroup={handleMoveTaskToGroup}
-                    onRefresh={async () => { await Promise.all([invalidateTasks(), invalidateAllSessionQueries(), invalidateTaskGroups()]); }}
+                    onMoveTask={handleMoveTask}
+                    onRefresh={async () => { await Promise.all([invalidateTasks(), invalidateAllSessionQueries()]); }}
                     onViewDashboard={(taskId) => navigate(`/tasks/${taskId}/overview`)}
                     onMarkAllRead={handleMarkAllRead}
                     onBulkAction={handleBulkAction}
@@ -2250,15 +2115,16 @@ export default function App() {
                 selectedTask ? (
                   <TaskDashboard
                     task={selectedTask}
-                    taskGroups={taskGroups}
+                    tasks={tasks}
+                    onSelectTask={handleSelectTask}
+                    onNewTask={handleNewTask}
                     sessions={sessions}
                     onNewSession={handleNewSession}
                     onUpdateTask={handleUpdateTask}
-                    onUpdateGroup={handleUpdateGroup}
                     onTasksChanged={invalidateTasks}
                     isUnread={isUnread}
                     onSetTaskTags={handleSetTaskTags}
-                    onRefresh={async () => { await Promise.all([invalidateTasks(), invalidateAllSessionQueries(), invalidateTaskGroups()]); }}
+                    onRefresh={async () => { await Promise.all([invalidateTasks(), invalidateAllSessionQueries()]); }}
                     onDeleteSession={handleDeleteSession}
                     onForkSession={handleForkSession}
                     onReloadSession={handleReloadSession}
@@ -2435,18 +2301,11 @@ function MobileTaskListView({
   markRead,
   onUpdateTask,
   onDeleteTask,
-  onReorderTasks,
+  onMoveTask,
   quickChatsMode,
   taskAttention,
   chatAttention,
   onSelectWorkSegment,
-  taskGroups,
-  onMoveTaskToGroup,
-  onMoveAndReorder,
-  onCreateGroup,
-  onUpdateGroup,
-  onDeleteGroup,
-  onReorderGroups,
   orphanSessions,
   activeSessionId,
   onSelectSession,
@@ -2473,7 +2332,7 @@ function MobileTaskListView({
   tasks: Task[];
   activeTaskId: string | null;
   onSelectTask: (id: string) => void;
-  onNewTask: (groupId?: string) => void;
+  onNewTask: (parentId?: string) => void;
   sessions: Session[];
   isUnread?: (sessionId: string, modifiedTime?: string) => boolean;
   readStateReady?: boolean;
@@ -2489,18 +2348,11 @@ function MobileTaskListView({
     },
   ) => void;
   onDeleteTask?: (taskId: string) => void;
-  onReorderTasks?: (taskIds: string[]) => void;
+  onMoveTask?: (taskId: string, move: TaskMove) => void;
   quickChatsMode: boolean;
   taskAttention: TabAttentionSummary;
   chatAttention: TabAttentionSummary;
   onSelectWorkSegment: (segment: MobileWorkSegment) => void;
-  taskGroups?: TaskGroup[];
-  onMoveTaskToGroup?: (taskId: string, groupId: string | undefined) => void;
-  onMoveAndReorder?: (taskId: string, groupId: string | undefined, taskIds: string[]) => void;
-  onCreateGroup?: (name: string, color?: string) => Promise<TaskGroup | null>;
-  onUpdateGroup?: (groupId: string, updates: Partial<Pick<TaskGroup, "name" | "color" | "collapsed" | "notes">>) => void;
-  onDeleteGroup?: (groupId: string) => void;
-  onReorderGroups?: (groupIds: string[]) => void;
   orphanSessions: Session[];
   activeSessionId: string | null;
   onSelectSession: (id: string) => void;
@@ -2575,7 +2427,6 @@ function MobileTaskListView({
         ) : (
           <TaskList
             tasks={tasks}
-            taskGroups={taskGroups}
             activeTaskId={activeTaskId}
             activeSessionId={activeSessionId}
             onSelectTask={onSelectTask}
@@ -2588,14 +2439,7 @@ function MobileTaskListView({
             markRead={markRead}
             onUpdateTask={onUpdateTask}
             onDeleteTask={onDeleteTask}
-            onReorderTasks={onReorderTasks}
-            onMoveTaskToGroup={onMoveTaskToGroup}
-            onMoveAndReorder={onMoveAndReorder}
-            onCreateGroup={onCreateGroup}
-            onUpdateGroup={onUpdateGroup}
-            onDeleteGroup={onDeleteGroup}
-            onReorderGroups={onReorderGroups}
-            className="p-2 space-y-2"
+            onMoveTask={onMoveTask}
           />
         )}
       </PullToRefresh>

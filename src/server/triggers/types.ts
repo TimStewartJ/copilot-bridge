@@ -26,7 +26,7 @@ export type TriggerAction =
   | { kind: "chat"; via: "message" }
   /** Start a fresh chat in the task that owns the trigger. */
   | { kind: "new_chat"; modelTier?: ModelPresetSlot; playbook?: string; keepChats?: number; decision?: TriggerDecisionSpec }
-  /** Create a task in the owner's group and start its first chat. */
+  /** Create a task under the owner and start its first chat. */
   | { kind: "new_task"; title: string; modelTier?: ModelPresetSlot; playbook?: string; decision?: TriggerDecisionSpec }
   /** Wake HelmThinker with an event look when the trigger fires (user-configured per Bridge). */
   | { kind: "helm"; decision?: TriggerDecisionSpec };

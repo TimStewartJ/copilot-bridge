@@ -73,7 +73,7 @@ export interface DisposableTriggerWorkerDeps {
   buildSessionConfig(options: SessionConfigOptions): Record<string, unknown>;
   getParentWorkingDirectory(sessionId: string): string | undefined;
   /** The parent chat's linked task; the worker gets its tag-linked MCP servers. */
-  getParentTask?(sessionId: string): Pick<Task, "id" | "groupId"> | undefined;
+  getParentTask?(sessionId: string): Pick<Task, "id"> | undefined;
   /** True when the parent chat is an interactive Helm chat, so the worker gets Helm MCP servers. */
   isParentHelmSession?(sessionId: string): boolean;
   beginLifecycle(): () => void;

@@ -19,7 +19,7 @@ const RESUME_SIZE = 5;
 const PAGE_SIZE = 20;
 const OVERVIEW_SIZE = 3;
 const OVERVIEW_ACTIONS = 5;
-type HomeContext = Pick<AppContext, "taskStore" | "taskGroupStore" | "checklistStore" | "readStateStore"> & TaskOverviewContext & {
+type HomeContext = Pick<AppContext, "taskStore" | "checklistStore" | "readStateStore"> & TaskOverviewContext & {
   // SessionManager's public count includes both native asks and elicitations.
   sessionManager: Pick<AppContext["sessionManager"], "getSessionRunState" | "getPendingUserInputCount" | "hydratePendingInteractions" | "readMessagesFromDisk">;
 };
@@ -70,7 +70,6 @@ export function createHomeReader(ctx: HomeContext, getSessions: () => Promise<un
     const allTasks = ctx.taskStore.listTasks();
     const taskById = new Map(allTasks.map(task => [task.id, task]));
     const taskRank = new Map(allTasks.map((task, index) => [task.id, index]));
-    const groupById = new Map(ctx.taskGroupStore.listGroups().map(group => [group.id, group]));
     const sourceErrors: string[] = [];
     let rawSessions: unknown[] = [];
     try { rawSessions = await getSessions(); }
@@ -132,8 +131,7 @@ export function createHomeReader(ctx: HomeContext, getSessions: () => Promise<un
         || (taskRank.get(a.taskId ?? "") ?? -1) - (taskRank.get(b.taskId ?? "") ?? -1) || a.order - b.order || a.id.localeCompare(b.id))
       .map(item => {
         const task = item.taskId ? taskById.get(item.taskId) : undefined;
-        const groupColor = task?.groupId ? groupById.get(task.groupId)?.color : undefined;
-        return { id: item.id, taskId: item.taskId, taskTitle: task?.title, ...(groupColor ? { groupColor } : {}),
+        return { id: item.id, taskId: item.taskId, taskTitle: task?.title,
           text: section === "actions" ? item.text : clip(item.text, 500)!, deadline: item.deadline };
       });
     const readState = ctx.readStateStore.getReadState();
@@ -173,7 +171,7 @@ export function createHomeReader(ctx: HomeContext, getSessions: () => Promise<un
     const parsedSessions = sourceErrors.length && !rawSessions.length ? null : toOverviewSessions(rawSessions);
     const overview = buildTaskOverview(ctx, parsedSessions?.sessions ?? null, now.getTime(), allTasks, parsedSessions?.invalid ?? 0);
     const attention = overview.tasks.filter(row => row.state === "needs_you" && row.reasons.some(reason => reason !== "question"))
-      .sort((a, b) => (a.nextTouchAt ?? "").localeCompare(b.nextTouchAt ?? "") || a.order - b.order);
+      .sort((a, b) => (a.nextTouchAt ?? "").localeCompare(b.nextTouchAt ?? ""));
     const attentionIds = new Set(attention.map(row => row.id));
     const resume = overview.tasks.filter(row => row.state === "in_motion" && !attentionIds.has(row.id)).sort(byRecentEngagement).slice(0, RESUME_SIZE);
     const quiet = overview.tasks.filter(row => row.state === "gone_quiet").sort(byLongestIdle);

@@ -4,21 +4,19 @@ import type { IntegrationScenario } from "./scenario-types.js";
 
 export const taskScenarios: IntegrationScenario[] = [
   {
-    id: "TASK-01", title: "organizes a new task into a tagged group",
+    id: "TASK-01", title: "organizes a new task under a tagged parent",
     async run(world) {
-      const group = await world.createGroup("Delivery", { color: "purple" });
-      const groupTag = await world.createTag("portfolio", { color: "blue" });
-      await world.assignGroupTags(group.id, [groupTag.id]);
-      const task = await world.createTask("Ship release", { groupId: group.id });
+      const parent = await world.createTask("Delivery");
+      const parentTag = await world.createTag("portfolio", { color: "blue" });
+      await world.assignTaskTags(parent.id, [parentTag.id]);
+      const task = await world.createTask("Ship release", { parentId: parent.id });
       const taskTag = await world.createTag("urgent", { color: "rose" });
       expect(taskTag).toMatchObject({ name: "urgent", color: "rose" });
       await world.assignTaskTags(task.id, [taskTag.id]);
       const detail = await world.getTask(task.id);
-      expect(detail.groupId).toBe(group.id);
+      expect(detail.parentId).toBe(parent.id);
       expect(detail.tags).toMatchObject([{ id: taskTag.id, name: "urgent" }]);
-      const groups = await request(world.app).get("/api/task-groups").expect(200);
-      const organized = groups.body.groups.find((item: any) => item.id === group.id);
-      expect(organized.tags).toMatchObject([{ id: groupTag.id, name: "portfolio" }]);
+      expect(world.ctx.tagStore!.getEffectiveTaskTags(task.id).map((tag) => tag.name)).toEqual(["urgent", "portfolio"]);
     },
   },
   {
@@ -68,85 +66,6 @@ export const taskScenarios: IntegrationScenario[] = [
       expect(world.ctx.tagStore!.getTag(tag.id)).toBeUndefined();
       expect((await world.getTask(first.id)).tags).toEqual([]);
       expect((await world.getTask(second.id)).tags).toEqual([]);
-    },
-  },
-  {
-    id: "TASK-05", title: "ungroups tasks while deleting their former group",
-    async run(world) {
-      const group = await world.createGroup("Temporary program");
-      const first = await world.createTask("First workstream", { groupId: group.id });
-      const second = await world.createTask("Second workstream", { groupId: group.id });
-      const groups = world.ctx.taskGroupStore!;
-      const other = groups.createGroup("Other program");
-      const untouched = world.ctx.taskStore.createTask("Other work", other.id);
-      const tag = world.ctx.tagStore!.createTag("group-tag");
-      world.ctx.tagStore!.setEntityTags("task_group", group.id, [tag.id]);
-      const old = "2020-01-01T00:00:00.000Z";
-      world.db.prepare("UPDATE tasks SET updatedAt = ? WHERE groupId = ?").run(old, group.id);
-      const observed: Array<{ id: string; committed: boolean }> = [];
-      const unsubscribe = world.ctx.globalBus.subscribe((event) => {
-        if (event.type !== "task:changed" || !event.taskId) return;
-        const task = world.ctx.taskStore.getTask(event.taskId);
-        observed.push({ id: event.taskId, committed: !world.db.isTransaction && !groups.getGroup(group.id)
-          && !!task && task.groupId === undefined && task.updatedAt !== old });
-      });
-      let removed;
-      try {
-        removed = await request(world.app).delete(`/api/task-groups/${group.id}`);
-      } finally {
-        unsubscribe();
-      }
-      expect(observed).toHaveLength(2);
-      expect(observed).toEqual(expect.arrayContaining([{ id: first.id, committed: true }, { id: second.id, committed: true }]));
-      expect(world.ctx.tagStore!.getEntityTags("task_group", group.id)).toEqual([]);
-      expect(groups.listGroups()).toMatchObject([{ id: other.id, order: 0 }]);
-      expect(world.ctx.taskStore.getTask(untouched.id)?.groupId).toBe(other.id);
-      expect(removed.status).toBe(200);
-      expect(removed.body).toMatchObject({ success: true, deleted: true, ungroupedTaskCount: 2 });
-      expect(groups.getGroup(group.id)).toBeUndefined();
-      expect((await world.getTask(first.id)).groupId).toBeUndefined();
-      expect((await world.getTask(second.id)).groupId).toBeUndefined();
-      const again = await request(world.app).delete(`/api/task-groups/${group.id}`).expect(200);
-      expect(again.body).toEqual({ success: true, deleted: false, ungroupedTaskCount: 0 });
-    },
-  },
-  {
-    id: "TASK-06", title: "moves a task between groups and then returns it to the ungrouped queue",
-    async run(world) {
-      const backlog = await world.createGroup("Backlog");
-      const active = await world.createGroup("Active");
-      const task = await world.createTask("Move through workflow", { groupId: backlog.id });
-      expect((await world.updateTask(task.id, { groupId: active.id })).groupId).toBe(active.id);
-      expect((await world.updateTask(task.id, { groupId: null })).groupId).toBeUndefined();
-      expect((await world.getTask(task.id)).groupId).toBeUndefined();
-    },
-  },
-  {
-    id: "TASK-08", title: "reorders tasks without losing group and tag relationships",
-    async run(world) {
-      const group = await world.createGroup("Ordered");
-      const tag = await world.createTag("stable");
-      const first = await world.createTask("First", { groupId: group.id });
-      const second = await world.createTask("Second", { groupId: group.id });
-      await world.assignTaskTags(first.id, [tag.id]);
-      const reordered = await request(world.app).put("/api/tasks/reorder").send({ taskIds: [second.id, first.id] });
-      expect(reordered.status).toBe(200);
-      const listed = await request(world.app).get("/api/tasks");
-      expect(listed.body.tasks.map((item: any) => item.id)).toEqual([second.id, first.id]);
-      expect((await world.getTask(first.id)).tags[0].id).toBe(tag.id);
-    },
-  },
-  {
-    id: "TASK-09", title: "reorders groups while retaining their tasks",
-    async run(world) {
-      const first = await world.createGroup("First group");
-      const second = await world.createGroup("Second group");
-      const task = await world.createTask("Grouped work", { groupId: first.id });
-      const reordered = await request(world.app).put("/api/task-groups/reorder").send({ groupIds: [second.id, first.id] });
-      expect(reordered.status).toBe(200);
-      const listed = await request(world.app).get("/api/task-groups").expect(200);
-      expect(listed.body.groups.map((item: any) => item.id)).toEqual([second.id, first.id]);
-      expect((await world.getTask(task.id)).groupId).toBe(first.id);
     },
   },
   {
@@ -239,20 +158,6 @@ export const taskScenarios: IntegrationScenario[] = [
     },
   },
   {
-    id: "TASK-18", title: "keeps task state unchanged after an invalid group move",
-    async run(world) {
-      const group = await world.createGroup("Valid home");
-      const task = await world.createTask("Stay put", { groupId: group.id });
-      const before = world.ctx.taskStore.getTask(task.id);
-      const rejected = await request(world.app).patch(`/api/tasks/${task.id}`).send({ groupId: "missing-group" }).expect(400);
-      expect(rejected.body.error).toContain("Task group missing-group not found");
-      expect(world.ctx.taskStore.getTask(task.id)).toEqual(before);
-      expect((await world.getTask(task.id)).groupId).toBe(group.id);
-      const listed = await request(world.app).get("/api/tasks").expect(200);
-      expect(listed.body.tasks).toMatchObject([{ id: task.id, title: "Stay put" }]);
-    },
-  },
-  {
     id: "TASK-19", title: "keeps earlier task edits after a later invalid mutation is rejected",
     async run(world) {
       const task = await world.createTask("Validated task");
@@ -269,13 +174,13 @@ export const taskScenarios: IntegrationScenario[] = [
   {
     id: "TASK-21", title: "archives and restores a task while preserving relationships",
     async run(world) {
-      const group = await world.createGroup("Persistent group");
+      const parent = await world.createTask("Persistent parent");
       const tag = await world.createTag("persistent-tag");
-      const task = await world.createTask("Archive cycle", { groupId: group.id });
+      const task = await world.createTask("Archive cycle", { parentId: parent.id });
       await world.assignTaskTags(task.id, [tag.id]);
       await world.updateTask(task.id, { status: "archived" });
       const restored = await world.updateTask(task.id, { status: "active" });
-      expect(restored.groupId).toBe(group.id);
+      expect(restored.parentId).toBe(parent.id);
       expect((await world.getTask(task.id)).tags[0].id).toBe(tag.id);
     },
   },
@@ -290,19 +195,6 @@ export const taskScenarios: IntegrationScenario[] = [
       expect(listed.body.tasks.map((item: any) => item.id)).toEqual(before);
       expect(listed.body.tasks.find((item: any) => item.id === first.id)).toMatchObject({ priority: 9, muted: true });
       expect(listed.body.tasks.some((item: any) => item.id === second.id)).toBe(true);
-    },
-  },
-  {
-    id: "TASK-23", title: "updates group presentation without disrupting member tasks",
-    async run(world) {
-      const group = await world.createGroup("Program");
-      const task = await world.createTask("Member", { groupId: group.id });
-      const changes = { name: "Renamed program", color: "cyan", collapsed: true, notes: "Program notes" };
-      const updated = await request(world.app).patch(`/api/task-groups/${group.id}`).send(changes).expect(200);
-      expect(updated.body.group).toMatchObject(changes);
-      const listed = await request(world.app).get("/api/task-groups").expect(200);
-      expect(listed.body.groups[0]).toMatchObject(changes);
-      expect((await world.getTask(task.id)).groupId).toBe(group.id);
     },
   },
   {

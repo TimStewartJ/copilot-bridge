@@ -3,7 +3,7 @@ import type { AppContext } from "./app-context.js";
 import { requestEditActor } from "./task-edit-telemetry.js";
 import type { McpServerConfig } from "./mcp-config.js";
 import { isRecord } from "../shared/is-record.js";
-import { TaskGroupValidationError } from "./task-group-store.js";
+import { invalidateTaskSubtreeConfig } from "./task-tree-config.js";
 import { InvalidTagColorError } from "./tag-store.js";
 import { customizeSkill, deleteHomeSkill, isValidSkillId, readSkill, scanSkills, writeHomeSkill } from "./skills-registry.js";
 import { runGit } from "./git-command.js";
@@ -11,59 +11,6 @@ import { describePlaybook, type PlaybookInfo } from "../shared/workflow-vocabula
 import { join } from "node:path";
 
 export function registerCatalogRoutes(router: Router, ctx: AppContext, getCopilotHome: () => string): void {
-  router.get("/task-groups", (_req, res) => {
-    const groups = ctx.taskGroupStore.listGroups();
-    const groupsWithTags = groups.map((g) => ({
-      ...g,
-      tags: ctx.tagStore?.getEntityTags("task_group", g.id) ?? [],
-    }));
-    res.json({ groups: groupsWithTags });
-  });
-
-  router.post("/task-groups", (req, res) => {
-    const { name, color } = req.body;
-    if (!name) return res.status(400).json({ error: "name is required" });
-    try {
-      const group = ctx.taskGroupStore.createGroup(name, color);
-      res.json({ group });
-    } catch (err) {
-      res.status(400).json({ error: String(err) });
-    }
-  });
-
-  router.patch("/task-groups/:id", (req, res) => {
-    try {
-      const group = ctx.taskGroupStore.updateGroup(req.params.id, req.body);
-      const tags = ctx.tagStore?.getEntityTags("task_group", group.id) ?? [];
-      res.json({ group: { ...group, tags } });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      // agent-text-audit: error (the Bridge's own error messages)
-      const status = err instanceof TaskGroupValidationError ? 400 : /Group .* not found/.test(message) ? 404 : 400;
-      res.status(status).json({ error: message });
-    }
-  });
-
-  router.delete("/task-groups/:id", (req, res) => {
-    try {
-      const result = ctx.taskGroupStore.deleteGroup(req.params.id);
-      res.json({ success: true, deleted: result.deleted, ungroupedTaskCount: result.affectedTaskIds.length });
-    } catch (err) {
-      console.error("[task-groups] Delete failed:", err);
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
-    }
-  });
-
-  router.put("/task-groups/reorder", (req, res) => {
-    const { groupIds } = req.body;
-    if (!Array.isArray(groupIds)) return res.status(400).json({ error: "groupIds array is required" });
-    try {
-      res.json({ groups: ctx.taskGroupStore.reorderGroups(groupIds) });
-    } catch (err) {
-      res.status(400).json({ error: String(err) });
-    }
-  });
-
   const getMcpServerStore = () => ctx.mcpServerStore ?? ctx.settingsStore.getMcpServerStore();
   router.get("/mcp-servers", (_req, res) => {
     const store = getMcpServerStore();
@@ -358,22 +305,8 @@ export function registerCatalogRoutes(router: Router, ctx: AppContext, getCopilo
     try {
       ctx.tagStore.setEntityTags("task", req.params.id, tagIds, requestEditActor(req.headers));
       const tags = ctx.tagStore.getEntityTags("task", req.params.id);
+      invalidateTaskSubtreeConfig(ctx, req.params.id, "task tags changed");
       console.log("[tags] Task tags changed — evicting cached sessions");
-      void ctx.sessionManager.evictAllCachedSessions();
-      res.json({ tags });
-    } catch (err) {
-      res.status(400).json({ error: String(err) });
-    }
-  });
-
-  router.put("/task-groups/:id/tags", (req, res) => {
-    if (!ctx.tagStore) return res.status(501).json({ error: "Tags not available" });
-    const { tagIds } = req.body;
-    if (!Array.isArray(tagIds)) return res.status(400).json({ error: "tagIds array is required" });
-    try {
-      ctx.tagStore.setEntityTags("task_group", req.params.id, tagIds);
-      const tags = ctx.tagStore.getEntityTags("task_group", req.params.id);
-      console.log("[tags] Group tags changed — evicting cached sessions");
       void ctx.sessionManager.evictAllCachedSessions();
       res.json({ tags });
     } catch (err) {

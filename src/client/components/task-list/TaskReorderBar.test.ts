@@ -113,7 +113,7 @@ describe("TaskReorderBar", () => {
     try {
       const onDone = vi.fn();
       await harness.render(createElement(TaskReorderBar, { onDone }));
-      expect(harness.dom.container.textContent).toContain("Drag the handles to reorder");
+      expect(harness.dom.container.textContent).toContain("Drag onto a task to nest it");
       const done = findAllByTag(harness.dom.container, "BUTTON").find((button) => button.textContent === "Done");
       await harness.act(async () => getReactProps(done)?.onClick?.());
       expect(onDone).toHaveBeenCalledOnce();

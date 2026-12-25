@@ -13,7 +13,6 @@ import { createDocsIndex } from "../server/docs-index.js";
 import { createDocsStore } from "../server/docs-store.js";
 import { createTagStore } from "../server/tag-store.js";
 import { createTaskStore } from "../server/task-store.js";
-import { createTaskGroupStore } from "../server/task-group-store.js";
 import { HOME_GUIDANCE } from "../server/session-instructions.js";
 import { buildBridgeContextSections, renderBridgeContextBlock } from "../server/session-context-block.js";
 import { readPersistedSessionModelState } from "../server/session-model-state-sidecar.js";
@@ -167,15 +166,12 @@ describe("SessionManager session config", () => {
     const db = setupTestDb();
     const globalBus = createTestBus();
     const taskStore = createTaskStore(db, globalBus);
-    const taskGroupStore = createTaskGroupStore(db, globalBus);
-    const group = taskGroupStore.createGroup("Operations");
-    const task = taskStore.createTask("Context task", group.id);
+    const task = taskStore.createTask("Context task");
     const managerOptions = {
       globalBus,
       eventBusRegistry: createEventBusRegistry(),
       sessionTitles: createSessionTitlesStore(db),
       taskStore,
-      taskGroupStore,
       config: { sessionMcpServers: {} },
       copilotHome: makeTestDir("turn-context"),
       resolveSessionProfile: (sessionId: string) => (sessionId === "helm-session" ? { id: "helm" } : undefined),
@@ -205,27 +201,20 @@ describe("SessionManager session config", () => {
     expect(moved.block).not.toContain("<task_notes>");
     moved.commit();
 
-    // A same-length edit beyond either excerpt replaces the old revision, even on a cached chat.
+    // A same-length edit beyond the excerpt replaces the old revision, even on a cached chat.
     const prefix = "Review the current release. ".repeat(300);
-    for (const source of ["task", "group"] as const) {
-      const update = (tail: string) => source === "task"
-        ? taskStore.updateTask(task.id, { notes: prefix + tail })
-        : taskGroupStore.updateGroup(group.id, { notes: prefix + tail });
-      update("Release rule A");
-      const before = manager.prepareTurnContext("chat");
-      before.commit();
-      update("Release rule B");
-      const after = manager.prepareTurnContext("chat");
-      expect(after.block).toContain(`notesSource: "${source}"`);
-      expect(after.block).toContain(`task_get_info (taskId: ${task.id}`);
-      expect(after.block).not.toBe(before.block);
-      expect(after.block).not.toContain("Release rule B");
-      expect(after.block).not.toContain("<task_state>");
-      after.commit();
-      expect(manager.prepareTurnContext("chat").block).toBeUndefined();
-    }
-    taskGroupStore.updateGroup(group.id, { notes: "" });
-    manager.prepareTurnContext("chat").commit();
+    const update = (tail: string) => taskStore.updateTask(task.id, { notes: prefix + tail });
+    update("Release rule A");
+    const before = manager.prepareTurnContext("chat");
+    before.commit();
+    update("Release rule B");
+    const after = manager.prepareTurnContext("chat");
+    expect(after.block).toContain('notesSource: "task"');
+    expect(after.block).toContain(`task_get_info (taskId: ${task.id}`);
+    expect(after.block).not.toBe(before.block);
+    expect(after.block).not.toContain("Release rule B");
+    expect(after.block).not.toContain("<task_state>");
+    after.commit();
 
     // A send prepared before compaction or truncation cannot mark the block delivered afterwards.
     const stale = manager.prepareTurnContext("chat");

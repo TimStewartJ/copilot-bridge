@@ -150,7 +150,7 @@ describe("BRIDGE_TOOL_CATALOG completeness and invariants", () => {
       "staging_cleanup", "staging_deploy", "staging_init", "staging_preview",
       "stop_session",
       "tag_create", "tag_delete", "tag_update",
-      "task_create", "task_group_create", "task_group_delete", "task_group_update",
+      "task_create",
       "task_history_add", "task_link_pr", "task_link_work_item", "task_page_publish",
       "task_unlink_pr", "task_unlink_work_item",
       "trigger_cancel", "trigger_create", "trigger_delete", "trigger_run", "trigger_update",
@@ -162,7 +162,7 @@ describe("BRIDGE_TOOL_CATALOG completeness and invariants", () => {
       "action_add", "action_list", "agent_dismiss", "agent_stop", "calendar_list",
       "docs_db_query", "docs_db_schema", "docs_list", "docs_read", "docs_search",
       "playbook_select", "publish_visual", "send_attachment", "tag_list",
-      "task_get_info", "task_group_list", "task_history_add", "task_history_list", "task_list",
+      "task_get_info", "task_history_add", "task_history_list", "task_list",
       "verify_complete",
     ]);
     expect(DEFERRED_BRIDGE_TOOL_NAMES.has("task_link_pr")).toBe(false);
