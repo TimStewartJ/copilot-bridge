@@ -16,7 +16,7 @@ import { isSetAsideTask } from "../task-helpers";
 import { needsYouCount, setAsideAttention } from "../lib/task-state-ui";
 import { getTaskKindLabel } from "../task-kind";
 import { DS, cx } from "../design/tokens";
-import { CountBadge, StatusIcon } from "../design/primitives";
+import { CountBadge, IconButton, StatusIcon } from "../design/primitives";
 import type { HomeMark } from "../lib/home-mark";
 import CopilotQuotaMenu from "./CopilotQuotaMenu";
 import PaneResizeHandle from "./shared/PaneResizeHandle";
@@ -386,15 +386,9 @@ export default function TaskRail({
               <ShipWheel size={18} />
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => onNewTask()}
-            title="New Task"
-            aria-label="New Task"
-            className="p-1.5 rounded-lg text-text-muted hover:bg-bg-hover hover:text-text-primary transition-colors cursor-pointer"
-          >
+          <IconButton label="New Task" onClick={() => onNewTask()}>
             <Plus size={16} />
-          </button>
+          </IconButton>
         </div>
 
         {/* Bottom: expand + quota + settings */}

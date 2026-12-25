@@ -283,7 +283,7 @@ export default function DocsView({ onDocTitleChange }: DocsViewProps = {}) {
       variant={variant}
       loading={treeQuery.isPending}
       failed={treeQuery.isError && !treeLoaded}
-      onRetry={() => void treeQuery.refetch()}
+      onRetry={() => treeQuery.refetch()}
       selectedPath={docPath}
       selectedIsCollection={isCollectionRoute}
       query={searchQuery}
@@ -299,7 +299,7 @@ export default function DocsView({ onDocTitleChange }: DocsViewProps = {}) {
   let screen: ReactNode;
   if (docPath === null) {
     if (isMobile) screen = sidebar("screen");
-    else if (!treeLoaded) screen = treeQuery.isError ? <DocsLoadError path="" message="Your docs could not be loaded." onRetry={() => void treeQuery.refetch()} /> : <PageSkeleton />;
+    else if (!treeLoaded) screen = treeQuery.isError ? <DocsLoadError path="" message="Your docs could not be loaded." onRetry={() => treeQuery.refetch()} /> : <PageSkeleton />;
     else if (treeQuery.data?.hasRootIndex) screen = <Navigate to={`/docs/index${location.hash}`} replace />;
     else screen = <DocsHome />;
   } else if (isCollectionRoute) {
@@ -322,7 +322,7 @@ export default function DocsView({ onDocTitleChange }: DocsViewProps = {}) {
       />
     );
   } else if (pageQuery.isError && !isNotFoundError(pageQuery.error)) {
-    screen = <DocsLoadError path={docPath} message={pageQuery.error instanceof Error ? pageQuery.error.message : "Something went wrong."} onRetry={() => void pageQuery.refetch()} />;
+    screen = <DocsLoadError path={docPath} message={pageQuery.error instanceof Error ? pageQuery.error.message : "Something went wrong."} onRetry={() => pageQuery.refetch()} />;
   } else if (pageQuery.isError && treeLoaded) {
     screen = <DocsNotFound path={docPath} canCreate={owningCollection(index, docPath) === null} />;
   } else {

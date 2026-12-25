@@ -110,7 +110,7 @@ function MoveForm({ presets, starting, start, lastResults }: {
               {query ? "Select shown" : "Select all"}
             </Button>
             <Button size="sm" variant="ghost" disabled={starting || !checked.length} onClick={() => setSelected([])}>Clear</Button>
-            <IconButton label="Refresh chat counts" disabled={starting || !usage} onClick={() => void loadUsage(true, includeArchived)}>
+            <IconButton label="Refresh chat counts" disabled={starting || !usage} onClick={() => loadUsage(true, includeArchived)}>
               <RotateCw size={15} />
             </IconButton>
           </div>
@@ -119,7 +119,7 @@ function MoveForm({ presets, starting, start, lastResults }: {
           value={filter} onChange={(event) => setFilter(event.target.value)} />}
         {usageError ? (
           <Notice tone="danger" title="Could not count chats"
-            action={<Button size="sm" onClick={() => void loadUsage(true, includeArchived)}>Retry</Button>}>{usageError}</Notice>
+            action={<Button size="sm" onClick={() => loadUsage(true, includeArchived)}>Retry</Button>}>{usageError}</Notice>
         ) : !usage ? (
           <p role="status" className={cx(DS.field.help, "flex items-center gap-2 py-2")}>
             <Loader2 size={14} className="animate-spin motion-reduce:animate-none" /> Counting chats…
@@ -156,7 +156,7 @@ function MoveForm({ presets, starting, start, lastResults }: {
       <section aria-label="Destination" className="space-y-2">
         <h3 className={DS.text.sectionLabel}>To tier or model</h3>
         <SegmentedControl<MoveTarget> ariaLabel="Move to" options={targetOptions} value={target} fullWidth disabled={starting} onChange={setTarget} />
-        {modelsError && <Notice tone="danger" title="Could not load models" action={<Button size="sm" onClick={() => void refetch()}>Retry</Button>}>
+        {modelsError && <Notice tone="danger" title="Could not load models" action={<Button size="sm" onClick={() => refetch()}>Retry</Button>}>
           {errorText(modelsError)}
         </Notice>}
         {target === "custom" && <>

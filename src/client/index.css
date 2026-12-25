@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "@fontsource-variable/inter";
+@import "./design/press.css";
 @plugin "@tailwindcss/typography";
 
 /* Motion variants follow the resolved Appearance setting (lib/motion.ts), not only the device query. */

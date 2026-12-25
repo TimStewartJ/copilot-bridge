@@ -1,4 +1,4 @@
-import { createElement, Fragment } from "react";
+import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BridgeRuntimeStatus } from "../../bridge-management-api";
 import type { AgentBackendStatus } from "../../../shared/agent-backend-status.js";
@@ -15,6 +15,7 @@ import {
   type ReactDomHarness,
 } from "../../test-react-harness";
 import { installDomShim } from "../../test-dom-shim";
+import { ToastProvider } from "../../useToast";
 import { ManagementJobsSection } from "./ManagementJobsSection";
 import { BridgeRuntimeSection } from "./BridgeRuntimeSection";
 
@@ -273,7 +274,7 @@ function installSelectAwareDomShim() {
 async function renderSection() {
   const harness = await createReactDomHarness({ installDom: installSelectAwareDomShim });
   // The System page shows the runtime controls and the job list together.
-  await harness.render(createElement(Fragment, null, createElement(BridgeRuntimeSection), createElement(ManagementJobsSection)));
+  await harness.render(createElement(ToastProvider, null, createElement(BridgeRuntimeSection), createElement(ManagementJobsSection)));
   return harness;
 }
 

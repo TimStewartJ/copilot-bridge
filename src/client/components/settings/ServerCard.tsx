@@ -63,10 +63,10 @@ export function ServerCard({
   config: McpServerConfig;
   status?: McpServerStatus;
   attachScope?: McpServerAttachScope;
-  onChangeAttachScope?: (scope: McpServerAttachScope) => void;
+  onChangeAttachScope?: (scope: McpServerAttachScope) => Promise<void>;
   scopeDisabled?: boolean;
   onEdit: () => void;
-  onRemove: () => void;
+  onRemove: () => Promise<void>;
   defaultExpanded?: boolean;
 }) {
   const [expanded, setExpanded] = useState(defaultExpanded);

@@ -78,6 +78,7 @@ export default function TaskNotesSection({
   if (trimmedNotes) {
     return (
       <div
+        data-pressable=""
         onClick={onView}
         className={`${
           truncate

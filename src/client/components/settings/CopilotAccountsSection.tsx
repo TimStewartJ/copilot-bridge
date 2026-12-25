@@ -60,7 +60,7 @@ export function CopilotAccountsSection() {
         ? "Running chats keep their account until they finish." : undefined}>
       {accounts.error && !accounts.data && (
         <Notice tone="danger" title="Accounts could not load"
-          action={<Button size="sm" onClick={() => void accounts.refetch()}>Retry</Button>}>
+          action={<Button size="sm" onClick={() => accounts.refetch()}>Retry</Button>}>
           {errorText(accounts.error)}
         </Notice>
       )}

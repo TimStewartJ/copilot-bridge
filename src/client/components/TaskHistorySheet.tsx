@@ -174,7 +174,7 @@ export default function TaskHistorySheet({
               className="resize-y"
             />
             <div className="flex items-center gap-2">
-              <Button type="submit" size="sm" variant="primary" disabled={!draft.trim() || addMutation.isPending}>
+              <Button type="submit" size="sm" variant="primary" disabled={!draft.trim()} busy={addMutation.isPending}>
                 Add entry
               </Button>
               {mutationError && (
@@ -211,7 +211,7 @@ export default function TaskHistorySheet({
                 variant="ghost"
                 className="mt-2 -ml-2.5"
                 disabled={query.isFetchingNextPage}
-                onClick={() => { void query.fetchNextPage(); }}
+                onClick={() => query.fetchNextPage()}
               >
                 Show older entries
               </Button>

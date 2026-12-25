@@ -31,6 +31,7 @@ import {
   useInvalidateHelm,
   type HelmSourceTool,
 } from "../../helm/thinker-api";
+import { useFailureToast } from "../../useFailureToast";
 import { SettingsSection } from "./SettingsSection";
 import { settingsSectionAnchor } from "./settings-layout";
 import { useTriggerActionMutation, type TriggerAction } from "../../hooks/queries/useTriggers";
@@ -41,21 +42,19 @@ import { TriggerRow } from "../triggers/TriggerParts";
 export function HelmSettingsSection() {
   const brief = useHelmBrief();
   const invalidate = useInvalidateHelm();
-  const [error, setError] = useState("");
+  const showFailure = useFailureToast();
   const save = async (patch: Partial<HelmThinkerSettings>): Promise<boolean> => {
-    setError("");
     try {
       await patchThinkerSettings(patch);
       await invalidate();
       return true;
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      showFailure("Not saved", cause);
       return false;
     }
   };
   return <SettingsSection id={settingsSectionAnchor("helm")} title="How Helm thinks"
     action={<Link to="/helm/memory" className="text-xs text-accent hover:underline">What Helm knows</Link>}>
-    {error && <Notice tone="danger" title="Not saved" className="mb-3">{error}</Notice>}
     {brief.error && <Notice tone="warning" title="Helm's settings couldn't load">{brief.error instanceof Error ? brief.error.message : String(brief.error)}</Notice>}
     {brief.data
       ? <HelmSettingsForm settings={brief.data.settings} preview={brief.data.preview} nextRunAt={brief.data.nextRunAt} onSave={save} onRefresh={invalidate} />
@@ -85,11 +84,11 @@ function HelmSettingsForm({ settings, preview, nextRunAt, onSave, onRefresh }: {
   return <div className="space-y-4">
       <div className="flex items-center justify-between gap-3">
         <div><p className="text-[13px] text-text-primary">Think on a schedule</p><p className={DS.text.meta}>{preview ? "Off in staged previews" : settings.enabled && nextRunAt ? `Next look ${formatClock(nextRunAt)}` : "Only when asked"}</p></div>
-        <Switch checked={settings.enabled} onChange={(event) => void onSave({ enabled: event.target.checked })} aria-label="Think on a schedule" />
+        <Switch checked={settings.enabled} onChange={(event) => onSave({ enabled: event.target.checked })} aria-label="Think on a schedule" />
       </div>
       <label className="block space-y-1"><span className="text-[13px] text-text-primary">Times</span>
         <div className="flex gap-2"><TextInput value={times} onChange={(event) => setTimes(event.target.value)} placeholder="08:00, 18:00" />
-          <Button size="sm" onClick={() => void onSave({ times: times.split(/[,\s]+/).filter(Boolean) })}>Save</Button></div>
+          <Button size="sm" onClick={() => onSave({ times: times.split(/[,\s]+/).filter(Boolean) })}>Save</Button></div>
         <span className={DS.text.meta}>The last look on Sunday re-reads everything from scratch.</span>
       </label>
       <div className="space-y-1">
@@ -99,13 +98,13 @@ function HelmSettingsForm({ settings, preview, nextRunAt, onSave, onRefresh }: {
       </div>
       <HelmChatMcpSummary />
       <label className="block space-y-1"><span className="text-[13px] text-text-primary">What Helm may do by itself</span>
-        <Select value={settings.autonomy} onChange={(event) => void onSave({ autonomy: event.target.value as "propose" | "routine" })}>
+        <Select value={settings.autonomy} onChange={(event) => onSave({ autonomy: event.target.value as "propose" | "routine" })}>
           <option value="routine">Edit local tasks, mark FYIs read</option>
           <option value="propose">Nothing: only propose</option>
         </Select></label>
       <label className="block space-y-1"><span className="text-[13px] text-text-primary">This Bridge's name in briefs</span>
         <div className="flex gap-2"><TextInput value={label} onChange={(event) => setLabel(event.target.value)} />
-          <Button size="sm" onClick={() => void onSave({ label })}>Save</Button></div></label>
+          <Button size="sm" onClick={() => onSave({ label })}>Save</Button></div></label>
       <div className="space-y-2">
         <p className="text-[13px] text-text-primary">Other Bridges Helm reads</p>
         <p className={DS.text.meta}>Helm changes nothing there unless you click.</p>
@@ -118,7 +117,7 @@ function HelmSettingsForm({ settings, preview, nextRunAt, onSave, onRefresh }: {
         </div>)}
         <div className="flex gap-2">
           <Button size="sm" variant="ghost" onClick={() => setPeers([...peers, { id: "", label: "", apiUrl: "", webUrl: "" }])}><Plus size={13} />Add a Bridge</Button>
-          <Button size="sm" onClick={() => void onSave({ peers })}>Save Bridges</Button>
+          <Button size="sm" onClick={() => onSave({ peers })}>Save Bridges</Button>
         </div>
       </div>
       <HelmSources selected={settings.sources} onSave={(sources) => onSave({ sources })} />
@@ -153,7 +152,7 @@ function HelmSources({ selected, onSave }: { selected: HelmSourceSelection[]; on
     <p className={DS.text.meta}>Only tools marked read-only can be chosen.</p>
     {servers.error && <Notice tone="warning" title="MCP servers couldn't load">{servers.error instanceof Error ? servers.error.message : String(servers.error)}</Notice>}
     {missing.length > 0 && <Notice tone="warning" title="A chosen server no longer exists">
-      <Button size="sm" variant="ghost" onClick={() => void onSave(selected.filter((source) => !missing.includes(source)))}>Remove it from Helm's sources</Button>
+      <Button size="sm" variant="ghost" onClick={() => onSave(selected.filter((source) => !missing.includes(source)))}>Remove it from Helm's sources</Button>
     </Notice>}
     {servers.data && local.length === 0 && <p className={DS.text.meta}>No local MCP servers are set up. Add one under MCP servers.</p>}
     <SettingList>
@@ -183,7 +182,7 @@ function SourceServerRow({ server, selected, onSave }: { server: McpServer; sele
     setDirty(true);
     setDraft(on ? [...draft, name].slice(0, HELM_MAX_SOURCE_TOOLS) : draft.filter((item) => item !== name));
   };
-  const save = async (next: string[]) => { await onSave(next); setDirty(false); };
+  const save = async (next: string[]) => { if (await onSave(next)) setDirty(false); };
   async function load() {
     setOpen(true); setLoading(true); setError("");
     try { setTools((await fetchSourceTools(server.id)).tools); } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); } finally { setLoading(false); }
@@ -195,8 +194,8 @@ function SourceServerRow({ server, selected, onSave }: { server: McpServer; sele
   return <SettingRow label={server.name}
     hint={chosen.length ? `Helm reads: ${chosen.join(", ")}` : "Not read by Helm"}
     control={<div className="flex gap-1">
-      {chosen.length > 0 && <Button size="sm" variant="ghost" onClick={() => void save([])}>Stop reading</Button>}
-      <Button size="sm" variant="ghost" disabled={loading} onClick={() => (open ? setOpen(false) : void load())}>{open ? "Close" : "Choose tools"}</Button>
+      {chosen.length > 0 && <Button size="sm" variant="ghost" onClick={() => save([])}>Stop reading</Button>}
+      <Button size="sm" variant="ghost" disabled={loading} onClick={() => (open ? setOpen(false) : load())}>{open ? "Close" : "Choose tools"}</Button>
     </div>}>
     {open && <div className="space-y-2">
       {loading && <p role="status" className={DS.field.help}>Starting {server.name} to read its tools…</p>}
@@ -210,7 +209,7 @@ function SourceServerRow({ server, selected, onSave }: { server: McpServer; sele
           control={<Switch aria-label={`Let Helm use ${tool.name}`} disabled={!tool.readOnly && !draft.includes(tool.name)}
             checked={draft.includes(tool.name)} onChange={(event) => toggle(tool.name, event.target.checked)} />} />)}
       </SettingList>}
-      {tools && <Button size="sm" disabled={!changed} onClick={() => void save(draft)}>Save</Button>}
+      {tools && <Button size="sm" disabled={!changed} onClick={() => save(draft)}>Save</Button>}
     </div>}
   </SettingRow>;
 }
@@ -314,7 +313,7 @@ function HelmTriggersSection({ preview, onRefreshBrief }: {
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
-  const [actionError, setActionError] = useState("");
+  const showFailure = useFailureToast();
   const actionMutation = useTriggerActionMutation();
 
   const refresh = async () => {
@@ -323,7 +322,6 @@ function HelmTriggersSection({ preview, onRefreshBrief }: {
 
   const saveDraft = async () => {
     if (!editing) return;
-    setActionError("");
     setSaving(true);
     try {
       const command = editing.checkEnabled ? parseCommandArgs(editing.commandText) : [];
@@ -382,19 +380,19 @@ function HelmTriggersSection({ preview, onRefreshBrief }: {
       setEditing(null);
       await refresh();
     } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : String(cause));
+      showFailure("The trigger was not saved", cause);
     } finally {
       setSaving(false);
     }
   };
 
   const toggleActive = async (trigger: TriggerView, enabled: boolean) => {
-    setActionError(""); setBusyId(trigger.id);
+    setBusyId(trigger.id);
     try {
       await updateTrigger(trigger.id, { active: enabled });
       await refresh();
     } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : String(cause));
+      showFailure("The trigger was not saved", cause);
     } finally {
       setBusyId(null);
     }
@@ -412,7 +410,6 @@ function HelmTriggersSection({ preview, onRefreshBrief }: {
     <p className="text-[13px] text-text-primary">Helm triggers</p>
     {preview && <p className={DS.text.meta}>Test and Run execute real commands on this machine.</p>}
     {triggersQuery.error && <Notice tone="warning" title="Helm triggers couldn't load">{triggersQuery.error instanceof Error ? triggersQuery.error.message : String(triggersQuery.error)}</Notice>}
-    {actionError && <Notice tone="warning" title="Trigger error">{actionError}</Notice>}
     {triggers.length > 0 && <div className={DS.surface.divided}>
       {triggers.map((trigger) => {
         const isEditing = editing?.id === trigger.id;
@@ -428,7 +425,7 @@ function HelmTriggersSection({ preview, onRefreshBrief }: {
             }}
             trailing={<Switch aria-label={`Enable ${label}`} disabled={busyId === trigger.id || trigger.status === "running"}
               checked={trigger.status === "active" || trigger.status === "running"}
-              onChange={(event) => void toggleActive(trigger, event.target.checked)} />}
+              onChange={(event) => toggleActive(trigger, event.target.checked)} />}
           />
           {isEditing && editing && <div className={cx(DS.motion.reveal, "pb-3 pl-1 pt-2")}>
             <HelmTriggerEditor draft={editing} saving={saving} onChange={setEditing} onSave={() => void saveDraft()} onCancel={() => setEditing(null)} />

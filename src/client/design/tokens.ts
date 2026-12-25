@@ -152,7 +152,7 @@ export const DS = {
   /** Many, long or multi-select options wrap instead of a segmented control; same neutral fill. */
   choice: {
     group: "flex flex-wrap gap-1.5",
-    option: `inline-flex min-h-10 max-w-full items-center gap-1.5 rounded-lg border px-3 py-1.5 text-left text-[13px] transition-colors disabled:cursor-not-allowed disabled:opacity-60 md:min-h-9 ${FOCUS}`,
+    option: `ds-press-button inline-flex min-h-10 max-w-full items-center gap-1.5 rounded-lg border px-3 py-1.5 text-left text-[13px] transition-colors disabled:cursor-not-allowed disabled:opacity-60 md:min-h-9 ${FOCUS}`,
     selected: "border-control-edge bg-surface-selected text-text-primary",
     unselected: "border-border text-text-secondary hover:bg-bg-hover/60 hover:text-text-primary",
   },
@@ -304,7 +304,7 @@ export const DS = {
     /** A short select that shares the end of a row with a button. */
     compactField: "w-full @[30rem]/setting-row:w-40",
     /** A native checkbox drawn as a switch. The thumb is the ::before of the input itself. */
-    switch: `relative h-6 w-10 shrink-0 cursor-pointer appearance-none rounded-full border border-control-edge bg-bg-hover transition-colors before:absolute before:left-0.5 before:top-0.5 before:size-[18px] before:rounded-full before:bg-text-secondary before:transition-transform checked:border-text-primary checked:bg-text-primary checked:before:translate-x-4 checked:before:bg-bg-primary disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none motion-reduce:before:transition-none ${FOCUS}`,
+    switch: `relative h-6 w-10 shrink-0 cursor-pointer appearance-none rounded-full border border-control-edge bg-bg-hover transition-colors before:absolute before:left-0.5 before:top-0.5 before:size-[18px] before:rounded-full before:bg-text-secondary before:transition-transform checked:border-text-primary checked:bg-text-primary checked:text-bg-primary checked:before:translate-x-4 checked:before:bg-bg-primary disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none motion-reduce:before:transition-none ${FOCUS}`,
   },
 
   /** Menu actions and search suggestions share a full-width, touch-safe row. */

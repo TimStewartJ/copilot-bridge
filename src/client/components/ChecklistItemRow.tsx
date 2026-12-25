@@ -16,6 +16,7 @@ import {
 import { DS, cx } from "../design/tokens";
 import { prefersReducedMotion } from "../lib/motion";
 import { haptic } from "../lib/haptics";
+import { useFailureToast } from "../useFailureToast";
 
 // ── Variant-specific props ──────────────────────────────────────
 
@@ -58,6 +59,7 @@ export default function ChecklistItemRow(props: ChecklistItemRowProps) {
   const editRef = useRef<HTMLInputElement>(null);
 
   const urgency = deadlineUrgency(checklistItem.deadline, checklistItem.done);
+  const showFailure = useFailureToast();
   const [editing, setEditing] = useState(false);
   const [editText, setEditText] = useState(checklistItem.text);
 
@@ -91,10 +93,11 @@ export default function ChecklistItemRow(props: ChecklistItemRowProps) {
     onUpdate({ ...checklistItem, text: trimmed } as ChecklistItem);
     try {
       await patchChecklistItem(checklistItem.id, { text: trimmed });
-    } catch {
+    } catch (error) {
       onUpdate(snapshot);
+      showFailure("Could not save the item", error);
     }
-  }, [editText, checklistItem, onUpdate]);
+  }, [editText, checklistItem, onUpdate, showFailure]);
 
   const handleToggle = useCallback(async () => {
     haptic(checklistItem.done ? "selection" : "light");
@@ -105,21 +108,22 @@ export default function ChecklistItemRow(props: ChecklistItemRowProps) {
       onUpdate({ ...checklistItem, done: !checklistItem.done } as ChecklistItem);
       try {
         await patchChecklistItem(checklistItem.id, { done: !checklistItem.done });
-      } catch {
-        haptic("error");
+      } catch (error) {
         onUpdate(snapshot);
+        showFailure("Could not update the item", error);
       }
     }
-  }, [checklistItem, onUpdate, props.onToggle]);
+  }, [checklistItem, onUpdate, props.onToggle, showFailure]);
 
   const handleDelete = useCallback(async () => {
     onDelete(checklistItem.id);
     try {
       await deleteChecklistItem(checklistItem.id);
-    } catch {
-      // Deletion failed; next refetch will restore the item
+    } catch (error) {
+      // The next refetch restores the item.
+      showFailure("Could not delete the item", error);
     }
-  }, [checklistItem.id, onDelete]);
+  }, [checklistItem.id, onDelete, showFailure]);
 
   const handleSetDeadline = useCallback(() => {
     const el = dateRef.current;
@@ -137,14 +141,15 @@ export default function ChecklistItemRow(props: ChecklistItemRowProps) {
     }
     try {
       await patchChecklistItem(checklistItem.id, { deadline: null });
-    } catch {
+    } catch (error) {
       if (props.onDeadlineChange) {
         props.onDeadlineChange(prevDeadline ?? null);
       } else {
         onUpdate({ ...checklistItem } as ChecklistItem);
       }
+      showFailure("Could not change the deadline", error);
     }
-  }, [checklistItem, onUpdate, props.onDeadlineChange]);
+  }, [checklistItem, onUpdate, props.onDeadlineChange, showFailure]);
 
   const handleDateChange = useCallback(async (val: string | null) => {
     const prevDeadline = checklistItem.deadline;
@@ -155,14 +160,15 @@ export default function ChecklistItemRow(props: ChecklistItemRowProps) {
     }
     try {
       await patchChecklistItem(checklistItem.id, { deadline: val });
-    } catch {
+    } catch (error) {
       if (props.onDeadlineChange) {
         props.onDeadlineChange(prevDeadline ?? null);
       } else {
         onUpdate({ ...checklistItem } as ChecklistItem);
       }
+      showFailure("Could not change the deadline", error);
     }
-  }, [checklistItem, onUpdate, props.onDeadlineChange]);
+  }, [checklistItem, onUpdate, props.onDeadlineChange, showFailure]);
 
   const startEdit = useCallback(() => {
     if (!checklistItem.done) {
@@ -229,6 +235,7 @@ export default function ChecklistItemRow(props: ChecklistItemRowProps) {
             />
           ) : (
             <span
+              data-pressable={checklistItem.done ? undefined : ""}
               onClick={(e) => {
                 if (!checklistItem.done) {
                   e.stopPropagation();

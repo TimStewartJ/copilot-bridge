@@ -26,6 +26,7 @@ import {
   ApiError,
   AttachmentUploadError,
   API_BASE,
+  type BatchAction,
   type ChecklistItem,
   type EnrichedTaskData,
   type Session,
@@ -148,6 +149,7 @@ import { getLastViewedSession, setLastViewedSession, clearLastViewedSession, get
 import { consumeTaskCompletionClaim, createTaskCompletionFeedback, createTaskCompletionToast, type TaskCompletionFeedback } from "./lib/task-completion-feedback";
 import { DS, cx } from "./design/tokens";
 import { useToast } from "./useToast";
+import { useFailureToast } from "./useFailureToast";
 import { DEFAULT_SEND_MODE, type SendMode } from "../shared/send-mode.js";
 
 
@@ -159,6 +161,8 @@ function getSuccessfulBatchSessionIds(sessionIds: string[], errors: Record<strin
   const failedIds = new Set(Object.keys(errors));
   return sessionIds.filter((sessionId) => !failedIds.has(sessionId));
 }
+
+const BULK_ACTION_VERBS: Record<BatchAction, string> = { archive: "archive", unarchive: "unarchive", delete: "delete", markRead: "mark as read" };
 
 export default function App() {
   const navigate = useNavigate();
@@ -187,6 +191,7 @@ export default function App() {
   searchOpenRef.current = searchOpen;
   const queryClient = useQueryClient();
   const { showToast, dismissToast, updateToast } = useToast();
+  const showFailure = useFailureToast();
   const monitoredForkJobIdsRef = useRef(new Set<string>());
 
   // ── React Query data ────────────────────────────────────────
@@ -1174,13 +1179,18 @@ export default function App() {
     clearLastActiveQuickChat(sessionId);
   }, [clearDraft, clearDraftSessionBySessionId, discardVoiceRecording]);
 
+  const creatingTaskRef = useRef(false);
   const handleNewTask = async (parentId?: string) => {
+    if (creatingTaskRef.current) return;
+    creatingTaskRef.current = true;
     try {
       const task = await createTask("New Task", { parentId });
       queryClient.setQueryData<Task[]>(queryKeys.tasks, (prev) => prev ? [task, ...prev] : [task]);
       navigate(`/tasks/${task.id}/sessions/new`);
     } catch (err) {
-      console.error("Failed to create task:", err);
+      showFailure("Could not create the task", err);
+    } finally {
+      creatingTaskRef.current = false;
     }
   };
 
@@ -1207,6 +1217,7 @@ export default function App() {
   const handleUpdateTask = async (
     taskId: string,
     updates: Parameters<typeof patchTask>[1],
+    failureTitle = "Could not update the task",
   ): Promise<Task | null> => {
     try {
       const updated = await patchTask(taskId, updates);
@@ -1217,7 +1228,7 @@ export default function App() {
       }
       return updated;
     } catch (err) {
-      console.error("Failed to update task:", err);
+      showFailure(failureTitle, err);
       return null;
     }
   };
@@ -1348,18 +1359,13 @@ export default function App() {
   const handleUndoTaskCompletion = useCallback(async (feedback: TaskCompletionFeedback) => {
     const updated = await handleUpdateTask(feedback.taskId, {
       status: feedback.previousStatus,
-    });
+    }, `Could not reopen ${feedback.taskTitle}`);
     if (updated) {
       dismissTaskCompletionFeedback(feedback.taskId);
     } else {
-      showToast({
-        tone: "error",
-        title: `Could not reopen ${feedback.taskTitle}`,
-        description: "The task could not be reopened. Try again from the task panel.",
-      });
       dismissToast(`task-completion-${feedback.taskId}`);
     }
-  }, [dismissTaskCompletionFeedback, dismissToast, handleUpdateTask, showToast]);
+  }, [dismissTaskCompletionFeedback, dismissToast, handleUpdateTask]);
 
   // handleUpdateTask changes every render; a ref keeps the toast effect from resetting its timer.
   const undoTaskCompletionRef = useRef(handleUndoTaskCompletion);
@@ -1382,7 +1388,7 @@ export default function App() {
       const tags = await setTaskTags(taskId, tagIds);
       updateTaskInQueryCaches(queryClient, taskId, (task) => ({ ...task, tags }));
     } catch (err) {
-      console.error("Failed to set task tags:", err);
+      showFailure("Could not change the tags", err);
     }
   };
 
@@ -1449,7 +1455,7 @@ export default function App() {
       await deleteSession(sessionId);
       await Promise.all([invalidateAllSessionQueries(), invalidateTasks()]);
     } catch (err) {
-      console.error("Failed to delete session:", err);
+      showFailure("Could not delete the chat", err);
     } finally {
       setExitingIds((prev) => {
         const next = new Set(prev);
@@ -1540,15 +1546,18 @@ export default function App() {
   };
 
   const handleReloadSession = async (sessionId: string) => {
+    const toastId = showToast({ tone: "info", title: "Reloading MCP servers", loading: true, durationMs: 0 });
     try {
       await reloadSession(sessionId);
+      showToast({ id: toastId, tone: "success", title: "MCP servers reloaded", durationMs: 3_000 });
       void queryClient.invalidateQueries({ queryKey: queryKeys.mcpStatus(sessionId), exact: true });
       setSessionReloadSignals((prev) => ({
         ...prev,
         [sessionId]: (prev[sessionId] ?? 0) + 1,
       }));
     } catch (err) {
-      console.error("Failed to reload session MCPs:", err);
+      dismissToast(toastId);
+      showFailure("Could not reload the MCP servers", err);
     }
   };
 
@@ -1561,7 +1570,12 @@ export default function App() {
   };
 
   const handleLinkToTask = async (sessionId: string, taskId: string) => {
-    await setSessionContext(sessionId, { taskId });
+    try {
+      await setSessionContext(sessionId, { taskId });
+    } catch (err) {
+      showFailure("Could not link the chat to the task", err);
+      return;
+    }
     await Promise.all([
       invalidateTasks(),
       invalidateAllSessionQueries(),
@@ -1586,10 +1600,13 @@ export default function App() {
       markRead(id, session ? getSessionActivityTime(session) : undefined);
     }
     // Batch sync to server
-    batchSessionAction("markRead", unreadIds).catch(() => {});
-  }, [globalSessions, isUnread, markRead]);
+    batchSessionAction("markRead", unreadIds).then(
+      ({ errors }) => { if (Object.keys(errors).length > 0) showFailure("Some chats could not be marked as read"); },
+      (error: unknown) => showFailure("Could not mark the chats as read", error),
+    );
+  }, [globalSessions, isUnread, markRead, showFailure]);
 
-  const handleBulkAction = useCallback(async (action: import("./api").BatchAction, sessionIds: string[]) => {
+  const handleBulkAction = useCallback(async (action: BatchAction, sessionIds: string[]) => {
     if (sessionIds.length === 0) return;
 
     // If active session is in the set and we're archiving/deleting, navigate to best fallback
@@ -1657,11 +1674,12 @@ export default function App() {
         });
       }
       if (Object.keys(result.errors).length > 0) {
-        console.error(`Bulk ${action} partially failed:`, result.errors);
+        const failures = Object.values(result.errors);
+        showFailure(`Could not ${BULK_ACTION_VERBS[action]} ${failures.length} of ${sessionIds.length} chats`, failures[0]);
       }
       await Promise.all([invalidateAllSessionQueries(), invalidateTasks()]);
     } catch (err) {
-      console.error(`Bulk ${action} failed:`, err);
+      showFailure(`Could not ${BULK_ACTION_VERBS[action]} the chats`, err);
     } finally {
       setArchivingIds((prev) => {
         const next = new Set(prev);
@@ -1674,7 +1692,7 @@ export default function App() {
         return next;
       });
     }
-  }, [activeSessionId, activeTaskId, selectedTask, sessions, globalSessions, navigate, markRead, retireComposer, patchSessionsInCache, trackArchiveTransitions, invalidateAllSessionQueries, invalidateTasks]);
+  }, [activeSessionId, activeTaskId, selectedTask, sessions, globalSessions, navigate, markRead, retireComposer, patchSessionsInCache, trackArchiveTransitions, invalidateAllSessionQueries, invalidateTasks, showFailure]);
 
   // ── Mobile (< md): stacked full-screen views; the route picks the level shown ──
 
@@ -2369,7 +2387,7 @@ function MobileTaskListView({
   onRefresh: () => Promise<void>;
   hasDraft?: (sessionId: string) => boolean;
   onMarkAllRead?: () => void;
-  onBulkAction?: (action: import("./api").BatchAction, sessionIds: string[]) => void;
+  onBulkAction?: (action: BatchAction, sessionIds: string[]) => void;
   onRequestArchived?: () => void;
   archivedLoaded?: boolean;
   archivedLoading?: boolean;
@@ -2989,9 +3007,7 @@ function SessionRoute({
             models={modelsQuery.data}
             loading={sessionModelQuery.isLoading || sessionModelQuery.isFetching}
             error={sessionModelQuery.error instanceof Error ? sessionModelQuery.error.message : undefined}
-            onRetry={() => {
-              void sessionModelQuery.refetch();
-            }}
+            onRetry={() => sessionModelQuery.refetch()}
             onEdit={() => setModelDialogSessionId(sessionId)}
             editDisabledReason={busy
               ? "This session is busy"

@@ -32,7 +32,7 @@ export function BrowserSignInSection() {
     requestIdRef.current = requestId;
     inFlightRef.current = true;
     setLoadError(null);
-    void fetchBrowserLogins()
+    return fetchBrowserLogins()
       .then((value) => {
         if (requestIdRef.current === requestId) setLogins(value);
       }, (reason: unknown) => {
@@ -44,7 +44,7 @@ export function BrowserSignInSection() {
   }, []);
 
   useEffect(() => {
-    loadLogins();
+    void loadLogins();
   }, [loadLogins]);
 
   const removeLogin = async (login: BrowserSavedLogin) => {
@@ -55,7 +55,7 @@ export function BrowserSignInSection() {
       await removeBrowserLogin(login.id);
       setLogins((current) => current?.filter((other) => other.id !== login.id) ?? current);
       // A list requested before the delete could bring the login back, so ask again after it.
-      if (inFlightRef.current) loadLogins();
+      if (inFlightRef.current) void loadLogins();
       setMessage(`The login for ${login.host} was removed.`);
     } catch (reason) {
       setError(errorText(reason));

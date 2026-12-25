@@ -10,6 +10,7 @@ import { ChevronRight } from "lucide-react";
 import { DS, cx, type DsButtonSize, type DsButtonVariant, type DsStatusKind, type DsTone } from "./tokens";
 import { IDENTITY_COLORS, IDENTITY_FILL, identityColor, type IdentityColor } from "./identity";
 import { haptic } from "../lib/haptics";
+import { usePickedValue, usePress } from "./press";
 
 /** Build screens from these (rules in README.md); add shared pieces here, not in a screen. */
 
@@ -19,8 +20,16 @@ interface ButtonProps extends ComponentProps<"button"> {
   size?: DsButtonSize;
   icon?: ReactNode;
   fullWidth?: boolean;
+  /** For work a click does not return, such as a form's submit; otherwise return the promise. */
+  busy?: boolean;
 }
 
+/** Covers a waiting button's label; press.css hides what is under it. */
+function PressSpinner() {
+  return <StatusIcon kind="working" size="md" decorative className="ds-press-spinner" />;
+}
+
+/** The spinner appears by itself while a promise returned from `onClick` is pending. */
 export function Button({
   variant = "secondary",
   size = "md",
@@ -29,16 +38,21 @@ export function Button({
   className,
   children,
   type = "button",
+  busy,
+  onClick,
   ...rest
 }: ButtonProps) {
+  const press = usePress(onClick, busy);
   return (
     <button
       type={type}
       className={cx(DS.button.base, DS.button.size[size], DS.button.variant[variant], fullWidth && "w-full", className)}
       {...rest}
+      {...press.props}
     >
       {icon}
       {children}
+      {press.waiting && <PressSpinner />}
     </button>
   );
 }
@@ -48,6 +62,7 @@ interface IconButtonProps extends Omit<ComponentProps<"button">, "aria-label"> {
   label: string;
   variant?: Exclude<DsButtonVariant, "primary">;
   size?: keyof typeof DS.button.icon;
+  busy?: boolean;
 }
 
 export function IconButton({
@@ -58,8 +73,11 @@ export function IconButton({
   children,
   type = "button",
   title,
+  busy,
+  onClick,
   ...rest
 }: IconButtonProps) {
+  const press = usePress(onClick, busy);
   return (
     <button
       type={type}
@@ -67,8 +85,10 @@ export function IconButton({
       title={title ?? label}
       className={cx(DS.button.base, DS.button.icon[size], DS.button.variant[variant], className)}
       {...rest}
+      {...press.props}
     >
       {children}
+      {press.waiting && <PressSpinner />}
     </button>
   );
 }
@@ -97,7 +117,8 @@ export function SegmentedControl<T extends string>({
   ariaLabel: string;
   options: ReadonlyArray<SegmentedOption<T>>;
   value: T | undefined;
-  onChange: (value: T) => void;
+  /** Return the promise of a save, and the choice shows at once while it is pending. */
+  onChange: (value: T) => unknown;
   /** Some controls treat reselecting a value as an explicit override of an inherited default. */
   onReselect?: (value: T) => void;
   size?: keyof typeof DS.segmented.optionSize;
@@ -105,6 +126,7 @@ export function SegmentedControl<T extends string>({
   disabled?: boolean;
   className?: string;
 }) {
+  const { shown, track } = usePickedValue(value);
   return (
     <div
       role="group"
@@ -112,7 +134,7 @@ export function SegmentedControl<T extends string>({
       className={cx(fullWidth ? DS.segmented.groupFull : DS.segmented.group, disabled && "opacity-60", className)}
     >
       {options.map((option) => {
-        const selected = option.value === null ? value === undefined : option.value === value;
+        const selected = option.value === null ? shown === undefined : option.value === shown;
         return (
           <button
             key={option.value ?? "__inherited_default__"}
@@ -127,7 +149,7 @@ export function SegmentedControl<T extends string>({
                 return;
               }
               haptic("selection");
-              onChange(option.value);
+              track(option.value, onChange(option.value));
             }}
             className={cx(
               DS.segmented.option,
@@ -157,15 +179,17 @@ export function ChoiceButton({
 }: ButtonHTMLAttributes<HTMLButtonElement> & { selected?: boolean }) {
   // Changing a held choice ticks; an option that is the answer leaves feedback to the submit.
   const tick = selected !== undefined && onClick;
+  const press = usePress(tick ? (event) => { haptic("selection"); return onClick(event); } : onClick);
   return (
     <button
       type={type}
       aria-pressed={selected}
-      onClick={tick ? (event) => { haptic("selection"); onClick(event); } : onClick}
       className={cx(DS.choice.option, selected ? DS.choice.selected : DS.choice.unselected, className)}
       {...rest}
+      {...press.props}
     >
       {children}
+      {press.waiting && <PressSpinner />}
     </button>
   );
 }
@@ -182,14 +206,23 @@ export function TextArea({ className, ...rest }: ComponentProps<"textarea">) {
   return <textarea className={cx(DS.field.input, DS.field.textarea, className)} {...rest} />;
 }
 
+/** Return a save's promise from `onChange`, and the choice shows at once while it is pending. */
 export function Select({
   inputSize = "md",
   className,
   children,
+  value,
+  onChange,
   ...rest
 }: ComponentProps<"select"> & { inputSize?: keyof typeof DS.field.inputSize }) {
+  const { shown, track } = usePickedValue(value);
   return (
-    <select className={cx(DS.field.input, DS.field.inputSize[inputSize], className)} {...rest}>
+    <select
+      className={cx(DS.field.input, DS.field.inputSize[inputSize], className)}
+      {...rest}
+      value={value === undefined || Array.isArray(value) ? value : shown}
+      onChange={onChange && ((event) => track(event.target.value, onChange(event)))}
+    >
       {children}
     </select>
   );
@@ -267,12 +300,14 @@ export function SettingList({ children, className }: { children: ReactNode; clas
   return <div className={cx(DS.surface.divided, "min-w-0", className)}>{children}</div>;
 }
 
-/** A native checkbox with the switch role, so keys work as usual; on is neutral, never accent. */
+/** A native checkbox with the switch role; it flips at once when `onChange` returns a save. */
 export function Switch({
   className,
+  checked,
   onChange,
   ...rest
 }: Omit<ComponentProps<"input">, "type" | "role">) {
+  const { shown, track } = usePickedValue(checked);
   // The label around the track gives it a 40px touch target on a phone without growing the track.
   return (
     <label className="-m-2 inline-flex min-h-10 min-w-10 shrink-0 cursor-pointer items-center justify-center p-2 md:m-0 md:min-h-0 md:min-w-0 md:p-0">
@@ -280,8 +315,9 @@ export function Switch({
         type="checkbox"
         role="switch"
         className={cx(DS.setting.switch, className)}
-        onChange={onChange && ((event) => { haptic("selection"); onChange(event); })}
         {...rest}
+        checked={checked === undefined ? undefined : shown}
+        onChange={onChange && ((event) => { haptic("selection"); track(event.target.checked, onChange(event)); })}
       />
     </label>
   );

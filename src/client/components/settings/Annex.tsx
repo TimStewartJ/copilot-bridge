@@ -73,7 +73,7 @@ export function AnnexDevices() {
   const devices = query.data?.devices.filter(d => d.state !== "revoked") ?? [];
   const error = query.error ?? pairing.error ?? update.error;
   return <SettingsSection id={settingsSectionAnchor("annex")} title="Annex devices" count={devices.length}
-    action={<Button variant="secondary" disabled={pairing.isPending} onClick={() => pairing.mutate()}>Pair worker</Button>}>
+    action={<Button variant="secondary" busy={pairing.isPending} onClick={() => pairing.mutate()}>Pair worker</Button>}>
     {error && <p role="alert" className="text-sm text-error">{error.message}</p>}
     {query.data && !devices.length && <p className={DS.field.help}>No paired devices</p>}
     {devices.map(d => <div key={d.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
@@ -95,10 +95,10 @@ export function AnnexDevices() {
       </div>}
       {confirm === d.id ? <div className="w-full">
         <p className={DS.field.help}>Existing chats become read-only. Running work may be interrupted.</p>
-        <Button disabled={update.isPending} onClick={() => update.mutate({ id: d.id, action: "revoke" })}>Confirm revoke</Button>
+        <Button busy={update.isPending && update.variables.id === d.id} disabled={update.isPending} onClick={() => update.mutate({ id: d.id, action: "revoke" })}>Confirm revoke</Button>
         <Button onClick={() => setConfirm(undefined)}>Cancel</Button>
       </div> : <>
-        {d.state === "pending" && <Button variant="secondary" disabled={update.isPending}
+        {d.state === "pending" && <Button variant="secondary" busy={update.isPending && update.variables.id === d.id} disabled={update.isPending}
           onClick={() => update.mutate({ id: d.id, action: "approve" })}>Approve execution</Button>}
         <Button onClick={() => setConfirm(d.id)}>{d.state === "pending" ? "Reject" : "Revoke"}</Button>
       </>}

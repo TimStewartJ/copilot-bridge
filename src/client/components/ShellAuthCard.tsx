@@ -63,7 +63,7 @@ export default function ShellAuthCard({ request, onSubmit }: ShellAuthCardProps)
 
         {request.inputKind === "confirm" ? (
           <div className="mt-3 flex flex-wrap gap-2">
-            <Button onClick={() => void submit({ action: "accept", value: "yes" })} disabled={controlsDisabled}>Yes</Button>
+            <Button onClick={() => submit({ action: "accept", value: "yes" })} disabled={controlsDisabled}>Yes</Button>
             <Button variant="ghost" onClick={cancel} disabled={controlsDisabled}>No</Button>
           </div>
         ) : (

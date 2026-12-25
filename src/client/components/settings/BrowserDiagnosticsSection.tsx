@@ -19,6 +19,8 @@ import {
   type BrowserDiagnosticsTone,
 } from "../../api";
 import { MIN_AGENT_BROWSER_VERSION, isAgentBrowserOutdated } from "../../../shared/browser-diagnostics.js";
+import { useFailureToast } from "../../useFailureToast";
+import { useToast } from "../../useToast";
 import { SettingsSection } from "./SettingsSection";
 import { settingsSectionAnchor } from "./settings-layout";
 import { DS, cx } from "../../design/tokens";
@@ -131,7 +133,8 @@ export function BrowserDiagnosticsSection({
   const [probing, setProbing] = useState<"public" | "authenticated" | null>(null);
   const [checkingAdo, setCheckingAdo] = useState(false);
   const [clearingPublic, setClearingPublic] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
+  const { showToast } = useToast();
+  const showFailure = useFailureToast();
   const [error, setError] = useState<string | null>(null);
   const requestIdRef = useRef(0);
 
@@ -186,14 +189,12 @@ export function BrowserDiagnosticsSection({
 
   const launchHeaded = async () => {
     setLaunching(true);
-    setMessage(null);
-    setError(null);
     try {
       const result = await launchHeadedDiagnosticsBrowser();
-      setMessage(result.message);
+      showToast({ tone: "success", title: result.message });
       refresh();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      showFailure("The window did not open", reason);
     } finally {
       setLaunching(false);
     }
@@ -201,14 +202,12 @@ export function BrowserDiagnosticsSection({
 
   const closeHeaded = async () => {
     setClosing(true);
-    setMessage(null);
-    setError(null);
     try {
       const result = await closeHeadedDiagnosticsBrowser();
-      setMessage(result.message);
+      showToast({ tone: "success", title: result.message });
       refresh();
     } catch (reason) {
-      setError(formatHeadedCloseError(reason));
+      showFailure("The browser was not closed", formatHeadedCloseError(reason));
     } finally {
       setClosing(false);
     }
@@ -216,18 +215,14 @@ export function BrowserDiagnosticsSection({
 
   const probeContext = async (context: "public" | "authenticated") => {
     setProbing(context);
-    setMessage(null);
-    setError(null);
     try {
       const result = await probeBrowserContext(context);
-      setMessage(
-        result.ok
-          ? `${context === "public" ? "Public" : "Authenticated"} browser readiness passed.`
-          : result.message ?? `${context} browser readiness failed.`,
-      );
+      const name = context === "public" ? "Public" : "Authenticated";
+      if (result.ok) showToast({ tone: "success", title: `${name} browser is ready` });
+      else showFailure(`${name} browser is not ready`, result.message);
       refresh();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      showFailure("The browser check failed", reason);
     } finally {
       setProbing(null);
     }
@@ -235,14 +230,12 @@ export function BrowserDiagnosticsSection({
 
   const checkAdo = async () => {
     setCheckingAdo(true);
-    setMessage(null);
-    setError(null);
     try {
       const result = await checkAdoBrowserAuthentication();
-      setMessage(result.message ?? `Azure DevOps authentication is ${result.state}.`);
+      showToast({ tone: "info", title: result.message ?? `Azure DevOps authentication is ${result.state}` });
       refresh();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      showFailure("The Azure DevOps check failed", reason);
     } finally {
       setCheckingAdo(false);
     }
@@ -250,15 +243,13 @@ export function BrowserDiagnosticsSection({
 
   const clearPublicData = async () => {
     setClearingPublic(true);
-    setMessage(null);
-    setError(null);
     try {
       const result = await resetPublicBrowserData();
       const left = result.inUse > 0 ? `; ${result.inUse} in use ${result.inUse === 1 ? "was" : "were"} left alone` : "";
-      setMessage(`Cleared ${count(result.cleared, "profile")}${left}.`);
+      showToast({ tone: "success", title: `Cleared ${count(result.cleared, "profile")}${left}` });
       refresh();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      showFailure("The browsing data was not cleared", reason);
     } finally {
       setClearingPublic(false);
     }
@@ -358,7 +349,7 @@ export function BrowserDiagnosticsSection({
             ? `Not signed in · ${publicContext.state} · probe ${publicContext.functionalProbe.state}`
             : "Not signed in."}
           control={(
-            <Button size="sm" variant="ghost" onClick={() => void probeContext("public")} disabled={probing !== null}
+            <Button size="sm" variant="ghost" onClick={() => probeContext("public")} disabled={probing !== null}
               icon={busyButton(probing === "public") ?? <RotateCw size={11} />}>
               Check public browser
             </Button>
@@ -370,7 +361,7 @@ export function BrowserDiagnosticsSection({
             ? `${count(publicContext.profiles, "profile")}, ${publicContext.profilesInUse} in use. Cookies are kept between uses.`
             : "Cookies are kept between uses."}
           control={(
-            <Button size="sm" variant="ghost" onClick={() => void clearPublicData()} disabled={clearingPublic}
+            <Button size="sm" variant="ghost" onClick={() => clearPublicData()} disabled={clearingPublic}
               icon={busyButton(clearingPublic) ?? <Trash2 size={11} />}>
               Clear public browsing data
             </Button>
@@ -383,11 +374,11 @@ export function BrowserDiagnosticsSection({
             : "Signed-in profile."}
           control={(
             <>
-              <Button size="sm" variant="ghost" onClick={() => void probeContext("authenticated")} disabled={probing !== null}
+              <Button size="sm" variant="ghost" onClick={() => probeContext("authenticated")} disabled={probing !== null}
                 icon={busyButton(probing === "authenticated") ?? <RotateCw size={11} />}>
                 Check browser
               </Button>
-              <Button size="sm" variant="ghost" onClick={() => void checkAdo()} disabled={checkingAdo || probing !== null}
+              <Button size="sm" variant="ghost" onClick={() => checkAdo()} disabled={checkingAdo || probing !== null}
                 icon={busyButton(checkingAdo) ?? <ShieldCheck size={11} />}>
                 Verify ADO
               </Button>
@@ -404,11 +395,11 @@ export function BrowserDiagnosticsSection({
           label="Signed-in browser on the server"
           control={(
             <>
-              <Button size="sm" variant="ghost" onClick={() => void launchHeaded()} disabled={launching || closing}
+              <Button size="sm" variant="ghost" onClick={() => launchHeaded()} disabled={launching || closing}
                 icon={busyButton(launching) ?? <Monitor size={12} />}>
                 Open window
               </Button>
-              <Button size="sm" variant="ghost" onClick={() => void closeHeaded()} disabled={launching || closing}
+              <Button size="sm" variant="ghost" onClick={() => closeHeaded()} disabled={launching || closing}
                 icon={busyButton(closing) ?? <X size={12} />}>
                 Close browser
               </Button>
@@ -417,11 +408,7 @@ export function BrowserDiagnosticsSection({
         />
       </SettingList>
 
-      {(message || error) && (
-        error
-          ? <Notice tone="danger" className="mt-3">{error}</Notice>
-          : <p role="status" className={cx(DS.field.help, "mt-3")}>{message}</p>
-      )}
+      {error && <Notice tone="danger" className="mt-3">{error}</Notice>}
 
       <div className="mt-3 space-y-1">
         <Details

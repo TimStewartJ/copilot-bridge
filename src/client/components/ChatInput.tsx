@@ -1483,6 +1483,7 @@ export default function ChatInput({
           <div
             className={cx("mb-1 mr-1 flex-shrink-0 select-none touch-manipulation md:mb-2 md:mr-2", !showAutopilotToggle && "ml-auto", isSendModeMenuTarget("send-mode") && "scale-[0.97]")}
             style={{ WebkitTouchCallout: "none" } as React.CSSProperties}
+            // design-audit-ignore-next-line: the button inside is the control
             onClick={modeMenuBindings.onClick}
             onContextMenu={modeMenuEnabled ? modeMenuBindings.onContextMenu : undefined}
             onTouchStart={modeMenuEnabled ? modeMenuBindings.onTouchStart : undefined}

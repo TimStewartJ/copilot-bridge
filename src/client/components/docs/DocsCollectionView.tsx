@@ -98,7 +98,7 @@ function EntryTable({ schema, entries, sort, onSort }: { schema: DbSchema; entri
         </thead>
         <tbody>
           {entries.map((entry) => (
-            <tr key={entry.path} onClick={() => goTo(entry.path)} className="group cursor-pointer transition-colors hover:bg-bg-secondary">
+            <tr key={entry.path} data-pressable="" onClick={() => goTo(entry.path)} className="group cursor-pointer transition-colors hover:bg-bg-secondary">
               <td className="max-w-[26rem] border-b border-border-subtle px-3.5 py-2.5 align-top font-medium text-text-primary">
                 <Link
                   to={docsRoute(entry.path)}
@@ -215,7 +215,7 @@ export default function DocsCollectionView({ folder, onMissing }: DocsCollection
         <CollectionSkeleton />
       ) : query.isError || !schema || !entries ? (
         <div className="px-5 py-8 sm:px-8">
-          <DocsBanner tone="error" actions={<DocsButton onClick={() => void query.refetch()}>Try again</DocsButton>}>
+          <DocsBanner tone="error" actions={<DocsButton onClick={() => query.refetch()}>Try again</DocsButton>}>
             This collection could not be loaded. {query.error instanceof Error ? query.error.message : ""}
           </DocsBanner>
         </div>

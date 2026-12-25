@@ -87,11 +87,13 @@ export function SpeechEngineSection() {
     setError(null);
     try {
       await startVoiceInstall();
+      await refresh();
     } catch (err) {
+      // A refresh clears the error, so it comes first.
+      await refresh();
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setStartingInstall(false);
-      await refresh();
     }
   }, [refresh]);
 
@@ -116,8 +118,7 @@ export function SpeechEngineSection() {
       title="Speech engine"
       description="Runs on this computer. Audio never leaves it."
       action={(
-        <Button size="sm" variant="ghost" onClick={() => void refresh()}
-          icon={loading ? <Loader2 size={12} className="animate-spin" /> : <RotateCw size={12} />}>
+        <Button size="sm" variant="ghost" onClick={refresh} icon={<RotateCw size={12} />}>
           Refresh
         </Button>
       )}
@@ -179,7 +180,7 @@ export function SpeechEngineSection() {
                       inputSize="sm"
                       value={chatMic.pendingSpeechModel ?? chatMic.speechModel}
                       disabled={installStatus.installing}
-                      onChange={(event) => void changeChatMic({ speechModel: event.target.value as SpeechModelId })}
+                      onChange={(event) => changeChatMic({ speechModel: event.target.value as SpeechModelId })}
                     >
                       {chatMic.models.map((model) => <option key={model.id} value={model.id}>{describeSpeechModelOption(model)}</option>)}
                     </Select>
@@ -188,7 +189,7 @@ export function SpeechEngineSection() {
                 <SettingRow
                   label="Keep held recordings for 30 days"
                   hint="Otherwise they are deleted after 2 days."
-                  control={<Switch aria-label="Keep held recordings for 30 days" checked={chatMic.keepHeldRecordings} onChange={(event) => void changeChatMic({ keepHeldRecordings: event.target.checked })} />}
+                  control={<Switch aria-label="Keep held recordings for 30 days" checked={chatMic.keepHeldRecordings} onChange={(event) => changeChatMic({ keepHeldRecordings: event.target.checked })} />}
                 />
               </>
             )}

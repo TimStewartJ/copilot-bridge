@@ -280,7 +280,7 @@ export default function SettingsView() {
       <div className={DS.layout.pageColumn}>
         <h1 className={cx(DS.text.pageTitle, "mb-4")}>Settings</h1>
         <Notice tone="danger" icon={<AlertTriangle size={16} />} title="Settings could not load"
-          action={<Button size="sm" onClick={() => void refetchSettings()}>Retry</Button>}>
+          action={<Button size="sm" onClick={() => refetchSettings()}>Retry</Button>}>
           {settingsError instanceof Error ? settingsError.message : String(settingsError)}
         </Notice>
       </div>
@@ -324,7 +324,7 @@ export default function SettingsView() {
             </header>
             {settingsError && (
               <Notice tone="danger" className="mb-4" title="Could not refresh settings"
-                action={<Button size="sm" onClick={() => void refetchSettings()}>Retry</Button>}>
+                action={<Button size="sm" onClick={() => refetchSettings()}>Retry</Button>}>
                 The settings shown may be out of date. {settingsError instanceof Error ? settingsError.message : String(settingsError)}
               </Notice>
             )}
@@ -369,7 +369,7 @@ export default function SettingsView() {
             <CategoryPanel category="tags" activeCategory={activeCategory}>
               {tagsQuery.error && (
                 <Notice tone="danger" title="Tags could not load"
-                  action={<Button size="sm" onClick={() => void tagsQuery.refetch()}>Retry tags</Button>}>
+                  action={<Button size="sm" onClick={() => tagsQuery.refetch()}>Retry tags</Button>}>
                   {tagsQuery.error instanceof Error ? tagsQuery.error.message : String(tagsQuery.error)}
                   {tagsQuery.data && " The previous tag list is still shown."}
                 </Notice>

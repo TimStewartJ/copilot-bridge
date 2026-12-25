@@ -138,7 +138,7 @@ export default function SkillDetailDialog({ skillId, onClose, onChanged }: {
               />
               <div className="flex justify-end gap-2">
                 <Button variant="ghost" disabled={pending} onClick={() => { setEditing(null); setError(null); }}>Cancel</Button>
-                <Button variant="primary" disabled={pending || editing === skill.raw} onClick={() => void save()}>Save</Button>
+                <Button variant="primary" disabled={pending || editing === skill.raw} onClick={() => save()}>Save</Button>
               </div>
             </div>
           ) : (
@@ -154,7 +154,7 @@ export default function SkillDetailDialog({ skillId, onClose, onChanged }: {
                     icon={<Wand2 size={13} />}
                     disabled={pending}
                     title="Copy to your home skills folder, where it overrides this one"
-                    onClick={() => void customize()}
+                    onClick={() => customize()}
                   >
                     Customize
                   </Button>

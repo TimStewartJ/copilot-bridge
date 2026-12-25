@@ -213,7 +213,7 @@ export function DocsNotFound({ path, canCreate }: { path: string; canCreate: boo
   );
 }
 
-export function DocsLoadError({ path, message, onRetry }: { path: string; message: string; onRetry: () => void }) {
+export function DocsLoadError({ path, message, onRetry }: { path: string; message: string; onRetry: () => Promise<unknown> }) {
   const { index } = useDocsShell();
   const crumbs = useMemo(() => buildBreadcrumbs(path, index), [path, index]);
   return (

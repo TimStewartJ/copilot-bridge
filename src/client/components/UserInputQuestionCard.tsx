@@ -50,7 +50,7 @@ export default function UserInputQuestionCard({ request, onSubmit }: UserInputQu
       setError("Choice response cannot be blank.");
       return;
     }
-    void submitResponse({ answer: choice, wasFreeform: false });
+    return submitResponse({ answer: choice, wasFreeform: false });
   }, [submitResponse]);
 
   const handleFreeformSubmit = useCallback((event: React.FormEvent<HTMLFormElement>) => {

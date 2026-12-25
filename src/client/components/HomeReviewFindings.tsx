@@ -23,7 +23,7 @@ function FindingRow({ item, onSelectSession }: { item: HomeReviewFinding; onSele
     <div className="mt-3 flex flex-wrap gap-2">
       <Button size="sm" onClick={() => onSelectSession(item.sessionId, item.taskId)}>Inspect run</Button>
       <AskHelm card={reviewCard(item)} />
-      <Button size="sm" variant="ghost" disabled={acknowledge.isPending} onClick={() => acknowledge.mutate(item)}>Mark handled</Button>
+      <Button size="sm" variant="ghost" busy={acknowledge.isPending} onClick={() => acknowledge.mutate(item)}>Mark handled</Button>
     </div>
     {acknowledge.error && <p role="alert" className={cx(DS.tone.danger, "mt-2 text-xs")}>{acknowledge.error.message}</p>}
   </article>;
@@ -34,7 +34,7 @@ export default function HomeReviewFindings({ query, onSelectSession }: {
 }) {
   return <>
     {query.isError && <Notice tone="warning" title="Review findings unavailable">
-      {query.data ? "Showing saved findings. " : ""}<Button size="sm" variant="ghost" onClick={() => void query.refetch()}>Retry</Button>
+      {query.data ? "Showing saved findings. " : ""}<Button size="sm" variant="ghost" onClick={() => query.refetch()}>Retry</Button>
     </Notice>}
     {query.data?.map(item => <FindingRow key={`${item.reportId}/${item.evidenceIndex}`} item={item} onSelectSession={onSelectSession} />)}
   </>;

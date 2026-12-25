@@ -8,6 +8,7 @@ import {
 } from "../../shared/helm-thinker";
 import { Badge, Button, EmptyHint, Notice, Section, TextArea, TextInput } from "../design/primitives";
 import { DS, cx } from "../design/tokens";
+import { useFailureToast } from "../useFailureToast";
 import { useIsMobile } from "../useIsMobile";
 import {
   addHelmMemory, formatAgo, formatCredits, formatClock, formatDuration, updateHelmMemory,
@@ -34,12 +35,12 @@ export default function HelmMemory() {
   const brief = useHelmBrief();
   const runs = useHelmRuns();
   const invalidate = useInvalidateHelm();
-  const [error, setError] = useState("");
+  const showFailure = useFailureToast();
   const entries = memory.data?.entries ?? [];
   const picture = entries.find((entry) => entry.kind === "picture");
-  const save = async (work: () => Promise<unknown>) => {
-    setError("");
-    try { await work(); await invalidate(); } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+  /** False when it was not saved, so an editor stays open with the text in it. */
+  const save = async (work: () => Promise<unknown>): Promise<boolean> => {
+    try { await work(); await invalidate(); return true; } catch (cause) { showFailure("Not saved", cause); return false; }
   };
 
   return <div className="flex-1 min-h-0 overflow-y-auto">
@@ -52,7 +53,6 @@ export default function HelmMemory() {
         </div>
         <p className={cx(DS.text.prose, "max-w-3xl")}>What you write or keep here is yours; Helm never changes it.</p>
       </header>
-      {error && <Notice tone="danger" title="Not saved">{error}</Notice>}
       {memory.error && <Notice tone="warning" title="Memory unavailable">{memory.error.message}</Notice>}
 
       <Section label="Standing picture" level="page" surface action={picture && <span className={DS.text.meta}>{wordCount(picture.text).toLocaleString()} of {HELM_PICTURE_MAX_WORDS.toLocaleString()} words · {formatAgo(picture.updatedAt)}</span>}>
@@ -95,14 +95,14 @@ export default function HelmMemory() {
   </div>;
 }
 
-function PictureText({ entry, onSave }: { entry: HelmMemoryEntry; onSave: (text: string) => Promise<void> }) {
+function PictureText({ entry, onSave }: { entry: HelmMemoryEntry; onSave: (text: string) => Promise<boolean> }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(entry.text);
   useEffect(() => { if (!editing) setText(entry.text); }, [entry.text, editing]);
   if (editing) return <div className="mt-3 space-y-2">
     <TextArea rows={14} value={text} onChange={(event) => setText(event.target.value)} />
     <p className={DS.text.meta}>Your corrections guide the next rewrite.</p>
-    <div className="flex gap-2"><Button size="sm" variant="primary" onClick={async () => { await onSave(text); setEditing(false); }}>Save</Button><Button size="sm" variant="ghost" onClick={() => setEditing(false)}>Cancel</Button></div>
+    <div className="flex gap-2"><Button size="sm" variant="primary" onClick={async () => { if (await onSave(text)) setEditing(false); }}>Save</Button><Button size="sm" variant="ghost" onClick={() => setEditing(false)}>Cancel</Button></div>
   </div>;
   return <div className="mt-3">
     <div className={cx(DS.text.content, "whitespace-pre-wrap")}>{entry.text}</div>
@@ -112,8 +112,8 @@ function PictureText({ entry, onSave }: { entry: HelmMemoryEntry; onSave: (text:
 
 function MemorySection({ section, entries, sourceNames, onAdd, onEdit, onKeep, onForget }: {
   section: (typeof SECTIONS)[number]; entries: HelmMemoryEntry[]; sourceNames: Record<string, string>;
-  onAdd: (text: string) => Promise<void>; onEdit: (id: string, text: string) => Promise<void>;
-  onKeep: (id: string) => Promise<void>; onForget: (id: string) => Promise<void>;
+  onAdd: (text: string) => Promise<boolean>; onEdit: (id: string, text: string) => Promise<boolean>;
+  onKeep: (id: string) => Promise<boolean>; onForget: (id: string) => Promise<boolean>;
 }) {
   const [adding, setAdding] = useState(false);
   const [text, setText] = useState("");
@@ -123,7 +123,7 @@ function MemorySection({ section, entries, sourceNames, onAdd, onEdit, onKeep, o
     {section.hint && <p className={cx(DS.text.prose, "mb-2")}>{section.hint}</p>}
     {adding && <div className="mb-3 space-y-2">
       <TextInput value={text} placeholder={`A ${section.label.toLowerCase().replace(/s$/, "")}, in your words`} onChange={(event) => setText(event.target.value)} />
-      <div className="flex gap-2"><Button size="sm" variant="primary" disabled={!text.trim()} onClick={async () => { await onAdd(text.trim()); setText(""); setAdding(false); }}>Save</Button>
+      <div className="flex gap-2"><Button size="sm" variant="primary" disabled={!text.trim()} onClick={async () => { if (await onAdd(text.trim())) { setText(""); setAdding(false); } }}>Save</Button>
         <Button size="sm" variant="ghost" onClick={() => setAdding(false)}>Cancel</Button></div>
     </div>}
     {entries.length === 0 && !adding && <EmptyHint>Nothing yet.</EmptyHint>}
@@ -132,13 +132,13 @@ function MemorySection({ section, entries, sourceNames, onAdd, onEdit, onKeep, o
   </Section>;
 }
 
-function MemoryRow({ entry, sourceNames, stale, onEdit, onKeep, onForget }: { entry: HelmMemoryEntry; sourceNames: Record<string, string>; stale: boolean; onEdit: (text: string) => Promise<void>; onKeep: () => Promise<void>; onForget: () => Promise<void> }) {
+function MemoryRow({ entry, sourceNames, stale, onEdit, onKeep, onForget }: { entry: HelmMemoryEntry; sourceNames: Record<string, string>; stale: boolean; onEdit: (text: string) => Promise<boolean>; onKeep: () => Promise<boolean>; onForget: () => Promise<boolean> }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(entry.text);
   return <div className="border-t border-border py-2.5 first:border-t-0">
     {editing
       ? <div className="space-y-2"><TextArea rows={2} value={text} onChange={(event) => setText(event.target.value)} />
-        <div className="flex gap-2"><Button size="sm" variant="primary" onClick={async () => { await onEdit(text.trim()); setEditing(false); }}>Save</Button><Button size="sm" variant="ghost" onClick={() => setEditing(false)}>Cancel</Button></div></div>
+        <div className="flex gap-2"><Button size="sm" variant="primary" onClick={async () => { if (await onEdit(text.trim())) setEditing(false); }}>Save</Button><Button size="sm" variant="ghost" onClick={() => setEditing(false)}>Cancel</Button></div></div>
       : <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1">
           <p className="text-[13px] leading-relaxed text-text-primary">
@@ -149,9 +149,9 @@ function MemoryRow({ entry, sourceNames, stale, onEdit, onKeep, onForget }: { en
           <p className={cx(DS.text.meta, "mt-0.5")}>{[entry.source, entry.fromSources.length ? `may draw on ${entry.fromSources.map((id) => sourceNames[id] ?? "an outside source").join(", ")}` : "", `confirmed ${formatAgo(entry.confirmedAt)}`, entry.uses ? `used ${entry.uses}×` : "", stale ? "will be re-checked" : ""].filter(Boolean).join(" · ")}</p>
         </div>
         <div className="flex shrink-0 gap-1">
-          {entry.status === "proposed" && <Button size="sm" onClick={() => void onKeep()}>Keep</Button>}
+          {entry.status === "proposed" && <Button size="sm" onClick={() => onKeep()}>Keep</Button>}
           <Button size="sm" variant="ghost" onClick={() => { setText(entry.text); setEditing(true); }}>Correct</Button>
-          <Button size="sm" variant="ghost" onClick={() => void onForget()}>Forget</Button>
+          <Button size="sm" variant="ghost" onClick={() => onForget()}>Forget</Button>
         </div>
       </div>}
   </div>;

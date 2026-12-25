@@ -293,7 +293,7 @@ function ItemDialog({ item, onClose, onSelectTask, onChanged }: {
         {item.kind === "run" && <p className={DS.text.prose}>A trigger run. It doesn't take your time.</p>}
         {error && <Notice tone="danger" title="Not saved">{error}</Notice>}
         <div className="flex flex-wrap justify-end gap-2">
-          {item.kind === "deadline" && <Button disabled={pending} onClick={() => void markDone()}>{item.done ? "Not done" : "Mark done"}</Button>}
+          {item.kind === "deadline" && <Button disabled={pending} onClick={() => markDone()}>{item.done ? "Not done" : "Mark done"}</Button>}
           {item.kind === "run" && item.taskId && item.triggerId && (
             <Button disabled={pending} icon={<Zap size={12} />} onClick={() => onSelectTask(item.taskId!, { triggerId: item.triggerId })}>Open trigger</Button>
           )}

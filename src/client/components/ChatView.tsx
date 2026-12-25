@@ -3340,9 +3340,9 @@ export default function ChatView({
 
   const canResetContext = Boolean(!historicalMode && sessionId && !isAnnexSession(sessionId));
   const resetActionsDisabled = isStreaming || historyRunBusy || Boolean(activeResetMode) || loading || warming || creating || compactSendHere;
-  const triggerReset = useCallback((mode: "compact" | "fresh") => {
+  const triggerReset = useCallback(async (mode: "compact" | "fresh") => {
     if (!sessionId || resetActionsDisabled) return;
-    void startReset(sessionId, mode === "fresh" ? { mode, carryForward: true } : { mode }).catch((err) => {
+    await startReset(sessionId, mode === "fresh" ? { mode, carryForward: true } : { mode }).catch((err) => {
       showToast({ tone: "error", title: getErrorMessage(err) });
     });
   }, [resetActionsDisabled, sessionId, showToast, startReset]);
@@ -3371,16 +3371,16 @@ export default function ChatView({
     ? tokensUsed
     : null;
   const hasDraftText = Boolean(draft?.text.trim());
-  const compactFromComposer = () => {
+  const compactFromComposer = async () => {
     if (!sessionId || !coldCacheDismissKey || coldCacheTokens === null) return;
     if (!draft?.text.trim()) {
-      triggerReset("compact");
+      await triggerReset("compact");
       return;
     }
 
     const request = { sessionId, composerKey, draft, jobId: null };
     setPendingCompactSend(request);
-    void startReset(sessionId, { mode: "compact" }).then(({ job }) => {
+    await startReset(sessionId, { mode: "compact" }).then(({ job }) => {
       setPendingCompactSend((current) => current === request ? { ...request, jobId: job.id } : current);
     }).catch((error) => {
       setPendingCompactSend((current) => current === request ? null : current);
@@ -3466,11 +3466,11 @@ export default function ChatView({
             <span className="min-w-0 text-text-muted">Viewing saved history. The chat is not resumed.{historicalHasNewer ? " Newer messages are available." : ""}</span>
             <div className="ml-auto flex flex-wrap items-center gap-1">
               {navigableMatchTotal > 1 && <>
-                <Button variant="ghost" disabled={searchMatchPageLoading || navigableMatchOffset + historicalMatchIndex <= 0} onClick={() => { void moveHistoricalMatch(-1); }}>Previous match</Button>
+                <Button variant="ghost" disabled={searchMatchPageLoading || navigableMatchOffset + historicalMatchIndex <= 0} onClick={() => moveHistoricalMatch(-1)}>Previous match</Button>
                 <span className="px-1 tabular-nums text-text-muted">{activeSearchMatchPage
                   ? `${Math.max(1, navigableMatchOffset + historicalMatchIndex + 1)} of ${navigableMatchTotal}${matchCoveragePartial ? " indexed" : ""}`
                   : `${Math.max(1, historicalMatchIndex + 1)} of ${navigableMatchTotal} in loaded context`}</span>
-                <Button variant="ghost" disabled={searchMatchPageLoading || navigableMatchOffset + historicalMatchIndex + 1 >= navigableMatchTotal} onClick={() => { void moveHistoricalMatch(1); }}>Next match</Button>
+                <Button variant="ghost" disabled={searchMatchPageLoading || navigableMatchOffset + historicalMatchIndex + 1 >= navigableMatchTotal} onClick={() => moveHistoricalMatch(1)}>Next match</Button>
               </>}
               {targetSourceEventId && <Button variant="ghost" icon={copiedMessageLink ? <Check size={13} /> : <Copy size={13} />} onClick={handleCopyMessageLink}>
                 {copiedMessageLink ? "Copied" : "Copy link"}

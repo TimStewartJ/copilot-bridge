@@ -153,6 +153,26 @@ describe("TaskChecklistSection panel expansion", () => {
 });
 
 describe("TaskChecklistSection panel composer", () => {
+  it.each([
+    ["gives back the typed text when the item could not be added", "", 1],
+    ["leaves the next item alone when an earlier one could not be added", "Buy seeds", 0],
+  ])("%s", async (_name, draftWhenItFails, restored) => {
+    let fail!: (error: Error) => void;
+    const onNewChecklistItemTextChange = vi.fn();
+    const props = createBaseProps({
+      newChecklistItemText: "Buy soil", onNewChecklistItemTextChange,
+      onCreateChecklistItem: () => new Promise<void>((_resolve, reject) => { fail = reject; }),
+    });
+    await withChecklistSection(props, async (harness) => {
+      const { default: TaskChecklistSection } = await import("./TaskChecklistSection");
+      const input = findInputByPlaceholder(harness.dom.container, "+ Add item…");
+      await harness.act(async () => { void getReactProps(input)?.onKeyDown?.({ key: "Enter" }); });
+      await harness.render(createElement(TaskChecklistSection, { ...props, newChecklistItemText: draftWhenItFails }));
+      await harness.act(async () => { fail(new Error("Server unreachable")); });
+      expect(onNewChecklistItemTextChange.mock.calls.filter(([text]) => text === "Buy soil")).toHaveLength(restored);
+    });
+  });
+
   it("hides the add field when the panel asks, and reports when an empty field is dismissed", async () => {
     const onComposerDone = vi.fn();
     const done = createChecklistItem({ id: "done-1", done: true, text: "Finished" });

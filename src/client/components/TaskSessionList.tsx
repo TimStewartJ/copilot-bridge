@@ -146,10 +146,7 @@ export default function TaskSessionList({
       onLoadMoreArchived={archivedQuery.hasNextPage ? () => { void archivedQuery.fetchNextPage(); } : undefined}
       archivedLoadingMore={archivedQuery.isFetchingNextPage}
       archivedError={archivedRequested && (archivedQuery.isError || archivedQuery.isFetchNextPageError)}
-      onRetryArchived={() => {
-        if (archivedQuery.isFetchNextPageError) void archivedQuery.fetchNextPage();
-        else void archivedQuery.refetch();
-      }}
+      onRetryArchived={() => archivedQuery.isFetchNextPageError ? archivedQuery.fetchNextPage() : archivedQuery.refetch()}
       showNewButton={showNewButton}
       activeLimit={activeLimit}
       showAllActive={activeLimit !== undefined ? showAllActive : undefined}

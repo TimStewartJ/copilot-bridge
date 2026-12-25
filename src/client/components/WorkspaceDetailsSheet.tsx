@@ -22,6 +22,7 @@ import {
 } from "../lib/workspace-presentation";
 import { LoadingSkeletonRegion, Skeleton, SkeletonText } from "./shared/Skeleton";
 import { useModalDialog } from "./shared/useModalDialog";
+import { Button } from "../design/primitives";
 import { DS, cx } from "../design/tokens";
 
 const TASK_WORKSPACE_NOT_CONFIGURED = "Task workspace is not configured.";
@@ -465,28 +466,18 @@ export default function WorkspaceDetailsSheet({
         </div>
 
         <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3 shrink-0">
-          <button
-            onClick={handleUseForSession}
-            disabled={!sessionId || loading || busy || actionPending || !draftPath.trim()}
-            className={cx(DS.button.base, DS.button.size.sm, DS.button.variant.primary, "disabled:opacity-50")}
-          >
+          <Button size="sm" variant="primary" onClick={handleUseForSession}
+            disabled={!sessionId || loading || busy || actionPending || !draftPath.trim()}>
             Use for this session
-          </button>
-          <button
-            onClick={handleSetTaskDefault}
-            disabled={actionPending || !draftPath.trim()}
-            className={cx(DS.button.base, DS.button.size.sm, DS.button.variant.ghost, "border border-border disabled:opacity-50")}
-          >
+          </Button>
+          <Button size="sm" variant="ghost" className="border border-border" onClick={handleSetTaskDefault}
+            disabled={actionPending || !draftPath.trim()}>
             Set as task default
-          </button>
-          <button
-            onClick={handleResetSession}
-            disabled={!sessionId || loading || busy || actionPending || !sessionWorkspace?.canResetToTask}
-            className={cx(DS.button.base, DS.button.size.sm, DS.button.variant.ghost, "gap-1 border border-border disabled:opacity-50")}
-          >
-            <RotateCcw size={12} />
+          </Button>
+          <Button size="sm" variant="ghost" className="border border-border" onClick={handleResetSession} icon={<RotateCcw size={12} />}
+            disabled={!sessionId || loading || busy || actionPending || !sessionWorkspace?.canResetToTask}>
             Revert session to task default
-          </button>
+          </Button>
         </div>
       </div>
     </div>

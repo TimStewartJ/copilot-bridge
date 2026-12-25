@@ -7,6 +7,7 @@ import { AskHelm } from "./AskHelm";
 import { KIND_LABEL, handledCard, itemCard, learnedCard, memoryCard, onYouCard, proposalCard, watchingCard } from "./helm-cards";
 import type { TaskOverviewRow } from "../../shared/task-overview";
 import { Badge, Button, Details, EmptyHint, IconButton, MetaLine, Notice, Section, StatusIcon, TextArea, TextInput } from "../design/primitives";
+import { useFailureToast } from "../useFailureToast";
 import { DS, cx } from "../design/tokens";
 import PullToRefresh, { type PullToRefreshScrollRestoration } from "../components/PullToRefresh";
 import { OutcomeNotice } from "../components/QuietTasks";
@@ -45,7 +46,8 @@ export default function HelmHome({ onSelectTask, onSelectSession, scrollRestorat
   const reviews = useReviewFindingsQuery();
   const invalidate = useInvalidateHelm();
   const data = query.data;
-  const [error, setError] = useState("");
+  const showFailure = useFailureToast();
+  const showError = (message: string) => showFailure("Something went wrong", message);
   const [starting, setStarting] = useState(false);
   const outcomes = useTaskOutcomes();
   const needsOverview = !!data?.brief && [...data.brief.items.flatMap((item) => item.actions), ...data.brief.proposals.flatMap((proposal) => proposal.actions)]
@@ -60,8 +62,8 @@ export default function HelmHome({ onSelectTask, onSelectSession, scrollRestorat
   }
 
   async function think() {
-    setError(""); setStarting(true);
-    try { await thinkNow(); await invalidate(); } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); } finally { setStarting(false); }
+    setStarting(true);
+    try { await thinkNow(); await invalidate(); } catch (cause) { showFailure("Helm couldn't start", cause); } finally { setStarting(false); }
   }
 
   function open(target: { bridge: string; sessionId?: string; taskId?: string; url?: string }) {
@@ -106,7 +108,7 @@ export default function HelmHome({ onSelectTask, onSelectSession, scrollRestorat
             {run.transcriptAvailable && <button type="button" className={cx(DS.focus, DS.text.meta, "mt-1 hover:text-text-primary hover:underline")} onClick={() => onSelectSession(run.sessionId)}>How Helm got here</button>}
           </Details>
             : <span className={cx(DS.text.meta, "flex-1 py-1")}>Next look {formatClock(data!.nextRunAt!)}</span>}
-          {data && !data.running && <IconButton label="Think again" className="-mt-0.5" disabled={starting} onClick={() => void think()}><RefreshCw size={14} /></IconButton>}
+          {data && !data.running && <IconButton label="Think again" className="-mt-0.5" disabled={starting} onClick={() => think()}><RefreshCw size={14} /></IconButton>}
         </div>}
         {run?.bridges.filter((bridge) => !bridge.ok).map((bridge) => <Notice key={bridge.id} tone="warning" title={`${bridge.label} couldn't be read`}>{bridge.error}</Notice>)}
         {run?.sources.filter((source) => !source.ok).map((source) => <Notice key={source.serverId} tone="warning" title={`${source.name} couldn't be read`}>{source.error}</Notice>)}
@@ -116,12 +118,12 @@ export default function HelmHome({ onSelectTask, onSelectSession, scrollRestorat
 
       {data?.lastFailure && !data.running && <Notice tone="warning" title="Helm's last look didn't finish">{data.lastFailure.error ?? "Unknown error"} ({formatAgo(data.lastFailure.startedAt)})</Notice>}
       {data?.preview && <Notice tone="neutral" title="Staged preview">Previews don't think on a schedule or change other Bridges.</Notice>}
-      {(error || query.error) && <Notice tone="danger" title="Something went wrong">{error || query.error?.message}</Notice>}
+      {query.error && <Notice tone="danger" title="Something went wrong">{query.error.message}</Notice>}
       <OutcomeNotice receipt={outcomes.receipt} error={outcomes.error} pending={outcomes.pending} onUndo={() => void outcomes.undoLast()} onDismiss={outcomes.dismiss} />
       {data && (data.since.questions > 0 || data.since.replies > 0) && <div className={cx(DS.surface.inset, "flex flex-wrap items-center gap-2 px-3 py-2 text-[13px] text-text-secondary")}>
         <Sparkles size={14} className="text-accent" />Since this brief: {[data.since.questions ? `${data.since.questions} new question${data.since.questions === 1 ? "" : "s"}` : "", data.since.replies ? `${data.since.replies} new repl${data.since.replies === 1 ? "y" : "ies"}` : ""].filter(Boolean).join(" · ")}
         <Button variant="ghost" size="sm" onClick={() => navigate("/chats")}>See them</Button>
-        {!data.running && <Button variant="ghost" size="sm" onClick={() => void think()}>Think again</Button>}
+        {!data.running && <Button variant="ghost" size="sm" onClick={() => think()}>Think again</Button>}
       </div>}
 
       {!brief && (needsCount > 0 || reviews.isError) && <Section label="Needs you" count={needsCount || undefined} level="page" surface>
@@ -131,7 +133,7 @@ export default function HelmHome({ onSelectTask, onSelectSession, scrollRestorat
       {!data ? <EmptyHint>{query.error ? "Helm's brief is unavailable." : "Loading Helm's brief…"}</EmptyHint>
         : !brief ? <Section label="Helm hasn't written a brief yet" level="page" surface>
           {data.settings.enabled && data.settings.times.length > 0 && <p className={DS.text.prose}>Runs at {data.settings.times.join(" and ")} by itself.</p>}
-          <div className="mt-3 flex gap-2"><Button variant="primary" disabled={!!data.running || starting} onClick={() => void think()}><Brain size={15} />Think now</Button></div>
+          <div className="mt-3 flex gap-2"><Button variant="primary" disabled={!!data.running || starting} onClick={() => think()}><Brain size={15} />Think now</Button></div>
         </Section>
         : <div className={column ? "space-y-6" : "grid items-start gap-6 xl:grid-cols-[minmax(0,1.55fr)_minmax(300px,1fr)]"}>
           <div className="min-w-0 space-y-6">
@@ -139,7 +141,7 @@ export default function HelmHome({ onSelectTask, onSelectSession, scrollRestorat
               {reviewRows}
               {needsCount === 0 && reviews.isSuccess && <EmptyHint>{closedItems.length ? "All done. Nothing else needs you right now." : "Nothing needs you right now."}</EmptyHint>}
               {openItems.map((item) => <ItemCard key={item.id} run={run!} item={item} bridgeLabel={labels.get(item.bridge) ?? item.bridge} preview={data.preview}
-                onOpen={open} onChanged={invalidate} onError={setError}
+                onOpen={open} onChanged={invalidate} onError={showError}
                 onCloseTasks={closeTasks} />)}
               {closedItems.length > 0 && <div className="mt-2 space-y-1 border-t border-border pt-3">
                 {closedItems.map((item) => <div key={item.id} className="flex flex-wrap items-center gap-x-2 text-[13px] text-text-muted">
@@ -175,7 +177,7 @@ export default function HelmHome({ onSelectTask, onSelectSession, scrollRestorat
             </Section>}
           </div>
           <div className="min-w-0 space-y-6">
-            <SideColumn data={data} labels={labels} onOpen={open} onChanged={invalidate} onError={setError}
+            <SideColumn data={data} labels={labels} onOpen={open} onChanged={invalidate} onError={showError}
               onCloseTasks={closeTasks} />
           </div>
         </div>}
@@ -199,7 +201,7 @@ function ActionButtons({ runId, itemId, actions, preview, bridge, onOpen, onChan
   const [pending, setPending] = useState(false);
   const blocked = preview && bridge !== "local";
   async function run(action: HelmAction) {
-    setPending(true); onError("");
+    setPending(true);
     try {
       if (action.do.type === "open") { onOpen({ bridge: action.do.bridge, sessionId: action.do.sessionId, taskId: action.do.taskId, url: action.url }); return; }
       if (action.do.type === "close_tasks") {
@@ -225,7 +227,7 @@ function ActionButtons({ runId, itemId, actions, preview, bridge, onOpen, onChan
         const changes = action.do.type !== "open";
         return <Button key={action.id} size="sm" variant={action.primary ? "primary" : "secondary"} disabled={pending || (changes && blocked)}
           title={changes && blocked ? "Changes to other Bridges are off in a staged preview" : undefined}
-          onClick={() => (outbound ? setConfirming(action) : void run(action))}>
+          onClick={() => (outbound ? setConfirming(action) : run(action))}>
           {action.do.type === "open" && action.do.bridge !== "local" && <ExternalLink size={13} />}{action.label}
         </Button>;
       })}
@@ -233,7 +235,7 @@ function ActionButtons({ runId, itemId, actions, preview, bridge, onOpen, onChan
     {confirming && <div className={cx(DS.surface.inset, "space-y-2 px-3 py-2")}>
       <p className={DS.text.rowLabel}>{confirming.do.type === "answer" ? "Helm will answer the question with:" : confirming.do.type === "start_chat" ? "Helm will start a new chat with:" : "Helm will send this to the conversation:"}</p>
       <blockquote className="whitespace-pre-wrap border-l-2 border-border pl-3 text-[13px] leading-relaxed text-text-primary">{describeOutbound(confirming)}</blockquote>
-      <div className="flex gap-2"><Button size="sm" variant="primary" disabled={pending} onClick={() => void run(confirming)}><Send size={13} />{confirming.do.type === "start_chat" ? "Start chat" : "Send"}</Button>
+      <div className="flex gap-2"><Button size="sm" variant="primary" disabled={pending} onClick={() => run(confirming)}><Send size={13} />{confirming.do.type === "start_chat" ? "Start chat" : "Send"}</Button>
         <Button size="sm" variant="ghost" disabled={pending} onClick={() => setConfirming(undefined)}>Cancel</Button></div>
     </div>}
   </div>;
@@ -252,13 +254,13 @@ function ItemCard({ run, item, bridgeLabel, preview, onOpen, onChanged, onError,
   const [pending, setPending] = useState(false);
   const blocked = preview && item.bridge !== "local";
   async function sendReply() {
-    setPending(true); onError("");
+    setPending(true);
     try { await actOnItem(runId, item.id, { text: reply }); setReplying(false); setReply(""); await onChanged(); }
     catch (cause) { onError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setPending(false); }
   }
   async function feedback(kind: "not_for_helm" | "done") {
-    setPending(true); onError("");
+    setPending(true);
     try { await itemFeedback(runId, item.id, kind, kind === "not_for_helm" ? note.trim() || undefined : undefined); await onChanged(); }
     catch (cause) { onError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setPending(false); }
@@ -282,17 +284,17 @@ function ItemCard({ run, item, bridgeLabel, preview, onOpen, onChanged, onError,
     <div className="mt-2 flex flex-wrap gap-1">
       <AskHelm card={itemCard(run, item, bridgeLabel)} />
       {item.reply && <Button size="sm" variant="ghost" disabled={pending || blocked} onClick={() => setReplying((value) => !value)}>{item.reply.requestId ? "Answer…" : "Reply…"}</Button>}
-      <Button size="sm" variant="ghost" disabled={pending} onClick={() => void feedback("done")}>Done</Button>
+      <Button size="sm" variant="ghost" disabled={pending} onClick={() => feedback("done")}>Done</Button>
       <Button size="sm" variant="ghost" disabled={pending} onClick={() => setDeclining((value) => !value)}>Not for Helm</Button>
     </div>
     {replying && <div className="mt-2 space-y-2">
       <TextArea rows={3} value={reply} placeholder={item.reply?.requestId ? "Your answer, sent to the agent's question" : "Your message, sent to the conversation"} onChange={(event) => setReply(event.target.value)} />
-      <div className="flex gap-2"><Button size="sm" variant="primary" disabled={pending || !reply.trim()} onClick={() => void sendReply()}><Send size={13} />Send</Button>
+      <div className="flex gap-2"><Button size="sm" variant="primary" disabled={pending || !reply.trim()} onClick={() => sendReply()}><Send size={13} />Send</Button>
         <Button size="sm" variant="ghost" onClick={() => setReplying(false)}>Cancel</Button></div>
     </div>}
     {declining && <div className="mt-2 space-y-2">
       <TextInput value={note} placeholder="Why not? Helm learns from this (optional)" onChange={(event) => setNote(event.target.value)} />
-      <div className="flex gap-2"><Button size="sm" disabled={pending} onClick={() => void feedback("not_for_helm")}>Tell Helm</Button>
+      <div className="flex gap-2"><Button size="sm" disabled={pending} onClick={() => feedback("not_for_helm")}>Tell Helm</Button>
         <Button size="sm" variant="ghost" onClick={() => setDeclining(false)}>Cancel</Button></div>
     </div>}
   </article>;

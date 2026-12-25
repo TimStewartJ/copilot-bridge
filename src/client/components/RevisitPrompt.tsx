@@ -48,10 +48,10 @@ function RevisitChoices({ task, onLater, onSaved, onError }: RevisitChoicesProps
   const report = (message: string) => onError?.(message);
   return <>
     {task.deferred && <Button size="sm" disabled={pending} title="Back into your task list; the revisit date is cleared"
-      onClick={() => void save({ deferred: false, nextTouchAt: null }, report)}>Resume task</Button>}
+      onClick={() => save({ deferred: false, nextTouchAt: null }, report)}>Resume task</Button>}
     <Button size="sm" disabled={pending} onClick={onLater}>Later…</Button>
     <Button size="sm" variant="ghost" disabled={pending} title={task.deferred ? "Remove the revisit date; the task stays set aside" : "Remove the revisit date"}
-      onClick={() => void save({ nextTouchAt: null }, report)}>Clear date</Button>
+      onClick={() => save({ nextTouchAt: null }, report)}>Clear date</Button>
   </>;
 }
 
@@ -79,7 +79,7 @@ function RevisitLaterDialog({ task, onSaved, onClose }: {
       <p className={DS.text.prose}>It leaves Needs you until then{task.deferred ? " and stays set aside" : ""}. Nothing starts by itself.</p>
       <div className="grid gap-2">
         {options.map((option, index) => <Button key={option.label} ref={index === 0 ? firstChoice : undefined} fullWidth disabled={pending}
-          onClick={() => void pick(option.at)}>
+          onClick={() => pick(option.at)}>
           <span className="flex w-full items-center justify-between gap-3"><span>{option.label}</span>
             <span className={DS.text.meta}>{formatRevisitMoment(option.at)}</span></span>
         </Button>)}
@@ -88,7 +88,7 @@ function RevisitLaterDialog({ task, onSaved, onClose }: {
         <div className="flex gap-2">
           <TextInput id={dateId} type="datetime-local" value={date} disabled={pending} className="min-w-0 flex-1"
             aria-describedby={past ? `${dateId}-past` : undefined} onChange={event => setDate(event.target.value)} />
-          <Button type="submit" disabled={pending || past || !Number.isFinite(chosen)}>Set date</Button>
+          <Button type="submit" busy={pending} disabled={pending || past || !Number.isFinite(chosen)}>Set date</Button>
         </div>
         {past && <p id={`${dateId}-past`} className={DS.text.meta}>That time has passed.</p>}
       </FormRow>

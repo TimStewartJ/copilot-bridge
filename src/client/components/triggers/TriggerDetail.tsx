@@ -87,7 +87,7 @@ export default function TriggerDetail({ trigger, onAction, onEdit, onDeleted, on
           tone="warning"
           icon={<AlertTriangle size={12} />}
           title="Its last result did not reach the chat"
-          action={<Button size="sm" disabled={pending} icon={<Send size={11} />} onClick={() => void act("reactivate")}>Send result again</Button>}
+          action={<Button size="sm" disabled={pending} icon={<Send size={11} />} onClick={() => act("reactivate")}>Send result again</Button>}
         />
       )}
       {error && <Notice tone="danger" title="The trigger was not changed">{error}</Notice>}
@@ -118,13 +118,13 @@ export default function TriggerDetail({ trigger, onAction, onEdit, onDeleted, on
 
       <div className="flex flex-wrap items-center gap-2">
         {trigger.canRun && (
-          <Button disabled={pending} icon={<Play size={12} />} title={trigger.check ? "Runs it now without its check" : undefined} onClick={() => void act("run")}>
+          <Button disabled={pending} icon={<Play size={12} />} title={trigger.check ? "Runs it now without its check" : undefined} onClick={() => act("run")}>
             Run now
           </Button>
         )}
-        {trigger.canPause && <Button disabled={pending} icon={<Pause size={12} />} onClick={() => void act("pause")}>Pause</Button>}
-        {trigger.canResume && <Button disabled={pending} icon={<Play size={12} />} onClick={() => void act("resume")}>Resume</Button>}
-        {restart && <Button disabled={pending} icon={<RotateCcw size={12} />} onClick={() => void act("reactivate")}>Restart</Button>}
+        {trigger.canPause && <Button disabled={pending} icon={<Pause size={12} />} onClick={() => act("pause")}>Pause</Button>}
+        {trigger.canResume && <Button disabled={pending} icon={<Play size={12} />} onClick={() => act("resume")}>Resume</Button>}
+        {restart && <Button disabled={pending} icon={<RotateCcw size={12} />} onClick={() => act("reactivate")}>Restart</Button>}
         <Button
           variant="ghost"
           className="ml-auto"
@@ -138,14 +138,14 @@ export default function TriggerDetail({ trigger, onAction, onEdit, onDeleted, on
         <div className={cx(DS.motion.reveal, "flex flex-wrap items-center justify-end gap-2")}>
           {onEdit && <Button variant="ghost" disabled={pending} icon={<Pencil size={12} />} onClick={onEdit}>Edit</Button>}
           {trigger.canCancel && (
-            <Button variant="ghost" disabled={pending} title="Stops it for good; Restart brings it back" onClick={() => void act("cancel")}>
+            <Button variant="ghost" disabled={pending} title="Stops it for good; Restart brings it back" onClick={() => act("cancel")}>
               Cancel trigger
             </Button>
           )}
           <Button
             variant={confirmDelete ? "danger" : "ghost"}
             disabled={pending}
-            onClick={() => confirmDelete ? void act("delete") : setConfirmDelete(true)}
+            onClick={() => confirmDelete ? act("delete") : setConfirmDelete(true)}
           >
             {confirmDelete ? "Delete trigger and its history" : "Delete"}
           </Button>

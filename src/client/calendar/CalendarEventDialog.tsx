@@ -197,7 +197,7 @@ export default function CalendarEventDialog({ eventId, tasks, onClose, onSaved }
           ) : (
             <div className={cx("flex flex-wrap items-center gap-2", existing ? "justify-between" : "justify-end")}>
               {existing && <Button type="button" variant={confirmDelete ? "danger" : "ghost"} disabled={pending}
-                onClick={() => confirmDelete ? void run(() => deleteCalendarEvent(existing.id)) : setConfirmDelete(true)}>
+                onClick={() => confirmDelete ? run(() => deleteCalendarEvent(existing.id)) : setConfirmDelete(true)}>
                 {confirmDelete ? existing.repeat ? "Delete every repeat" : "Delete event" : "Delete"}
               </Button>}
               <div className="flex gap-2">

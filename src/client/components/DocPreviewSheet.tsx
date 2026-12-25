@@ -85,7 +85,7 @@ export default function DocPreviewSheet({ docPath, onClose, onOpenFull }: DocPre
           {pageQuery.isError && (
             <Notice tone="danger" title={isNotFoundError(pageQuery.error) ? "Page not found" : "Could not load this doc"}>
               <p>{pageQuery.error instanceof Error ? pageQuery.error.message : "The document request failed."}</p>
-              {!isNotFoundError(pageQuery.error) && <Button variant="ghost" onClick={() => void pageQuery.refetch()}>Retry</Button>}
+              {!isNotFoundError(pageQuery.error) && <Button variant="ghost" onClick={() => pageQuery.refetch()}>Retry</Button>}
             </Notice>
           )}
           {doc && !pageQuery.isError && (

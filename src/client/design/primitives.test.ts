@@ -1,4 +1,5 @@
 import { createElement, createRef, type ReactElement } from "react";
+import { ToastProvider } from "../useToast";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createReactDomHarness,
@@ -19,7 +20,9 @@ import {
   SegmentedControl,
   STATUS_LABEL,
   StatusIcon,
+  Switch,
 } from "./primitives";
+import { PRESS_BUSY_DELAY_MS } from "./press";
 import { DS } from "./tokens";
 
 describe("design primitives", () => {
@@ -245,5 +248,57 @@ describe("design primitives", () => {
     expect(getReactProps(rose)?.className).not.toContain("rounded-full");
     expect(unknown.getAttribute("data-identity")).toBe("slate");
     expect(rose.getAttribute("aria-hidden")).toBe("true");
+  });
+
+  it("ignores a second press while the first works, shows a spinner once it is slow, and says it failed", async () => {
+    vi.useFakeTimers();
+    let fail!: (error: Error) => void;
+    const save = vi.fn(() => new Promise<void>((_resolve, reject) => { fail = reject; }));
+    const container = await render(createElement(ToastProvider, null, createElement(Button, { onClick: save }, "Save")));
+    const button = () => findAllByTag(container, "BUTTON")[0];
+    const wait = (ms: number) => harness!.act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+    await click(button());
+    await click(button());
+    expect(save).toHaveBeenCalledTimes(1);
+    await wait(PRESS_BUSY_DELAY_MS - 1);
+    expect(getReactProps(button())?.["aria-busy"]).toBeUndefined();
+    await wait(1);
+    expect(getReactProps(button())?.["aria-busy"]).toBe(true);
+    expect(button().textContent).toBe("Save");
+
+    await harness!.act(async () => { fail(new Error("Server unreachable")); });
+    expect(getReactProps(button())?.["aria-busy"]).toBeUndefined();
+    const alert = findAllByTag(container, "DIV").find((element) => element.getAttribute("role") === "alert");
+    expect(alert?.textContent).toContain("Server unreachable");
+    await click(button());
+    expect(save).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the spinner until both a returned promise and `busy` have ended", async () => {
+    vi.useFakeTimers();
+    let finish!: () => void;
+    const onClick = () => new Promise<void>((resolve) => { finish = resolve; });
+    const container = await render(createElement(Button, { onClick }, "Save"));
+    const isBusy = () => getReactProps(findAllByTag(container, "BUTTON")[0])?.["aria-busy"] === true;
+    await click(findAllByTag(container, "BUTTON")[0]);
+    await render(createElement(Button, { onClick, busy: true }, "Save"));
+    await harness!.act(async () => { await vi.advanceTimersByTimeAsync(PRESS_BUSY_DELAY_MS); });
+    await render(createElement(Button, { onClick }, "Save"));
+    expect(isBusy()).toBe(true);
+    await harness!.act(async () => { finish(); });
+    expect(isBusy()).toBe(false);
+  });
+
+  it("shows a picked value while it saves and goes back when the save fails", async () => {
+    let fail!: (error: Error) => void;
+    const container = await render(createElement(Switch, {
+      checked: false, onChange: () => new Promise<void>((_resolve, reject) => { fail = reject; }), "aria-label": "Schedule",
+    }));
+    const input = () => getReactProps(findAllByTag(container, "INPUT")[0])!;
+    await harness!.act(async () => { input().onChange({ target: { checked: true } }); });
+    expect(input().checked).toBe(true);
+    await harness!.act(async () => { fail(new Error("Not saved")); });
+    expect(input().checked).toBe(false);
   });
 });

@@ -457,6 +457,7 @@ export default function TaskPanel({
   const hasHeaderMeta = currentTask.kind === "ongoing" || effectiveTags.length > 0;
   const tagPicker = onSetTaskTags ? (
     <TagPicker
+      key={task.id}
       selectedTagIds={taskOwnTags.map((tag) => tag.id)}
       inheritedTagIds={inheritedTagIds}
       onChange={(tagIds) => onSetTaskTags(task.id, tagIds)}
@@ -569,7 +570,7 @@ export default function TaskPanel({
             <div className="pt-2">
               <Button
                 size="sm"
-                onClick={() => { void handleCompletionAction(); }}
+                onClick={() => handleCompletionAction()}
                 disabled={completionDisabled}
                 title={completionState.ctaDescription}
                 icon={<RotateCcw size={13} aria-hidden="true" />}
@@ -690,7 +691,7 @@ export default function TaskPanel({
                 {showCompletionButton && (
                   <Button
                     size="sm"
-                    onClick={() => { void handleCompletionAction(); }}
+                    onClick={() => handleCompletionAction()}
                     disabled={completionDisabled}
                     icon={<CheckCircle2 size={13} aria-hidden="true" />}
                   >

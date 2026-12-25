@@ -7,6 +7,7 @@ import CodeBlock from "./CodeBlock";
 import { APP_PROSE } from "./shared/prose-classes";
 import EmptyState from "./shared/EmptyState";
 import { useModalDialog } from "./shared/useModalDialog";
+import { Button } from "../design/primitives";
 import { DS, cx } from "../design/tokens";
 
 interface NotesSheetProps {
@@ -41,6 +42,7 @@ export default function NotesSheet({
 }: NotesSheetProps) {
   const [editing, setEditing] = useState(startInEditMode);
   const [draft, setDraft] = useState(notes);
+  // Kept here, since Cancel and Edit replace the Save button while a save is still going.
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -124,13 +126,7 @@ export default function NotesSheet({
                 placeholder={placeholder}
               />
               <div className="flex items-center gap-2">
-                <button
-                  onClick={() => { void handleSave(); }}
-                  disabled={saving}
-                  className={cx(DS.button.base, DS.button.size.sm, DS.button.variant.primary)}
-                >
-                  Save
-                </button>
+                <Button size="sm" variant="primary" busy={saving} onClick={() => handleSave()}>Save</Button>
                 <button
                   onClick={handleCancel}
                   className={cx(DS.button.base, DS.button.size.sm, DS.button.variant.ghost)}
@@ -144,6 +140,7 @@ export default function NotesSheet({
             </div>
           ) : notes ? (
             <div
+              data-pressable=""
               onClick={() => { setDraft(notes); setEditing(true); }}
               className={cx("cursor-pointer max-w-none", APP_PROSE, "prose-pre:bg-bg-secondary prose-th:bg-bg-secondary")}
             >

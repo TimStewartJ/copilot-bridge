@@ -24,7 +24,9 @@ import {
 import { SettingsSection } from "./SettingsSection";
 import { settingsSectionAnchor } from "./settings-layout";
 import { summarizeMcpServerConfig } from "./mcp-display";
+import { usePickedValue } from "../../design/press";
 import { DS, cx } from "../../design/tokens";
+import { useFailureToast } from "../../useFailureToast";
 import ContextMenu, { CtxDivider, CtxItem, type ContextMenuPosition } from "../ContextMenu";
 import { Button, EmptyHint, IdentitySwatch, SettingList } from "../../design/primitives";
 
@@ -108,19 +110,21 @@ export function TagMcpServerOption({
   server: McpServer;
   checked: boolean;
   disabled: boolean;
-  onChange: (serverId: string, checked: boolean) => void;
+  /** Returns the save, so the tick shows at once. */
+  onChange: (serverId: string, checked: boolean) => Promise<void>;
 }) {
+  const { shown, track } = usePickedValue(checked);
   return (
     <label
-      className={cx("flex items-start gap-3 rounded-lg border px-3 py-2 text-xs transition-colors", checked
+      className={cx("flex items-start gap-3 rounded-lg border px-3 py-2 text-xs transition-colors", shown
           ? cx(DS.notice.surface, DS.choice.selected, DS.row.selected)
           : "border-border bg-bg-primary hover:bg-bg-hover", disabled ? "cursor-not-allowed opacity-70" : "cursor-pointer")}
     >
       <input
         type="checkbox"
-        checked={checked}
+        checked={shown}
         disabled={disabled}
-        onChange={(e) => onChange(server.id, e.target.checked)}
+        onChange={(e) => track(e.target.checked, onChange(server.id, e.target.checked))}
         className={cx(DS.control.checkbox, "mt-0.5 h-3.5 w-3.5 disabled:opacity-50")}
       />
       <span className="min-w-0 flex-1">
@@ -159,7 +163,7 @@ function TagMcpServerPicker({
   loadingMcpServers: boolean;
   savingMcpSelection: boolean;
   mcpSelectionError: string | null;
-  onChange: (tagId: string, serverId: string, checked: boolean) => void;
+  onChange: (tagId: string, serverId: string, checked: boolean) => Promise<void>;
 }) {
   return (
     <section className={DS.layout.formGroup}>
@@ -367,7 +371,7 @@ function EditTagCard({
   onInstructionsChange: (instructions: string) => void;
   onSave: (id: string) => void;
   onCancel: () => void;
-  onMcpSelectionChange: (tagId: string, serverId: string, checked: boolean) => void;
+  onMcpSelectionChange: (tagId: string, serverId: string, checked: boolean) => Promise<void>;
 }) {
   const canSave = editName.trim().length > 0 && !saving;
 
@@ -461,6 +465,7 @@ export function TagsSection({
 }: {
   tags: Tag[];
 }) {
+  const showFailure = useFailureToast();
   const createTagMutation = useCreateTagMutation();
   const patchTagMutation = usePatchTagMutation();
   const deleteTagMutation = useDeleteTagMutation();
@@ -495,7 +500,7 @@ export function TagsSection({
       setNewColor("blue");
       setAdding(false);
     } catch (e) {
-      console.error("Failed to create tag:", e);
+      showFailure("Could not create the tag", e);
     }
   };
 
@@ -543,7 +548,7 @@ export function TagsSection({
       });
       setEditingId(null);
     } catch (e) {
-      console.error("Failed to update tag:", e);
+      showFailure("Could not save the tag", e);
     }
   };
 
@@ -571,7 +576,7 @@ export function TagsSection({
     try {
       await deleteTagMutation.mutateAsync(tag.id);
     } catch (e) {
-      console.error("Failed to delete tag:", e);
+      showFailure("Could not delete the tag", e);
     }
   };
 
@@ -580,7 +585,7 @@ export function TagsSection({
     if (newIndex < 0 || newIndex >= tags.length) return;
     const ids = tags.map((t) => t.id);
     [ids[index], ids[newIndex]] = [ids[newIndex], ids[index]];
-    reorderTagsMutation.mutate(ids);
+    void reorderTagsMutation.mutateAsync(ids).catch((error: unknown) => showFailure("Could not move the tag", error));
   };
 
   const selectedMcpServerIds = new Set(editMcpServers.map((server) => server.serverId));

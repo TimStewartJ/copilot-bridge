@@ -5,6 +5,7 @@ quiet, dense with information, and calm until something needs attention.
 
 - `tokens.ts` holds the class recipes (`DS`) and `cx()`. One rule, spelled out in classes, in one place.
 - `primitives.tsx` holds the components built from them. Reach for one before writing a class string.
+- `press.css` and `press.ts` hold what every control does when pressed (see "Press feedback").
 - `index.ts` exports the runtime components and tokens, without the development-only audit.
 - `audit.ts` is the gate that keeps screens on the system. `audit-pending.ts` lists the screens
   written before it existed; that list only shrinks.
@@ -160,6 +161,31 @@ The primitives above already tick, and `showToast` gives success and error toast
 navigation, opening sheets, links, scrolling, typing, streaming output or background refreshes.
 Calls made in one task merge into the strongest, so a copy and its "Copied" toast buzz once.
 
+## Press feedback
+
+Every control answers a press at once, then says how its work went.
+
+- **The press.** `press.css` shades whatever is held down: every `<button>`, link, `summary`, switch,
+  option and tree row, with no class to add. Buttons also shrink by 3%. Rows (`w-full`, `text-left`,
+  `flex-1`) only shade, because 3% of a wide control is a jump; a `text-left` control that is a button
+  takes `ds-press-button`. A child button shades alone, and reduced motion keeps the shade but not the
+  shrink. An element that is not a control but has an `onClick` needs `data-pressable`.
+- **The wait.** Return the promise from `onClick`: `<Button onClick={() => save()}>`. `Button`,
+  `IconButton` and `ChoiceButton` then ignore a second press, cover the label with a spinner after
+  `PRESS_BUSY_DELAY_MS`, and show a toast if it rejects. Pass `busy` when the work is not the click's
+  own, such as a form's submit. A handler that shows its own error should not rethrow it.
+- **The failure.** Say it where the reader is looking: beside the button, or in a toast. An error at
+  the top or the end of a long section is off screen on a phone, so nobody sees it.
+- **A saved choice.** Return the save from `onChange` of `Switch`, `Select` or `SegmentedControl`, and
+  the new value shows at once and goes back if the save fails. `usePickedValue` does this for others.
+- **Leave out** controls whose second press means something else, such as Send turning into Stop, the
+  microphone, or a tick that updates before it saves. They must still say when they fail:
+  `useFailureToast`.
+
+The iPhone applies `:active` only on a page that listens for touches, which is why `main.tsx` adds an
+empty listener. `press.browser-check.ts` presses real controls: run `npm run check:browser` after
+changing `press.css`.
+
 ## Surface hierarchy
 
 | Level | Purpose | Recipe |
@@ -233,8 +259,9 @@ pieces (`"bg-" + tone`) is never generated.
 client source file outside this folder and fails on long copy (see "Copy"; this rule also reads
 this folder and `src/shared/model-roles.ts`) and on the retired patterns: accent fills and outlines,
 white-on-colour fills, tinted boxes, `rounded-full` state pills, bare state- or identity-coloured
-dots, raw Tailwind palette colours, dashed empty boxes, shadows on in-page surfaces, uppercase labels, imports of the legacy `shared/design-system` tokens, and nested
-`Panel` components. It parses literals and JSX, so multiline recipes and aliased panels are checked,
+dots, raw Tailwind palette colours, dashed empty boxes, shadows on in-page surfaces, uppercase labels, imports of the legacy `shared/design-system` tokens, nested
+`Panel` components, presses that discard their promise (`silent-press`) and clicks on elements that
+show no press (`unpressable-click`). It parses literals and JSX, so multiline recipes and aliased panels are checked,
 not just class strings on one line. Each failure names the rule and what to use instead. The audit
 also runs in the CI, preview-package and release-package workflows.
 

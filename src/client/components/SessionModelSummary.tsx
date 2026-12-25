@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import type { ModelInfo, SessionModelState } from "../api";
 import { formatSessionModelSummaryLabel } from "../lib/session-model";
 import { playbookViewLabel } from "../lib/playbooks";
+import { Button } from "../design/primitives";
 import { DS, cx } from "../design/tokens";
 
 /** What a chat is and runs on, as quiet words; it draws no bar, the header owns the line. */
@@ -24,7 +25,8 @@ export default function SessionModelSummary({
   models?: readonly ModelInfo[] | null;
   loading: boolean;
   error?: string;
-  onRetry: () => void;
+  /** Returns the request, so Retry can show its progress. */
+  onRetry: () => Promise<unknown>;
   /** Opens the editor for this chat's model, effort and context; without it the label is plain. */
   onEdit?: () => void;
   /** Why editing is unavailable right now, such as a working session. Disables the label. */
@@ -34,15 +36,9 @@ export default function SessionModelSummary({
     ? <span className="hidden min-w-0 max-w-max flex-1 truncate font-medium text-text-secondary md:block" title={title}>{title}</span>
     : null;
   const retry = (
-    <button
-      type="button"
-      onClick={onRetry}
-      className={cx(DS.button.base, DS.button.size.sm, DS.button.variant.ghost)}
-      title={error}
-    >
-      <RotateCw className="h-3 w-3" aria-hidden="true" />
+    <Button size="sm" variant="ghost" onClick={onRetry} title={error} icon={<RotateCw className="h-3 w-3" aria-hidden="true" />}>
       Retry
-    </button>
+    </Button>
   );
   const line = (configuration: ReactNode) => (
     <>

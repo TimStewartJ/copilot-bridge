@@ -18,7 +18,7 @@ const COPY_EXEMPT_FILES = new Set(["src/client/design/audit.ts", "src/client/des
 /** Shared modules whose strings are shown in the app as they are. */
 const COPY_ONLY_FILES = ["src/shared/model-roles.ts"];
 const SOURCE_FILE_RE = /\.(ts|tsx)$/;
-const TEST_FILE_RE = /\.(test|spec)\.(ts|tsx)$/;
+const TEST_FILE_RE = /\.(test|spec|browser-check)\.(ts|tsx)$/;
 const IGNORE_NEXT_LINE_RE = /design-audit-ignore-next-line:\s*\S/;
 
 const TONES = "(?:accent|info|success|warning|error)";
@@ -89,6 +89,23 @@ export const DESIGN_RULES: ReadonlyArray<DesignRule> = [
     matches: (line) => /(?<![\w-])uppercase(?![\w-])/.test(line) && /className|["'`]/.test(line),
   },
 ];
+
+const PRESS_TAGS = new Set(["button", "Button", "IconButton", "ChoiceButton", "DocsButton", "DocsIconButton"]);
+const SILENT_PRESS_MESSAGE = "`void` throws away the promise, so the press shows no progress and fails silently. Return it from onClick on a <Button>, pass `busy` (aria-busy on a raw button that draws its own), or show the pending state that `disabled` already reads.";
+const UNPRESSABLE_TAGS = new Set(["div", "span", "li", "tr", "td", "p", "section", "article", "img"]);
+const UNPRESSABLE_CLICK_MESSAGE = "This element shows no press feedback and no keyboard can reach it. Use a <button>, or add data-pressable when a control inside it does the same thing.";
+
+/** `() => void save()`, also in a block, unless its own `.catch` says how it went. */
+function discardsPromise(handler: ts.Expression): boolean {
+  if (!ts.isArrowFunction(handler)) return false;
+  const [only, ...others] = ts.isBlock(handler.body) ? handler.body.statements : [];
+  const work = !ts.isBlock(handler.body) ? handler.body
+    : others.length === 0 && only && ts.isExpressionStatement(only) ? only.expression : undefined;
+  if (!work || !ts.isVoidExpression(work)) return false;
+  const { expression } = work;
+  const caught = ts.isCallExpression(expression) && ts.isPropertyAccessExpression(expression.expression) && expression.expression.name.text === "catch";
+  return !caught;
+}
 
 export interface DesignViolation {
   ruleId: string;
@@ -202,6 +219,43 @@ export function findDesignViolations(file: string, content: string): DesignViola
     ts.forEachChild(node, checkMenu);
   };
 
+  const attribute = (element: ts.JsxOpeningElement | ts.JsxSelfClosingElement, name: string) => element.attributes.properties
+    .find((p): p is ts.JsxAttribute => ts.isJsxAttribute(p) && p.name.getText(source) === name);
+  const identifiers = (node: ts.Node | undefined, found = new Set<string>()): Set<string> => {
+    if (!node) return found;
+    if (ts.isIdentifier(node)) found.add(node.text);
+    ts.forEachChild(node, (child) => { identifiers(child, found); });
+    return found;
+  };
+  /** The names a button's own content switches on, such as `saving ? "Saving…" : "Save"`. */
+  const conditions = (node: ts.Node | undefined, found = new Set<string>()): Set<string> => {
+    if (!node) return found;
+    if (ts.isConditionalExpression(node)) identifiers(node.condition, found);
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) identifiers(node.left, found);
+    ts.forEachChild(node, (child) => { conditions(child, found); });
+    return found;
+  };
+  const checkPress = (element: ts.JsxOpeningElement | ts.JsxSelfClosingElement) => {
+    const tag = element.tagName.getText(source);
+    const click = attribute(element, "onClick");
+    const handler = click?.initializer && ts.isJsxExpression(click.initializer) ? click.initializer.expression : undefined;
+    if (!click || !handler) return;
+    if (UNPRESSABLE_TAGS.has(tag)) {
+      if (attribute(element, "data-pressable") || attribute(element, "role") || isBackdrop(handler, attribute(element, "className"))) return;
+      report("unpressable-click", UNPRESSABLE_CLICK_MESSAGE, click.getStart(source), click.getText(source));
+      return;
+    }
+    if (!PRESS_TAGS.has(tag) || attribute(element, "busy") || attribute(element, "aria-busy") || !discardsPromise(handler)) return;
+    const shown = conditions(attribute(element, "icon"));
+    if (ts.isJsxOpeningElement(element)) for (const child of element.parent.children) conditions(child, shown);
+    if ([...identifiers(attribute(element, "disabled"))].some((name) => shown.has(name))) return;
+    report("silent-press", SILENT_PRESS_MESSAGE, click.getStart(source), click.getText(source));
+  };
+  /** A click-away layer or a handler that only stops the event is not something to press. */
+  const isBackdrop = (handler: ts.Node, className: ts.JsxAttribute | undefined): boolean =>
+    /\binset-0\b|surface\.scrim/.test(className?.getText(source) ?? "")
+    || /^\(?\w+\)?\s*=>\s*\w+\.stopPropagation\(\)$/.test(handler.getText(source));
+
   const visit = (node: ts.Node, panelDepth = 0) => {
     if (ts.isFunctionDeclaration(node) && node.name && rowHelpers.has(node.name.text) && node.body) checkMenu(node.body);
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
@@ -221,6 +275,7 @@ export function findDesignViolations(file: string, content: string): DesignViola
 
     if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node)) {
       const tag = ts.isJsxElement(node) ? node.openingElement.tagName : node.tagName;
+      checkPress(ts.isJsxElement(node) ? node.openingElement : node);
       const isPanel = ts.isIdentifier(tag) ? panelNames.has(tag.text)
         : ts.isPropertyAccessExpression(tag) && tag.name.text === "Panel";
       if (isPanel && panelDepth > 0) {

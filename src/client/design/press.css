@@ -1,0 +1,81 @@
+/* Press feedback for every control. Rules and reasons: "Press feedback" in README.md. */
+
+@property --ds-press {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 0%;
+}
+
+/* In the base layer, so a control's own background-image, transition or position still wins. */
+@layer base {
+  /* A link with no class is a link in prose, too many to give each a layer it rarely shows. */
+  :is(button, summary, a[href][class], [role="button"], [role="option"], [role="treeitem"], input[role="switch"], [data-pressable]) {
+    background-image: linear-gradient(
+      color-mix(in srgb, currentColor var(--ds-press), transparent),
+      color-mix(in srgb, currentColor var(--ds-press), transparent)
+    );
+    transition: --ds-press 0.18s ease-out, scale 0.12s ease-out;
+  }
+
+  /* Set on each control, or a button would inherit the delay of the row it is in. */
+  :where(button, summary, a[href], [role="button"], input[role="switch"]) {
+    --ds-press-in: 0s;
+  }
+
+  /* On a list that scrolls, a finger that only starts to scroll should barely tint its row. */
+  @media (hover: none) {
+    :is(a[href], .text-left:not(.ds-menu-item, .ds-press-button), [role="option"], [role="treeitem"], [data-pressable]) {
+      --ds-press-in: 0.1s;
+    }
+  }
+
+  [data-press-busy] {
+    position: relative;
+  }
+}
+
+/* The transition-colors utility lists its properties, which would drop the last two. */
+:is(button, summary, a[href], [role="button"], [role="option"], [role="treeitem"], input[role="switch"], [data-pressable]).transition-colors {
+  transition-property: color, background-color, border-color, outline-color, text-decoration-color, fill, stroke, --ds-press, scale;
+}
+
+:is(button, summary, a[href], [role="button"], [role="option"], [role="treeitem"], input[role="switch"], [data-pressable]) {
+  /* A child control shades alone; the row around it stays still. */
+  &:active:not(:disabled, [aria-disabled="true"], [data-press-busy], :has(:is(button, summary, a[href], [role="button"], input, textarea):active)),
+  label:active > &:is(input):not(:disabled) {
+    --ds-press: 14%;
+    background-image: linear-gradient(
+      color-mix(in srgb, currentColor var(--ds-press), transparent),
+      color-mix(in srgb, currentColor var(--ds-press), transparent)
+    );
+    transition: --ds-press var(--ds-press-in, 0s) linear, scale 0.08s ease-out;
+  }
+
+  /* Rows only shade: 3% of a wide control is a jump, not a give. */
+  &:is(button, [role="button"]):active:not(:disabled, [aria-disabled="true"], [data-press-busy], .w-full, .flex-1, .text-left:not(.ds-press-button), [role="option"], [role="treeitem"], [role="tab"]) {
+    scale: 0.97;
+  }
+
+  /* Resolved from the Appearance motion setting or the device preference (lib/motion.ts). */
+  :root[data-motion="reduce"] & {
+    scale: none !important;
+    transition: none !important;
+  }
+}
+
+/* A waiting button keeps its size and accessible name while a spinner covers its label. */
+[data-press-busy] {
+  cursor: progress;
+  -webkit-text-fill-color: transparent;
+}
+
+[data-press-busy] > :not(.ds-press-spinner) {
+  opacity: 0;
+}
+
+.ds-press-spinner {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  color: inherit;
+}

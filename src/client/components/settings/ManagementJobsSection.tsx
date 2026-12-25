@@ -18,6 +18,8 @@ import {
 import { timeAgo } from "../../time";
 import { Badge, Button, Details, EmptyHint, Notice, StatusIcon } from "../../design/primitives";
 import { DS, cx } from "../../design/tokens";
+import { useFailureToast } from "../../useFailureToast";
+import { useToast } from "../../useToast";
 import { SettingsSection } from "./SettingsSection";
 import { settingsSectionAnchor } from "./settings-layout";
 import {
@@ -50,8 +52,8 @@ export function ManagementJobsSection({ refreshSignal = 0, open = false }: { ref
   const [statusFilter, setStatusFilter] = useState<JobStatusFilter>("all");
   const [limit, setLimit] = useState(10);
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [actionMessage, setActionMessage] = useState<string | null>(null);
+  const { showToast } = useToast();
+  const showFailure = useFailureToast();
 
   const filters = useMemo<ManagementJobFilters>(() => ({
     ...(typeFilter === "all" ? {} : { types: typeFilter }),
@@ -95,18 +97,16 @@ export function ManagementJobsSection({ refreshSignal = 0, open = false }: { ref
       || window.confirm(`Cancel queued ${jobTypeLabel(job.type)} job ${shortJobId(job.id)}?`);
     if (!confirmed) return;
 
-    setActionError(null);
-    setActionMessage(null);
     try {
       await cancelMutation.mutateAsync(job.id);
-      setActionMessage(`Queued job ${shortJobId(job.id)} cancelled.`);
+      showToast({ tone: "success", title: `Queued job ${shortJobId(job.id)} cancelled` });
       setSelectedJobId(job.id);
       await activeJobsQuery.refetch();
       await jobsQuery.refetch();
     } catch (error) {
-      setActionError(`Cancel failed: ${formatError(error)}`);
+      showFailure("Cancel failed", error);
     }
-  }, [activeJobsQuery, cancelMutation, jobsQuery]);
+  }, [activeJobsQuery, cancelMutation, jobsQuery, showFailure, showToast]);
 
   const handleRetry = useCallback(async (job: ManagementJobSummary) => {
     if (!RETRYABLE_STATUSES.has(job.status)) return;
@@ -114,23 +114,20 @@ export function ManagementJobsSection({ refreshSignal = 0, open = false }: { ref
       || window.confirm(`Retry ${jobTypeLabel(job.type)} job ${shortJobId(job.id)}?`);
     if (!confirmed) return;
 
-    setActionError(null);
-    setActionMessage(null);
     try {
       const retryResult = await retryMutation.mutateAsync(job.id);
       const nextJobId = retryResult.job.id;
       setSelectedJobId(nextJobId);
-      setActionMessage(
-        retryResult.reused
-          ? `Using existing active job ${shortJobId(nextJobId)}.`
-          : `Retry queued as ${shortJobId(nextJobId)}.`,
-      );
+      showToast({
+        tone: "success",
+        title: retryResult.reused ? `Using existing active job ${shortJobId(nextJobId)}` : `Retry queued as ${shortJobId(nextJobId)}`,
+      });
       await activeJobsQuery.refetch();
       await jobsQuery.refetch();
     } catch (error) {
-      setActionError(`Retry failed: ${formatError(error)}`);
+      showFailure("Retry failed", error);
     }
-  }, [activeJobsQuery, jobsQuery, retryMutation]);
+  }, [activeJobsQuery, jobsQuery, retryMutation, showFailure, showToast]);
 
   const staleCount = list?.staleCount ?? activeJobs.filter((job) => job.stale).length;
   const latest = recentJobs[0];
@@ -158,8 +155,6 @@ export function ManagementJobsSection({ refreshSignal = 0, open = false }: { ref
         {(activeJobsQuery.error || jobsQuery.error) && (
           <Notice tone="danger">Failed to load management jobs: {formatError(activeJobsQuery.error ?? jobsQuery.error)}</Notice>
         )}
-        {actionError && <Notice tone="danger">{actionError}</Notice>}
-        {actionMessage && <p role="status" className={DS.field.help}>{actionMessage}</p>}
         {staleCount > 0 && (
           <Notice tone="warning" icon={<AlertTriangle size={14} />} title={`${plural(staleCount, "running job")} look stale`}>
             No heartbeat for over {list?.staleAfterMs ? formatDurationMs(list.staleAfterMs) : "the stale limit"}.

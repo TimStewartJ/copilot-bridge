@@ -295,8 +295,8 @@ export default function ElicitationCard({ request, onSubmit }: ElicitationCardPr
               <ExternalLink size={14} />
               Open secure page
             </a>
-            <Button onClick={() => void submit({ action: "decline" })} disabled={controlsDisabled}>Decline</Button>
-            <Button variant="ghost" onClick={() => void submit({ action: "cancel" })} disabled={controlsDisabled}>Cancel</Button>
+            <Button onClick={() => submit({ action: "decline" })} disabled={controlsDisabled}>Decline</Button>
+            <Button variant="ghost" onClick={() => submit({ action: "cancel" })} disabled={controlsDisabled}>Cancel</Button>
           </div>
           {error && <div className="mt-3 text-xs text-error" role="alert">{error}</div>}
           {status}
@@ -482,8 +482,8 @@ export default function ElicitationCard({ request, onSubmit }: ElicitationCardPr
             >
               {submitting ? "Submitting..." : submitted ? "Submitted" : "Submit answers"}
             </Button>
-            <Button onClick={() => void submit({ action: "decline" })} disabled={controlsDisabled}>Decline</Button>
-            <Button variant="ghost" onClick={() => void submit({ action: "cancel" })} disabled={controlsDisabled}>Cancel</Button>
+            <Button onClick={() => submit({ action: "decline" })} disabled={controlsDisabled}>Decline</Button>
+            <Button variant="ghost" onClick={() => submit({ action: "cancel" })} disabled={controlsDisabled}>Cancel</Button>
           </div>
           {error && <div className="mt-3 text-xs text-error" role="alert">{error}</div>}
           {status}

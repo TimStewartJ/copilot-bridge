@@ -465,6 +465,7 @@ function ItemRow({
       id={rowElementId(node.id)}
       data-work-map-row={node.id}
       data-selected={selected ? "" : undefined}
+      // design-audit-ignore-next-line: only a modifier click selects; the checkbox does the same
       onClick={onRowClick}
       onMouseDown={onRowMouseDown}
       className={cx("group/row scroll-mt-24 transition-opacity", selected && DS.row.selected, dim && "opacity-40")}

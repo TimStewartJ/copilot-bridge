@@ -221,6 +221,12 @@ export default function ContextLensControl({
           )}
         </div>
       )}
+      {pending === "context" && (
+        <p role="status" className={cx("mb-2 flex shrink-0 items-center gap-1.5", DS.text.meta)}>
+          <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+          Moving…
+        </p>
+      )}
       <ContextTaskPicker
         key={view}
         tasks={tasks}
@@ -233,6 +239,7 @@ export default function ContextLensControl({
           <button
             type="button"
             className={DS.menu.item}
+            aria-busy={isDisabled}
             disabled={pickerDisabled}
             onClick={() => void selectTarget(null)}
           >
@@ -271,6 +278,7 @@ export default function ContextLensControl({
             <button
               type="button"
               className={DS.menu.item}
+              aria-busy={compactRunning}
               disabled={resetDisabled}
               onClick={() => void handleReset("compact")}
             >
@@ -284,6 +292,7 @@ export default function ContextLensControl({
             <button
               type="button"
               className={DS.menu.item}
+              aria-busy={freshRunning}
               disabled={resetDisabled}
               onClick={() => void handleReset("fresh")}
             >

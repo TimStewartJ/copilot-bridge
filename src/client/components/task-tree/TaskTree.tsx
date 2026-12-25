@@ -28,7 +28,7 @@ import { setTasksCollapsed, useCollapsedTasks } from "./useCollapsedTasks";
 export interface TaskTreeActions {
   onSelectTask: (taskId: string) => void;
   /** Starts a task, under `parentId` when given. */
-  onNewTask: (parentId?: string) => void;
+  onNewTask: (parentId?: string) => void | Promise<void>;
   onUpdateTask?: (taskId: string, updates: TaskPatch) => void;
   onDeleteTask?: (taskId: string) => void;
   onMoveTask?: (taskId: string, move: TaskMove) => void;
@@ -186,7 +186,7 @@ export default function TaskTree({
   };
   const addSubtask = (parentId: string) => {
     setTasksCollapsed([parentId], false);
-    onNewTask(parentId);
+    return onNewTask(parentId);
   };
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));

@@ -15,7 +15,7 @@ import {
 } from "../api";
 import { queryClient, queryKeys } from "../queryClient";
 import { DS } from "../design/tokens";
-import { FormRow } from "../design/primitives";
+import { Button, FormRow } from "../design/primitives";
 import { useModalDialog } from "./shared/useModalDialog";
 import { LaunchModelSelect, LaunchOptionRow } from "./shared/LaunchOptionControls";
 import ModelPresetPicker from "./shared/ModelPresetPicker";
@@ -478,15 +478,7 @@ export default function SessionModelDialog({
             {modelOptionsError ? (
               <div className="text-xs text-error" role="alert">
                 <div>Failed to load models: {modelOptionsError}</div>
-                <button
-                  type="button"
-                  className={`${DS.button.base} ${DS.button.size.sm} ${DS.button.variant.danger} -ml-2.5 mt-1`}
-                  onClick={() => {
-                    void loadModelOptions();
-                  }}
-                >
-                  Retry
-                </button>
+                <Button size="sm" variant="danger" className="-ml-2.5 mt-1" onClick={() => loadModelOptions()}>Retry</Button>
               </div>
             ) : modelOptionsLoading ? (
               <div className={`flex h-10 items-center text-[13px] md:h-9 ${DS.motion.live}`} role="status">
@@ -605,18 +597,10 @@ export default function SessionModelDialog({
           >
             Cancel
           </button>
-          <button
-            type="button"
-            className={`${DS.button.base} ${DS.button.size.md} ${DS.button.variant.primary}`}
-            onClick={() => {
-              void handleSaveModelSwitch();
-            }}
-            disabled={!canSaveModelSwitch}
-            title={busy ? "This session is busy" : undefined}
-          >
-            {modelSwitchSaving && <Loader2 size={14} className="animate-spin" />}
+          <Button variant="primary" busy={modelSwitchSaving} onClick={() => handleSaveModelSwitch()}
+            disabled={!canSaveModelSwitch} title={busy ? "This session is busy" : undefined}>
             Save
-          </button>
+          </Button>
         </div>
       </div>
     </div>

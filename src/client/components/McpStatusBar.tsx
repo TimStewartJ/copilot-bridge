@@ -158,7 +158,7 @@ export default function McpStatusBar({
             aria-expanded={expanded}
             onClick={() => setExpanded(!expanded)}
             className={cx(
-              "-mr-1.5 flex min-h-10 min-w-0 items-center gap-2 rounded-md px-1.5 py-1 transition-colors hover:bg-bg-hover/60 md:min-h-6",
+              "-mr-1.5 flex min-h-10 min-w-0 items-center gap-2 rounded-md text-left px-1.5 py-1 transition-colors hover:bg-bg-hover/60 md:min-h-6",
               DS.focus,
               leading ? "ml-auto max-w-full" : "flex-1 justify-between",
             )}
@@ -260,7 +260,7 @@ export default function McpStatusBar({
           >
             {onRefresh && (
               <div className="mb-2 flex justify-end">
-                <Button size="sm" variant="ghost" onClick={() => void onRefresh()}>Refresh</Button>
+                <Button size="sm" variant="ghost" onClick={() => onRefresh()}>Refresh</Button>
               </div>
             )}
             {/* Loaded tools are normal and go unsaid; only loading or failure is news. */}
@@ -285,7 +285,7 @@ export default function McpStatusBar({
               <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-error" role="alert">
                 <AlertTriangle size={12} />
                 <span>{statusError || "MCP server status could not be loaded."}</span>
-                {onRefresh && <Button size="sm" variant="danger" onClick={() => void onRefresh()}>Retry</Button>}
+                {onRefresh && <Button size="sm" variant="danger" onClick={() => onRefresh()}>Retry</Button>}
               </div>
             ) : null}
             {servers.length > 0 ? (
@@ -321,7 +321,7 @@ export default function McpStatusBar({
                             >
                               Open sign-in
                             </a>
-                            {onRefresh && <Button size="sm" variant="ghost" onClick={() => void onRefresh()}>Check status</Button>}
+                            {onRefresh && <Button size="sm" variant="ghost" onClick={() => onRefresh()}>Check status</Button>}
                           </>
                         )}
                       </>

@@ -8,6 +8,7 @@ import {
   waitUntilAct,
   type ReactDomHarness,
 } from "../../test-react-harness";
+import { ToastProvider } from "../../useToast";
 import type { BrowserDiagnosticsResponse } from "../../api";
 import { BrowserDiagnosticsSection } from "./BrowserDiagnosticsSection";
 
@@ -146,10 +147,10 @@ beforeEach(() => {
 
 async function renderSection(): Promise<ReactDomHarness> {
   const harness = await createReactDomHarness();
-  await harness.render(createElement(BrowserDiagnosticsSection, {
+  await harness.render(createElement(ToastProvider, null, createElement(BrowserDiagnosticsSection, {
     draft: { mcpServers: {} },
     setDraft: vi.fn(),
-  }));
+  })));
   await waitUntilAct(harness.act, () =>
     (harness.dom.container.textContent ?? "").includes("Checked "),
   );
@@ -296,7 +297,7 @@ describe("BrowserDiagnosticsSection", () => {
     await waitUntilAct(harness.act, () =>
       (harness.dom.container.textContent ?? "").includes("1 profile, 1 in use."),
     );
-    expect(harness.dom.container.textContent).toContain("Cleared 2 profiles; 1 in use was left alone.");
+    expect(harness.dom.container.textContent).toContain("Cleared 2 profiles; 1 in use was left alone");
     expect(apiMocks.fetchBrowserDiagnostics).toHaveBeenCalledTimes(2);
   });
 
@@ -305,7 +306,7 @@ describe("BrowserDiagnosticsSection", () => {
     const harness = await renderSection();
     await clickButton(harness, "Clear public browsing data");
     await waitUntilAct(harness.act, () =>
-      (harness.dom.container.textContent ?? "").includes("Cleared 1 profile."),
+      (harness.dom.container.textContent ?? "").includes("Cleared 1 profile"),
     );
     expect(harness.dom.container.textContent).not.toContain("left alone");
 
@@ -314,7 +315,6 @@ describe("BrowserDiagnosticsSection", () => {
     await waitUntilAct(harness.act, () =>
       (harness.dom.container.textContent ?? "").includes("Public profiles are locked."),
     );
-    expect(harness.dom.container.textContent).not.toContain("Cleared 1 profile.");
   });
 
   it.each([
@@ -336,10 +336,10 @@ describe("BrowserDiagnosticsSection", () => {
     }));
     const harness = await createReactDomHarness();
     try {
-      await harness.render(createElement(BrowserDiagnosticsSection, {
+      await harness.render(createElement(ToastProvider, null, createElement(BrowserDiagnosticsSection, {
         draft: { mcpServers: {} },
         setDraft: vi.fn(),
-      }));
+      })));
       await waitUntilAct(harness.act, () =>
         (harness.dom.container.textContent ?? "").includes("Check public browser"),
       );

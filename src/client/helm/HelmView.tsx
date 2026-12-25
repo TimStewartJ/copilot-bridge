@@ -403,9 +403,7 @@ function HelmChatPane({
           models={modelsQuery.data}
           loading={sessionModelQuery.isLoading || sessionModelQuery.isFetching}
           error={sessionModelQuery.error instanceof Error ? sessionModelQuery.error.message : undefined}
-          onRetry={() => {
-            void sessionModelQuery.refetch();
-          }}
+          onRetry={() => sessionModelQuery.refetch()}
         />
       ) : undefined}
       onMessageSent={onMessageSent}
@@ -1355,7 +1353,7 @@ export default function HelmView(props: HelmViewProps) {
       onChoose={at => void hideChat(hidingPane, at)} onShow={() => void hideChat(hidingPane, null)} onClose={() => setHiding(null)} />}
   </>;
   const newButton = (label: string) => (
-    <button type="button" onClick={() => void handleNewHelm()} disabled={newWorkDisabled} title="Open another Helm beside these" aria-label={label} className={HEADER_BUTTON}>
+    <button type="button" onClick={() => void handleNewHelm()} disabled={creating || newWorkDisabled} title="Open another Helm beside these" aria-label={label} className={HEADER_BUTTON}>
       {creating ? <Loader2 size={15} className="animate-spin" /> : <Plus size={15} />}
       <span className="hidden @[37rem]/helm-bar:inline">New Helm</span>
     </button>
@@ -1439,7 +1437,7 @@ export default function HelmView(props: HelmViewProps) {
             <div className="truncate text-sm font-medium text-text-primary">{pins.size ? "Multi-view" : "Helms"}</div>
             <div className="truncate text-xs tabular-nums text-text-muted">{openSummary}</div>
           </div>
-          <IconButton label="New Helm" disabled={newWorkDisabled} onClick={() => void handleNewHelm()}>
+          <IconButton label="New Helm" disabled={newWorkDisabled} onClick={() => handleNewHelm()}>
             {creating ? <StatusIcon kind="working" /> : <Plus size={18} aria-hidden="true" />}
           </IconButton>
           {hiddenButton}
@@ -1493,7 +1491,7 @@ export default function HelmView(props: HelmViewProps) {
             {shown && (phoneChatId ? statusOf(shown) !== "watching" : statusOf(shown) === "returned") && <HelmStatus status={statusOf(shown)} wordless />}
           </>, true)}
           {shown && actionsFor(shown)}
-          {!tiles && <IconButton label="New Helm" title="Open another Helm. This one stays open." disabled={newWorkDisabled || !shown} onClick={() => void handleNewHelm()}>
+          {!tiles && <IconButton label="New Helm" title="Open another Helm. This one stays open." disabled={newWorkDisabled || !shown} onClick={() => handleNewHelm()}>
             {creating ? <StatusIcon kind="working" /> : <Plus size={18} aria-hidden="true" />}
           </IconButton>}
           <IconButton

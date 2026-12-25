@@ -304,7 +304,7 @@ export interface DocsSidebarProps {
   variant: "rail" | "screen";
   loading: boolean;
   failed: boolean;
-  onRetry: () => void;
+  onRetry: () => Promise<unknown>;
   selectedPath: string | null;
   selectedIsCollection: boolean;
   query: string;

@@ -13,6 +13,7 @@ import {
 } from "../../api";
 import { getMcpServerAttachScope, ServerCard, type McpServerAttachScope } from "./ServerCard";
 import { ServerEditor } from "./ServerEditor";
+import { useFailureToast } from "../../useFailureToast";
 import { SettingsSection } from "./SettingsSection";
 import { settingsSectionAnchor } from "./settings-layout";
 import { Button, EmptyHint, Notice, SettingList } from "../../design/primitives";
@@ -26,6 +27,7 @@ export function McpServersSection() {
   const [servers, setServers] = useState<McpServer[]>([]);
   const [loadingServers, setLoadingServers] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const showFailure = useFailureToast();
   const [editingServerId, setEditingServerId] = useState<string | null>(null);
   const [addingServer, setAddingServer] = useState(false);
   const [savingServerId, setSavingServerId] = useState<string | null>(null);
@@ -81,15 +83,13 @@ export function McpServersSection() {
     );
     if (!confirmed) return;
     setSavingServerId(server.id);
-    setError(null);
     try {
       await deleteMcpServer(server.id);
       applyServers((current) => current.filter((item) => item.id !== server.id));
       if (editingServerId === server.id) setEditingServerId(null);
       await loadStatuses();
     } catch (err) {
-      console.error("Failed to delete MCP server:", err);
-      setError(`Failed to delete MCP server: ${err instanceof Error ? err.message : err}`);
+      showFailure("Could not delete the MCP server", err);
     } finally {
       setSavingServerId(null);
     }
@@ -101,7 +101,6 @@ export function McpServersSection() {
     newName?: string,
   ) => {
     setSavingServerId(server.id);
-    setError(null);
     try {
       const updated = await updateMcpServer(server.id, {
         name: newName ?? server.name,
@@ -111,8 +110,7 @@ export function McpServersSection() {
       setEditingServerId(null);
       await loadStatuses();
     } catch (err) {
-      console.error("Failed to update MCP server:", err);
-      setError(`Failed to update MCP server: ${err instanceof Error ? err.message : err}`);
+      showFailure("Could not update the MCP server", err);
     } finally {
       setSavingServerId(null);
     }
@@ -121,7 +119,6 @@ export function McpServersSection() {
   const addServer = async (config: McpServerConfig, name?: string) => {
     if (!name) return;
     setSavingServerId("__new__");
-    setError(null);
     try {
       const created = await createMcpServer({
         name,
@@ -133,8 +130,7 @@ export function McpServersSection() {
       setAddingServer(false);
       await loadStatuses();
     } catch (err) {
-      console.error("Failed to create MCP server:", err);
-      setError(`Failed to create MCP server: ${err instanceof Error ? err.message : err}`);
+      showFailure("Could not create the MCP server", err);
     } finally {
       setSavingServerId(null);
     }
@@ -142,7 +138,6 @@ export function McpServersSection() {
 
   const changeAttachScope = async (server: McpServer, scope: McpServerAttachScope) => {
     setSavingServerId(server.id);
-    setError(null);
     const updates = scope === "all"
       ? { enabledByDefault: true, enabledForHelm: false }
       : scope === "helm"
@@ -152,8 +147,7 @@ export function McpServersSection() {
       setUpdatedServer(await updateMcpServer(server.id, updates));
       await loadStatuses();
     } catch (err) {
-      console.error("Failed to update MCP server scope:", err);
-      setError(`Failed to update MCP server scope: ${err instanceof Error ? err.message : err}`);
+      showFailure("Could not update the MCP server's scope", err);
     } finally {
       setSavingServerId(null);
     }

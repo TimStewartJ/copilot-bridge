@@ -275,7 +275,7 @@ export default function DocsEditor({ page, schema, onClose }: DocsEditorProps) {
           <>
             {!isMobile && <span className="mr-1.5 text-xs text-text-muted" aria-live="polite">{status}</span>}
             {!isMobile && <DocsButton variant="ghost" onClick={requestClose} disabled={saving}>Cancel</DocsButton>}
-            <DocsButton variant="primary" onClick={() => void save()} loading={saving} disabled={!dirty && !saving}>{saveLabel}</DocsButton>
+            <DocsButton variant="primary" onClick={() => save()} loading={saving} disabled={!dirty && !saving}>{saveLabel}</DocsButton>
           </>
         )}
       />

@@ -12,6 +12,8 @@ import { installCleanCopy } from "./lib/clean-copy";
 import "./index.css";
 
 installCleanCopy();
+// iOS Safari applies :active, and so press.css, only on a page that listens for touches.
+document.addEventListener("touchstart", () => {}, { passive: true });
 
 const tabFile = fileFromTabPath(window.location.pathname);
 

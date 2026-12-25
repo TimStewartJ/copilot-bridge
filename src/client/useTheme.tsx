@@ -113,7 +113,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       return (
         <div className={DS.layout.pageColumn}>
           <Notice tone="danger" title="Bridge preferences could not load"
-            action={<Button size="sm" onClick={() => void refetch()}>Retry</Button>}>
+            action={<Button size="sm" onClick={() => refetch()}>Retry</Button>}>
             {error instanceof Error ? error.message : String(error)}
           </Notice>
         </div>

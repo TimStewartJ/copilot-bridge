@@ -2,15 +2,18 @@ import { useState, useRef, useEffect, useMemo } from "react";
 import { useTagsQuery, useCreateTagMutation } from "../hooks/queries/useTags";
 import TagPill from "./TagPill";
 import { Plus, Search } from "lucide-react";
+import { StatusIcon } from "../design/primitives";
 import { DS, cx } from "../design/tokens";
+import { usePickedValue } from "../design/press";
+import { useFailureToast } from "../useFailureToast";
 
 interface TagPickerProps {
   /** Currently selected tag IDs (own tags, not inherited) */
   selectedTagIds: string[];
   /** Inherited tag IDs (shown but not removable) */
   inheritedTagIds?: Set<string>;
-  /** Called when selection changes (only own tags, not inherited) */
-  onChange: (tagIds: string[]) => void;
+  /** Gets the own tags, not inherited; return the save, and the ticks change at once. */
+  onChange: (tagIds: string[]) => unknown;
   /** Compact mode — just a + button */
   compact?: boolean;
   /** Give the compact button a full touch target on a phone. */
@@ -18,7 +21,7 @@ interface TagPickerProps {
 }
 
 export default function TagPicker({
-  selectedTagIds,
+  selectedTagIds: savedTagIds,
   inheritedTagIds,
   onChange,
   compact,
@@ -26,6 +29,8 @@ export default function TagPicker({
 }: TagPickerProps) {
   const { data: allTags = [] } = useTagsQuery();
   const createTagMutation = useCreateTagMutation();
+  const showFailure = useFailureToast();
+  const { shown: selectedTagIds, track } = usePickedValue(savedTagIds);
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const containerRef = useRef<HTMLDivElement>(null);
@@ -66,11 +71,8 @@ export default function TagPicker({
 
   const toggle = (tagId: string) => {
     if (inheritedTagIds?.has(tagId)) return;
-    if (selectedSet.has(tagId)) {
-      onChange(selectedTagIds.filter((id) => id !== tagId));
-    } else {
-      onChange([...selectedTagIds, tagId]);
-    }
+    const next = selectedSet.has(tagId) ? selectedTagIds.filter((id) => id !== tagId) : [...selectedTagIds, tagId];
+    track(next, onChange(next));
   };
 
   const handleCreate = async () => {
@@ -80,7 +82,7 @@ export default function TagPicker({
       onChange([...selectedTagIds, tag.id]);
       setSearch("");
     } catch (e) {
-      console.error("Failed to create tag:", e);
+      showFailure("Could not create the tag", e);
     }
   };
 
@@ -166,7 +168,7 @@ export default function TagPicker({
                 disabled={createTagMutation.isPending}
                 className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs text-text-secondary transition-colors hover:bg-bg-hover/60 hover:text-text-primary"
               >
-                <Plus size={12} aria-hidden="true" />
+                {createTagMutation.isPending ? <StatusIcon kind="working" decorative /> : <Plus size={12} aria-hidden="true" />}
                 Create "{search.trim()}"
               </button>
             )}

@@ -101,6 +101,34 @@ describe("design rules", () => {
     expect(ruleIds('const label = "<Panel><Panel>Example</Panel></Panel>";')).toEqual([]);
   });
 
+  it("rejects a press whose work nobody watches, unless the button shows its own progress", () => {
+    for (const jsx of [
+      '<Button onClick={() => void save()}>Save</Button>',
+      '<button onClick={() => { void save(); }}>Save</button>',
+      '<Button disabled={saving} onClick={() => void save()}>Save</Button>',
+      '<IconButton label="Refresh" onClick={() => void refresh()} />',
+    ]) expect(ruleIds(jsx), jsx).toEqual(["silent-press"]);
+    for (const jsx of [
+      '<Button onClick={() => save()}>Save</Button>',
+      '<Button busy={saving} onClick={() => void save()}>Save</Button>',
+      '<Button onClick={() => void toggle().catch(report)}>Expand</Button>',
+      '<button aria-busy={saving} onClick={() => void save()}>Save</button>',
+      '<Button disabled={saving || !draft} onClick={() => void save()}>{saving ? "Saving" : "Save"}</Button>',
+      '<Button disabled={saving} icon={saving ? <Loader2 /> : <Check />} onClick={() => void save()}>Save</Button>',
+    ]) expect(ruleIds(jsx), jsx).toEqual([]);
+  });
+
+  it("rejects a click on something that cannot show a press, but not a click-away layer", () => {
+    expect(ruleIds('<div onClick={open}>Notes</div>')).toEqual(["unpressable-click"]);
+    for (const jsx of [
+      '<tr data-pressable="" onClick={open} />',
+      '<div role="option" onClick={pick} />',
+      '<div className="absolute inset-0 bg-black/60" onClick={onClose} />',
+      '<div className={DS.surface.scrim} onClick={onClose} />',
+      '<div onClick={(event) => event.stopPropagation()} />',
+    ]) expect(ruleIds(jsx), jsx).toEqual([]);
+  });
+
   it("accepts an exception only when it says why", () => {
     const line = 'return "border-success/50 bg-success/10 text-success";';
     expect(ruleIds(`// design-audit-ignore-next-line: a diff is content\n${line}`)).toEqual([]);

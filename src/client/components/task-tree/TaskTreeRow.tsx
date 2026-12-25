@@ -41,7 +41,8 @@ export interface TaskTreeRowProps {
   onRename: (title: string | null, refocus: boolean) => void;
   bindings: LongPressBindings;
   onToggle: () => void;
-  onAddSubtask: () => void;
+  /** Returns the request, so the button can show its progress. */
+  onAddSubtask: () => unknown;
   onOpenMenu: (event: MouseEvent<HTMLElement>) => void;
   onKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
   onHandleKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
@@ -168,7 +169,7 @@ export default function TaskTreeRow({
           {task.status === "active" && (
             <IconButton label={`New subtask in ${task.title}`} size="sm" tabIndex={-1} className="h-6! w-6!"
               onPointerDown={(event) => event.stopPropagation()}
-              onClick={(event) => { event.stopPropagation(); onAddSubtask(); }}>
+              onClick={(event) => { event.stopPropagation(); return onAddSubtask(); }}>
               <Plus size={13} aria-hidden="true" />
             </IconButton>
           )}

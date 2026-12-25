@@ -82,7 +82,7 @@ export function SkillsSection() {
           tone="danger"
           className="mb-2"
           title="Skills could not load"
-          action={<Button size="sm" onClick={() => void skillsQuery.refetch()}>Retry</Button>}
+          action={<Button size="sm" onClick={() => skillsQuery.refetch()}>Retry</Button>}
         >
           {skillsQuery.error instanceof Error ? skillsQuery.error.message : String(skillsQuery.error)}
         </Notice>

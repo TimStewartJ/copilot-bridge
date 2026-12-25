@@ -237,7 +237,7 @@ export function DeletePageDialog({ target, onClose, onDeleted }: { target: Delet
       footer={(
         <>
           <DocsButton size="md" variant="ghost" onClick={onClose} disabled={deletePage.isPending} data-autofocus>Cancel</DocsButton>
-          <DocsButton size="md" variant="danger" onClick={() => void confirm()} loading={deletePage.isPending}>Delete {noun}</DocsButton>
+          <DocsButton size="md" variant="danger" onClick={() => confirm()} loading={deletePage.isPending}>Delete {noun}</DocsButton>
         </>
       )}
     >

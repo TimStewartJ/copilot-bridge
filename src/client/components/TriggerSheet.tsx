@@ -88,7 +88,7 @@ export default function TriggerSheet({ session, onClose, restoreFocusTo, manageA
       <div className="space-y-4">
         {query.error && (
           <Notice tone="danger" icon={<AlertTriangle size={14} />} title="Could not refresh triggers"
-            action={<Button size="sm" onClick={() => void query.refetch()}>Retry</Button>}>
+            action={<Button size="sm" onClick={() => query.refetch()}>Retry</Button>}>
             {query.error instanceof Error ? query.error.message : "Failed to load triggers."}
           </Notice>
         )}

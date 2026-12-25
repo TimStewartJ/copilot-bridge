@@ -13,7 +13,7 @@ import {
   useRestartBridgeMutation,
 } from "../../hooks/queries/useBridgeRuntimeStatus";
 import { useRestartStatusQuery } from "../../hooks/queries/useRestartStatus";
-import { Badge, Details, Notice, SettingList, SettingRow, StatRow, StatusIcon } from "../../design/primitives";
+import { Badge, Button, Details, Notice, SettingList, SettingRow, StatRow, StatusIcon } from "../../design/primitives";
 import { DS, cx } from "../../design/tokens";
 import { SettingsSection } from "./SettingsSection";
 import { settingsSectionAnchor } from "./settings-layout";
@@ -184,24 +184,12 @@ export function BridgeRuntimeSection({ refreshSignal = 0 }: { refreshSignal?: nu
             hint={restartDisabledReason ?? (restartPending ? "Restart pending." : undefined)}
             control={(
               <>
-                <button
-                  type="button"
-                  onClick={() => void handleRestart(false)}
-                  disabled={Boolean(restartDisabledReason)}
-                  className={cx(DS.button.base, DS.button.size.sm, DS.button.variant.secondary, "gap-1.5")}
-                >
-                  {restartMutation.isPending ? <Loader2 size={12} className="animate-spin" /> : <Power size={12} />}
-                  {restartMutation.isPending ? "Requesting…" : "Restart when idle"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleRestart(true)}
-                  disabled={Boolean(restartDisabledReason)}
-                  className={cx(DS.button.base, DS.button.size.sm, DS.button.variant.danger, "gap-1.5")}
-                >
-                  {restartMutation.isPending ? <Loader2 size={12} className="animate-spin" /> : <AlertTriangle size={12} />}
-                  {restartMutation.isPending ? "Requesting…" : "Restart now"}
-                </button>
+                <Button size="sm" variant="secondary" icon={<Power size={12} />} disabled={Boolean(restartDisabledReason)} onClick={() => handleRestart(false)}>
+                  Restart when idle
+                </Button>
+                <Button size="sm" variant="danger" icon={<AlertTriangle size={12} />} disabled={Boolean(restartDisabledReason)} onClick={() => handleRestart(true)}>
+                  Restart now
+                </Button>
               </>
             )}
           />
@@ -209,30 +197,18 @@ export function BridgeRuntimeSection({ refreshSignal = 0 }: { refreshSignal?: nu
             label="Self-update"
             hint={selfUpdateDisabledReason ?? undefined}
             control={(
-              <button
-                type="button"
-                onClick={() => void handleSelfUpdate()}
-                disabled={Boolean(selfUpdateDisabledReason)}
-                className={cx(DS.button.base, DS.button.size.sm, DS.button.variant.secondary, "gap-1.5")}
-              >
-                {enqueueMutation.isPending ? <Loader2 size={12} className="animate-spin" /> : <Download size={12} />}
-                {enqueueMutation.isPending ? "Queueing…" : "Queue self-update"}
-              </button>
+              <Button size="sm" variant="secondary" icon={<Download size={12} />} disabled={Boolean(selfUpdateDisabledReason)} onClick={() => handleSelfUpdate()}>
+                  Queue self-update
+                </Button>
             )}
           />
           <SettingRow
             label="Idle session cache"
             hint={evictIdleCacheDisabledReason ?? `${plural(idleCachedSessions, "idle cached session")} can be evicted now.`}
             control={(
-              <button
-                type="button"
-                onClick={() => void handleEvictIdleCache()}
-                disabled={Boolean(evictIdleCacheDisabledReason)}
-                className={cx(DS.button.base, DS.button.size.sm, DS.button.variant.ghost, "gap-1.5")}
-              >
-                {evictIdleCacheMutation.isPending ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />}
-                {evictIdleCacheMutation.isPending ? "Evicting…" : "Evict idle cache"}
-              </button>
+              <Button size="sm" variant="ghost" icon={<Trash2 size={12} />} disabled={Boolean(evictIdleCacheDisabledReason)} onClick={() => handleEvictIdleCache()}>
+                  Evict idle cache
+                </Button>
             )}
           />
         </SettingList>

@@ -183,7 +183,7 @@ interface SessionListProps extends SessionMenuActions {
   archivedLoadingMore?: boolean;
   /** Loading archived sessions failed; offer a retry, not an endless skeleton or empty list. */
   archivedError?: boolean;
-  onRetryArchived?: () => void;
+  onRetryArchived?: () => Promise<unknown>;
   // Hide the new-session button (e.g. when the parent already provides one)
   showNewButton?: boolean;
   /** Draw only this many active sessions until asked for the rest; the open one always shows. */

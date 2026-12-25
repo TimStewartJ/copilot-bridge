@@ -7,6 +7,7 @@ import CollapsibleCompleted from "../shared/CollapsibleCompleted";
 import { CheckCircle2, Flag, Plus } from "lucide-react";
 import { extractWhen } from "../../../shared/typed-date";
 import { DS, cx } from "../../design/tokens";
+import { useFailureToast } from "../../useFailureToast";
 
 /** A trailing date ("Renew passport by fri") becomes the deadline; one with a time stays text. */
 export function readDeadlinePhrase(text: string, now = new Date()): { text: string; deadline: string; phrase: string } | null {
@@ -54,6 +55,9 @@ export default function TaskChecklistSection({
   showComposer = true,
   onComposerDone,
 }: TaskChecklistSectionProps) {
+  const showFailure = useFailureToast();
+  const latestDraft = useRef({ taskId, text: newChecklistItemText });
+  latestDraft.current = { taskId, text: newChecklistItemText };
   const openChecklistItems = checklistItems.filter((t) => !t.done);
   const completedChecklistItems = checklistItems.filter((t) => t.done);
   const isCard = variant === "card";
@@ -72,8 +76,16 @@ export default function TaskChecklistSection({
     if (!text) return false;
     onNewChecklistItemTextChange("");
     setKeptAsText(null);
-    if (deadlinePhrase) await onCreateChecklistItem(deadlinePhrase.text, deadlinePhrase.deadline);
-    else await onCreateChecklistItem(text);
+    try {
+      if (deadlinePhrase) await onCreateChecklistItem(deadlinePhrase.text, deadlinePhrase.deadline);
+      else await onCreateChecklistItem(text);
+    } catch (error) {
+      // Give the text back, unless the next item is already being typed or another task is open.
+      const now = latestDraft.current;
+      if (now.taskId === taskId && !now.text) onNewChecklistItemTextChange(newChecklistItemText);
+      showFailure(`Could not add “${text}”`, error);
+      return false;
+    }
     return true;
   };
   const deadlineHint = deadlinePhrase && (
