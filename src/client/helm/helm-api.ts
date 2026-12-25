@@ -35,6 +35,8 @@ export interface HelmState {
   pinnedReplyAt?: Record<string, string>;
   /** Compact Multi-view previews for non-Helm pinned chats. */
   pinnedPreviews?: Record<string, HelmPanePreview>;
+  /** When each hidden Multiview chat returns; a past time means back but not opened yet. */
+  hidden?: Record<string, string>;
   /** Offered when Helm opened fresh: the most recent conversation with history. */
   resumable: HelmConversation | null;
   recent: HelmConversation[];
@@ -57,6 +59,12 @@ export const putHelmPin = (sessionId: string, pinned: boolean) =>
   helmRequest<{ ok: true }>(`/pins/${encodeURIComponent(sessionId)}`, { method: "PUT", body: JSON.stringify({ pinned }) });
 export const importHelmPins = (sessionIds: string[]) =>
   helmRequest<{ ok: true }>("/pins/import", { method: "POST", body: JSON.stringify({ sessionIds }) });
+
+export const putHelmHidden = (sessionId: string, until: string | null) =>
+  helmRequest<Record<string, string>>(`/hidden/${encodeURIComponent(sessionId)}`, { method: "PUT", body: JSON.stringify({ until }) });
+
+export const markReturnedHelmOpened = (sessionId: string, until: string) =>
+  helmRequest<Record<string, string>>(`/hidden/${encodeURIComponent(sessionId)}/opened`, { method: "POST", body: JSON.stringify({ until }) });
 
 export const fetchHelmState = (signal?: AbortSignal) => helmRequest<HelmState>("", { signal });
 export const createHelmConversation = (options: { model?: string; card?: HelmCard } = {}) =>

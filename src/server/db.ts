@@ -584,6 +584,12 @@ function initSchema(db: DatabaseSync): void {
       state TEXT NOT NULL CHECK (state IN ('pinned', 'unpinned', 'deleted'))
     );
 
+    -- Multiview chats out of sight until a time; a past time marks one that came back unopened.
+    CREATE TABLE IF NOT EXISTS helm_hidden (
+      sessionId TEXT PRIMARY KEY,
+      until TEXT NOT NULL
+    );
+
     -- Helm's brief and memory: layered memory, one row per run (with its brief), item states, feedback,
     -- routine things it handled (undoable) and its settings.
     CREATE TABLE IF NOT EXISTS helm_memory (

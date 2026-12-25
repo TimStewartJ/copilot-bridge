@@ -56,6 +56,7 @@ const api = vi.hoisted(() => ({
   archiveHelmConversation: vi.fn(),
   resumeHelmConversation: vi.fn(),
   deleteHelmConversation: vi.fn(),
+  putHelmHidden: vi.fn(),
   sendChatMessage: vi.fn(),
   patchSettings: vi.fn(),
   sendMaterializedFirstPrompt: vi.fn(),
@@ -370,6 +371,46 @@ describe("HelmView", () => {
     await waitUntilAct(harness.act, () => (state.helm as HelmState).open.length === 1);
     expect(api.archiveHelmConversation).toHaveBeenCalledWith(SESSION_B);
     expect(api.deleteHelmConversation).not.toHaveBeenCalled();
+  });
+
+  it("hides a chat, opens it from the list without unhiding it, and never sends the fresh composer to it", async () => {
+    await harness.cleanup();
+    harness = await createReactDomHarness({ installDom: installDialogDom });
+    const chat = conversation({});
+    state.helm = helmState({ current: chat, open: [chat] });
+    api.putHelmHidden.mockImplementation(async (id: string, until: string | null) => until ? { [id]: until } : {});
+    api.createHelmConversation.mockResolvedValue(conversation({ sessionId: SESSION_B, turnCount: 0 }));
+    await render();
+    const root = harness.dom.container;
+    const click = async (label: string) => {
+      await harness.act(() => findButton(root, (p, text) => p["aria-label"] === label || text.startsWith(label))
+        .onClick({ currentTarget: { getBoundingClientRect: () => ({ left: 0, bottom: 0 }) } }));
+      await render();
+    };
+    const panes = () => findAllByTag(root, "SECTION").map(el => getReactProps(el)?.["aria-label"]);
+
+    const before = Date.now();
+    await click("Hide Morning triage until…");
+    await click("1 day");
+    const [id, until] = api.putHelmHidden.mock.calls[0]!;
+    expect(id).toBe(SESSION_A);
+    expect((Date.parse(until) - before) / 3_600_000).toBeCloseTo(24, 0);
+    expect(panes()).toEqual(["New Helm"]);
+
+    await harness.act(() => state.chatViews.draft!.onSubmitVoiceCapture({ composerKey: HELM_DRAFT_COMPOSER_KEY, audio: { size: 1 }, submitMode: "autosend" }));
+    expect(api.createHelmConversation).toHaveBeenCalledOnce();
+    state.helm = helmState({ current: chat, open: [chat], hidden: { [SESSION_A]: until } });
+    await render();
+
+    await click("1 hidden chat");
+    await click("Morning triage");
+    expect(panes()).toEqual(["New Helm", "Morning triage"]);
+    expect(api.putHelmHidden).toHaveBeenCalledOnce();
+    await click("Close preview");
+    await click("1 hidden chat");
+    await click("Show Morning triage now");
+    expect(api.putHelmHidden).toHaveBeenLastCalledWith(SESSION_A, null);
+    expect(panes()).toEqual(["Morning triage"]);
   });
 
   it("swaps only the chosen slot even when every pane is pinned and activity changes", async () => {

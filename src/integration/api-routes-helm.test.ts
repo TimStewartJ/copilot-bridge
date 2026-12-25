@@ -61,6 +61,28 @@ describe("Helm routes", () => {
     expect(changes).toEqual([[id], []]);
   });
 
+  it("hides a Multiview chat until a time and shows it again", async () => {
+    const { app, ctx } = createTestApp();
+    const id = "aaaaaaaa-0000-4000-8000-000000000001";
+    const path = `/api/helm/hidden/${id}`;
+    const inHours = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+    await request(app).put(path).send({ until: inHours(24) }).expect(404);
+    ctx.helm!.setPin(id, true);
+    for (const until of [undefined, "later", inHours(-1), inHours(24 * 400)]) {
+      await request(app).put(path).send({ until }).expect(400);
+    }
+    const changed = vi.fn();
+    ctx.globalBus.subscribe((event) => { if (event.type === "helm:changed") changed(); });
+    const until = inHours(24);
+    expect((await request(app).put(path).send({ until }).expect(200)).body).toEqual({ [id]: until });
+    expect((await request(app).get("/api/helm")).body.hidden).toEqual({ [id]: until });
+    await request(app).post(`${path}/opened`).send({}).expect(400);
+    expect((await request(app).post(`${path}/opened`).send({ until: inHours(1) }).expect(200)).body).toEqual({ [id]: until });
+    await request(app).put(path).send({ until: null }).expect(200);
+    expect((await request(app).get("/api/helm")).body.hidden).toEqual({});
+    expect(changed).toHaveBeenCalledTimes(2);
+  });
+
   it("saves a separate model and effort for the Helm brief", async () => {
     const { app } = createTestApp();
     const patched = await request(app).patch("/api/settings").send({ modelRoles: { helm: { model: "claude-opus-5", reasoningEffort: "high" } } });

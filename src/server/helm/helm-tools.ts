@@ -328,6 +328,7 @@ export function createHelmPinsTool(ctx: AppContext): BridgeToolDefinition {
         sessionId,
         link: formatBridgeLink({ kind: "session", sessionId }),
         openHelm: helmStore.get(sessionId)?.isOpen === true,
+        hiddenUntil: helm.listHidden()[sessionId] ?? null,
         archived: ctx.sessionMetaStore.isArchived(sessionId),
       });
       if (action === "list") {

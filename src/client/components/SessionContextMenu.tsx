@@ -1,14 +1,14 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Archive, ArchiveRestore, Bot, ClipboardList, EyeOff, GitFork, HardDrive, Link, RotateCw, ShipWheel, SquareCheckBig, Trash2, Unlink } from "lucide-react";
+import { AlarmClock, Archive, ArchiveRestore, Bot, ClipboardList, EyeOff, GitFork, HardDrive, Link, RotateCw, ShipWheel, SquareCheckBig, Trash2, Unlink } from "lucide-react";
 import { fetchModels, getSessionActivityTime, isSessionActive, type ModelInfo, type Session, type SessionModelState, type Task } from "../api";
 import { queryClient, queryKeys } from "../queryClient";
 import { helmPinLabel, type useHelmPins } from "../helm/helm-pins";
 import type useLongPressMenu from "../hooks/useLongPressMenu";
 import SessionModelDialog from "./SessionModelDialog";
 import TaskPickerDialog from "./TaskPickerDialog";
-import ContextMenu, { CtxCopyId, CtxItem, CtxDivider } from "./ContextMenu";
+import ContextMenu, { CtxCopyId, CtxItem, CtxDivider, type ContextMenuPosition } from "./ContextMenu";
 import { useSessionModelQuery } from "../hooks/queries/useSessionModel";
 import { formatSessionModelLabel } from "../lib/session-model";
 import { playbookViewLabel } from "../lib/playbooks";
@@ -42,8 +42,11 @@ export interface SessionMenuActions {
   onMarkUnread?: (sessionId: string) => void;
 }
 
+/** Opens the times to hide a chat from Multiview until, at the menu's own position. */
+export type SessionMenuHide = (sessionId: string, position: ContextMenuPosition) => void;
+
 export default function SessionContextMenu({
-  sessions, ctxMenu, closeMenu, helmPins, onStartSelection, isUnread, tasks, taskContext,
+  onHide, sessions, ctxMenu, closeMenu, helmPins, onStartSelection, isUnread, tasks, taskContext,
   onLinkToTask, onUnlinkFromTask, onDeleteSession,
   onForkSession, onReloadSession, onMarkUnread, onArchiveSession,
 }: SessionMenuActions & {
@@ -52,6 +55,7 @@ export default function SessionContextMenu({
   closeMenu(): void;
   helmPins: ReturnType<typeof useHelmPins>;
   onStartSelection?: (id: string) => void;
+  onHide?: SessionMenuHide;
 }) {
   const [showTaskPicker, setShowTaskPicker] = useState<string | null>(null);
   const [modelDialogSessionId, setModelDialogSessionId] = useState<string | null>(null);
@@ -139,6 +143,12 @@ export default function SessionContextMenu({
                 }
               }}
             />
+          )}
+          {onHide && ctxSession && (
+            <CtxItem icon={<AlarmClock size={14} aria-hidden="true" />} label="Hide until…" onClick={() => {
+              closeMenu();
+              onHide(ctxSession.sessionId, { x: ctxMenu.x, y: ctxMenu.y });
+            }} />
           )}
           {(menuError || helmPins.error) && (
             <div className="mx-3 my-2 text-xs text-error" role="alert">

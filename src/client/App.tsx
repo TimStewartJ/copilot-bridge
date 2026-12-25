@@ -132,6 +132,7 @@ import { helmStateQueryKey, refreshHelmState, useHelmStateQuery, type HelmConver
 import { helmTitle } from "./helm/helm-panes";
 import { AttachedHelmCard } from "./helm/AskHelm";
 import { helmPaneIds, refreshHelmPins, useHelmPins } from "./helm/helm-pins";
+import { useHelmHidden } from "./helm/helm-hidden";
 import { calendarRootKey } from "./calendar/calendar-api";
 import { helmBriefKey, helmBriefStatusKey, markHelmBriefSeen, useHelmBriefStatusQuery, useLoadedHelmBriefRunId } from "./helm/thinker-api";
 import { BridgeReferenceContext } from "./components/BridgeReference";
@@ -181,9 +182,11 @@ export default function App() {
   const { ids: helmPins, ready: pinsLoaded } = useHelmPins();
   const { data: settings, isLoading: settingsLoading } = useSettingsQuery();
   const helmIds = helmPaneIds(helmStateQuery.data?.open, helmPins);
+  const { hidden: hiddenHelmIds } = useHelmHidden();
+  const visibleHelmCount = [...helmIds].filter(id => !hiddenHelmIds.has(id)).length;
   const helmBriefVisible = isHelmBriefVisible({
     pane: isHelmRoute ? "talk" : isHelmBriefRoute ? "brief" : null,
-    wide: helmPageWide, openCount: helmIds.size, mode: settings?.helmBriefMode,
+    wide: helmPageWide, openCount: visibleHelmCount, mode: settings?.helmBriefMode,
   });
   const { hasAttention, hasAttentionRef } = usePageAttention();
   const pageHasAttention = hasAttention && !searchOpen;
@@ -310,8 +313,9 @@ export default function App() {
 
   // Derive active IDs and mode from URL
   const mobileRouteMeta = getMobileRouteMeta(location.pathname, location.search);
+  const openHelmId = homeSearch.get("c") ?? "";
   const showBottomNav = isMobile && mobileRouteMeta.showBottomNav
-    && !(isHelmRoute && helmIds.size > 1 && helmIds.has(homeSearch.get("c") ?? ""));
+    && !(isHelmRoute && helmIds.has(openHelmId) && (visibleHelmCount > 1 || hiddenHelmIds.has(openHelmId)));
   const { entry: calendarEntry, homeBehind } = useCalendarPresentation(location, isMobile);
   const activeSessionId = mobileRouteMeta.sessionId;
   const activeTaskId = mobileRouteMeta.taskId;

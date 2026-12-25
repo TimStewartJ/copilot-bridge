@@ -48,6 +48,13 @@ function writeCurrent(db: DatabaseSync, sessionId: string | null): void {
   if (sessionId) db.prepare("UPDATE helm_conversations SET isCurrent = 1 WHERE sessionId = ? AND isOpen = 1").run(sessionId);
 }
 
+/** Call after a write that may take a chat out of Multiview, inside that write's transaction. */
+function dropHiddenUnlessShown(db: DatabaseSync, sessionId: string): void {
+  db.prepare(`DELETE FROM helm_hidden WHERE sessionId = ?
+    AND NOT EXISTS (SELECT 1 FROM helm_pins p WHERE p.sessionId = helm_hidden.sessionId AND p.state = 'pinned')
+    AND NOT EXISTS (SELECT 1 FROM helm_conversations c WHERE c.sessionId = helm_hidden.sessionId AND c.isOpen = 1)`).run(sessionId);
+}
+
 /** Runs in the session archive transaction, after the trigger retirement reason is set. */
 export function syncHelmArchive(db: DatabaseSync, sessionId: string, archived: boolean): void {
   if (archived) {
@@ -56,6 +63,7 @@ export function syncHelmArchive(db: DatabaseSync, sessionId: string, archived: b
     db.prepare(
       "UPDATE helm_conversations SET isOpen = 0, isCurrent = 0, superseded = 0 WHERE sessionId = ? AND (isOpen = 1 OR superseded = 1)",
     ).run(sessionId);
+    dropHiddenUnlessShown(db, sessionId);
   } else if (db.prepare("SELECT 1 FROM helm_conversations WHERE sessionId = ? AND isOpen = 0").get(sessionId)) {
     db.prepare("UPDATE helm_conversations SET isOpen = 1, superseded = 0 WHERE sessionId = ?").run(sessionId);
     writeCurrent(db, sessionId);
@@ -108,6 +116,7 @@ export function createHelmStore(db: DatabaseSync) {
       if (row?.state === "deleted") return "deleted";
       if (row?.state === state) return "unchanged";
       db.prepare("INSERT OR REPLACE INTO helm_pins (sessionId, state) VALUES (?, ?)").run(sessionId, state);
+      dropHiddenUnlessShown(db, sessionId);
       return state === "pinned" || row?.state === "pinned" ? "changed" : "unchanged";
     });
   }
@@ -118,6 +127,28 @@ export function createHelmStore(db: DatabaseSync) {
       let changed = false;
       for (const sessionId of sessionIds) if (insert.run(sessionId).changes) changed = true;
       return changed;
+    });
+  }
+
+  /** Return times by chat. A past time means it is back but not opened yet. */
+  function listHidden(): Record<string, string> {
+    type HiddenRow = { sessionId: string; until: string };
+    const rows = db.prepare("SELECT sessionId, until FROM helm_hidden ORDER BY until").all() as HiddenRow[];
+    return Object.fromEntries(rows.map((row) => [row.sessionId, row.until]));
+  }
+
+  /** Forgets a passed return time, unless another device has hidden the chat again since. */
+  function clearReturned(sessionId: string, until: string): boolean {
+    return !!db.prepare("DELETE FROM helm_hidden WHERE sessionId = ? AND until = ?").run(sessionId, until).changes;
+  }
+
+  /** Null shows the chat again. Returns false when the chat is not in Multiview. */
+  function setHidden(sessionId: string, until: string | null): boolean {
+    return runImmediateTransaction(db, () => {
+      if (until === null) db.prepare("DELETE FROM helm_hidden WHERE sessionId = ?").run(sessionId);
+      else db.prepare("INSERT OR REPLACE INTO helm_hidden (sessionId, until) VALUES (?, ?)").run(sessionId, until);
+      dropHiddenUnlessShown(db, sessionId);
+      return until === null || !!db.prepare("SELECT 1 FROM helm_hidden WHERE sessionId = ?").get(sessionId);
     });
   }
 
@@ -166,6 +197,7 @@ export function createHelmStore(db: DatabaseSync) {
 
   function remove(sessionId: string): boolean {
     const result = db.prepare("DELETE FROM helm_conversations WHERE sessionId = ?").run(sessionId);
+    dropHiddenUnlessShown(db, sessionId);
     ownership.removed(sessionId);
     return !!result.changes;
   }
@@ -220,6 +252,7 @@ export function createHelmStore(db: DatabaseSync) {
         }
       }
 
+      dropHiddenUnlessShown(db, sessionId);
       return { promoted: true, pinnedPosition, wasCurrent };
     });
     if (result.promoted) ownership.removed(sessionId);
@@ -290,6 +323,10 @@ export function createHelmStore(db: DatabaseSync) {
         replacedHelm = true;
       }
 
+      if (replacedPin || replacedHelm) {
+        db.prepare("DELETE FROM helm_hidden WHERE sessionId = ?").run(newSessionId);
+        db.prepare("UPDATE helm_hidden SET sessionId = ? WHERE sessionId = ?").run(newSessionId, oldSessionId);
+      }
       return { replacedPin, replacedHelm };
     });
     if (result.replacedHelm) ownership.added(newSessionId);
@@ -298,7 +335,7 @@ export function createHelmStore(db: DatabaseSync) {
 
   return {
     isHelmSession: ownership.has,
-    listPins, setPin, importPins, promoteToTaskSession, replaceSessionSlot,
+    listPins, setPin, importPins, listHidden, setHidden, clearReturned, promoteToTaskSession, replaceSessionSlot,
     legacyArchiveIds: () => (db.prepare(`
       SELECT h.sessionId FROM helm_conversations h LEFT JOIN bridge_session_state s USING (sessionId)
       WHERE h.isOpen = COALESCE(s.archived, 0) AND h.superseded = 0

@@ -63,6 +63,29 @@ export function createHelmRouter(helm: HelmService): express.Router {
     }
   });
 
+  router.put("/hidden/:id", (req, res) => {
+    const until: unknown = req.body?.until;
+    if (!isHelmPinId(req.params.id) || (until !== null && (typeof until !== "string" || Number.isNaN(Date.parse(until))))) {
+      return res.status(400).json({ error: "Provide a full chat ID and a time, or null to show the chat." });
+    }
+    try {
+      res.json(helm.setHidden(req.params.id, until === null ? null : new Date(until)));
+    } catch (error) {
+      sendError(res, error);
+    }
+  });
+
+  /** The user opened a chat that came back; `until` is the return time they saw. */
+  router.post("/hidden/:id/opened", (req, res) => {
+    const until: unknown = req.body?.until;
+    if (typeof until !== "string") return res.status(400).json({ error: "Provide the return time." });
+    try {
+      res.json(helm.clearReturned(req.params.id, until));
+    } catch (error) {
+      sendError(res, error);
+    }
+  });
+
   router.post("/conversations", async (req, res) => {
     const body = req.body && typeof req.body === "object" ? req.body as Record<string, unknown> : {};
     try {

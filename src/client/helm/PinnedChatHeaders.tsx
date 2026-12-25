@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { ArrowUpRight } from "lucide-react";
 import type { Session } from "../api";
-import SessionContextMenu, { type SessionMenuActions } from "../components/SessionContextMenu";
+import SessionContextMenu, { type SessionMenuActions, type SessionMenuHide } from "../components/SessionContextMenu";
 import { useUnlinkTaskChat } from "../components/TaskSessionList";
 import { DS, cx } from "../design/tokens";
 import useLongPressMenu from "../hooks/useLongPressMenu";
@@ -27,6 +27,7 @@ export function usePinnedChatHeaders(
   previewId: string | null,
   exiting: ReadonlySet<string>,
   preview: (id: string) => void,
+  hide: SessionMenuHide,
 ) {
   const { menu, bind, closeMenu, isTarget } = useLongPressMenu<string>();
   const unlink = useUnlinkTaskChat(actions.onTasksChanged);
@@ -63,6 +64,7 @@ export function usePinnedChatHeaders(
     <div data-no-swipe="" className="contents">
       <SessionContextMenu
         {...actions} sessions={sessions} helmPins={pins} ctxMenu={menu} closeMenu={closeMenu}
+        onHide={hide}
         taskContext={task} onUnlinkFromTask={unlink}
         onLinkToTask={actions.onLinkToTask}
         onForkSession={sid => actions.onForkChat(sid, task?.id ?? session?.linkedTaskIds?.[0])}

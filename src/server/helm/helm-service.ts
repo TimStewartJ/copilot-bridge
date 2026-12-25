@@ -57,6 +57,8 @@ export interface HelmStateView {
   pinnedReplyAt: Record<string, string>;
   /** Compact Multi-view previews for non-Helm pinned chats, keyed by session id. */
   pinnedPreviews: Record<string, HelmPanePreview>;
+  /** When each hidden Multiview chat returns; a past time means back but not opened yet. */
+  hidden: Record<string, string>;
   /** The conversation to offer when Helm opened fresh: the most recent one with history. */
   resumable: HelmConversationView | null;
   /** All archived Helm conversations, most recently active first. */
@@ -68,6 +70,8 @@ export class HelmError extends Error {
     super(message);
   }
 }
+
+const HIDE_MAX_MS = 366 * 24 * 60 * 60 * 1000;
 
 export interface HelmServiceOptions {
   ctx: AppContext;
@@ -229,6 +233,26 @@ export class HelmService {
 
   importPins(sessionIds: readonly string[]): void {
     if (this.store.importPins(sessionIds)) this.announce("pins");
+  }
+
+  listHidden(): Record<string, string> {
+    return this.store.listHidden();
+  }
+
+  /** Takes a chat out of Multiview until a time, on every device; null brings it back. */
+  setHidden(sessionId: string, until: Date | null): Record<string, string> {
+    const wait = until ? until.getTime() - this.now() : 0;
+    if (until && !(wait > 0 && wait <= HIDE_MAX_MS)) throw new HelmError("Choose a time within the next year.", 400);
+    if (!this.store.setHidden(sessionId, until?.toISOString() ?? null)) {
+      throw new HelmError("This chat is no longer in Multiview.", 404);
+    }
+    this.announce();
+    return this.listHidden();
+  }
+
+  clearReturned(sessionId: string, until: string): Record<string, string> {
+    if (this.store.clearReturned(sessionId, until)) this.announce();
+    return this.listHidden();
   }
 
   isHelmSession(sessionId: string | undefined | null): boolean {
@@ -414,6 +438,7 @@ export class HelmService {
       open: await mapWithConcurrency(open, 8, (record) => this.view(record, pinnedIds)),
       pinnedReplyAt: Object.fromEntries(this.pinnedReplyAt),
       pinnedPreviews,
+      hidden: this.listHidden(),
       resumable: resumable ? await this.view(resumable, pinnedIds) : null,
       recent: await mapWithConcurrency(others.filter((record) => !record.isOpen), 8, (record) => this.view(record, pinnedIds)),
     };

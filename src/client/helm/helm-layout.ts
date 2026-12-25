@@ -22,15 +22,16 @@ export function isHelmBriefVisible({ pane, wide, openCount, mode = "auto" }: {
   return pane === "brief" || openCount < HELM_BRIEF_FOLD_AT;
 }
 
-export type HelmPaneStatus = "waiting" | "working" | "stalled" | "unread" | "watching" | "idle";
+export type HelmPaneStatus = "waiting" | "working" | "stalled" | "unread" | "returned" | "watching" | "idle";
 
-export type PaneActivity = Pick<HelmConversation, "sessionId" | "lastActiveAt" | "lastReplyAt" | "waiting" | "replying" | "triggerActive"> & { stalled?: boolean };
+export type PaneActivity = Pick<HelmConversation, "sessionId" | "lastActiveAt" | "lastReplyAt" | "waiting" | "replying" | "triggerActive"> & { stalled?: boolean; returned?: boolean };
 
 export function helmPaneStatus(conversation: PaneActivity, unread: boolean): HelmPaneStatus {
   if (conversation.waiting) return "waiting";
   if (conversation.stalled) return "stalled";
   if (conversation.replying) return "working";
   if (unread) return "unread";
+  if (conversation.returned) return "returned";
   return conversation.triggerActive ? "watching" : "idle";
 }
 
@@ -52,14 +53,19 @@ export function helmColors(open: readonly Pick<HelmConversation, "sessionId">[])
   return colors;
 }
 
+/** A saved order first, then chats it has not seen in their own order. */
+export function orderPanes<T extends Pick<HelmConversation, "sessionId">>(open: readonly T[], order: readonly string[] = []): T[] {
+  const positions = new Map(order.map((id, index) => [id, index]));
+  const position = (pane: T) => positions.get(pane.sessionId) ?? positions.size;
+  return [...open].sort((a, b) => position(a) - position(b));
+}
+
 /** Focus and pins reserve places before automatic panes compete on activity. */
 export function splitHelmGrid<T extends PaneActivity>(
   open: readonly T[],
   options: { focusedId: string | null; pins: ReadonlySet<string>; isUnread: (conversation: T) => boolean; order?: readonly string[]; phone?: boolean },
 ): { grid: T[]; overflow: T[]; automaticTarget?: T } {
-  const positions = new Map(options.order?.map((id, index) => [id, index]));
-  const position = (pane: T) => positions.get(pane.sessionId) ?? positions.size;
-  const ordered = [...open].sort((a, b) => position(a) - position(b));
+  const ordered = orderPanes(open, options.order);
   if (options.phone || open.length <= HELM_GRID_MAX) return { grid: ordered, overflow: [] };
   const rank = (conversation: T): number => {
     if (conversation.sessionId === options.focusedId) return -1;
@@ -67,7 +73,7 @@ export function splitHelmGrid<T extends PaneActivity>(
     const status = helmPaneStatus(conversation, options.isUnread(conversation));
     return status === "waiting" ? 1 : status === "idle" ? 4 : status === "watching" ? 3 : 2;
   };
-  const manual = open.some(pane => positions.has(pane.sessionId));
+  const manual = open.some(pane => options.order?.includes(pane.sessionId));
   const priority = manual ? ordered : [...open].sort((a, b) =>
     rank(a) - rank(b) || (options.pins.has(a.sessionId) ? 0 : Date.parse(b.lastActiveAt) - Date.parse(a.lastActiveAt)));
   const chosen = new Set(priority.slice(0, HELM_GRID_MAX - 1));

@@ -6,7 +6,7 @@ import type { PaneActivity } from "./helm-layout";
 import { helmPaneIds } from "./helm-pins";
 
 export type HelmPane =
-  | (HelmConversation & { kind: "helm"; open: boolean })
+  | (HelmConversation & { kind: "helm"; open: boolean; returned?: boolean })
   | (PaneActivity & { kind: "chat"; title: string; source: string; session: Session; preview?: HelmPanePreview })
   | (PaneActivity & { kind: "missing"; title: string; retry?: () => void });
 

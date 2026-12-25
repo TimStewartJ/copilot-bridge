@@ -117,6 +117,40 @@ describe("helm store", () => {
     expect(store.listPins()).toEqual([C]);
   });
 
+  it("remembers a hidden chat's return only while the chat is in Multiview", () => {
+    const db = setupTestDb();
+    const store = createHelmStore(db);
+    const meta = createSessionMetaStore(db);
+    const until = "2026-09-19T10:00:00.000Z";
+    expect(store.setHidden(A, until)).toBe(false);
+
+    store.create(A);
+    store.importPins([A, B, C]);
+    for (const id of [A, B, C]) expect(store.setHidden(id, until)).toBe(true);
+    expect(store.listPins()).toEqual([A, B, C]);
+
+    // Unpinning leaves an open Helm in Multiview, so only the ordinary chat loses its time.
+    store.setPin(A, "unpinned");
+    store.setPin(B, "unpinned");
+    store.setPin(B, "pinned");
+    expect(store.listHidden()).toEqual({ [A]: until, [C]: until });
+
+    // Moving to a task or restarting fresh keeps the chat hidden under its new identity.
+    store.promoteToTaskSession(A);
+    store.replaceSessionSlot(C, D);
+    expect(store.listHidden()).toEqual({ [A]: until, [D]: until });
+
+    // Opening a chat that came back must not undo a newer hide from another device.
+    const later = "2026-09-20T10:00:00.000Z";
+    store.setHidden(D, later);
+    expect(store.clearReturned(D, until)).toBe(false);
+    expect(store.listHidden()).toEqual({ [A]: until, [D]: later });
+
+    meta.setArchived(A, true);
+    expect(store.setHidden(D, null)).toBe(true);
+    expect(store.listHidden()).toEqual({});
+  });
+
   it("replaces a pinned chat or open Helm pane in its exact Multiview slot", () => {
     const db = setupTestDb();
     const store = createHelmStore(db);

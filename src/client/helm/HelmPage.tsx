@@ -6,6 +6,7 @@ import { Button, SegmentedControl } from "../design/primitives";
 import { useIsMobile, useMediaQuery } from "../useIsMobile";
 import { useHelmStateQuery } from "./helm-api";
 import { helmPaneIds, useHelmPins } from "./helm-pins";
+import { useHelmHidden } from "./helm-hidden";
 import { isHelmBriefVisible, type HelmPagePane } from "./helm-layout";
 import { settingsWriter, useSettingsQuery } from "../hooks/queries/useSettings";
 import { useToast } from "../useToast";
@@ -44,7 +45,8 @@ export default function HelmPage({ pane, brief, talk }: {
   const wide = useMediaQuery(HELM_PAGE_WIDE_QUERY);
   const phone = useIsMobile();
   const navigate = useNavigate();
-  const openCount = helmPaneIds(useHelmStateQuery().data?.open, useHelmPins().ids).size;
+  const { hidden } = useHelmHidden();
+  const openCount = [...helmPaneIds(useHelmStateQuery().data?.open, useHelmPins().ids)].filter(id => !hidden.has(id)).length;
   const { data: settings } = useSettingsQuery();
   const visible = isHelmBriefVisible({ pane, wide, openCount, mode: settings?.helmBriefMode });
   if (wide) {
