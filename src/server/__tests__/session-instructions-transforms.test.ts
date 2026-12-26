@@ -43,6 +43,11 @@ describe("system prompt section transforms", () => {
     expect(rewriteRuntimeWorkGuidance(rewritten)).toBe(rewritten);
     expect(rewriteRuntimeWorkGuidance(content.replace(/\n/g, "\r\n"))).not.toContain("subagent_usage");
 
+    const session = "<session_context>\nx\n</session_context>\n\n";
+    const policy = "<content_exclusion_policy>\nSome files are restricted.\n</content_exclusion_policy>\n";
+    const references = "<github_reference_formatting>\ny\n</github_reference_formatting>";
+    expect(rewriteRuntimeWorkGuidance(session + policy + references)).toBe(rewriteRuntimeWorkGuidance(session + references));
+
     const nativeProgress = "<user_progress_updates>\nUpdate often.\n</user_progress_updates>\n<session_context>\nx\n</session_context>";
     const upsertedAutonomy = rewriteRuntimeWorkGuidance(nativeProgress);
     expect(upsertedAutonomy).toContain("<user_progress_updates>\nUpdate often.\n</user_progress_updates>");

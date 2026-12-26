@@ -73,7 +73,7 @@ async function fakeCopilotService() {
         response.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(value));
       };
       if (path === "/copilot_internal/user") {
-        reply(200, { login: "alex-example", copilot_plan: "individual", chat_enabled: true, cli_enabled: true, is_mcp_enabled: true, endpoints: { api: origin, telemetry: origin } });
+        reply(200, { login: "alex-example", copilot_plan: "individual", chat_enabled: true, cli_enabled: true, is_mcp_enabled: true, copilotignore_enabled: true, endpoints: { api: origin, telemetry: origin } });
       } else if (path === "/models") reply(200, catalog);
       else if (path === "/meta") reply(200, { models: catalog });
       else reply(INFERENCE_PATH.test(path) ? 400 : 404, { error: { message: "fixture", code: "fixture" } });
@@ -101,6 +101,8 @@ async function fixture() {
   await getProcessHost().execFile("git", ["init", "--quiet", project]);
   await writeFile(join(project, "AGENTS.md"), "# Fixture rules\n\n<rule>Keep fixtures small.</rule>\n");
   await writeFile(join(copilotHome, "copilot-instructions.md"), "Fixture home instructions.\n");
+  // The CLI adds its content-exclusion block only with this and copilotignore_enabled.
+  await writeFile(join(copilotHome, "config.json"), JSON.stringify({ staff: true }));
   await mkdir(join(copilotHome, "skills", "fixture-skill"), { recursive: true });
   await writeFile(join(copilotHome, "skills", "fixture-skill", "SKILL.md"), "---\nname: fixture-skill\ndescription: Fixture skill.\n---\nBody.\n");
   const base = makeTestRuntimePaths("prompt-inspector", { copilotHome });
@@ -233,6 +235,8 @@ describe("prompt inspector", () => {
     const keys = new Set(plain.customizable.map((part) => part.key));
     for (const part of plain.parts) if (part.overrideKey) expect(keys).toContain(part.overrideKey);
     expect(plain.systemPrompt).toContain(find(plain, "section:tone").defaultText);
+    expect(find(plain, "section:runtime_instructions").cliText).toContain("<content_exclusion_policy>");
+    expect(plain.systemPrompt).not.toContain("content_exclusion_policy");
     const identity = find(plain, "section:identity");
     expect(identity.group).toBe(true);
     expect(find(plain, "section:tone").group).toBeUndefined();

@@ -139,7 +139,8 @@ Share brief progress updates as you work so the user can follow what you are doi
   const rewritten = content
     .replace(/<preamble_messages>[\s\S]*?<\/preamble_messages>/, () => preamble)
     .replace(/<autonomy_and_persistence>[\s\S]*?<\/autonomy_and_persistence>/, () => autonomy)
-    .replace(/<subagent_usage>[\s\S]*?<\/subagent_usage>[^\S\r\n]*(?:\r?\n)*/, "");
+    .replace(/<subagent_usage>[\s\S]*?<\/subagent_usage>[^\S\r\n]*(?:\r?\n)*/, "")
+    .replace(/<content_exclusion_policy>[\s\S]*?<\/content_exclusion_policy>[^\S\r\n]*(?:\r?\n)*/, "");
   const additions = [...(hasProgress ? [] : [progressUpdates]), ...(hasAutonomy ? [] : [autonomy])];
   if (additions.length === 0) return rewritten;
   const block = additions.join("\n\n");
