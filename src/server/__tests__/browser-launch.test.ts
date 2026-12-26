@@ -66,6 +66,11 @@ describe("parseBrowserArgs", () => {
     ]);
   });
 
+  it("keeps the comma of a size or position in a list separated by commas", () => {
+    expect(launch.parseBrowserArgs("--no-sandbox,--window-size=1600,900,--window-position=0,0,about:blank"))
+      .toEqual(["--no-sandbox", "--window-size=1600,900", "--window-position=0,0", "about:blank"]);
+  });
+
   it("takes the strings of an array as they are and drops everything else", () => {
     expect(launch.parseBrowserArgs(["--window-size=1280,720", 7, null, undefined, { arg: "--x" }, "--no-sandbox"]))
       .toEqual(["--window-size=1280,720", "--no-sandbox"]);
@@ -550,6 +555,24 @@ describe("resolveBrowserLaunch", () => {
       expect(await resolve(false)).toBe(true);
       expect(readWebGlRenderer).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it.each<[string, NodeJS.Platform, { headed?: boolean; env?: NodeJS.ProcessEnv; version?: string }, boolean]>([
+    ["gets one on a Linux display", "linux", {}, true],
+    ["keeps the deployment's", "linux", { env: { AGENT_BROWSER_ARGS: "--start-maximized" } }, false],
+    ["is agent-browser's own small screen without a display", "linux", { env: { DISPLAY: "" } }, false],
+    ["cannot be passed to a version that splits it at the comma", "linux", { version: "0.38.2" }, false],
+    ["is the headless one without a window", "linux", { headed: false }, false],
+    ["is the person's own elsewhere", "darwin", {}, false],
+  ])("a window size: %s", async (_label, platformName, given, set) => {
+    await useHost(platformName);
+
+    const { args } = await launch.resolveBrowserLaunch(
+      { executablePath, headed: given.headed ?? true },
+      { env: { DISPLAY: ":1", ...given.env }, readAgentBrowserVersion: async () => given.version ?? "0.39.2" },
+    );
+
+    expect(args.includes("--window-size=1280,800")).toBe(set);
   });
 });
 
