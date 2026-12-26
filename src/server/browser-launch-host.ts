@@ -1,8 +1,8 @@
 // Host probes for browser-launch, split out so tests replace it (src/test-support/vitest-setup.ts).
 
 import { constants } from "node:fs";
-import { access, readdir, readFile, stat } from "node:fs/promises";
-import { homedir, platform } from "node:os";
+import { access, mkdtemp, readdir, readFile, stat } from "node:fs/promises";
+import { homedir, platform, tmpdir } from "node:os";
 import path from "node:path";
 
 import { getProcessHost } from "./process-host.js";
@@ -101,5 +101,30 @@ export async function readBrowserVersion(executablePath: string): Promise<string
     return stdout.match(/\S.*?\d+(\.\d+)+/)?.[0];
   } catch {
     return undefined;
+  }
+}
+
+/** Generous for a cold start on a busy machine; a browser that is stuck counts as no answer. */
+const WEBGL_PROBE_TIMEOUT_MS = 15_000;
+const WEBGL_PROBE_PAGE = "data:text/html,<script>"
+  + "const g=document.createElement('canvas').getContext('webgl');"
+  + "const x=g&&g.getExtension('WEBGL_debug_renderer_info');"
+  + "document.title=x?g.getParameter(x.UNMASKED_RENDERER_WEBGL):'none'</script>";
+
+/** What draws WebGL in the browser when it starts with these arguments, on a profile of its own. */
+export async function readWebGlRenderer(executablePath: string, args: readonly string[]): Promise<string | undefined> {
+  let profileDir: string | undefined;
+  try {
+    profileDir = await mkdtemp(path.join(tmpdir(), "bridge-webgl-"));
+    const { stdout } = await getProcessHost().execFile(
+      executablePath,
+      [...args, "--headless=new", "--no-first-run", `--user-data-dir=${profileDir}`, "--dump-dom", WEBGL_PROBE_PAGE],
+      { encoding: "utf-8", timeout: WEBGL_PROBE_TIMEOUT_MS },
+    );
+    return stdout.match(/<title>([^<]+)<\/title>/)?.[1];
+  } catch {
+    return undefined;
+  } finally {
+    if (profileDir) await getProcessHost().removeTree(profileDir).catch(() => undefined);
   }
 }

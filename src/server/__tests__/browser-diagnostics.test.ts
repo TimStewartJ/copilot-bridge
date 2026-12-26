@@ -128,6 +128,7 @@ describe("browser diagnostics", () => {
       readModifiedAt,
       readBrowserVersion,
       findDownloadedBrowser: async () => undefined,
+      readWebGlRenderer: async () => undefined,
     }));
     // Every test imports the modules fresh, so none sees another's cached version or launch setup.
     vi.resetModules();

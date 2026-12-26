@@ -37,4 +37,5 @@ vi.doMock("../server/browser-launch-host.js", () => ({
   readModifiedAt: async () => undefined,
   readBrowserVersion: async () => undefined,
   findDownloadedBrowser: async () => undefined,
+  readWebGlRenderer: async () => undefined,
 }));

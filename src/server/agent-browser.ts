@@ -8,7 +8,14 @@ import { join, resolve } from "node:path";
 import { homedir, platform } from "node:os";
 import { isRecord } from "../shared/is-record.js";
 import { getAgentBrowserCommand } from "./agent-browser-command.js";
-import { buildBrowserEnv, getBrowserLaunchConfig, type BrowserLaunchConfig, type BrowserTarget } from "./browser-launch.js";
+import {
+  buildBrowserEnv,
+  getBrowserLaunchConfig,
+  resolveBrowserLaunch,
+  type BrowserLaunchConfig,
+  type BrowserTarget,
+  type ResolvedBrowserLaunch,
+} from "./browser-launch.js";
 import { windowsShellInvocation } from "./platform.js";
 import { getProcessHost, type HostExecOptions } from "./process-host.js";
 import { sh, type ShellCommand } from "./shell-command.js";
@@ -68,6 +75,8 @@ const WEDGE_SIGNATURES = [
   "actively refused",
   "Connection refused",
 ];
+/** Without `--human` the pointer jumps onto the element. Versions that lack it ignore it here. */
+const POINTER_COMMANDS = new Set(["click", "drag"]);
 const laneQueues = new Map<string, Promise<void>>();
 const laneDepths = new Map<string, number>();
 
@@ -156,6 +165,20 @@ export function getBridgeBrowserTarget(
     ...(executablePath ? { executablePath } : {}),
     ...(launchConfig.headed ? { headed: true } : {}),
   };
+}
+
+const openLaunches = new Map<string, ResolvedBrowserLaunch>();
+
+/** How the target's browser runs or, when it is closed, how the next command would start it. */
+export async function browserLaunchFor(
+  target: BrowserTarget,
+  options: { probeGraphics?: boolean } = {},
+): Promise<ResolvedBrowserLaunch> {
+  // A changed launch makes agent-browser restart an open browser, which loses the page.
+  const open = openLaunches.get(target.sessionName);
+  // As in agent-browser, asking for a window restarts one without it, never the reverse.
+  if (open && (open.headed || !target.headed) && isProfileInUse(target.profileDir)) return open;
+  return resolveBrowserLaunch(target, { ...options, readAgentBrowserVersion: getAgentBrowserVersion });
 }
 
 /** Where agent-browser keeps its daemons' socket, port and pid files (its `get_socket_dir`). */
@@ -463,6 +486,16 @@ function readLockOwner(
   }
 }
 
+/** Whether a browser is running on the profile; on Windows its lock file goes when it exits. */
+function isProfileInUse(profileDir: string): boolean {
+  if (platform() !== "win32") return readLockOwner(profileDir)?.alive === true;
+  try {
+    return !!lstatSync(join(profileDir, "lockfile"));
+  } catch {
+    return false;
+  }
+}
+
 function isLikelyChromeForProfile(pid: number, profileDir: string): boolean {
   try {
     const cmdline = readFileSync(`/proc/${pid}/cmdline`, "utf-8");
@@ -547,7 +580,13 @@ async function runBrowserCommand(
 
   logBrowser("command.start", { commandName: spanName, ...metadata });
   const startedAt = Date.now();
-  const result = await runAgentBrowserJsonCommand(command, timeout, await buildBrowserEnv(browserTarget));
+  const launch = await browserLaunchFor(browserTarget);
+  const result = await runAgentBrowserJsonCommand(
+    POINTER_COMMANDS.has(command[0]) && !command.includes("--human") ? [...command, "--human"] : command,
+    timeout,
+    await buildBrowserEnv(browserTarget, process.env, launch),
+  );
+  if (result.ok) openLaunches.set(browserTarget.sessionName, launch);
   const duration = Date.now() - startedAt;
 
   recordBrowserSpan(options.telemetryStore, spanName, duration, {
@@ -681,7 +720,7 @@ export async function saveAgentBrowserLogin(
   );
   if (!invocation) return { ok: false, output: "agent-browser cannot be given this login through the Windows command shell." };
   const child = await getProcessHost().spawn(invocation.file, invocation.args, {
-    env: await buildBrowserEnv(browserTarget),
+    env: await buildBrowserEnv(browserTarget, process.env, await browserLaunchFor(browserTarget)),
     stdio: ["pipe", "pipe", "ignore"],
     windowsHide: true,
     windowsVerbatimArguments: invocation.verbatim,
@@ -1117,8 +1156,10 @@ export async function shutdownBridgeBrowser(
 ): Promise<BrowserShutdownResult> {
   return withBridgeBrowserSession(browserTarget, async () => {
     const startedAt = Date.now();
-    const env = await buildBrowserEnv(browserTarget);
+    const launch = await browserLaunchFor(browserTarget, { probeGraphics: false });
+    const env = await buildBrowserEnv(browserTarget, process.env, launch);
     const closeResult = await runAgentBrowserJsonCommand(["close"], 10_000, env);
+    openLaunches.delete(browserTarget.sessionName);
     const forceCloseResult = await forceCloseProfileBoundBrowserProcesses(browserTarget.profileDir, telemetryStore, {
       browserSession: browserTarget.sessionName,
       ...(!closeResult.ok ? { closeFailureCode: failureCode(closeResult.output) } : {}),
