@@ -11,6 +11,7 @@ const readJsonFile = vi.fn<(file: string) => Promise<unknown>>();
 const readModifiedAt = vi.fn<(file: string) => Promise<number | undefined>>();
 const readBrowserVersion = vi.fn<(file: string) => Promise<string | undefined>>();
 const findDownloadedBrowser = vi.fn<() => Promise<string | undefined>>();
+const readWebGlRenderer = vi.fn<(file: string, args: readonly string[]) => Promise<string | undefined>>();
 
 let launch: typeof import("../browser-launch.js");
 
@@ -38,12 +39,14 @@ beforeEach(async () => {
   readModifiedAt.mockReset().mockResolvedValue(undefined);
   readBrowserVersion.mockReset().mockResolvedValue(undefined);
   findDownloadedBrowser.mockReset().mockResolvedValue(undefined);
+  readWebGlRenderer.mockReset().mockResolvedValue(undefined);
   vi.doMock("../browser-launch-host.js", () => ({
     isExecutableFile,
     readJsonFile,
     readModifiedAt,
     readBrowserVersion,
     findDownloadedBrowser,
+    readWebGlRenderer,
   }));
   vi.resetModules();
   launch = await import("../browser-launch.js");
@@ -137,13 +140,17 @@ describe("composeBrowserLaunchArgs", () => {
   });
 });
 
-describe("resolveBrowserLaunchArgs", () => {
+describe("inherited launch arguments", () => {
+  async function launchArgs(env: NodeJS.ProcessEnv) {
+    const { args, inheritedFrom } = await launch.resolveBrowserLaunch({}, { env });
+    return { args, inheritedFrom };
+  }
 
   it("has no inherited arguments when the file AGENT_BROWSER_CONFIG names is missing", async () => {
     const explicit = testPath("agent-browser", "missing.json");
     mockConfigFiles({ [USER_CONFIG]: { args: ["--from-user-config"] } });
 
-    await expect(launch.resolveBrowserLaunchArgs({ AGENT_BROWSER_CONFIG: explicit })).resolves.toEqual({
+    await expect(launchArgs({ AGENT_BROWSER_CONFIG: explicit })).resolves.toEqual({
       args: DEFAULT_ARGS,
       inheritedFrom: "none",
     });
@@ -153,7 +160,7 @@ describe("resolveBrowserLaunchArgs", () => {
   it("inherits the user config arguments when both the environment and project leave them unset", async () => {
     mockConfigFiles({ [USER_CONFIG]: { args: "--no-sandbox, --lang=en-US" }, [PROJECT_CONFIG]: { headed: true } });
 
-    await expect(launch.resolveBrowserLaunchArgs({ AGENT_BROWSER_ARGS: "  \n " })).resolves.toEqual({
+    await expect(launchArgs({ AGENT_BROWSER_ARGS: "  \n " })).resolves.toEqual({
       args: ["--no-sandbox", "--lang=en-US", ...DEFAULT_ARGS],
       inheritedFrom: "agent-browser-config",
     });
@@ -165,7 +172,7 @@ describe("resolveBrowserLaunchArgs", () => {
   ])("has only the Bridge's own arguments when %s", async (_label, files) => {
     mockConfigFiles(files);
 
-    await expect(launch.resolveBrowserLaunchArgs({})).resolves.toEqual({
+    await expect(launchArgs({})).resolves.toEqual({
       args: DEFAULT_ARGS,
       inheritedFrom: "none",
     });
@@ -179,12 +186,12 @@ describe("resolveBrowserLaunchArgs", () => {
       [explicit]: { args: ["--from-explicit"] },
     });
 
-    const fromFiles = await launch.resolveBrowserLaunchArgs({});
+    const fromFiles = await launchArgs({});
     expect(fromFiles).toEqual({ args: ["--from-project", ...DEFAULT_ARGS], inheritedFrom: "agent-browser-config" });
     readJsonFile.mockClear();
-    const fromExplicit = await launch.resolveBrowserLaunchArgs({ AGENT_BROWSER_CONFIG: `  ${explicit}  ` });
+    const fromExplicit = await launchArgs({ AGENT_BROWSER_CONFIG: `  ${explicit}  ` });
     expect(readJsonFile.mock.calls).toEqual([[explicit]]);
-    const fromEnvironment = await launch.resolveBrowserLaunchArgs({ AGENT_BROWSER_ARGS: "--from-environment" });
+    const fromEnvironment = await launchArgs({ AGENT_BROWSER_ARGS: "--from-environment" });
 
     expect(fromExplicit).toEqual({ args: ["--from-explicit", ...DEFAULT_ARGS], inheritedFrom: "agent-browser-config" });
     expect(fromEnvironment).toEqual({ args: ["--from-environment", ...DEFAULT_ARGS], inheritedFrom: "environment" });
@@ -194,12 +201,12 @@ describe("resolveBrowserLaunchArgs", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-03-10T12:00:00Z"));
     mockConfigFiles({ [USER_CONFIG]: { args: ["--no-sandbox"] } });
-    await launch.resolveBrowserLaunchArgs({});
+    await launchArgs({});
     mockConfigFiles({ [USER_CONFIG]: { args: ["--changed"] } });
 
     vi.setSystemTime(new Date("2026-03-10T13:00:00Z"));
 
-    await expect(launch.resolveBrowserLaunchArgs({})).resolves.toMatchObject({ args: ["--changed", ...DEFAULT_ARGS] });
+    await expect(launchArgs({})).resolves.toMatchObject({ args: ["--changed", ...DEFAULT_ARGS] });
   });
 });
 
@@ -439,6 +446,111 @@ describe("buildBrowserEnv", () => {
     expect(env.AGENT_BROWSER_USER_AGENT).toBe("Custom/1.0");
   });
 
+});
+
+describe("resolveBrowserLaunch", () => {
+  const executablePath = testPath("browsers", "chrome");
+  const HARDWARE = "--use-angle=vulkan";
+  const NVIDIA = "ANGLE (NVIDIA, Vulkan 1.4.325 (NVIDIA Example 500 (0x00001234)), NVIDIA)";
+
+  beforeEach(() => {
+    readModifiedAt.mockResolvedValue(Date.now());
+    readBrowserVersion.mockResolvedValue("Google Chrome 157.0.7390.37");
+  });
+
+  afterEach(() => {
+    vi.doUnmock("node:os");
+  });
+
+  async function useHost(platformName: NodeJS.Platform): Promise<void> {
+    vi.doMock("node:os", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("node:os")>()),
+      platform: () => platformName,
+    }));
+    vi.resetModules();
+    launch = await import("../browser-launch.js");
+  }
+
+  describe("identity", () => {
+    const configured = "Configured/1.0";
+    // The Bridge's own User-Agent for the browser above, whatever the host.
+    const own = () => launch.browserUserAgent({ kind: "chrome", version: "157.0.7390.37" })!;
+
+    it.each<[string, { headed?: boolean; config?: object; env?: NodeJS.ProcessEnv; version?: string }, { headed: boolean; sees: "own" | string; via: "browser" | "switch" | "override" }]>([
+      ["a window from Settings", { headed: true, version: "0.39.2" }, { headed: true, sees: "own", via: "browser" }],
+      ["a window from agent-browser's config", { config: { headed: true }, version: "0.38.2" }, { headed: true, sees: "own", via: "browser" }],
+      ["a window that extensions need", { config: { extensions: ["/ext"] }, version: "0.38.2" }, { headed: true, sees: "own", via: "browser" }],
+      ["no window after all", { config: { headed: true }, env: { AGENT_BROWSER_ARGS: "--headless=new" }, version: "0.40.0" }, { headed: false, sees: "own", via: "switch" }],
+      ["no window", { version: "0.39.2" }, { headed: false, sees: "own", via: "switch" }],
+      ["no window and arguments split at commas", { version: "0.39.1" }, { headed: false, sees: "own", via: "override" }],
+      ["no window and an unknown agent-browser", {}, { headed: false, sees: "own", via: "override" }],
+      ["the deployment's User-Agent", { headed: true, env: { AGENT_BROWSER_USER_AGENT: configured }, version: "0.40.0" }, { headed: true, sees: configured, via: "override" }],
+      ["the config's User-Agent", { config: { userAgent: configured }, version: "0.40.0" }, { headed: false, sees: configured, via: "override" }],
+      ["the deployment's own switch", { env: { AGENT_BROWSER_ARGS: `--user-agent=${configured}` }, version: "0.40.0" }, { headed: false, sees: configured, via: "switch" }],
+    ])("with %s", async (_label, given, expected) => {
+      mockConfigFiles({ [USER_CONFIG]: given.config });
+      const target = { sessionName: "s", profileDir: testPath("profile"), executablePath, headed: given.headed };
+      const env = given.env ?? {};
+
+      const resolved = await launch.resolveBrowserLaunch(target, { env, readAgentBrowserVersion: async () => given.version });
+      const commandEnv = await launch.buildBrowserEnv(target, env, resolved);
+
+      const userAgent = expected.sees === "own" ? own() : expected.sees;
+      expect(resolved).toMatchObject({ headed: expected.headed, userAgent });
+      expect(commandEnv.AGENT_BROWSER_HEADED).toBe(expected.headed ? "true" : undefined);
+      expect(commandEnv.AGENT_BROWSER_USER_AGENT).toBe(expected.via === "override" ? userAgent : undefined);
+      expect(resolved.args.filter((arg) => arg.startsWith("--user-agent=")))
+        .toEqual(expected.via === "switch" ? [`--user-agent=${userAgent}`] : []);
+    });
+  });
+
+  describe("graphics card", () => {
+    it.each([
+      [NVIDIA, true],
+      ["ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)", false],
+      ["ANGLE (Mesa, Vulkan 1.4.318 (llvmpipe (LLVM 20.1.2 256 bits) (0x00000000)), llvmpipe)", false],
+      ["none", false],
+      [undefined, false],
+    ])("on Linux, drawing with %s, uses the card: %s", async (renderer, used) => {
+      await useHost("linux");
+      readWebGlRenderer.mockResolvedValue(renderer);
+
+      const { args } = await launch.resolveBrowserLaunch({ executablePath }, { env: { AGENT_BROWSER_ARGS: "--no-sandbox" } });
+
+      expect(args.includes(HARDWARE)).toBe(used);
+      expect(args.at(-1)).toBe(BLANK);
+      // The probe runs with the browser's own switches, and opens no page but its own.
+      expect(readWebGlRenderer.mock.calls).toEqual([[executablePath, ["--no-sandbox", HARDWARE, BLINK_DEFAULT, SWIFTSHADER]]]);
+    });
+
+    it.each<[string, NodeJS.Platform, string]>([
+      ["Windows chooses the card itself", "win32", "--no-sandbox"],
+      ["macOS chooses the card itself", "darwin", "--no-sandbox"],
+      ["the deployment chose how to draw", "linux", "--use-angle=gl-egl"],
+      ["the deployment turned the card off", "linux", "--disable-gpu"],
+    ])("is left alone when %s", async (_label, platformName, args) => {
+      await useHost(platformName);
+      readWebGlRenderer.mockResolvedValue(NVIDIA);
+
+      const resolved = await launch.resolveBrowserLaunch({ executablePath }, { env: { AGENT_BROWSER_ARGS: args } });
+
+      expect(resolved.args).toEqual([args, ...DEFAULT_ARGS]);
+      expect(readWebGlRenderer).not.toHaveBeenCalled();
+    });
+
+    it("is tested once while the server runs, and never for a caller that only closes a browser", async () => {
+      await useHost("linux");
+      readWebGlRenderer.mockResolvedValueOnce(NVIDIA);
+      const resolve = async (probeGraphics?: boolean) =>
+        (await launch.resolveBrowserLaunch({ executablePath }, { env: {}, probeGraphics })).args.includes(HARDWARE);
+
+      expect(await resolve(false)).toBe(false);
+      expect(readWebGlRenderer).not.toHaveBeenCalled();
+      expect(await Promise.all([resolve(), resolve()])).toEqual([true, true]);
+      expect(await resolve(false)).toBe(true);
+      expect(readWebGlRenderer).toHaveBeenCalledTimes(1);
+    });
+  });
 });
 
 describe("describeBrowserBuild", () => {

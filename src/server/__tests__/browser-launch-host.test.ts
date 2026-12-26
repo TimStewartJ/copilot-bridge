@@ -1,4 +1,4 @@
-import { constants, mkdirSync, utimesSync, writeFileSync } from "node:fs";
+import { constants, existsSync, mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -239,5 +239,31 @@ describe("readModifiedAt", () => {
     const host = await importHost();
 
     await expect(host.readModifiedAt(path.join(makeTestDir("browser-modified-missing"), "chrome"))).resolves.toBeUndefined();
+  });
+});
+
+describe("readWebGlRenderer", () => {
+  it("reads the renderer from a page of its own, on a profile it removes", async () => {
+    const renderer = "ANGLE (NVIDIA, Vulkan 1.4.325 (NVIDIA Example 500 (0x00001234)), NVIDIA)";
+    browserPrints(`<html><head><title>${renderer}</title></head></html>\n`);
+    const host = await importHost("linux");
+
+    await expect(host.readWebGlRenderer("chrome", ["--no-sandbox", "--user-data-dir=other"])).resolves.toBe(renderer);
+
+    const args: string[] = execFileMock.mock.calls[0][1];
+    const profile = args.filter((arg) => arg.startsWith("--user-data-dir=")).at(-1)!.slice("--user-data-dir=".length);
+    expect(path.basename(profile)).toMatch(/^bridge-webgl-/);
+    expect(existsSync(profile)).toBe(false);
+    expect(args.filter((arg) => !arg.startsWith("--"))).toEqual([expect.stringMatching(/^data:text\/html,/)]);
+  });
+
+  it("has no answer when the browser fails", async () => {
+    execFileMock.mockImplementation((_file: string, _args: string[], _options: unknown, cb: (error: unknown) => void) => {
+      cb(Object.assign(new Error("timed out"), { killed: true }));
+      return {} as any;
+    });
+    const host = await importHost("linux");
+
+    await expect(host.readWebGlRenderer("chrome", [])).resolves.toBeUndefined();
   });
 });

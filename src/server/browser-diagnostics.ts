@@ -14,6 +14,7 @@ import type {
 import type { AppContext } from "./app-context.js";
 import {
   ab,
+  browserLaunchFor,
   getAgentBrowserVersion,
   getBrowserLaunchConfig,
   isAgentBrowserInstalled,
@@ -29,8 +30,6 @@ import type {
 import {
   describeBrowserBuild,
   resolveBrowserExecutable,
-  resolveBrowserLaunchArgs,
-  resolveBrowserUserAgent,
 } from "./browser-launch.js";
 import { getBrowserRuntime } from "./browser-runtime.js";
 import type { TelemetrySpan } from "./telemetry-store.js";
@@ -306,16 +305,13 @@ export async function getBrowserDiagnostics(ctx: AppContext): Promise<BrowserDia
   const brokerSnapshot = broker.getSnapshot();
   const target = broker.getAuthenticatedTarget();
   const liveView = getBrowserRuntime(ctx).live.getLastCheck();
-  const [effectiveExecutablePath, launchArgs, agentBrowserVersion, publicProfiles] = await Promise.all([
+  const [effectiveExecutablePath, launch, agentBrowserVersion, publicProfiles] = await Promise.all([
     resolveBrowserExecutable(launchConfig),
-    resolveBrowserLaunchArgs(),
+    browserLaunchFor(target),
     getAgentBrowserVersion(),
     broker.getPublicProfileStats().catch(() => ({ profiles: 0, inUse: 0 })),
   ]);
-  const [browserBuild, userAgent] = await Promise.all([
-    describeBrowserBuild(effectiveExecutablePath),
-    resolveBrowserUserAgent(effectiveExecutablePath),
-  ]);
+  const browserBuild = await describeBrowserBuild(effectiveExecutablePath);
   const executablePathConfigured = effectiveExecutablePath.source === "settings"
     || effectiveExecutablePath.source === "environment";
   const masterProfileDirectoryConfigured = !!launchConfig.masterProfileDirectory;
@@ -381,10 +377,10 @@ export async function getBrowserDiagnostics(ctx: AppContext): Promise<BrowserDia
       masterProfileDirectory: target.profileDir,
       masterProfileDirectoryConfigured,
       masterProfileDirectoryExists,
-      headed: target.headed === true,
+      headed: launch.headed,
       browser: browserBuild,
-      ...(userAgent ? { userAgent } : {}),
-      launch: launchArgs,
+      ...(launch.userAgent ? { userAgent: launch.userAgent } : {}),
+      launch: { args: launch.args, inheritedFrom: launch.inheritedFrom },
       ...(agentBrowserVersion ? { agentBrowserVersion } : {}),
       ...(liveView ? { liveView } : {}),
     },

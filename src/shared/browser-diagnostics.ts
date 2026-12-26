@@ -3,15 +3,20 @@ import type { BrowserLiveCheck } from "./browser-live.js";
 /** Older ones mostly work but their stream ignores popups and upload misses the open tab. */
 export const MIN_AGENT_BROWSER_VERSION = "0.38.0";
 
-/** Whether an agent-browser version, such as "0.33.2", is older than the Bridge works with. */
-export function isAgentBrowserOutdated(version: string): boolean {
+/** Whether an agent-browser version, such as "0.33.2", is older than another. */
+export function isVersionBelow(version: string, than: string): boolean {
   const parts = (text: string): number[] => (/^(\d+)\.(\d+)\.(\d+)/.exec(text) ?? []).slice(1).map(Number);
   const installed = parts(version);
-  const minimum = parts(MIN_AGENT_BROWSER_VERSION);
+  const minimum = parts(than);
   for (let index = 0; index < installed.length; index++) {
     if (installed[index] !== minimum[index]) return installed[index] < minimum[index];
   }
   return false;
+}
+
+/** Whether an agent-browser version is older than the Bridge works with. */
+export function isAgentBrowserOutdated(version: string): boolean {
+  return isVersionBelow(version, MIN_AGENT_BROWSER_VERSION);
 }
 
 export type BrowserDiagnosticsTone = "success" | "warning" | "error";

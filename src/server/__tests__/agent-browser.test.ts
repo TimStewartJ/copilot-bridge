@@ -366,6 +366,18 @@ describe("agent-browser wrapper", () => {
     });
   });
 
+  it.each([
+    [["click", "@e1"], ["click", "@e1", "--human", "--json"]],
+    [["drag", "@e1", "@e2", "--human"], ["drag", "@e1", "@e2", "--human", "--json"]],
+    [["fill", "@e1", "text"], ["fill", "@e1", "text", "--json"]],
+  ] as const)("runs %j with the pointer moving as a person moves it", async (command, args) => {
+    const mod = await import("../agent-browser.js");
+
+    await mod.ab(command, 5_000, { browserTarget: mod.getBridgeBrowserTarget(COPILOT_HOME) });
+
+    expect(execFileMock.mock.calls.at(-1)?.[1]).toEqual(args);
+  });
+
   it("passes arguments as they are when agent-browser starts without a shell", async () => {
     const mod = await import("../agent-browser.js");
 
@@ -741,6 +753,43 @@ describe("agent-browser wrapper", () => {
       // Headless unless the target says otherwise, whatever the server's own environment says.
       expect(env.AGENT_BROWSER_HEADED).toBeUndefined();
       expect(env.AGENT_BROWSER_EXECUTABLE_PATH).toBeUndefined();
+    });
+
+    describe("while its browser runs", () => {
+      const headless = publicTarget;
+      const headed = () => ({ ...publicTarget(), headed: true });
+
+      function browserRuns(running: boolean): void {
+        killMock.mockImplementation(() => true);
+        readlinkSyncMock.mockImplementation(() => {
+          if (!running) throw new Error("ENOENT");
+          return "host-4321";
+        });
+        lstatSyncMock.mockImplementation(() => {
+          if (!running) throw new Error("ENOENT");
+          return {};
+        });
+      }
+
+      it.each([
+        ["the browser is gone", async () => browserRuns(false)],
+        ["the Bridge closes it", async () => { await commandEnvsFor(headless, "shutdown"); }],
+      ])("keeps the launch it started with, until %s", async (_label, end) => {
+        browserRuns(true);
+        const opened = await commandEnvFor(headed);
+        expect(opened.AGENT_BROWSER_HEADED).toBe("true");
+        // A changed launch would make agent-browser restart the browser and lose the page.
+        vi.stubEnv("AGENT_BROWSER_ARGS", "--lang=en-US");
+        const next = await commandEnvFor(headless);
+        expect(next.AGENT_BROWSER_HEADED).toBe("true");
+        expect(next.AGENT_BROWSER_ARGS).toBe(opened.AGENT_BROWSER_ARGS);
+
+        await end();
+
+        const reopened = await commandEnvFor(headless);
+        expect(reopened.AGENT_BROWSER_HEADED).toBeUndefined();
+        expect(reopened.AGENT_BROWSER_ARGS).toBe(["--lang=en-US", ...BRIDGE_LAUNCH_ARGS].join("\n"));
+      });
     });
 
     it("closes a browser in the environment its commands ran in", async () => {

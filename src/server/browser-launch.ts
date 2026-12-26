@@ -9,7 +9,15 @@ import type {
   BrowserExecutableSource,
   BrowserLaunchDiagnostics,
 } from "../shared/browser-diagnostics.js";
-import { findDownloadedBrowser, isExecutableFile, readBrowserVersion, readJsonFile, readModifiedAt } from "./browser-launch-host.js";
+import { isVersionBelow } from "../shared/browser-diagnostics.js";
+import {
+  findDownloadedBrowser,
+  isExecutableFile,
+  readBrowserVersion,
+  readJsonFile,
+  readModifiedAt,
+  readWebGlRenderer,
+} from "./browser-launch-host.js";
 
 export interface BrowserTarget {
   sessionName: string;
@@ -34,9 +42,21 @@ export interface ResolvedBrowserExecutable {
   source: BrowserExecutableSource;
 }
 
-export interface ResolvedBrowserLaunchArgs {
-  args: string[];
-  inheritedFrom: BrowserLaunchDiagnostics["inheritedFrom"];
+/** How a browser starts, once Settings, the environment and agent-browser's config are combined. */
+export interface ResolvedBrowserLaunch extends BrowserLaunchDiagnostics {
+  executable: ResolvedBrowserExecutable;
+  headed: boolean;
+  /** The one sites see. Absent when it is the browser's own and its version cannot be read. */
+  userAgent?: string;
+  /** Set when agent-browser must replace it, which also empties the browser's brand list. */
+  userAgentOverride?: string;
+}
+
+export interface ResolveBrowserLaunchOptions {
+  env?: NodeJS.ProcessEnv;
+  readAgentBrowserVersion?: () => Promise<string | undefined>;
+  /** False: do not start a browser to test the graphics card, for a caller that only closes one. */
+  probeGraphics?: boolean;
 }
 
 type PlatformName = ReturnType<typeof platform>;
@@ -48,9 +68,16 @@ const AUTOMATION_CONTROLLED = "AutomationControlled";
 const DISABLE_BLINK_FEATURES = "--disable-blink-features=";
 /** Edge's new-tab page is a news feed that keeps a processor busy for as long as it is open. */
 const BLANK_START_PAGE = "about:blank";
+const USER_AGENT_SWITCH = "--user-agent=";
+/** Older ones split arguments at every comma, and every User-Agent has one. */
+const COMMA_SAFE_ARGS_VERSION = "0.39.2";
+/** Reaches the graphics card where Chrome's own choice does not, such as under Xvfb. */
+const HARDWARE_WEBGL_SWITCH = "--use-angle=vulkan";
+// agent-text-audit: format (Chrome's command line switches)
+const GRAPHICS_SWITCH = /^--(?:use-(?:angle|gl|vulkan)|disable-(?:gpu|webgl|3d-apis))(?:=|$)/;
 
 const SYSTEM_BROWSER_CACHE_MS = 60_000;
-const INHERITED_ARGS_CACHE_MS = 5_000;
+const AGENT_BROWSER_CONFIG_CACHE_MS = 5_000;
 
 function normalizeConfiguredPath(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
@@ -165,17 +192,7 @@ export function browserUserAgent(build: BrowserBuildDiagnostics, platformName: P
   return build.kind === "edge" ? `${base} Edg/${version}` : base;
 }
 
-/** The deployment's own AGENT_BROWSER_USER_AGENT, else the one built for the browser that runs. */
-export async function resolveBrowserUserAgent(
-  executable: ResolvedBrowserExecutable,
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<string | undefined> {
-  const configured = env.AGENT_BROWSER_USER_AGENT?.trim();
-  if (configured) return configured;
-  return browserUserAgent(await describeBrowserBuild(executable));
-}
-
-/** Splits arguments the way agent-browser does: by newlines when there are any, else by commas. */
+/** The arguments of a list separated by newlines when it has any, else by commas. */
 export function parseBrowserArgs(value: unknown): string[] {
   const parts = Array.isArray(value)
     ? value.filter((part): part is string => typeof part === "string")
@@ -210,67 +227,144 @@ export function composeBrowserLaunchArgs(inherited: readonly string[]): string[]
   return args;
 }
 
-/** AGENT_BROWSER_ARGS replaces config-file args, so carry those over (e.g. --no-sandbox). */
-async function readAgentBrowserConfigArgs(env: NodeJS.ProcessEnv): Promise<string[] | undefined> {
-  const explicit = normalizeConfiguredPath(env.AGENT_BROWSER_CONFIG);
+interface AgentBrowserConfig {
+  args?: string[];
+  headed?: boolean;
+  extensions?: boolean;
+  userAgent?: string;
+}
+
+/** The settings in agent-browser's own config files that decide how the browser starts. */
+async function readAgentBrowserConfig(explicit: string | undefined): Promise<AgentBrowserConfig> {
   // The project file overrides the user's, as it does in agent-browser.
   const files = explicit
     ? [explicit]
     : [path.join(homedir(), ".agent-browser", "config.json"), path.resolve("agent-browser.json")];
-  let args: string[] | undefined;
+  const config: AgentBrowserConfig = {};
   for (const file of files) {
     // A missing or unreadable file configures nothing, as for agent-browser.
-    const parsed = await readJsonFile(file) as { args?: unknown } | null | undefined;
-    if (parsed && typeof parsed === "object" && parsed.args !== undefined) args = parseBrowserArgs(parsed.args);
+    const parsed = await readJsonFile(file) as Record<keyof AgentBrowserConfig, unknown> | null | undefined;
+    if (!parsed || typeof parsed !== "object") continue;
+    if (parsed.args !== undefined) config.args = parseBrowserArgs(parsed.args);
+    if (typeof parsed.headed === "boolean") config.headed = parsed.headed;
+    if (Array.isArray(parsed.extensions) && parsed.extensions.length > 0) config.extensions = true;
+    config.userAgent = normalizeConfiguredPath(parsed.userAgent) ?? config.userAgent;
   }
-  return args;
+  return config;
 }
 
-let inheritedArgs: { key: string; expiresAt: number; value: Promise<ResolvedBrowserLaunchArgs> } | undefined;
+let agentBrowserConfig: { key: string; expiresAt: number; value: Promise<AgentBrowserConfig> } | undefined;
 
-export function resolveBrowserLaunchArgs(env: NodeJS.ProcessEnv = process.env): Promise<ResolvedBrowserLaunchArgs> {
-  const fromEnvironment = env.AGENT_BROWSER_ARGS?.trim();
-  const key = `${fromEnvironment ?? ""}\u0000${env.AGENT_BROWSER_CONFIG ?? ""}`;
+function readAgentBrowserConfigCached(env: NodeJS.ProcessEnv): Promise<AgentBrowserConfig> {
+  const explicit = normalizeConfiguredPath(env.AGENT_BROWSER_CONFIG);
+  const key = explicit ?? "";
   const now = Date.now();
-  if (inheritedArgs?.key === key && inheritedArgs.expiresAt > now) return inheritedArgs.value;
-  const value = (async (): Promise<ResolvedBrowserLaunchArgs> => {
-    if (fromEnvironment) {
-      return { args: composeBrowserLaunchArgs(parseBrowserArgs(fromEnvironment)), inheritedFrom: "environment" };
-    }
-    const fromConfig = await readAgentBrowserConfigArgs(env);
-    return fromConfig?.length
-      ? { args: composeBrowserLaunchArgs(fromConfig), inheritedFrom: "agent-browser-config" }
-      : { args: composeBrowserLaunchArgs([]), inheritedFrom: "none" };
-  })();
-  inheritedArgs = { key, expiresAt: now + INHERITED_ARGS_CACHE_MS, value };
+  if (agentBrowserConfig?.key === key && agentBrowserConfig.expiresAt > now) return agentBrowserConfig.value;
+  const value = readAgentBrowserConfig(explicit);
+  agentBrowserConfig = { key, expiresAt: now + AGENT_BROWSER_CONFIG_CACHE_MS, value };
   return value;
+}
+
+/** AGENT_BROWSER_ARGS replaces config-file args, so those are carried over (e.g. --no-sandbox). */
+function inheritedLaunchArgs(env: NodeJS.ProcessEnv, config: AgentBrowserConfig): BrowserLaunchDiagnostics {
+  const fromEnvironment = env.AGENT_BROWSER_ARGS?.trim();
+  if (fromEnvironment) return { args: parseBrowserArgs(fromEnvironment), inheritedFrom: "environment" };
+  return config.args?.length
+    ? { args: config.args, inheritedFrom: "agent-browser-config" }
+    : { args: [], inheritedFrom: "none" };
+}
+
+// Kept while the server runs, failures too: an answer that changed would restart open browsers.
+const hardwareWebGl = new Map<string, Promise<boolean>>();
+
+/** Whether the browser really draws WebGL on a graphics card with these arguments. */
+async function hasHardwareWebGl(executablePath: string, args: readonly string[], probe: boolean): Promise<boolean> {
+  // Only switches: the probe opens a page of its own.
+  const switches = args.filter((arg) => arg.startsWith("--"));
+  const key = [executablePath, await readModifiedAt(executablePath), ...switches].join("\u0000");
+  let result = hardwareWebGl.get(key);
+  if (!result) {
+    if (!probe) return false;
+    result = readWebGlRenderer(executablePath, switches).then((renderer) =>
+      // agent-text-audit: tool-output (the graphics driver names itself)
+      !!renderer?.startsWith("ANGLE (") && !/swiftshader|llvmpipe|lavapipe/i.test(renderer));
+    hardwareWebGl.set(key, result);
+  }
+  return result;
+}
+
+/** Combines everything that decides how a browser on the target starts and what sites see. */
+export async function resolveBrowserLaunch(
+  target: Pick<BrowserTarget, "executablePath" | "headed">,
+  options: ResolveBrowserLaunchOptions = {},
+): Promise<ResolvedBrowserLaunch> {
+  const env = options.env ?? process.env;
+  const [executable, config] = await Promise.all([
+    resolveBrowserExecutable({ executablePath: target.executablePath }, env),
+    readAgentBrowserConfigCached(env),
+  ]);
+  const inherited = inheritedLaunchArgs(env, config);
+  const args = [...inherited.args];
+  // agent-browser loads extensions only in a browser with a window.
+  const extensions = config.extensions === true || !!env.AGENT_BROWSER_EXTENSIONS?.trim();
+  const headed = (target.headed === true || config.headed === true || extensions)
+    && !args.some((arg) => arg === "--headless" || arg.startsWith("--headless="));
+
+  // Windows and macOS choose the graphics card by themselves.
+  if (platform() === "linux" && executable.path && !args.some((arg) => GRAPHICS_SWITCH.test(arg))) {
+    const withHardware = [...args, HARDWARE_WEBGL_SWITCH];
+    if (await hasHardwareWebGl(executable.path, composeBrowserLaunchArgs(withHardware), options.probeGraphics !== false)) {
+      args.push(HARDWARE_WEBGL_SWITCH);
+    }
+  }
+
+  let userAgentOverride = env.AGENT_BROWSER_USER_AGENT?.trim() || config.userAgent;
+  const ownSwitch = args.filter((arg) => arg.startsWith(USER_AGENT_SWITCH)).at(-1);
+  let userAgent = userAgentOverride ?? ownSwitch?.slice(USER_AGENT_SWITCH.length);
+  if (!userAgent) {
+    userAgent = browserUserAgent(await describeBrowserBuild(executable));
+    // A browser with a window sends this by itself; only a headless one calls itself that.
+    if (userAgent && !headed) {
+      const version = await options.readAgentBrowserVersion?.();
+      if (version && !isVersionBelow(version, COMMA_SAFE_ARGS_VERSION)) {
+        args.push(`${USER_AGENT_SWITCH}${userAgent}`);
+      } else {
+        userAgentOverride = userAgent;
+      }
+    }
+  }
+  return {
+    executable,
+    headed,
+    args: composeBrowserLaunchArgs(args),
+    inheritedFrom: inherited.inheritedFrom,
+    ...(userAgent ? { userAgent } : {}),
+    ...(userAgentOverride ? { userAgentOverride } : {}),
+  };
 }
 
 /** The environment of an agent-browser command that acts on the given target. */
 export async function buildBrowserEnv(
   target: BrowserTarget,
   baseEnv: NodeJS.ProcessEnv = process.env,
+  resolvedLaunch?: ResolvedBrowserLaunch,
 ): Promise<NodeJS.ProcessEnv> {
-  const [executable, launchArgs] = await Promise.all([
-    resolveBrowserExecutable({ executablePath: target.executablePath }, baseEnv),
-    resolveBrowserLaunchArgs(baseEnv),
-  ]);
-  const userAgent = await resolveBrowserUserAgent(executable, baseEnv);
+  const launch = resolvedLaunch ?? await resolveBrowserLaunch(target, { env: baseEnv });
   const env: NodeJS.ProcessEnv = {
     ...baseEnv,
     AGENT_BROWSER_NAMESPACE: "copilot-bridge",
     AGENT_BROWSER_SESSION: target.sessionName,
     AGENT_BROWSER_PROFILE: target.profileDir,
-    AGENT_BROWSER_ARGS: formatBrowserArgs(launchArgs.args),
-    ...(executable.path ? { AGENT_BROWSER_EXECUTABLE_PATH: executable.path } : {}),
+    AGENT_BROWSER_ARGS: formatBrowserArgs(launch.args),
+    ...(launch.executable.path ? { AGENT_BROWSER_EXECUTABLE_PATH: launch.executable.path } : {}),
     ...(target.idleTimeoutMs !== undefined ? { AGENT_BROWSER_IDLE_TIMEOUT_MS: String(target.idleTimeoutMs) } : {}),
   };
-  if (userAgent) {
-    env.AGENT_BROWSER_USER_AGENT = userAgent;
+  if (launch.userAgentOverride) {
+    env.AGENT_BROWSER_USER_AGENT = launch.userAgentOverride;
   } else {
     delete env.AGENT_BROWSER_USER_AGENT;
   }
-  if (target.headed) {
+  if (launch.headed) {
     env.AGENT_BROWSER_HEADED = "true";
   } else {
     delete env.AGENT_BROWSER_HEADED;
@@ -322,6 +416,7 @@ export async function describeBrowserBuild(executable: ResolvedBrowserExecutable
 export function resetBrowserLaunchCachesForTests(): void {
   systemBrowser = undefined;
   downloadedBrowser = undefined;
-  inheritedArgs = undefined;
+  agentBrowserConfig = undefined;
   browserBuilds.clear();
+  hardwareWebGl.clear();
 }
