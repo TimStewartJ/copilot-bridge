@@ -21,6 +21,7 @@ import {
   rewriteRuntimeWorkGuidance,
   removeConciseReplyDirective,
   RESPONSE_QUALITY_GUIDANCE,
+  SAFETY_SECTION,
   STAGING_INSTRUCTIONS,
 } from "../session-instructions.js";
 import { BASE_METHOD, BASE_METHOD_REPORTING, BASE_METHOD_ROLE } from "../base-method.js";
@@ -137,6 +138,10 @@ describe("session-config-builder base method", () => {
     expect(project.sections.tone.content.indexOf("</response_style>"))
       .toBeLessThan(project.sections.tone.content.indexOf(BASE_METHOD_REPORTING));
     expect(project.sections.guidelines).toEqual({ action: "append", content: BASE_METHOD });
+    expect(project.sections.safety).toEqual({
+      action: "replace",
+      content: "You are *not* operating in a sandboxed environment dedicated to this task. You may be sharing the environment with other users.\nAlso, don't commit secrets into source code.",
+    });
     expect(project.sections.last_instructions).toEqual({ action: applyAdaptiveReplyDirective });
     expect(project.sections.code_change_rules).toEqual({ action: createCodeChangeRulesTransform(false) });
 
@@ -154,6 +159,18 @@ describe("session-config-builder base method", () => {
   it("gives sub-agents the main chat's advice on waiting for commands", () => {
     expect(LONG_RUNNING_WORK_GUIDANCE).toContain(COMMAND_WAIT_GUIDANCE);
     expect(subagentOrigin().additionalContext).toContain(COMMAND_WAIT_GUIDANCE);
+  });
+
+  it("uses the same exact safety replacement on create and resume, with or without a project", () => {
+    for (const forResume of [false, true]) {
+      for (const projectFolder of [false, true]) {
+        const message = sectionsFor({ forResume }, {}, {
+          isNeutralWorkspaceCwd: () => !projectFolder,
+        });
+        expect(message.sections.safety).toEqual({ action: "replace", content: SAFETY_SECTION });
+        expect(message.content).not.toContain(SAFETY_SECTION);
+      }
+    }
   });
 
   it.each([

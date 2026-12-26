@@ -47,6 +47,7 @@ import {
   removeConciseReplyDirective,
   RESEARCH_GUIDANCE,
   RESPONSE_QUALITY_GUIDANCE,
+  SAFETY_SECTION,
   STAGING_INSTRUCTIONS,
   TOOL_NAMING_GUIDANCE,
   WORK_REFERENCE_GUIDANCE,
@@ -282,6 +283,7 @@ export type BuiltSystemMessageSections = {
   preamble: TextSection<"replace">;
   tone: TextSection<"replace">;
   guidelines: TextSection<"append">;
+  safety: TextSection<"replace">;
   tool_efficiency: TransformSection;
   runtime_instructions: TransformSection;
   last_instructions: TransformSection;
@@ -574,6 +576,7 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
       content: `${renderResponseStyle(resolvedStyle)}\n\n${WRITING_GUIDANCE}\n\n${BASE_METHOD_REPORTING}`,
     },
     guidelines: { action: "append", content: BASE_METHOD },
+    safety: { action: "replace", content: SAFETY_SECTION },
     tool_efficiency: { action: removeCliOutputSurfaceNote },
     runtime_instructions: { action: rewriteRuntimeWorkGuidance },
     last_instructions: {

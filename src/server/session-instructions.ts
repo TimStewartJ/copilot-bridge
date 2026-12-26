@@ -15,6 +15,9 @@ export const BRIDGE_EXCLUDED_TOOLS = [
 
 export { DEFAULT_IDENTITY } from "../shared/session-identity.js";
 
+export const SAFETY_SECTION = `You are *not* operating in a sandboxed environment dedicated to this task. You may be sharing the environment with other users.
+Also, don't commit secrets into source code.`;
+
 export const RESPONSE_QUALITY_GUIDANCE = `
 <response_quality>
 These safeguards apply regardless of presentation preferences.

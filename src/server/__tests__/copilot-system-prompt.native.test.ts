@@ -14,7 +14,7 @@ import { transformEventsToMessages } from "../event-transform.js";
 import { COMPLETION_OUTSIDE_AUTOPILOT } from "../tool-result-hook.js";
 import type { AgentMode } from "../../shared/send-mode.js";
 import { createSettingsStore } from "../settings-store.js";
-import { DEFAULT_IDENTITY, rewriteRuntimeWorkGuidance } from "../session-instructions.js";
+import { DEFAULT_IDENTITY, rewriteRuntimeWorkGuidance, SAFETY_SECTION } from "../session-instructions.js";
 import { BASE_METHOD_ROLE } from "../base-method.js";
 import { buildBridgeContextSections, renderBridgeContextBlock } from "../session-context-block.js";
 import type { Task } from "../task-store.js";
@@ -191,7 +191,7 @@ function assertBaseMethod(prompt: string, projectFolder: boolean) {
   // The working method extends the CLI guidelines section, which stays intact.
   const method = prompt.indexOf("<working_method>");
   expect(method).toBeGreaterThan(prompt.indexOf("</tips_and_tricks>"));
-  expect(method).toBeLessThan(prompt.indexOf("<environment_limitations>"));
+  expect(method).toBeLessThan(prompt.indexOf(SAFETY_SECTION));
   if (projectFolder) {
     expect(prompt).toContain("<rules_for_code_changes>");
     const codeRules = prompt.match(tagBlock("rules_for_code_changes"))?.[0] ?? "";
@@ -205,6 +205,8 @@ function assertBaseMethod(prompt: string, projectFolder: boolean) {
 function assertBridgePrompt(prompt: string, model: string, projectFolder = true) {
   expect(prompt).toContain(MODEL_TOOL_GUIDANCE[model]);
   assertBaseMethod(prompt, projectFolder);
+  expect(prompt.split(SAFETY_SECTION)).toHaveLength(2);
+  expect(prompt.split("sandboxed environment dedicated to this task")).toHaveLength(2);
   expect(prompt).not.toContain("You are GitHub Copilot");
   expect(prompt).not.toContain("You are an interactive tool that helps users with software engineering tasks.");
   // Other identity-group children the Bridge keeps.
@@ -256,8 +258,8 @@ function assertBridgePrompt(prompt: string, model: string, projectFolder = true)
 }
 
 describe("native Bridge system prompt", () => {
-  it("preserves the native coding and safety sections while customizing guidance", async ({ signal }) => {
-    const { backend, configFor, requests, cleanup } = await fixture(signal);
+  it("replaces only the native safety section while preserving coding and other guidance", async ({ signal }) => {
+    const { backend, configFor, requests, cleanup, home } = await fixture(signal);
     try {
       const { systemMessage: _systemMessage, ...nativeConfig } = configFor("gpt-5-mini");
       const native = await backend.createSession(nativeConfig);
@@ -268,12 +270,17 @@ describe("native Bridge system prompt", () => {
       const engineer = await backend.createSession(configFor("gpt-5-mini"));
       await engineer.sendAndWait({ prompt: "Return the fixture response." }, null);
       const bridgePrompt = systemPromptOf(requests.at(-1));
-      for (const tag of ["linting_building_testing", "using_ecosystem_tools", "environment_limitations", "task_completion"]) {
+      for (const tag of ["linting_building_testing", "using_ecosystem_tools", "task_completion"]) {
         const block = new RegExp(`<${tag}>[\\s\\S]*?<\\/${tag}>`);
         const expected = nativePrompt.match(block)?.[0];
         expect(expected, tag).toBeTruthy();
         expect(bridgePrompt.match(block)?.[0], tag).toBe(expected);
       }
+      expect(nativePrompt.match(tagBlock("environment_limitations"))?.[0]).toBeTruthy();
+      expect(bridgePrompt).not.toContain(nativePrompt.match(tagBlock("environment_limitations"))![0]);
+      expect(bridgePrompt).not.toContain(nativePrompt.match(tagBlock("prohibited_actions"))![0]);
+      expect(bridgePrompt.split(SAFETY_SECTION)).toHaveLength(2);
+      expect(bridgePrompt).toContain(SAFETY_SECTION);
       const nativeRules = nativePrompt.match(tagBlock("rules_for_code_changes"))?.[0];
       const bridgeRules = bridgePrompt.match(tagBlock("rules_for_code_changes"))?.[0];
       expect(nativeRules).toBeTruthy();
@@ -281,7 +288,21 @@ describe("native Bridge system prompt", () => {
       expect(bridgeRules).toContain("unrequested safeguards");
       expect(bridgePrompt).toContain("do not expand or replace them without agreement.");
       expect(bridgePrompt).toContain("Idle sessions and completed checklists do not establish task completion.");
+      const id = engineer.sessionId;
       await engineer.release();
+      const resumed = await backend.resumeSession(id, configFor("gpt-5-mini", true));
+      await resumed.sendAndWait({ prompt: "Return the fixture response after cold resume." }, null);
+      expect(systemPromptOf(requests.at(-1)).split(SAFETY_SECTION)).toHaveLength(2);
+      await resumed.release();
+      const events = (await readFile(join(home, "session-state", id, "events.jsonl"), "utf8"))
+        .split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line));
+      const prompts = events.filter((event) => event.type === "system.message");
+      expect(prompts.length).toBeGreaterThan(0);
+      for (const event of prompts) expect(event.data.content.split(SAFETY_SECTION)).toHaveLength(2);
+      expect(events.filter((event) => event.type === "user.message" && !event.agentId)
+        .map((event) => event.data.content)).toEqual([
+        "Return the fixture response.", "Return the fixture response after cold resume.",
+      ]);
     } finally { await cleanup(); }
   });
 

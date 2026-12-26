@@ -14,6 +14,7 @@ import { ANNEX_PROTOCOL } from "../../shared/annex.js";
 import { isRecord } from "../../shared/is-record.js";
 import { createAnnexService, type AnnexService } from "../annex-service.js";
 import { createSessionManager } from "../session-manager.js";
+import { SAFETY_SECTION } from "../session-instructions.js";
 import { createTestApp } from "./test-app.js";
 
 it.each(["interrupted startup", "lost acknowledgment", "late shutdown", "unsafe shutdown", "refused"] as const)(
@@ -193,6 +194,7 @@ it("keeps two native sessions on one device, their journals and authority separa
     for (const sections of sentSections) {
       expect(isRecord(sections) && Object.values(sections).every(s => isRecord(s) && typeof s.action === "string")).toBe(true);
       expect(sections).not.toHaveProperty("runtime_instructions");
+      expect(sections).toHaveProperty("safety", { action: "replace", content: SAFETY_SECTION });
     }
     expect(manager.isSessionWarm(a)).toBe(true);
     expect(manager.isSessionWarm(b)).toBe(true);
