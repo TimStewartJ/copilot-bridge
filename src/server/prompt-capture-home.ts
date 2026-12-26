@@ -21,6 +21,9 @@ const PROMPT_SETTINGS = [
   "githubMcpTools", "enableAllGithubMcpTools", "githubMcpInsiders", "dynamicRetrieval",
 ] as const;
 
+/** What the CLI remembers of the account's features; it decides which prompt sections exist. */
+const FEATURE_STATE = ["staff", "staffGithub", "staffMicrosoft", "expAssignmentsCache"] as const;
+
 export interface CaptureHome {
   /** Holds everything the capture writes; removed as a whole. */
   root: string;
@@ -40,12 +43,21 @@ export async function createCaptureRoot(): Promise<string> {
   return mkdtemp(join(tmpdir(), `${PREFIX}${process.pid}-${PROCESS_ID}-`));
 }
 
+async function copyFeatureState(sourceHome: string, copilotHome: string): Promise<void> {
+  const source = await readJsoncObject(join(sourceHome, "config.json"));
+  const kept = Object.fromEntries(FEATURE_STATE.flatMap((key) => source?.[key] === undefined ? [] : [[key, source[key]]]));
+  if (Object.keys(kept).length === 0) return;
+  const target = join(copilotHome, "config.json");
+  await writeFile(target, JSON.stringify({ ...await readJsoncObject(target), ...kept }), { mode: 0o600 });
+}
+
 /** Fills a private Copilot home with only what shapes the prompt and signs it in. */
 export async function fillCaptureHome(root: string, sourceHome: string, options: { copyLogin: boolean }): Promise<CaptureHome> {
   const copilotHome = join(root, COPILOT_HOME_DIR);
   const limitations: string[] = [];
   await mkdir(copilotHome, { mode: 0o700 });
   if (options.copyLogin) await copyActiveCopilotLogin(sourceHome, copilotHome);
+  await copyFeatureState(sourceHome, copilotHome);
 
   for (const name of LINKED_DIRS) {
     const source = join(sourceHome, name);

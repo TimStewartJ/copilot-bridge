@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import request from "supertest";
@@ -9,8 +9,9 @@ import * as backends from "../server/agent-backend/index.js";
 import type { AgentBackend } from "../server/agent-backend/index.js";
 import { RuntimeFenceError } from "../server/agent-backend/runtime-fence.js";
 import { parseCapturedBody } from "../server/prompt-capture-body.js";
-import { createCaptureRoot, removeAbandonedCaptureRoots, removeCaptureRoot } from "../server/prompt-capture-home.js";
+import { createCaptureRoot, fillCaptureHome, removeAbandonedCaptureRoots, removeCaptureRoot } from "../server/prompt-capture-home.js";
 import { makeInertConfig, PromptCaptureFailure } from "../server/prompt-inspector.js";
+import { makeTestDir } from "../server/__tests__/helpers.js";
 import { createTestApp } from "../server/__tests__/test-app.js";
 
 afterEach(() => vi.restoreAllMocks());
@@ -95,6 +96,25 @@ describe("prompt inspector", () => {
     await removeAbandonedCaptureRoots();
     expect([existsSync(own), existsSync(earlier)]).toEqual([true, false]);
     await removeCaptureRoot(own);
+  });
+
+  it("carries the account's feature state and only the active sign-in into the private home", async () => {
+    const source = makeTestDir("prompt-capture-source");
+    const account = { host: "https://example.com", login: "user" };
+    const other = { host: "https://example.com", login: "other" };
+    await writeFile(join(source, "config.json"), JSON.stringify({
+      lastLoggedInUser: account, loggedInUsers: [account, other], staff: false,
+      expAssignmentsCache: { user: { Features: ["example"] } }, firstLaunchAt: "2026-01-01",
+      authTokens: { "https://example.com:user": "one", "https://example.com:other": "two" },
+    }));
+    const root = await createCaptureRoot();
+    const home = await fillCaptureHome(root, source, { copyLogin: true });
+    const config: unknown = JSON.parse(await readFile(join(home.copilotHome, "config.json"), "utf8"));
+    await removeCaptureRoot(root);
+    expect(config).toEqual({
+      lastLoggedInUser: account, loggedInUsers: [account], staff: false,
+      expAssignmentsCache: { user: { Features: ["example"] } }, authTokens: { "https://example.com:user": "one" },
+    });
   });
 
   it("reads Anthropic system blocks apart and marks tools the agent must search for", () => {
