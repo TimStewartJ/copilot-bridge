@@ -38,13 +38,6 @@ import {
   IMAGE_GENERATION_GUIDANCE,
   COMMAND_WAIT_GUIDANCE,
   LONG_RUNNING_WORK_GUIDANCE,
-  applyAdaptiveReplyDirective,
-  applyConciseReplyDirective,
-  createCodeChangeRulesTransform,
-  createCodingModeStatementRemover,
-  removeCliOutputSurfaceNote,
-  rewriteRuntimeWorkGuidance,
-  removeConciseReplyDirective,
   RESEARCH_GUIDANCE,
   RESPONSE_QUALITY_GUIDANCE,
   SAFETY_SECTION,
@@ -82,6 +75,10 @@ import {
 import { readSecondsSinceLastInput } from "./platform.js";
 import { resolveComputerUseAwayMinutes, resolveComputerUseEngine } from "./settings-store.js";
 import { CHECKOUT_STAGING_TOOL_NAMES } from "./bridge-tool-catalog.js";
+import { pieceText, PromptPieceRegistry, withSeparators, type PieceDefinition, type PromptPiece } from "./prompt-pieces.js";
+import type { PromptProvenance } from "./prompt-provenance.js";
+import { resolvePromptSections, type SectionDefault } from "./prompt-sections.js";
+import type { SectionTransformSpec } from "./section-transforms.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolveBridgeControlRoot(join(__dirname, "..", ".."));
@@ -133,6 +130,10 @@ export interface SessionConfigOptions {
   /** Omits model and effort: the SDK swaps models on resume without fixing history's tool calls. */
   forResume?: boolean;
   modelMetadata?: readonly CopilotModelContextMetadata[];
+  /** Exactly these MCP servers, by store id or built-in name, instead of the chat's usual ones. */
+  mcpServerIds?: readonly string[];
+  /** Said last, to a chat that runs on another device. */
+  deviceGuidance?: string;
 }
 
 export interface SessionConfigBuilderDeps {
@@ -174,12 +175,20 @@ export interface BuildSessionConfigParams {
   deps: SessionConfigBuilderDeps;
   options?: SessionConfigOptions;
   callbacks: SessionConfigBuilderCallbacks;
+  /** Filled with the source of each piece of the prompt; the config itself stays the same. */
+  provenance?: PromptProvenance;
 }
 
 function resolveSessionMcpServers(
   deps: SessionConfigBuilderDeps,
-  options: { tagSelectedServerIds?: readonly string[]; includeHelmServers?: boolean } = {},
+  options: { tagSelectedServerIds?: readonly string[]; includeHelmServers?: boolean; onlyServerIds?: readonly string[] } = {},
 ): Record<string, McpServerConfig> {
+  if (options.onlyServerIds) {
+    return Object.fromEntries(options.onlyServerIds.flatMap((id) => {
+      const server = deps.mcpServerStore?.getMcpServer(id);
+      return server ? [[server.name, server.config]] : [];
+    }));
+  }
   if (!deps.mcpServerStore) {
     return deps.settingsStore?.getMcpServers() ?? deps.config.sessionMcpServers;
   }
@@ -208,14 +217,18 @@ function addBuiltInMcpServers(
   deps: SessionConfigBuilderDeps,
   servers: Record<string, McpServerConfig>,
   sessionId?: string,
+  onlyServerIds?: readonly string[],
 ): Record<string, McpServerConfig> {
-  const merged = {
-    ...servers,
+  const builtIn = {
     ...(deps.builtInMcpServers ?? {}),
     ...(deps.resolveBuiltInMcpServers?.({ sessionId }) ?? {}),
   };
+  const merged = {
+    ...servers,
+    ...(onlyServerIds ? Object.fromEntries(Object.entries(builtIn).filter(([name]) => onlyServerIds.includes(name))) : builtIn),
+  };
   const builtInServer = buildGitHubCopilotSearchMcpServer(deps.clientEnv);
-  if (!builtInServer || merged[builtInServer.name]) return merged;
+  if (!builtInServer || merged[builtInServer.name] || onlyServerIds?.includes(builtInServer.name) === false) return merged;
   return { ...merged, [builtInServer.name]: builtInServer.config };
 }
 
@@ -292,6 +305,8 @@ export type BuiltSystemMessageSections = {
 };
 
 export type BuiltSessionConfig = BuiltSessionConfigBase & {
+  /** The function-valued sections as data, for workers and prompt fingerprints. */
+  sectionTransforms: SectionTransformSpec[];
   systemMessage: {
     mode: "customize";
     sections: BuiltSystemMessageSections;
@@ -334,9 +349,11 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
     : BUNDLED_PLAYBOOK_IDS;
   const disabledSkills = [...new Set(playbookIds)].sort();
 
+  const onlyServerIds = params.options?.mcpServerIds;
   const resolvedMcpServers = resolveSessionMcpServers(deps, {
     tagSelectedServerIds: resolvedTags?.mcpServerIds,
     includeHelmServers: params.options?.includeHelmMcpServers,
+    onlyServerIds,
   });
   const cfg: BuiltSessionConfigBase = {
     pendingInteractionEvents: true,
@@ -347,7 +364,7 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
     includeSubAgentStreamingEvents: false,
     excludedTools: [...new Set([...BRIDGE_EXCLUDED_TOOLS, ...(stagingApplies ? [] : CHECKOUT_STAGING_TOOL_NAMES)])],
     mcpServers: toRuntimeMcpServerConfigs(
-      addBuiltInMcpServers(deps, resolvedMcpServers, sessionId),
+      addBuiltInMcpServers(deps, resolvedMcpServers, sessionId, onlyServerIds),
     ),
     ...(deps.nativeBridgeTools && deps.nativeBridgeTools.length > 0 ? { tools: deps.nativeBridgeTools } : {}),
     // Runtime keeps the first skill per name, so home overrides bundled.
@@ -365,7 +382,7 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
     cfg.onShellAuthenticationRequest = deps.shellAuthenticationHandler;
   }
 
-  if (shouldUseSdkGitHubMcp(deps, resolvedMcpServers)) {
+  if (shouldUseSdkGitHubMcp(deps, resolvedMcpServers) && onlyServerIds?.includes(GITHUB_COPILOT_MCP_SERVER_NAME) !== false) {
     cfg.githubMcpToolConfig = buildGitHubCopilotMcpToolConfig();
   }
 
@@ -506,40 +523,76 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
   cfg.coauthorEnabled = false;
 
   const hasAdoProvider = Boolean(settings?.providers?.ado?.org?.trim());
+  const registry = new PromptPieceRegistry(settings?.promptOverrides);
+  const add = (definition: PieceDefinition) => registry.add(definition);
+  const fromSettings = (source: string, editable: boolean) =>
+    editable ? { origin: "settings" as const, source, editedIn: "Settings" } : {};
 
   // Keep stable guidance ahead of mutable task, tag, and docs context.
-  const contextParts: string[] = [
-    RESPONSE_QUALITY_GUIDANCE,
-    ASK_OR_PROCEED_GUIDANCE,
-    userNameLine(settings?.userName),
-    ...(settings?.customInstructions?.trim() ? [settings.customInstructions.trim()] : []),
-    RESEARCH_GUIDANCE,
-    HOME_GUIDANCE,
-    TOOL_NAMING_GUIDANCE,
-    ...(hasAdoProvider ? [WORK_REFERENCE_GUIDANCE] : []),
-    DOC_LINK_GUIDANCE,
-    ...(computerUseGuidance ? [computerUseGuidance] : []),
-    ...(imageGenerationEnabled ? [IMAGE_GENERATION_GUIDANCE] : []),
+  const contextParts: PromptPiece[][] = [
+    add({ id: "response-quality", title: "Response quality", text: RESPONSE_QUALITY_GUIDANCE }),
+    add({ id: "asking-and-proceeding", title: "Asking and proceeding", text: ASK_OR_PROCEED_GUIDANCE }),
+    add({ id: "user-name", title: "Your name", text: userNameLine(settings?.userName), ...fromSettings("userName", true) }),
+    add({ id: "custom-instructions", title: "Custom instructions", text: settings?.customInstructions?.trim(), ...fromSettings("customInstructions", true) }),
+    add({ id: "research", title: "Research", text: RESEARCH_GUIDANCE }),
+    add({ id: "home", title: "Home", text: HOME_GUIDANCE }),
+    add({ id: "tool-names", title: "Tool names", text: TOOL_NAMING_GUIDANCE }),
+    add({
+      id: "work-item-links", title: "Work item links", text: hasAdoProvider ? WORK_REFERENCE_GUIDANCE : undefined,
+      reason: "Azure DevOps is set up in Settings.",
+    }),
+    add({ id: "document-links", title: "Document links", text: DOC_LINK_GUIDANCE }),
+    add({
+      id: "computer-use", title: "Computer use", text: computerUseGuidance, generated: true,
+      reason: `Computer use is ${computerUseEnabled ? "on" : "off"} in Settings.`,
+    }),
+    add({
+      id: "image-generation", title: "Image generation", text: imageGenerationEnabled ? IMAGE_GENERATION_GUIDANCE : undefined,
+      reason: "Image generation is on in Settings.",
+    }),
     // Changes only when skills change; model_roles stays static for prefix caching.
-    ...(deps.skillCatalog ? [formatSkillRolesBlock(catalogSkills)] : []),
-    formatModelRolesBlock(),
-  ].filter((part): part is string => !!part);
+    add({
+      id: "skill-roles", title: "Skill roles", text: deps.skillCatalog ? formatSkillRolesBlock(catalogSkills) : undefined,
+      origin: "skill", generated: true, reason: "Lists the installed skills that fill a role.",
+    }),
+    add({ id: "model-roles", title: "Model roles", text: formatModelRolesBlock() }),
+  ];
 
   if (task) {
+    const reason = "The chat is in a task.";
     contextParts.push(
-      `You are helping with a Bridge task (taskId: ${task.id}). Its latest state (title, status, links, where things stand, notes, checklist and recent history) arrives in <bridge_context> blocks at the start of user messages.`,
-      "A peer message has no fresh task context. Check task_get_info before acting on one.",
-      "Use the task tools to manage linked resources when you discover relevant work items or PRs.",
+      add({
+        id: "task-context", title: "Task context", generated: true, reason,
+        text: `You are helping with a Bridge task (taskId: ${task.id}). Its latest state (title, status, links, where things stand, notes, checklist and recent history) arrives in <bridge_context> blocks at the start of user messages.`,
+      }),
+      add({
+        id: "task-peer-messages", title: "Task context for peer messages", reason,
+        text: "A peer message has no fresh task context. Check task_get_info before acting on one.",
+      }),
+      add({
+        id: "task-links", title: "Task links", reason,
+        text: "Use the task tools to manage linked resources when you discover relevant work items or PRs.",
+      }),
     );
-    const instructions = [
+    const instructions: PromptPiece[] = [
       ...(deps.taskStore?.listAncestors(task.id) ?? [])
         .filter((ancestor) => ancestor.instructions.trim())
-        .map((ancestor) => `From the parent task "${escapePromptLiteral(ancestor.title)}":\n${ancestor.instructions.trim()}`),
-      ...(task.instructions?.trim() ? [task.instructions.trim()] : []),
+        .map((ancestor): PromptPiece => ({
+          text: `From the parent task "${escapePromptLiteral(ancestor.title)}":\n${ancestor.instructions.trim()}`,
+          title: "Parent task instructions", origin: "task", source: ancestor.title, reason: "The chat's task is inside this one.",
+        })),
+      ...(task.instructions?.trim()
+        ? [{ text: task.instructions.trim(), title: "Task instructions", origin: "task" as const, source: task.title }]
+        : []),
     ];
-    if (instructions.length > 0) {
-      contextParts.push(`<task_instructions>\nStanding rules for this task. Follow them in every session.\n${instructions.join("\n\n")}\n</task_instructions>`);
-    }
+    const spans: PromptPiece[] = [
+      { text: "<task_instructions>\nStanding rules for this task. Follow them in every session.\n", title: "Task instructions heading", origin: "bridge" },
+      ...withSeparators(instructions, "\n\n"),
+      { text: "\n</task_instructions>", title: "Task instructions end", origin: "bridge" },
+    ];
+    contextParts.push(add({
+      id: "task-instructions", title: "Task instructions", text: instructions.length ? pieceText(spans) : undefined, spans, editedIn: "Task",
+    }));
   }
 
   if (scheduleContext) {
@@ -548,74 +601,132 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
       ? `, run #${scheduleContext.runCount + 1}`
       : "";
     contextParts.push(
-      `\nThis session was started by trigger "${scheduleContext.name}" (${kind}${runLabel}). There is no human waiting — work autonomously and avoid asking clarifying questions.`,
+      add({
+        id: "trigger", title: "Trigger", generated: true,
+        text: `\nThis session was started by trigger "${scheduleContext.name}" (${kind}${runLabel}). There is no human waiting — work autonomously and avoid asking clarifying questions.`,
+      }),
+      // Only playbooks that compare runs ask for it; the session manager reads it for those.
+      add({
+        id: "previous-run", title: "Previous run", generated: true,
+        text: scheduleContext.previousRunReport ? formatPreviousRunReport(scheduleContext.previousRunReport) : undefined,
+      }),
     );
-    // Only playbooks that compare runs ask for it; the session manager reads it for those.
-    if (scheduleContext.previousRunReport) {
-      contextParts.push(formatPreviousRunReport(scheduleContext.previousRunReport));
-    }
   }
-
-  const codeChangeRules: BuiltSystemMessageSections["code_change_rules"] = hasProjectFolder
-    ? { action: createCodeChangeRulesTransform(stagingApplies) }
-    : stagingApplies
-      ? { action: "replace", content: STAGING_INSTRUCTIONS }
-      : { action: "remove" };
-
-  // `identity` also carries tone, tool and search guidance, so only its preamble is replaced.
-  const identityText = settings?.identity?.trim() || DEFAULT_IDENTITY;
-  const preambleText = `${identityText}\n\n${params.options?.promptRole ?? BASE_METHOD_ROLE}`;
-  const resolvedStyle = resolveResponseStyle(settings?.responseStyle);
-  const sections: Omit<BuiltSystemMessageSections, "environment_context"> = {
-    ...(codeChangeRules ? { code_change_rules: codeChangeRules } : {}),
-    identity: { action: createCodingModeStatementRemover(preambleText) },
-    preamble: { action: "replace", content: preambleText },
-    // The CLI's tone differs by model family and conflicts with the Bridge style setting.
-    tone: {
-      action: "replace",
-      content: `${renderResponseStyle(resolvedStyle)}\n\n${WRITING_GUIDANCE}\n\n${BASE_METHOD_REPORTING}`,
-    },
-    guidelines: { action: "append", content: BASE_METHOD },
-    safety: { action: "replace", content: SAFETY_SECTION },
-    tool_efficiency: { action: removeCliOutputSurfaceNote },
-    runtime_instructions: { action: rewriteRuntimeWorkGuidance },
-    last_instructions: {
-      action: resolvedStyle.detail === "concise"
-        ? applyConciseReplyDirective
-        : resolvedStyle.detail === "adaptive"
-          ? applyAdaptiveReplyDirective
-          : removeConciseReplyDirective,
-    },
-    tool_instructions: {
-      action: "append",
-      content: `${AGENT_LIFECYCLE_GUIDANCE}\n\n${LONG_RUNNING_WORK_GUIDANCE}\n\n${ASK_USER_CONTEXT_GUIDANCE}\n\n${BROWSER_GUIDANCE}`,
-    },
-  };
 
   // Tag-based configuration — merge tag instructions.
-  if (tagTask && resolvedTags && task && resolvedTags.mergedInstructions) {
-    contextParts.push(`\n<tag_instructions>\n${resolvedTags.mergedInstructions}\n</tag_instructions>`);
+  if (task && resolvedTags?.mergedInstructions) {
+    const spans: PromptPiece[] = [
+      { text: "\n<tag_instructions>\n", title: "Tag instructions heading", origin: "bridge" },
+      {
+        text: resolvedTags.mergedInstructions, title: "Tag instructions", origin: "tag",
+        source: resolvedTags.tags.filter((tag) => tag.instructions.trim()).map((tag) => tag.name).join(", "),
+        reason: "The task has these tags.",
+      },
+      { text: "\n</tag_instructions>", title: "Tag instructions end", origin: "bridge" },
+    ];
+    contextParts.push(add({ id: "tag-instructions", title: "Tag instructions", text: pieceText(spans), spans, editedIn: "Tag" }));
   }
+  contextParts.push(
+    add({ id: "helm-guidance", title: "Helm guidance", text: params.options?.extraGuidance?.trim(), origin: "helm", generated: true }),
+    add({ id: "annex-device", title: "Worker device", text: params.options?.deviceGuidance }),
+  );
+
+  const promptRole = params.options?.promptRole;
+  const resolvedStyle = resolveResponseStyle(settings?.responseStyle);
+  const customIdentity = settings?.identity?.trim();
+  const inSection = (section: string, separator: string, ...definitions: PieceDefinition[]) =>
+    withSeparators(definitions.flatMap((definition) => add({ ...definition, section })), separator);
+  const staging = inSection("code_change_rules", "", {
+    id: "staging", title: "Staging workflow", text: stagingApplies ? STAGING_INSTRUCTIONS : undefined,
+    reason: "The chat works on the Bridge's own source.",
+  });
+  const preamble = inSection(
+    "preamble", "\n\n",
+    { id: "identity", title: "Identity", text: customIdentity || DEFAULT_IDENTITY, ...fromSettings("identity", !!customIdentity) },
+    promptRole === undefined
+      ? { id: "role", title: "Role", text: BASE_METHOD_ROLE }
+      : { id: "helm-role", title: "Helm role", text: promptRole, origin: "helm" },
+  );
+  // current_datetime has only an offset; scheduling needs the IANA zone name.
+  const serverTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const codingMode = (preambleText: string, toneText: string): SectionTransformSpec[] => preambleText ? [{
+    section: "identity", kind: "coding-mode", preamble: preambleText,
+    ...(toneText && !toneText.startsWith("<response_style>") ? { tone: toneText } : {}),
+  }] : [];
+  const tone = inSection(
+    "tone", "\n\n",
+    {
+      id: "response-style", title: "Response style", text: renderResponseStyle(resolvedStyle),
+      ...fromSettings("responseStyle", !!settings?.responseStyle),
+    },
+    { id: "writing", title: "Writing", text: WRITING_GUIDANCE },
+    { id: "reporting", title: "Reporting", text: BASE_METHOD_REPORTING },
+  );
+  const text = (section: string, pieces: PromptPiece[]) => {
+    const override = registry.forSection(section);
+    return override ? (override.mode === "custom" ? override.text : "") : pieceText(pieces);
+  };
+
+  // `identity` also carries tone, tool and search guidance, so only its preamble is replaced.
+  const defaults: SectionDefault[] = [
+    ...(hasProjectFolder
+      ? [{ section: "code_change_rules", kind: "code-rules" as const, ...(staging.length ? { staging: pieceText(staging) } : {}) }]
+      : staging.length
+        ? [{ section: "code_change_rules", action: "replace" as const, pieces: staging }]
+        : [{ section: "code_change_rules", action: "remove" as const }]),
+    ...codingMode(text("preamble", preamble), text("tone", tone)),
+    { section: "preamble", action: "replace", pieces: preamble },
+    // The CLI's tone differs by model family and conflicts with the Bridge style setting.
+    { section: "tone", action: "replace", pieces: tone },
+    {
+      section: "guidelines", action: "append",
+      pieces: inSection("guidelines", "", { id: "working-method", title: "Working method", text: BASE_METHOD }),
+    },
+    {
+      section: "safety", action: "replace",
+      pieces: inSection("safety", "", { id: "safety", title: "Safety", text: SAFETY_SECTION }),
+    },
+    { section: "tool_efficiency", kind: "output-surface" },
+    { section: "runtime_instructions", kind: "work-guidance" },
+    {
+      section: "last_instructions", kind: "reply-length",
+      detail: resolvedStyle.detail === "concise" || resolvedStyle.detail === "adaptive" ? resolvedStyle.detail : "full",
+    },
+    {
+      section: "tool_instructions", action: "append",
+      pieces: inSection(
+        "tool_instructions", "\n\n",
+        { id: "subagent-lifecycle", title: "Sub-agent lifecycle", text: AGENT_LIFECYCLE_GUIDANCE },
+        { id: "long-running-work", title: "Long-running work", text: LONG_RUNNING_WORK_GUIDANCE },
+        { id: "asking-the-user", title: "Asking the user", text: ASK_USER_CONTEXT_GUIDANCE },
+        { id: "browser", title: "Browser", text: BROWSER_GUIDANCE },
+      ),
+    },
+    {
+      section: "environment_context", action: "append",
+      pieces: inSection("environment_context", "", {
+        id: "server-timezone", title: "Server timezone", text: `\n* Server timezone: ${serverTz}`, generated: true,
+      }),
+    },
+  ];
+  const { sections, sectionTransforms } = resolvePromptSections(defaults, registry, params.provenance);
+
+  const content = contextParts.filter((group) => group.length > 0).map((group, index, groups) =>
+    index < groups.length - 1 ? [...group.slice(0, -1), { ...group.at(-1)!, text: `${group.at(-1)!.text}\n` }] : group).flat();
+  params.provenance?.addRun(content);
+  params.provenance?.candidates.push(...registry.candidates);
 
   // Built-in Cua Driver MCP server when desktop control uses the Cua engine.
   if (cuaMcpServer) cfg.mcpServers = { ...cfg.mcpServers, [CUA_MCP_SERVER_NAME]: cuaMcpServer };
 
-  // current_datetime has only an offset; scheduling needs the IANA zone name.
-  const serverTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const environmentContext: BuiltSystemMessageSections["environment_context"] = {
-    action: "append",
-    content: `\n* Server timezone: ${serverTz}`,
-  };
-
-  if (params.options?.extraGuidance?.trim()) contextParts.push(params.options.extraGuidance.trim());
-
   return {
     ...cfg,
+    sectionTransforms,
     systemMessage: {
       mode: "customize" as const,
-      sections: { ...sections, environment_context: environmentContext },
-      // Never empty: the response-quality guidance always leads it.
-      content: contextParts.join("\n"),
+      // The type names the default set; the user can take any of them out.
+      sections: sections as BuiltSystemMessageSections,
+      content: pieceText(content),
     },
   };
 }

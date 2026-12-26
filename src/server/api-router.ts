@@ -17,6 +17,7 @@ import { resolveSessionSummary } from "./session-list.js";
 import type { ApiServices } from "./api-services.js";
 export type { ApiServiceOptions as ApiRouterOptions } from "./api-services.js";
 import { registerCatalogRoutes } from "./catalog-routes.js";
+import { registerPromptInspectorRoutes } from "./prompt-inspector-routes.js";
 import {
   composeSessionWorkspaceSummary,
   getPersistedRunNotice,
@@ -3327,6 +3328,7 @@ export function createApiRouter(
   });
 
   registerCatalogRoutes(router, ctx, () => getCopilotHome(ctx));
+  registerPromptInspectorRoutes(router, ctx);
 
   // ── Task routes ───────────────────────────────────────────────────
 

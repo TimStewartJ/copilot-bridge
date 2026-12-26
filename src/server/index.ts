@@ -23,6 +23,7 @@ import {
 } from "./staging-tools.js";
 import { createApiRouter } from "./api-router.js";
 import { createApiServices } from "./api-services.js";
+import { removeAbandonedCaptureRoots } from "./prompt-capture-home.js";
 import { resolveRuntimePaths } from "./runtime-paths.js";
 import { prepareNeutralWorkspaceDir } from "./neutral-workspace.js";
 import { RESTART_STATE_FILE_NAME, sweepStaleRestartStateTempFiles } from "./restart-state.js";
@@ -299,6 +300,8 @@ async function main(): Promise<void> {
   } catch (error) {
     console.error("[restart-resume] Background command recovery failed:", error);
   }
+
+  void removeAbandonedCaptureRoots();
 
   // Start triggers and the chat outbox after the session manager is ready
   initializeTriggerAndDeliveryRunners(defaultContext);

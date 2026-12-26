@@ -34,8 +34,11 @@ import {
   buildSessionConfig as buildSessionConfigWithDeps,
   type BuiltSessionConfig,
   type ScheduleContext,
+  type SessionConfigBuilderDeps,
   type SessionConfigOptions,
 } from "./session-config-builder.js";
+import { PromptProvenance } from "./prompt-provenance.js";
+import type { ToolResultHookCallbacks } from "./tool-result-hook.js";
 import { BRIDGE_EXCLUDED_TOOLS } from "./session-instructions.js";
 import type { PeerDelivery } from "../shared/coordination.js";
 import { encodePeerMessage, type PeerDispatch } from "./peer-message.js";
@@ -50,15 +53,15 @@ import type { TaskStore } from "./task-store.js";
 import type { ChecklistStore } from "./checklist-store.js";
 import type { SessionWorkspaceStore } from "./session-workspace-store.js";
 import { resolveSessionPlaybook, toSessionPlaybookView, type SessionPlaybookStore } from "./session-playbook-store.js";
-import { BUNDLED_PLAYBOOK_IDS, type SkillCatalog } from "./skill-catalog.js";
+import type { SkillCatalog } from "./skill-catalog.js";
 import type { CuaDriverStatus } from "./cua-driver.js";
 import type { UnattendedRunStore } from "./unattended-run-store.js";
 import type { SkillSummary } from "./skills-registry.js";
 import type { TaskHistoryStore } from "./task-history-store.js";
-import { buildBridgeContextSections, emptyBridgeContextHashes, renderBridgeContextBlock, type BridgeContextSectionName, type PlaybookChoice, type PlaybookContext } from "./session-context-block.js";
+import { emptyBridgeContextHashes, selectBridgeContext, type BridgeContextSectionName } from "./session-context-block.js";
 import { HELM_PLAYBOOK, NO_PLAYBOOK, type PlaybookSource, type SessionPlaybookView } from "../shared/workflow-vocabulary.js";
 import { isRecord } from "../shared/is-record.js";
-import type { CustomAutopilot, SendMode } from "../shared/send-mode.js";
+import { DEFAULT_SEND_MODE, type AgentMode, type CustomAutopilot, type SendMode } from "../shared/send-mode.js";
 import {
   AUTOMATIC_ANSWERS,
   setAsideQuestionAnswer,
@@ -652,6 +655,28 @@ export interface SessionConfigProfile {
   /** Sent once per process, then only after a possible loss, to keep the prompt cache. */
   conversationContext?(sessionId: string, options: { afterLoss: boolean }): string | undefined;
 }
+
+export interface NewChatDescriptionOptions {
+  /** An id no chat has; nothing is stored under it. */
+  sessionId: string;
+  task: Task | null;
+  /** Set for a Helm chat. */
+  profile?: SessionConfigProfile;
+  model?: string;
+  mcpServerIds?: readonly string[];
+  modelMetadata?: readonly AgentModelInfo[];
+  userMessage: string;
+}
+
+export interface NewChatDescription {
+  config: BuiltSessionConfig;
+  provenance: PromptProvenance;
+  bridgeToolNames: string[];
+  mode: AgentMode;
+  message: { prompt: string; displayPrompt?: string };
+}
+
+const ANNEX_DEVICE_GUIDANCE = "You are on a Bridge Annex device. Shell commands and file paths refer to this device. Task folders and the parent's browser and desktop are not shared. Use installed worker tools only.";
 
 /** Options that don't come from AppContext — caller provides these directly. */
 export interface CreateSessionManagerOpts {
@@ -3191,30 +3216,85 @@ export class SessionManager {
     this.touchSessionRun(sessionId, Number.isFinite(parsed) ? parsed : Date.now());
   }
 
+  /** True when this manager's chats run on another device's runtime. */
+  get isWorkerRuntime(): boolean {
+    return !!this.deps.remote;
+  }
+
+  /** What a new interactive chat gets and is first sent. Creates, stores and announces nothing. */
+  describeNewChat(options: NewChatDescriptionOptions): NewChatDescription {
+    const { sessionId, profile } = options;
+    const task = profile ? null : options.task;
+    const provenance = new PromptProvenance();
+    const definitions = this.eligibleNativeBridgeToolDefinitions();
+    const nativeBridgeTools = createNativeBridgeTools(definitions, { deferRarelyUsed: true });
+    const config = this.composeSessionConfig({
+      sessionId,
+      ...(task ? { task } : {}),
+      ...(options.model ? { modelOverride: options.model } : {}),
+      ...(options.mcpServerIds ? { mcpServerIds: options.mcpServerIds } : {}),
+      modelMetadata: options.modelMetadata,
+    }, {
+      profile,
+      deps: { nativeBridgeTools, shellAuthenticationHandler: async () => ({ action: "cancel" }) },
+      // No live run exists for this id, so there is no run state to read.
+      runCallbacks: {},
+      provenance,
+    });
+    const { block: contextBlock } = selectBridgeContext(this.deps, {
+      isHelmChat: !!profile, task, delivered: emptyBridgeContextHashes(),
+    });
+    const conversation = profile?.conversationContext?.(sessionId, { afterLoss: false });
+    const blocks = [conversation, contextBlock].filter((part): part is string => !!part);
+    return {
+      config, provenance,
+      bridgeToolNames: definitions.map((definition) => definition.name),
+      mode: DEFAULT_SEND_MODE,
+      message: {
+        prompt: [...blocks, options.userMessage].join("\n\n"),
+        ...(blocks.length ? { displayPrompt: options.userMessage } : {}),
+      },
+    };
+  }
+
   private buildSessionConfig(opts: SessionConfigOptions = {}) {
-    const nativeBridgeTools = this.resolveNativeBridgeTools();
-    const modelMetadata = opts.modelMetadata ?? this.modelMetadata;
-    const profile = opts.sessionId ? this.deps.resolveSessionProfile?.(opts.sessionId) : undefined;
-    const cfg = buildSessionConfigWithDeps({
+    return this.composeSessionConfig(opts, {
+      profile: opts.sessionId ? this.deps.resolveSessionProfile?.(opts.sessionId) : undefined,
       deps: {
-        ...this.deps,
-        nativeBridgeTools,
+        nativeBridgeTools: this.resolveNativeBridgeTools(),
         permissionPolicy: this.backend?.permissionPolicy,
         shellAuthenticationHandler: this.shellAuthRequests.handler,
       },
+      runCallbacks: {
+        nextPersistentContext: (id, toolId) => this.sessionRunner.nextPersistentContext(id, toolId),
+        imageHint: (id, added) => this.imageHints.imageHint(id, added),
+        getAgentMode: (id) => this.sessionRunner.getSessionAgentMode(id),
+      },
+    });
+  }
+
+  private composeSessionConfig(opts: SessionConfigOptions, parts: {
+    profile: SessionConfigProfile | undefined;
+    deps: Pick<SessionConfigBuilderDeps, "nativeBridgeTools" | "permissionPolicy" | "shellAuthenticationHandler">;
+    runCallbacks: ToolResultHookCallbacks;
+    provenance?: PromptProvenance;
+  }) {
+    const modelMetadata = opts.modelMetadata ?? this.modelMetadata;
+    const { profile } = parts;
+    const cfg = buildSessionConfigWithDeps({
+      ...(parts.provenance ? { provenance: parts.provenance } : {}),
+      deps: { ...this.deps, ...parts.deps },
       options: {
         ...(opts.forResume && opts.sessionId
           ? readSessionLaunchContext(this.getSessionStateDir(opts.sessionId))
           : {}),
         ...opts,
         ...profile?.configOptions?.(),
-        ...(this.deps.remote ? { cwdOverride: undefined } : {}),
+        ...(this.deps.remote ? { cwdOverride: undefined, deviceGuidance: ANNEX_DEVICE_GUIDANCE } : {}),
         modelMetadata,
       },
       callbacks: {
-        nextPersistentContext: (id, toolId) => this.sessionRunner.nextPersistentContext(id, toolId),
-        imageHint: (id, added) => this.imageHints.imageHint(id, added),
-        getAgentMode: (id) => this.sessionRunner.getSessionAgentMode(id),
+        ...parts.runCallbacks,
         resolveEffectiveSessionCwd: (cwdOpts) => this.deps.remote ? undefined : this.resolveEffectiveSessionCwd(cwdOpts),
         getCopilotHome: () => this.getCopilotHome(),
         isNeutralWorkspaceCwd: (cwd) => this.workspaceController.isNeutralWorkspaceCwd(cwd),
@@ -3225,7 +3305,6 @@ export class SessionManager {
       cfg.mcpServers = Object.fromEntries(Array.from({ length: this.deps.remote.localServers },
         (_, i) => [`worker-${i}`, { type: "local", command: "worker", args: [], tools: ["*"] }]));
       delete cfg.workingDirectory;
-      cfg.systemMessage.content += "\nYou are on a Bridge Annex device. Shell commands and file paths refer to this device. Task folders and the parent's browser and desktop are not shared. Use installed worker tools only.";
     }
     return profile ? profile.apply(cfg) : cfg;
   }
@@ -6856,24 +6935,14 @@ export class SessionManager {
     const profile = this.deps.resolveSessionProfile?.(sessionId);
     if (profile && !profile.usesPlaybooks) return this.prepareProfileContext(sessionId, profile);
     const task = profile ? null : this.findLinkedTask(sessionId) ?? null;
-    const skills = this.installedSkills();
-    const catalog = this.deps.skillCatalog;
-    const bundledFallback = catalog && !catalog.scannedAt && catalog.current().length === 0 ? BUNDLED_PLAYBOOK_IDS : [];
-    const choices: PlaybookChoice[] = bundledFallback.length
-      ? bundledFallback.map((id) => ({ id, description: "" }))
-      : skills.filter((skill) => skill.kind === "playbook");
-    const all = buildBridgeContextSections(
-      this.deps,
-      task,
-      this.playbookContext(sessionId, task, skills, bundledFallback),
-      choices.filter((skill) => !!profile || skill.id !== HELM_PLAYBOOK),
-    );
-    // Helm's chat only needs to know its playbook; the rest it reads through its tools.
-    const sections = profile ? all.filter((section) => section.name === "playbook") : all;
     const delivered = this.deliveredTurnContext.get(sessionId) ?? { generation: 0, hashes: emptyBridgeContextHashes() };
     this.deliveredTurnContext.set(sessionId, delivered);
-    const changed = sections.filter((section) => delivered.hashes.get(section.name) !== section.hash);
-    const block = renderBridgeContextBlock(changed);
+    const { changed, block } = selectBridgeContext(this.deps, {
+      isHelmChat: !!profile,
+      task,
+      pinnedPlaybook: this.deps.sessionPlaybookStore?.get(sessionId),
+      delivered: delivered.hashes,
+    });
     const generation = delivered.generation;
     const own: { block?: string; commit(): void } = block ? {
       block,
@@ -6922,26 +6991,6 @@ export class SessionManager {
 
   private installedSkills(): readonly SkillSummary[] {
     return this.deps.skillCatalog?.current() ?? [];
-  }
-
-  private playbookContext(
-    sessionId: string,
-    task: Task | null,
-    skills: readonly SkillSummary[],
-    bundledFallback: readonly string[],
-  ): PlaybookContext | undefined {
-    const resolved = resolveSessionPlaybook(this.deps.sessionPlaybookStore?.get(sessionId), task?.playbook);
-    if (!resolved) return undefined;
-    const installed = skills.find((skill) => skill.kind === "playbook" && skill.id === resolved.playbook);
-    const extensions = installed
-      ? skills.filter((skill) => skill.extends.includes(resolved.playbook)).map((skill) => skill.id)
-      : [];
-    return {
-      ...resolved,
-      ...(installed?.label ? { label: installed.label } : {}),
-      installed: resolved.playbook === NO_PLAYBOOK || !!installed || bundledFallback.includes(resolved.playbook),
-      extensions,
-    };
   }
 
   /** The conversation may lack the last block, so the next message resends everything. */

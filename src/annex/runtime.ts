@@ -8,6 +8,7 @@ import type WebSocket from "ws";
 import { applyAdaptiveReplyDirective, applyConciseReplyDirective, removeConciseReplyDirective,
   createCodeChangeRulesTransform, createCodingModeStatementRemover, removeCliOutputSurfaceNote,
   rewriteRuntimeWorkGuidance } from "../server/session-instructions.js";
+import { buildSectionTransforms, parseSectionTransforms } from "../server/section-transforms.js";
 import { buildCopilotClientOptions } from "../server/copilot-client-options.js";
 import { CopilotBackend } from "../server/agent-backend/copilot-backend.js";
 import { isRetryableRuntimeFenceError, RUNTIME_FENCE_BUDGET_MS } from "../server/agent-backend/runtime-fence.js";
@@ -39,6 +40,25 @@ async function prepareFiles(dir: string, message: unknown) {
   }
 }
 
+/** Puts back the section transforms, which are functions and never cross the wire. */
+export function restoreSectionTransforms(config: AgentSessionConfig): void {
+  const sections = isRecord(config.systemMessage) ? config.systemMessage.sections : undefined;
+  const transforms = parseSectionTransforms(config.sectionTransforms);
+  if (isRecord(sections) && transforms) {
+    Object.assign(sections, buildSectionTransforms(transforms));
+  } else if (isRecord(sections) && isRecord(sections.preamble)) {
+    // A Bridge from before the list was sent.
+    sections.identity = { action: createCodingModeStatementRemover(String(sections.preamble.content)) };
+    sections.tool_efficiency = { action: removeCliOutputSurfaceNote };
+    sections.runtime_instructions = { action: rewriteRuntimeWorkGuidance };
+    if (sections.code_change_rules === undefined) {
+      sections.code_change_rules = { action: createCodeChangeRulesTransform() };
+    }
+    sections.last_instructions = { action: config.detail === "concise" ? applyConciseReplyDirective
+      : config.detail === "adaptive" ? applyAdaptiveReplyDirective : removeConciseReplyDirective };
+  }
+}
+
 function sessionConfig(home: string, dir: string, channel: Channel, handle: string, config: AgentSessionConfig,
   mcpServers: Record<string, unknown>) {
   const callback = (name: string) => (...args: unknown[]) => channel.call("callback", { handle, name, args }, 0);
@@ -55,18 +75,7 @@ function sessionConfig(home: string, dir: string, channel: Channel, handle: stri
         agentId: invocation.agentId }, 0);
     },
   })) : [];
-  // SDK section transforms are functions. Rebuild them here, never send executable code.
-  const sections = isRecord(config.systemMessage) ? config.systemMessage.sections : undefined;
-  if (isRecord(sections) && isRecord(sections.preamble)) {
-    sections.identity = { action: createCodingModeStatementRemover(String(sections.preamble.content)) };
-    sections.tool_efficiency = { action: removeCliOutputSurfaceNote };
-    sections.runtime_instructions = { action: rewriteRuntimeWorkGuidance };
-    if (sections.code_change_rules === undefined) {
-      sections.code_change_rules = { action: createCodeChangeRulesTransform(false) };
-    }
-    sections.last_instructions = { action: config.detail === "concise" ? applyConciseReplyDirective
-      : config.detail === "adaptive" ? applyAdaptiveReplyDirective : removeConciseReplyDirective };
-  }
+  restoreSectionTransforms(config);
   return {
     ...config, tools, workingDirectory: dir, enableConfigDiscovery: true, mcpServers,
     customAgents: buildBridgeCustomAgents(),

@@ -26,6 +26,7 @@ export function shutdownAppContextServices(
     ctx.triggerTaskRunner?.shutdown();
     ctx.sessionOverlayMaintenance?.stop();
     ctx.stagingPreviewDiscovery?.stop();
+    const inspectorShutdown = ctx.promptInspector?.shutdown(deadline);
     const stagingShutdown = stopAllStagingBackends(deadline);
     ctx.deferredPromptRunner?.shutdown();
     ctx.triggerChatRunner?.shutdown();
@@ -67,6 +68,9 @@ export function shutdownAppContextServices(
       console.error(`[web] Speech engine shutdown ${speechEngineOutcome.status}`);
     }
 
+    if ((await settleByDeadline(() => inspectorShutdown, deadline)).status !== "fulfilled") {
+      console.error("[web] The prompt inspector did not stop in time");
+    }
     await stagingShutdown;
   })();
   appContextShutdownOperations.set(ctx, operation);

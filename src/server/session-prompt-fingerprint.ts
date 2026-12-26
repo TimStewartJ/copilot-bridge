@@ -75,6 +75,8 @@ function safeCacheBreakIdentifiers(values: readonly unknown[]): string[] {
 
 export interface PromptFingerprintConfig {
   systemMessage?: unknown;
+  /** The texts section transforms close over, which their source does not show. */
+  sectionTransforms?: unknown;
   tools?: readonly unknown[];
   mcpServers?: Record<string, McpServerConfig>;
   excludedTools?: readonly string[];
@@ -99,8 +101,8 @@ export function fingerprintPromptConfig(config: PromptFingerprintConfig) {
   const message = isRecord(config.systemMessage) ? config.systemMessage : {};
   return {
     // coauthorEnabled makes the runtime add or omit its commit-trailer instruction.
-    systemMessage: hash({ systemMessage: config.systemMessage, coauthorEnabled: config.coauthorEnabled }),
-    sections: hash(message.sections),
+    systemMessage: hash({ systemMessage: config.systemMessage, coauthorEnabled: config.coauthorEnabled, sectionTransforms: config.sectionTransforms }),
+    sections: hash({ sections: message.sections, sectionTransforms: config.sectionTransforms }),
     content: hash(message.content),
     tools: hash({
       declarations: config.tools?.map((tool) => isRecord(tool)

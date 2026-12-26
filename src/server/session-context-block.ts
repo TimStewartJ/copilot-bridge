@@ -9,7 +9,10 @@ import { escapePromptLiteral, formatLinkedPullRequest, formatRelatedDocManifestE
 import { notesLengthLabel, sliceTaskNotes, TASK_NOTES_BRIEF_LENGTH, taskNotesRevision } from "./task-note-pages.js";
 import { formatTaskMomentumContext } from "./session-task-momentum.js";
 import { TASK_PATH_SEPARATOR } from "../shared/task-tree.js";
-import { NO_PLAYBOOK, type PlaybookSource } from "../shared/workflow-vocabulary.js";
+import { HELM_PLAYBOOK, NO_PLAYBOOK, type PlaybookSource } from "../shared/workflow-vocabulary.js";
+import { resolveSessionPlaybook } from "./session-playbook-store.js";
+import { BUNDLED_PLAYBOOK_IDS, type SkillCatalog } from "./skill-catalog.js";
+import type { SkillSummary } from "./skills-registry.js";
 
 /** Sent with user messages to keep the prompt cache; every section always sent so removals show. */
 export type BridgeContextSectionName = "task_state" | "task_notes" | "knowledge_base" | "playbook";
@@ -214,4 +217,56 @@ export function renderBridgeContextBlock(sections: readonly BridgeContextSection
     ...sections.map((candidate) => candidate.content),
     "</bridge_context>",
   ].join("\n");
+}
+
+export interface ChatContextInput {
+  /** True for Helm's chat, which has no task and is only told its playbook. */
+  isHelmChat: boolean;
+  task: Task | null;
+  /** The chat's own playbook pick, when it has one. */
+  pinnedPlaybook?: { playbook: string; source: PlaybookSource };
+  /** What the conversation already holds; `emptyBridgeContextHashes()` for a new chat. */
+  delivered: ReadonlyMap<BridgeContextSectionName, string>;
+}
+
+function playbookContext(
+  input: ChatContextInput,
+  skills: readonly SkillSummary[],
+  bundledFallback: readonly string[],
+): PlaybookContext | undefined {
+  const resolved = resolveSessionPlaybook(input.pinnedPlaybook, input.task?.playbook);
+  if (!resolved) return undefined;
+  const installed = skills.find((skill) => skill.kind === "playbook" && skill.id === resolved.playbook);
+  const extensions = installed
+    ? skills.filter((skill) => skill.extends.includes(resolved.playbook)).map((skill) => skill.id)
+    : [];
+  return {
+    ...resolved,
+    ...(installed?.label ? { label: installed.label } : {}),
+    installed: resolved.playbook === NO_PLAYBOOK || !!installed || bundledFallback.includes(resolved.playbook),
+    extensions,
+  };
+}
+
+/** The bridge_context sections a chat's next message carries, given what it already has. */
+export function selectBridgeContext(
+  deps: BridgeContextDeps & { skillCatalog?: Pick<SkillCatalog, "current" | "scannedAt"> },
+  input: ChatContextInput,
+): { changed: BridgeContextSection[]; block?: string } {
+  const catalog = deps.skillCatalog;
+  const skills = catalog?.current() ?? [];
+  const bundledFallback = catalog && !catalog.scannedAt && catalog.current().length === 0 ? BUNDLED_PLAYBOOK_IDS : [];
+  const choices: PlaybookChoice[] = bundledFallback.length
+    ? bundledFallback.map((id) => ({ id, description: "" }))
+    : skills.filter((skill) => skill.kind === "playbook");
+  const all = buildBridgeContextSections(
+    deps,
+    input.task,
+    playbookContext(input, skills, bundledFallback),
+    choices.filter((skill) => input.isHelmChat || skill.id !== HELM_PLAYBOOK),
+  );
+  const sections = input.isHelmChat ? all.filter((candidate) => candidate.name === "playbook") : all;
+  const changed = sections.filter((candidate) => input.delivered.get(candidate.name) !== candidate.hash);
+  const block = renderBridgeContextBlock(changed);
+  return { changed, ...(block ? { block } : {}) };
 }

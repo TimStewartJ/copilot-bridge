@@ -1,5 +1,6 @@
 // Settings store — SQLite persistence
 
+import { MAX_PROMPT_OVERRIDE_LENGTH, type PromptOverride, type PromptOverrideKey, type PromptOverrides } from "../shared/prompt-inspector.js";
 import type { DatabaseSync } from "./db.js";
 import type { HelmBriefMode } from "../shared/helm-brief-mode.js";
 import { SPEECH_MODEL_IDS, type ChatMicSettings, type SpeechModelId } from "../shared/chat-mic.js";
@@ -113,6 +114,8 @@ export interface AppSettings {
   userName?: string;
   customInstructions?: string;
   responseStyle?: ResponseStyleSettings;
+  /** The user's changes to parts of the system prompt; a missing key is the default. */
+  promptOverrides?: PromptOverrides;
   model?: string;
   reasoningEffort?: ReasoningEffort;
   contextTier?: CopilotContextTier;
@@ -163,6 +166,7 @@ export class SettingsReadError extends Error {
 
 // ── Defaults (no hardcoded org — users configure their own) ───────
 
+const MAX_PROMPT_OVERRIDE_KEY_LENGTH = 200;
 const DEFAULT_SETTINGS: AppSettings = {
   mcpServers: {},
 };
@@ -674,6 +678,35 @@ function normalizeResponseStyle(value: unknown): ResponseStyleSettings | undefin
   return resolveResponseStyle({ detail, guidance: trimmed });
 }
 
+function isPromptOverrideKey(key: string): key is PromptOverrideKey {
+  return /^(?:section|piece):./.test(key) && key.length <= MAX_PROMPT_OVERRIDE_KEY_LENGTH;
+}
+
+function normalizePromptOverride(key: PromptOverrideKey, value: unknown): PromptOverride {
+  if (!isRecord(value)) validationError("A prompt override must be an object");
+  const { mode, text, ...rest } = value;
+  if (Object.keys(rest).length > 0) validationError("A prompt override has only mode and text");
+  if (mode === "custom") {
+    if (typeof text !== "string") validationError("Custom prompt text must be a string");
+    if (text.length > MAX_PROMPT_OVERRIDE_LENGTH) validationError(`Custom prompt text must be at most ${MAX_PROMPT_OVERRIDE_LENGTH} characters`);
+    return { mode, text };
+  }
+  if (text !== undefined) validationError("Only a custom prompt override has text");
+  if (mode === "off" || (mode === "cli" && key.startsWith("section:"))) return { mode };
+  return validationError("Prompt override mode must be off, custom, or, for a section, cli");
+}
+
+function normalizePromptOverrides(value: unknown): PromptOverrides | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!isRecord(value)) validationError("promptOverrides must be an object");
+  const entries = Object.entries(value).map(([key, override]) => {
+    // Ids are not checked: a part can be missing from this version or this chat and come back.
+    if (!isPromptOverrideKey(key)) validationError("Prompt override keys must start with section: or piece:");
+    return [key, normalizePromptOverride(key, override)] as const;
+  });
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+}
+
 function normalizeContextHygieneSettings(value: unknown): ContextHygieneSettings | undefined {
   if (value === undefined || value === null) return undefined;
   if (!isRecord(value)) validationError("contextHygiene must be an object");
@@ -714,6 +747,7 @@ function normalizeAppSettings(base: AppSettings, value: unknown): AppSettings {
     normalized.customInstructions = normalizeOptionalString(value.customInstructions, "customInstructions");
   }
   if ("responseStyle" in value) normalized.responseStyle = normalizeResponseStyle(value.responseStyle);
+  if ("promptOverrides" in value) normalized.promptOverrides = normalizePromptOverrides(value.promptOverrides);
   if ("model" in value) {
     normalized.model = normalizeOptionalString(value.model, "model", { trim: true, emptyAsUndefined: true });
   }
@@ -809,6 +843,16 @@ export function createSettingsStore(db: DatabaseSync) {
     return commitPreparedSettingsUpdate(prepareSettingsUpdate(updates));
   }
 
+  /** Changes one prompt override in the stored map, so writers of other keys lose nothing. */
+  function setPromptOverride(key: string, override: unknown): PromptOverrides {
+    const stored: Record<string, unknown> = { ...getSettings().promptOverrides };
+    if (override === null) delete stored[key];
+    else stored[key] = override;
+    const prepared = prepareSettingsUpdate({});
+    prepared.next.promptOverrides = normalizePromptOverrides(stored);
+    return commitPreparedSettingsUpdate(prepared).promptOverrides ?? {};
+  }
+
   /** Get MCP servers config for session creation/resume */
   function getMcpServers(): Record<string, McpServerConfig> {
     return getDefaultMcpServers();
@@ -823,6 +867,7 @@ export function createSettingsStore(db: DatabaseSync) {
     prepareSettingsUpdate,
     commitPreparedSettingsUpdate,
     updateSettings,
+    setPromptOverride,
     getMcpServers,
     getMcpServerStore,
   };

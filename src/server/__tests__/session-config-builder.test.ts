@@ -1,3 +1,7 @@
+import type { PromptOverrideKey, PromptOverrides } from "../../shared/prompt-inspector.js";
+import { restoreSectionTransforms } from "../../annex/runtime.js";
+import { describePrompt, PromptProvenance } from "../prompt-provenance.js";
+import { ownText, replaceOwnText, splitGroup } from "../section-transforms.js";
 import { describe, expect, it, vi } from "vitest";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -17,6 +21,7 @@ import {
   ASK_OR_PROCEED_GUIDANCE,
   HOME_GUIDANCE,
   LONG_RUNNING_WORK_GUIDANCE,
+  RESEARCH_GUIDANCE,
   removeCliOutputSurfaceNote,
   rewriteRuntimeWorkGuidance,
   removeConciseReplyDirective,
@@ -120,6 +125,85 @@ function createGitHubCopilotMcpToolConfig() {
   };
 }
 
+describe("prompt overrides", () => {
+  const build = (promptOverrides?: PromptOverrides, provenance?: PromptProvenance) => {
+    const settingsStore = createSettingsStore(setupTestDb());
+    if (promptOverrides) settingsStore.updateSettings({ promptOverrides });
+    return buildSessionConfig({
+      deps: createDeps({ settingsStore }), callbacks: createCallbacks(), ...(provenance ? { provenance } : {}),
+      options: { task: createTask({ instructions: "Task rule." }) },
+    });
+  };
+  // Section transforms are functions, so they are compared by what they return.
+  const rendered = ({ systemMessage: { sections, content } }: ReturnType<typeof build>) => ({
+    content, sections: Object.entries(sections).map(([id, section]) =>
+      [id, typeof section.action === "function" ? section.action("CLI text.") : section]),
+  });
+
+  it("changes nothing by default or while noting sources, and lists every piece", () => {
+    const provenance = new PromptProvenance();
+    expect(rendered(build(undefined, provenance))).toEqual(rendered(build()));
+    expect(rendered(build({}))).toEqual(rendered(build()));
+    const keys = provenance.candidates.map((piece) => piece.key);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(provenance.candidates.find((piece) => piece.editedIn === "Task")?.defaultText).toContain("Task rule.");
+    expect(provenance.runs.flat().map((piece) => piece.text).join("")).toContain(build().systemMessage.content);
+  });
+
+  it("turns pieces off or replaces them, and gives a section back when all its pieces are off", () => {
+    const provenance = new PromptProvenance();
+    const changed = build({ "piece:research": { mode: "off" }, "piece:home": { mode: "custom", text: "HOME_FIXTURE" } }, provenance);
+    expect(changed.systemMessage.content).toBe(build().systemMessage.content
+      .replace(`${RESEARCH_GUIDANCE}\n`, "").replace(HOME_GUIDANCE, "HOME_FIXTURE"));
+    expect(provenance.candidates.map((piece) => piece.key)).toContain("piece:research");
+
+    const off = (keys: readonly PromptOverrideKey[]): PromptOverrides => Object.fromEntries(keys.map((key) => [key, { mode: "off" as const }]));
+    expect(build(off(["piece:response-style", "piece:writing", "piece:reporting"])).systemMessage.sections.tone).toBeUndefined();
+    const all = off(provenance.candidates.filter((piece) => !piece.editedIn).map((piece) => piece.key));
+    expect(build(all).systemMessage.content).toMatch(/^<task_instructions>[^]*<\/task_instructions>$/);
+    expect(build(all).systemMessage.sections).not.toHaveProperty("preamble");
+    expect(build(all).systemMessage.sections).not.toHaveProperty("identity");
+  });
+
+  it("gives whitespace between parts no part of its own", () => {
+    const provenance = new PromptProvenance();
+    provenance.addRun([{ text: "One.", title: "One", origin: "bridge" }]);
+    provenance.addRun([{ text: "Two.", title: "Two", origin: "bridge" }]);
+    const { parts } = describePrompt("\n\nOne.\n\nTwo.\n", provenance);
+    expect(parts.map(({ start, end, title }) => [start, end, title])).toEqual([[0, 8, "One"], [8, 13, "Two"]]);
+  });
+
+  it("ignores section ids the SDK does not know and fingerprints the text of an override", () => {
+    const unknown = build({ "section:not_a_section": { mode: "custom", text: "UNKNOWN_FIXTURE" } });
+    expect(rendered(unknown)).toEqual(rendered(build()));
+    const hash = (text: string) => fingerprintPromptConfig(build({ "section:safety": { mode: "custom", text } })).sections;
+    expect(hash("One")).not.toBe(hash("Two"));
+  });
+
+  it("replaces only a group's own text and leaves its sections where they were", () => {
+    const group = splitGroup("PREAMBLE\n\nMode line.\n\nTONE\n\n# Search\n* One\n* Two\n\nTOOLS\n\nVersion 1", ["PREAMBLE", "TONE", "TOOLS"]);
+    const replaced = (text: string) => replaceOwnText(group, text).map((stretch) => stretch.text).join("\n\n");
+    expect(ownText(group)).toBe("Mode line.\n\n# Search\n* One\n* Two\n\nVersion 1");
+    expect(replaced("# Search now\n* One\n* Two\n\nVersion 1")).toBe("PREAMBLE\n\nTONE\n\n# Search now\n* One\n* Two\n\nTOOLS\n\nVersion 1");
+    expect(replaced("Mine only")).toBe("PREAMBLE\n\nMine only\n\nTONE\n\nTOOLS");
+    expect(replaced("")).toBe("PREAMBLE\n\nTONE\n\nTOOLS");
+  });
+
+  it("gives a worker the same sections, and only those", () => {
+    const config = build({
+      "section:identity": { mode: "custom", text: "GROUP" }, "section:tone": { mode: "cli" }, "section:last_instructions": { mode: "off" },
+      "section:tool_efficiency": { mode: "cli" },
+    });
+    const sent = JSON.parse(JSON.stringify(config)) as ReturnType<typeof build>;
+    for (const [id, section] of Object.entries(config.systemMessage.sections)) {
+      if (typeof section.action === "function") Reflect.deleteProperty(sent.systemMessage.sections, id);
+    }
+    restoreSectionTransforms(sent);
+    expect(Object.keys(sent.systemMessage.sections).sort()).toEqual(Object.keys(config.systemMessage.sections).sort());
+    expect(Object.fromEntries(rendered(sent).sections)).toEqual(Object.fromEntries(rendered(config).sections));
+  });
+});
+
 describe("session-config-builder base method", () => {
   function sectionsFor(
     options: Parameters<typeof buildSessionConfig>[0]["options"],
@@ -143,7 +227,7 @@ describe("session-config-builder base method", () => {
       content: "You are *not* operating in a sandboxed environment dedicated to this task. You may be sharing the environment with other users.\nAlso, don't commit secrets into source code.",
     });
     expect(project.sections.last_instructions).toEqual({ action: applyAdaptiveReplyDirective });
-    expect(project.sections.code_change_rules).toEqual({ action: createCodeChangeRulesTransform(false) });
+    expect(project.sections.code_change_rules).toEqual({ action: createCodeChangeRulesTransform() });
 
     const detailedStore = createSettingsStore(setupTestDb());
     detailedStore.updateSettings({ responseStyle: { detail: "detailed", guidance: "" } });
@@ -399,7 +483,7 @@ describe("session-config-builder", () => {
     expect(cfg.systemMessage.content).not.toMatch(/does not authorize|Confirm those first/);
     expect(cfg.systemMessage.content.indexOf("<asking_and_proceeding>"))
       .toBeGreaterThan(cfg.systemMessage.content.indexOf("</response_quality>"));
-    expect(cfg.systemMessage.sections.code_change_rules).toEqual({ action: createCodeChangeRulesTransform(false) });
+    expect(cfg.systemMessage.sections.code_change_rules).toEqual({ action: createCodeChangeRulesTransform() });
     expect(cfg.systemMessage.content).toContain("Prefer concise summaries.");
     expect(cfg.systemMessage.content).toContain("<research_behavior>");
     expect(cfg.systemMessage.content).not.toContain("<work_reference_links>");
@@ -739,7 +823,7 @@ describe("session-config-builder", () => {
       callbacks: createCallbacks({ resolveEffectiveSessionCwd: () => TEST_REPO_ROOT }),
     });
 
-    expect(cfg.systemMessage.sections.code_change_rules).toEqual({ action: createCodeChangeRulesTransform(true) });
+    expect(cfg.systemMessage.sections.code_change_rules).toEqual({ action: createCodeChangeRulesTransform(STAGING_INSTRUCTIONS) });
     const transform = cfg.systemMessage.sections.code_change_rules?.action;
     expect(typeof transform === "function" && transform("")).toContain("staging_deploy");
   });
@@ -756,7 +840,7 @@ describe("session-config-builder", () => {
       callbacks: createCallbacks({ resolveEffectiveSessionCwd: () => TEST_REPO_ROOT }),
     });
 
-    expect(cfg.systemMessage.sections.code_change_rules).toEqual({ action: createCodeChangeRulesTransform(false) });
+    expect(cfg.systemMessage.sections.code_change_rules).toEqual({ action: createCodeChangeRulesTransform() });
     expect(cfg.excludedTools).toEqual(expect.arrayContaining(STAGING_TOOLS));
     const transform = cfg.systemMessage.sections.code_change_rules?.action;
     expect(typeof transform === "function" && transform("")).not.toContain("staging_deploy");

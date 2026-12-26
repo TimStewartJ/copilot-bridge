@@ -76,9 +76,10 @@ export const LONG_RUNNING_WORK_GUIDANCE = `
 const codingModeStatementRemovers = new Map<string, (content: string) => string>();
 
 /** Drops the runtime's coding-mode line, searching only between identity and tone sections. */
-export function createCodingModeStatementRemover(identityText: string): (content: string) => string {
+export function createCodingModeStatementRemover(identityText: string, toneText = "<response_style>"): (content: string) => string {
   // One function per identity keeps rebuilt session configs deep-equal.
-  const cached = codingModeStatementRemovers.get(identityText);
+  const cacheKey = JSON.stringify([identityText, toneText]);
+  const cached = codingModeStatementRemovers.get(cacheKey);
   if (cached) return cached;
   if (codingModeStatementRemovers.size >= 16) {
     codingModeStatementRemovers.delete(codingModeStatementRemovers.keys().next().value!);
@@ -88,14 +89,16 @@ export function createCodingModeStatementRemover(identityText: string): (content
     if (!content.startsWith(identityText)) return content;
     const start = content.indexOf(statement, identityText.length);
     // The runtime renders it before the tone section, which holds user-authored style guidance.
-    const toneStart = content.indexOf("<response_style>", identityText.length);
+    const toneStart = content.indexOf(toneText, identityText.length);
     if (start < 0 || (toneStart >= 0 && start > toneStart)) return content;
+    // With no tone text to stop at, only a statement right after the identity is surely the CLI's.
+    if (toneStart < 0 && content.slice(identityText.length, start).trim()) return content;
     const before = content.slice(0, start).replace(/[^\S\r\n]*$/, "");
     const after = content.slice(start + statement.length);
     // On its own line the statement takes its trailing blank lines with it; inline, only itself.
     return /(?:^|\n)$/.test(before) ? before + after.replace(/^[^\S\r\n]*(?:\r?\n)+/, "") : before + after;
   };
-  codingModeStatementRemovers.set(identityText, remover);
+  codingModeStatementRemovers.set(cacheKey, remover);
   return remover;
 }
 
@@ -177,15 +180,21 @@ export function ensureCodeChangeQualityRules(content: string): string {
   return trimmed ? `${trimmed}\n${block}` : block;
 }
 
-/** code_change_rules: appends staging instructions after ensuring code-change rules. */
-function ensureCodeChangeQualityRulesWithStaging(content: string): string {
-  const base = ensureCodeChangeQualityRules(content);
-  return base ? `${base}\n\n${STAGING_INSTRUCTIONS}` : STAGING_INSTRUCTIONS;
-}
+const stagingRulesTransforms = new Map<string, (content: string) => string>();
 
-/** code_change_rules: returns a cached transform for project-folder sessions. */
-export function createCodeChangeRulesTransform(appendStaging: boolean): (content: string) => string {
-  return appendStaging ? ensureCodeChangeQualityRulesWithStaging : ensureCodeChangeQualityRules;
+/** code_change_rules: backfills the rules, then appends the staging text when there is one. */
+export function createCodeChangeRulesTransform(stagingText?: string): (content: string) => string {
+  if (!stagingText) return ensureCodeChangeQualityRules;
+  // One function per text keeps rebuilt session configs deep-equal.
+  const cached = stagingRulesTransforms.get(stagingText);
+  if (cached) return cached;
+  if (stagingRulesTransforms.size >= 16) stagingRulesTransforms.delete(stagingRulesTransforms.keys().next().value!);
+  const transform = (content: string): string => {
+    const base = ensureCodeChangeQualityRules(content);
+    return base ? `${base}\n\n${stagingText}` : stagingText;
+  };
+  stagingRulesTransforms.set(stagingText, transform);
+  return transform;
 }
 
 /** last_instructions: response length is owned by the Bridge response-style setting. */

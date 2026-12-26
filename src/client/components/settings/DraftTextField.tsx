@@ -19,6 +19,12 @@ function writeStored(key: string, text: string | null): void {
   } catch {}
 }
 
+/** Holds text as this field's unsaved edit, unless it already has one. */
+export function keepDraftText(storageKey: string, text: string): void {
+  const storageId = `${STORAGE_PREFIX}${storageKey}`;
+  if (readStored(storageId) === null) writeStored(storageId, text);
+}
+
 /** Saved on request; unsaved text lives in sessionStorage until the server accepts it. */
 export function DraftTextField({
   storageKey,
@@ -27,6 +33,7 @@ export function DraftTextField({
   help,
   value,
   onCommit,
+  onCancel,
   multiline = false,
   rows = 3,
   placeholder,
@@ -42,6 +49,7 @@ export function DraftTextField({
   help?: React.ReactNode;
   value: string;
   onCommit: (text: string) => void;
+  onCancel?: () => void;
   multiline?: boolean;
   rows?: number;
   placeholder?: string;
@@ -112,6 +120,9 @@ export function DraftTextField({
   const cancel = () => {
     setText(value);
     setRestored(false);
+    // onCancel may unmount the field before the effect above clears it.
+    writeStored(storageId, null);
+    onCancel?.();
   };
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     if (event.key === "Escape" && dirty) {

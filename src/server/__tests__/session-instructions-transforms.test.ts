@@ -83,10 +83,10 @@ describe("system prompt section transforms", () => {
 
     expect(ensureCodeChangeQualityRules("* Keep changes surgical.")).toContain("Fix the root cause and core ask");
 
-    const plain = createCodeChangeRulesTransform(false);
-    const staged = createCodeChangeRulesTransform(true);
-    expect(createCodeChangeRulesTransform(false)).toBe(plain);
-    expect(createCodeChangeRulesTransform(true)).toBe(staged);
+    const plain = createCodeChangeRulesTransform();
+    const staged = createCodeChangeRulesTransform(STAGING_INSTRUCTIONS);
+    expect(createCodeChangeRulesTransform()).toBe(plain);
+    expect(createCodeChangeRulesTransform(STAGING_INSTRUCTIONS)).toBe(staged);
     expect(staged(generic)).toBe(`${backfilled}\n\n${STAGING_INSTRUCTIONS}`);
     const hashes = [plain, staged].map((action) =>
       fingerprintPromptConfig({ systemMessage: { sections: { code_change_rules: { action } } } }).sections,

@@ -16,6 +16,7 @@ import type { HelmBridgeFacade, HelmSessionSummary } from "./helm/helm-tools.js"
 import { SpeechSetup } from "./voice/speech-setup.js";
 import { createVoiceRuntime, type VoiceRuntime } from "./voice/voice-runtime.js";
 import { resolveRuntimePaths } from "./runtime-paths.js";
+import { PromptInspector } from "./prompt-inspector.js";
 import { setSettingsGetter } from "./providers/index.js";
 import { createServerShutdownCoordinator, type ServerShutdownCoordinator } from "./shutdown-coordinator.js";
 
@@ -154,6 +155,7 @@ export function createApiServices(ctx: AppContext, options: ApiServiceOptions = 
     });
     ctx.helmThinker.start();
   }
+  ctx.promptInspector ??= new PromptInspector(ctx);
   setSettingsGetter(() => ctx.settingsStore.getSettings());
 
   ctx.globalBus.subscribe((event) => {

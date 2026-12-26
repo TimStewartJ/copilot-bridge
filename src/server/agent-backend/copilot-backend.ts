@@ -930,6 +930,7 @@ function prepareCopilotSessionConfig(
     pendingInteractionEvents = false,
     subagents,
     fusionContextTokens: requestedFusionContext,
+    sectionTransforms: _sectionTransforms,
     ...callerConfig
   } = config;
   const fusionContextTokens = typeof requestedFusionContext === "number" && requestedFusionContext > 0
@@ -1526,6 +1527,11 @@ export class CopilotBackend implements AgentBackend {
       if (this.modelCatalog === catalog) this.modelCatalog = undefined;
       throw error;
     }
+  }
+
+  async listInstructionFiles(projectPaths: string[]): Promise<Array<{ path: string; content: string }>> {
+    const { sources } = await this.rpc("backend.listInstructionFiles", () => this.client.rpc.instructions.discover({ projectPaths }));
+    return sources.map(({ sourcePath, content }) => ({ path: sourcePath, content }));
   }
 
   async listSessions(): Promise<AgentSessionSummary[]> {

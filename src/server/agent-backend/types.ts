@@ -537,6 +537,9 @@ export interface AgentBackend {
   /** List models available to the active backend account/subscription. */
   listModels(): Promise<AgentModelInfo[]>;
 
+  /** Instruction files the runtime finds for the user and these folders. */
+  listInstructionFiles?(projectPaths: string[]): Promise<Array<{ path: string; content: string }>>;
+
   /** List existing sessions known to the backend. */
   listSessions(): Promise<AgentSessionSummary[]>;
 

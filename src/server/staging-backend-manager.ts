@@ -62,6 +62,7 @@ import {
 } from "./staging-command-utils.js";
 import { log } from "./staging-log.js";
 import { parseJsonc } from "./jsonc.js";
+import { selectCopilotLogin } from "./copilot-login.js";
 import { clearSearchIndex } from "./search-chat-store.js";
 import { isolateStagingRuntimeState } from "./staging-seed-state.js";
 
@@ -474,27 +475,6 @@ function resolveStagingPreviewRuntimePaths(
   });
 }
 
-/** Plain account ids (host, login), no secrets; the token stays in the OS credential store. */
-const COPILOT_LOGIN_POINTER_FIELDS = ["loggedInUsers", "lastLoggedInUser"] as const;
-
-/** Plaintext tokens when no keyring; copy only signed-in accounts', to a user-only file. */
-const COPILOT_PLAINTEXT_TOKENS_FIELD = "authTokens";
-
-function signedInTokenEntries(config: Record<string, unknown>): Record<string, unknown> | undefined {
-  const tokens = config[COPILOT_PLAINTEXT_TOKENS_FIELD];
-  if (!tokens || typeof tokens !== "object" || Array.isArray(tokens)) return undefined;
-  const users = [
-    ...(Array.isArray(config.loggedInUsers) ? config.loggedInUsers : []),
-    ...(config.lastLoggedInUser ? [config.lastLoggedInUser] : []),
-  ].flatMap((user) => {
-    const { host, login } = (user ?? {}) as { host?: unknown; login?: unknown };
-    return typeof host === "string" && typeof login === "string" ? [`${host}:${login}`] : [];
-  });
-  const entries = Object.entries(tokens as Record<string, unknown>)
-    .filter(([key]) => users.some((user) => key === user || key.startsWith(`${user}:`)));
-  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
-}
-
 export function resolveDefaultCopilotHome(
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
@@ -521,13 +501,8 @@ export function seedStagingCopilotLogin(
     return false;
   }
 
-  const pointer: Record<string, unknown> = {};
-  for (const field of COPILOT_LOGIN_POINTER_FIELDS) {
-    if (sourceConfig[field] !== undefined) pointer[field] = sourceConfig[field];
-  }
-  if (Object.keys(pointer).length === 0) return false;
-  const tokens = signedInTokenEntries(sourceConfig);
-  if (tokens) pointer[COPILOT_PLAINTEXT_TOKENS_FIELD] = tokens;
+  const pointer = selectCopilotLogin(sourceConfig);
+  if (!pointer) return false;
 
   const targetConfigPath = join(targetCopilotHome, "config.json");
   let targetConfig: Record<string, unknown> = {};

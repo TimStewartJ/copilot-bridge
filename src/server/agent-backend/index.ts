@@ -1,6 +1,6 @@
 // Entry point for AgentBackend; import from here, not @microsoft/copilot-sdk.
 
-import { CopilotClient } from "@microsoft/copilot-sdk";
+import { CopilotClient, type CopilotRequestHandler } from "@microsoft/copilot-sdk";
 
 import { buildCopilotClientOptions } from "../copilot-client-options.js";
 import { CopilotBackend } from "./copilot-backend.js";
@@ -55,6 +55,8 @@ export interface CreateAgentBackendOptions {
   clientEnv?: Record<string, string | undefined>;
   /** Directory for the scratch Copilot home that agent shells use; see agent-shell-env.ts. */
   agentShellDir?: string;
+  /** Answers the runtime's model requests in this process instead of letting it send them. */
+  requestHandler?: CopilotRequestHandler;
 }
 
 export function createAgentBackend(opts: CreateAgentBackendOptions): AgentBackend {
@@ -62,7 +64,8 @@ export function createAgentBackend(opts: CreateAgentBackendOptions): AgentBacken
     case "copilot": {
       const options = buildCopilotClientOptions(opts.clientEnv);
       // npm-loader.js forwards to a native child, so fencing must verify both processes.
-      return new CopilotBackend(new CopilotClient(options), { localStdioOwnership: true, agentShellDir: opts.agentShellDir });
+      const client = new CopilotClient({ ...options, ...(opts.requestHandler ? { models: { requestHandler: opts.requestHandler } } : {}) });
+      return new CopilotBackend(client, { localStdioOwnership: true, agentShellDir: opts.agentShellDir });
     }
     default: {
       const _exhaustive: never = opts.kind;

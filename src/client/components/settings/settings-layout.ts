@@ -44,6 +44,7 @@ export const SETTINGS_SECTIONS = [
   { id: "appearance", category: "general", title: "Appearance", keywords: ["theme", "dark", "light", "motion", "app icon", "favicon"] },
   { id: "response-style", category: "assistant", title: "Response style", keywords: ["detail", "concise", "detailed", "adaptive", "style guidance", "tone"] },
   { id: "instructions", category: "assistant", title: "Instructions", keywords: ["identity", "custom instructions", "system prompt"] },
+  { id: "prompt-inspector", category: "assistant", title: "What the agent sees", keywords: ["system prompt", "prompt inspector", "tools", "raw", "context", "messages", "request"] },
   { id: "image-generation", category: "assistant", title: "Image generation", keywords: ["images", "generate", "edit"] },
   { id: "computer-use", category: "assistant", title: "Computer use", keywords: ["desktop", "control apps", "cua"] },
   { id: "models", category: "models", title: "Models", keywords: ["tiers", "fast", "standard", "deep", "effort", "context", "what runs on which tier", "new chats", "helm brief", "home brief", "trigger workers", "helpers", "reviewers", "small jobs"] },

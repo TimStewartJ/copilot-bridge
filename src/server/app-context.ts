@@ -54,6 +54,7 @@ import type { HelmThinkerStore } from "./helm/thinker/store.js";
 import type { HelmThinker } from "./helm/thinker/thinker.js";
 import type { VoiceRuntime } from "./voice/voice-runtime.js";
 import type { CuaDriverInstaller } from "./cua-driver.js";
+import type { PromptInspector } from "./prompt-inspector.js";
 
 export interface AppContext {
   taskStore: TaskStore;
@@ -140,6 +141,8 @@ export interface AppContext {
   helmThinkerStore?: HelmThinkerStore;
   /** Helm's passes over every Bridge that write Home's brief and Helm's memory; made with Helm. */
   helmThinker?: HelmThinker;
+  /** Captures what a new chat's agent is sent; made with the API services. */
+  promptInspector?: PromptInspector;
   /** Local speech engine and installer for chat mic transcription. */
   voiceRuntime?: VoiceRuntime;
   isStaging?: boolean;

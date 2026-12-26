@@ -29,6 +29,7 @@ import {
   SettingsCategoryNav,
 } from "./settings";
 import { McpServersSection } from "./settings/McpServersSection";
+import { PromptInspectorSection } from "./settings/PromptInspectorSection";
 import { ContextHygieneSection } from "./settings/ContextHygieneSection";
 import { SkillsSection } from "./settings/SkillsSection";
 import { BrowserSignInSection } from "./settings/BrowserSignInSection";
@@ -335,6 +336,7 @@ export default function SettingsView() {
 
             <CategoryPanel category="assistant" activeCategory={activeCategory}>
               <SystemPromptSection draft={draft} setDraft={setDraft} />
+              <PromptInspectorSection />
               <ImageGenerationSection draft={draft} setDraft={setDraft} />
               <ComputerUseSection draft={draft} setDraft={setDraft} />
               <ContextHygieneSection draft={draft} setDraft={setDraft} />
