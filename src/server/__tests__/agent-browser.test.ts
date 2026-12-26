@@ -115,6 +115,8 @@ describe("agent-browser wrapper", () => {
     lstatSyncMock.mockImplementation(() => {
       throw Object.assign(new Error("missing"), { code: "ENOENT" });
     });
+    // With a display, a browser with a window depends on the agent-browser version too.
+    vi.stubEnv("DISPLAY", undefined);
   });
 
   afterEach(() => {

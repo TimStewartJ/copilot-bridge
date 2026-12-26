@@ -76,6 +76,11 @@ const HARDWARE_WEBGL_SWITCH = "--use-angle=vulkan";
 // agent-text-audit: format (Chrome's command line switches)
 const GRAPHICS_SWITCH = /^--(?:use-(?:angle|gl|vulkan)|disable-(?:gpu|webgl|3d-apis))(?:=|$)/;
 
+/** Fits nearly every screen, and shows about as much of a page as a headless browser does. */
+const WINDOW_SIZE_SWITCH = "--window-size=1280,800";
+// agent-text-audit: format (Chrome's command line switches)
+const WINDOW_SWITCH = /^--(?:window-(?:size|position)|start-(?:maximized|fullscreen)|kiosk)(?:=|$)/;
+
 const SYSTEM_BROWSER_CACHE_MS = 60_000;
 const AGENT_BROWSER_CONFIG_CACHE_MS = 5_000;
 
@@ -192,12 +197,12 @@ export function browserUserAgent(build: BrowserBuildDiagnostics, platformName: P
   return build.kind === "edge" ? `${base} Edg/${version}` : base;
 }
 
-/** The arguments of a list separated by newlines when it has any, else by commas. */
+/** Split at newlines when there are any, else at commas, except the one in `1280,800`. */
 export function parseBrowserArgs(value: unknown): string[] {
   const parts = Array.isArray(value)
     ? value.filter((part): part is string => typeof part === "string")
     : typeof value === "string"
-      ? value.split(value.includes("\n") ? /\r?\n/ : ",")
+      ? value.split(value.includes("\n") ? /\r?\n/ : /(?<!=\d+),|,(?!\d+\s*(?:,|$))/)
       : [];
   return parts.map((part) => part.trim()).filter(Boolean);
 }
@@ -318,6 +323,15 @@ export async function resolveBrowserLaunch(
     }
   }
 
+  const splitsAtCommas = async (): Promise<boolean> => {
+    const version = await options.readAgentBrowserVersion?.();
+    return !version || isVersionBelow(version, COMMA_SAFE_ARGS_VERSION);
+  };
+  // Left alone, Chrome opens the size this profile had last, or a narrow upright one under Xvfb.
+  if (platform() === "linux" && headed && env.DISPLAY && !args.some((arg) => WINDOW_SWITCH.test(arg)) && !await splitsAtCommas()) {
+    args.push(WINDOW_SIZE_SWITCH);
+  }
+
   let userAgentOverride = env.AGENT_BROWSER_USER_AGENT?.trim() || config.userAgent;
   const ownSwitch = args.filter((arg) => arg.startsWith(USER_AGENT_SWITCH)).at(-1);
   let userAgent = userAgentOverride ?? ownSwitch?.slice(USER_AGENT_SWITCH.length);
@@ -325,11 +339,10 @@ export async function resolveBrowserLaunch(
     userAgent = browserUserAgent(await describeBrowserBuild(executable));
     // A browser with a window sends this by itself; only a headless one calls itself that.
     if (userAgent && !headed) {
-      const version = await options.readAgentBrowserVersion?.();
-      if (version && !isVersionBelow(version, COMMA_SAFE_ARGS_VERSION)) {
-        args.push(`${USER_AGENT_SWITCH}${userAgent}`);
-      } else {
+      if (await splitsAtCommas()) {
         userAgentOverride = userAgent;
+      } else {
+        args.push(`${USER_AGENT_SWITCH}${userAgent}`);
       }
     }
   }
