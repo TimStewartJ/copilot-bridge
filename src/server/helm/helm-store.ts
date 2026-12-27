@@ -152,6 +152,34 @@ export function createHelmStore(db: DatabaseSync) {
     });
   }
 
+  /** May name chats that have left Multiview; the next swap drops them. */
+  function listOrder(): string[] {
+    type OrderRow = { sessionId: string };
+    const rows = db.prepare("SELECT sessionId FROM helm_order ORDER BY position").all() as OrderRow[];
+    return rows.map((row) => row.sessionId);
+  }
+
+  /** Returns false when either chat is not in Multiview. */
+  function swapOrder(a: string, b: string): boolean {
+    return runImmediateTransaction(db, () => {
+      const shown = [...listPins(), ...listOpen().map((record) => record.sessionId)];
+      const order = [...new Set([...listOrder(), ...shown])].filter((id) => shown.includes(id));
+      const first = order.indexOf(a);
+      const second = order.indexOf(b);
+      if (first < 0 || second < 0) return false;
+      order[first] = b;
+      order[second] = a;
+      clearOrder();
+      const insert = db.prepare("INSERT INTO helm_order (sessionId) VALUES (?)");
+      for (const id of order) insert.run(id);
+      return true;
+    });
+  }
+
+  function clearOrder(): void {
+    db.prepare("DELETE FROM helm_order").run();
+  }
+
   function setCurrent(sessionId: string | null): void {
     runImmediateTransaction(db, () => writeCurrent(db, sessionId));
   }
@@ -326,6 +354,8 @@ export function createHelmStore(db: DatabaseSync) {
       if (replacedPin || replacedHelm) {
         db.prepare("DELETE FROM helm_hidden WHERE sessionId = ?").run(newSessionId);
         db.prepare("UPDATE helm_hidden SET sessionId = ? WHERE sessionId = ?").run(newSessionId, oldSessionId);
+        db.prepare("DELETE FROM helm_order WHERE sessionId = ?").run(newSessionId);
+        db.prepare("UPDATE helm_order SET sessionId = ? WHERE sessionId = ?").run(newSessionId, oldSessionId);
       }
       return { replacedPin, replacedHelm };
     });
@@ -335,7 +365,8 @@ export function createHelmStore(db: DatabaseSync) {
 
   return {
     isHelmSession: ownership.has,
-    listPins, setPin, importPins, listHidden, setHidden, clearReturned, promoteToTaskSession, replaceSessionSlot,
+    listPins, setPin, importPins, listHidden, setHidden, clearReturned, listOrder, swapOrder, clearOrder,
+    promoteToTaskSession, replaceSessionSlot,
     legacyArchiveIds: () => (db.prepare(`
       SELECT h.sessionId FROM helm_conversations h LEFT JOIN bridge_session_state s USING (sessionId)
       WHERE h.isOpen = COALESCE(s.archived, 0) AND h.superseded = 0

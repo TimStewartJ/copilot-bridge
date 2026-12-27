@@ -59,6 +59,8 @@ export interface HelmStateView {
   pinnedPreviews: Record<string, HelmPanePreview>;
   /** When each hidden Multiview chat returns; a past time means back but not opened yet. */
   hidden: Record<string, string>;
+  /** The user's Multiview arrangement; empty means pins first, then open Helm chats. */
+  order: string[];
   /** The conversation to offer when Helm opened fresh: the most recent one with history. */
   resumable: HelmConversationView | null;
   /** All archived Helm conversations, most recently active first. */
@@ -255,6 +257,19 @@ export class HelmService {
     return this.listHidden();
   }
 
+  /** Trades two chats' places in Multiview on every device. */
+  swapOrder(a: string, b: string): string[] {
+    if (!this.store.swapOrder(a, b)) throw new HelmError("This chat is no longer in Multiview.", 404);
+    this.announce();
+    return this.store.listOrder();
+  }
+
+  clearOrder(): string[] {
+    this.store.clearOrder();
+    this.announce();
+    return [];
+  }
+
   isHelmSession(sessionId: string | undefined | null): boolean {
     return this.store.isHelmSession(sessionId);
   }
@@ -439,6 +454,7 @@ export class HelmService {
       pinnedReplyAt: Object.fromEntries(this.pinnedReplyAt),
       pinnedPreviews,
       hidden: this.listHidden(),
+      order: this.store.listOrder(),
       resumable: resumable ? await this.view(resumable, pinnedIds) : null,
       recent: await mapWithConcurrency(others.filter((record) => !record.isOpen), 8, (record) => this.view(record, pinnedIds)),
     };

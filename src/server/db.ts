@@ -578,6 +578,12 @@ function initSchema(db: DatabaseSync): void {
       until TEXT NOT NULL
     );
 
+    -- The user's Multiview arrangement; empty until they first swap two chats.
+    CREATE TABLE IF NOT EXISTS helm_order (
+      position INTEGER PRIMARY KEY,
+      sessionId TEXT NOT NULL UNIQUE
+    );
+
     -- Helm's brief and memory: layered memory, one row per run (with its brief), item states, feedback,
     -- routine things it handled (undoable) and its settings.
     CREATE TABLE IF NOT EXISTS helm_memory (

@@ -3,7 +3,7 @@ import { createPath, MemoryRouter, Router, type To } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { HELM_DRAFT_COMPOSER_KEY } from "../lib/composer-key";
 import { createKeyEventDom } from "../test-modal-dialog-dom";
-import { createReactDomHarness, findAllByTag, getReactProps, waitUntilAct, type ReactDomHarness } from "../test-react-harness";
+import { advanceTimersByTimeAct, createReactDomHarness, findAllByTag, getReactProps, waitUntilAct, type ReactDomHarness } from "../test-react-harness";
 import type { HelmConversation, HelmState } from "./helm-api";
 import type { HelmViewProps } from "./HelmView";
 import type { Session, Task } from "../api";
@@ -57,6 +57,7 @@ const api = vi.hoisted(() => ({
   resumeHelmConversation: vi.fn(),
   deleteHelmConversation: vi.fn(),
   putHelmHidden: vi.fn(),
+  swapHelmOrder: vi.fn(async (_a: string, _b: string): Promise<string[]> => []),
   sendChatMessage: vi.fn(),
   patchSettings: vi.fn(),
   sendMaterializedFirstPrompt: vi.fn(),
@@ -433,13 +434,16 @@ describe("HelmView", () => {
       await harness.act(() => findButton(harness.dom.container, props => props["aria-label"] === `Rearrange ${from}`).onClick());
       await harness.act(() => findButton(harness.dom.container, (_, text) => text === to).onClick());
     };
+    // The server's own list and swap, as another device would also see them.
+    let saved = pins;
+    api.swapHelmOrder.mockImplementation(async (a, b) => saved = saved.map((id) => id === a ? b : id === b ? a : id));
     const upload = vi.spyOn(target, "querySelector").mockReturnValue({ dataset: { draftInFlight: "busy" } });
     await drop();
-    await drop("B", "6G");
+    await drop("B", "7G");
     expect(labels()[1]).toBe("B");
     upload.mockRestore();
     await drop();
-    state.helm = helmState({ open: open.map((pane) => ({ ...pane, waiting: pane.sessionId === "B" })) });
+    state.helm = helmState({ order: saved, open: open.map((pane) => ({ ...pane, waiting: pane.sessionId === "B" })) });
     await show();
     expect(labels()).toEqual(["A", "G", "C", "D", "E", "Overflow"]);
     expect(list.textContent).toContain("Reply B");
@@ -460,6 +464,42 @@ describe("HelmView", () => {
     await harness.act(() => findButton(harness.dom.container, p => p["aria-label"] === "Close preview").onClick());
     expect(labels()).toEqual(before);
     expect(state.chatViews.B!.urlOwner).toBe(true);
+  });
+
+  it("follows another device's arrangement, but keeps the pane that holds an unsent image", async ({ onTestFinished }) => {
+    await harness.cleanup();
+    harness = await createReactDomHarness({ installDom: installDialogDom });
+    const open = Array.from("ABCDEFG", (id) => conversation({ sessionId: id, title: id }));
+    state.helm = helmState({ open, order: [..."GFEDCBA"] });
+    const panes = () => findAllByTag(harness.dom.container, "SECTION");
+    const labels = () => panes().map((pane) => getReactProps(pane)?.["aria-label"]).join("");
+    await render();
+    expect(labels()).toBe("GFEDCOverflow");
+    expect(state.chatViewMounts).toBe(5);
+    state.helm = helmState({ open, order: [..."GFEDABC"] });
+    await render();
+    expect(labels()).toBe("GFEDAOverflow");
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const upload = vi.spyOn(panes()[4], "querySelector").mockReturnValue({ dataset: { draftInFlight: "image" } });
+    state.helm = helmState({ open, order: [..."GFEDCBA"] });
+    await render();
+    expect(labels()).toBe("GFEDAOverflow");
+    upload.mockRestore();
+    await advanceTimersByTimeAct(harness.act, 2_000);
+    expect(labels()).toBe("GFEDCOverflow");
+  });
+
+  it("puts a swap back when the server refuses it", async () => {
+    await harness.cleanup();
+    harness = await createReactDomHarness({ installDom: installDialogDom });
+    state.helm = helmState({ open: Array.from("ABCDEFG", (id) => conversation({ sessionId: id, title: id })) });
+    api.swapHelmOrder.mockRejectedValueOnce(new Error("This chat is no longer in Multiview."));
+    await render();
+    await harness.act(() => findButton(harness.dom.container, (p) => p["aria-label"] === "Rearrange A").onClick());
+    await harness.act(() => findButton(harness.dom.container, (_, text) => text === "7G").onClick());
+    expect(findAllByTag(harness.dom.container, "SECTION").map((pane) => getReactProps(pane)?.["aria-label"]).join("")).toBe("ABCDEOverflow");
+    expect(harness.dom.container.textContent).toContain("no longer in Multiview");
   });
 
   it("restores existing task pins and keeps automatic and recent Helm toggles independent of session ownership", async () => {
@@ -525,6 +565,19 @@ describe("HelmView", () => {
     expect(panes()).toEqual(["Yesterday", "Morning triage"]);
     expect(state.chatViews[recent.sessionId]!.warmOnOpen).toBe(false);
     for (const mutation of Object.values(api)) expect(mutation).not.toHaveBeenCalled();
+  });
+
+  it("offers no composer until both the pins and the open chats have loaded", async () => {
+    queryClient.removeQueries({ queryKey: helmPinsQueryKey });
+    const { fetchHelmPins } = await import("./helm-api");
+    let loadPins!: (ids: string[]) => void;
+    vi.mocked(fetchHelmPins).mockReturnValueOnce(new Promise((resolve) => { loadPins = resolve; }));
+    state.helm = helmState({ open: [conversation({})] });
+    await render();
+    expect(state.chatViewMounts).toBe(0);
+    await harness.act(async () => loadPins([]));
+    await waitUntilAct(harness.act, () => state.chatViewMounts > 0);
+    expect(Object.keys(state.chatViews)).toEqual([SESSION_A]);
   });
 
   it("keeps an unsent Helm draft on failure and carries it into the new pinned task chat on retry", async () => {

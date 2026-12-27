@@ -20,7 +20,6 @@ import {
 import { queryKeys } from "../queryClient";
 import { helmStateQueryKey } from "../helm/helm-api";
 import { helmPinsQueryKey } from "../helm/helm-pins";
-import { readPaneOrder, savePaneOrder } from "../helm/HelmReorder";
 import { useToast } from "../useToast";
 
 function statusRank(status: SessionResetJobSummary["status"]): number {
@@ -213,13 +212,6 @@ export function SessionResetJobsProvider({
     }
 
     const targetSessionId = job.sessionId;
-    if (targetSessionId) {
-      // Keep saved Helm Multiview order aligned even if HelmView was unmounted during handoff.
-      const savedOrder = readPaneOrder();
-      if (savedOrder.includes(job.sourceSessionId)) {
-        savePaneOrder(savedOrder.map((id) => (id === job.sourceSessionId ? targetSessionId : id)));
-      }
-    }
     if (navigated || !targetSessionId) {
       showToast({
         id: toastId,

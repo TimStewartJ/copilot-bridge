@@ -29,28 +29,34 @@ describe("helm layout", () => {
     expect(isHelmBriefVisible({ pane, wide, openCount, mode })).toBe(visible);
   });
 
-  it("keeps the focused Helm and the ones wanting the user in the grid, in opened order", () => {
-    const open = ["a", "b", "c", "d", "e", "f", "g", "h"].map((id, index) => helm(id, { lastActiveAt: `2026-09-18T0${index}:00:00.000Z` }));
-    open[0] = { ...open[0]!, waiting: true };
-    const options = { focusedId: "b", pins: new Set(["d"]), isUnread: (entry: HelmConversation) => entry.sessionId === "c" };
-    expect(splitHelmGrid(open.slice(0, 6), options).grid).toEqual(open.slice(0, 6));
-    const { grid, overflow, automaticTarget } = splitHelmGrid(open, options);
-    expect(grid.map(({ sessionId }) => sessionId)).toEqual(["a", "b", "c", "d", "h"]);
-    expect(overflow.map(({ sessionId }) => sessionId)).toEqual(["e", "f", "g"]);
-    expect(automaticTarget?.sessionId).toBe("h");
-    const pins = new Set(["d", "e", "f", "g", "h"]);
-    open[7]!.replying = true;
-    const crowded = splitHelmGrid(open, { ...options, pins });
-    expect(crowded.grid.map(({ sessionId }) => sessionId)).toEqual(["b", "d", "e", "f", "g"]);
-    expect(crowded.automaticTarget?.sessionId).toBe("b");
-    const order = ["h", "g", "f", "e", "d", "c", "b", "a"];
-    const manual = splitHelmGrid(open, { ...options, order });
-    expect(manual.grid.map(pane => pane.sessionId)).toEqual(order.slice(0, 5));
-    expect(manual.overflow.map(pane => pane.sessionId)).toEqual(["c", "b", "a"]);
-    const larger = splitHelmGrid([...open, helm("new")], { ...options, order });
-    expect(larger.grid).toEqual(manual.grid);
-    const smaller = splitHelmGrid([...open.slice(0, 3), helm("new")], { ...options, order });
-    expect(smaller.grid.map(pane => pane.sessionId)).toEqual(["c", "b", "a", "new"]);
+  it("gives chats the same places whatever this device focuses and whichever chats are active", () => {
+    const ids = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    const open = ids.map((id) => helm(id));
+    const busier = ids.map((id, index) => helm(id, { lastActiveAt: `2026-09-18T0${index}:00:00.000Z`, waiting: id === "h" }));
+    const split = (panes: HelmConversation[], focusedId: string | null, order?: string[]) => {
+      const { grid, overflow } = splitHelmGrid(panes, { focusedId, pins: new Set(["d"]), isUnread: (entry) => entry.sessionId === "g", order });
+      return [grid, overflow].map((part) => part.map(({ sessionId }) => sessionId).join(""));
+    };
+    expect(split(open.slice(0, 6), "b")).toEqual(["abcdef", ""]);
+    expect(split(open, null)).toEqual(["abcde", "fgh"]);
+    expect(split(busier, "h")).toEqual(["abcde", "fgh"]);
+    const order = ["h", "gone", "g", "f", "e", "d", "c", "b", "a"];
+    expect(split(open, null, order)).toEqual(["hgfed", "cba"]);
+    expect(split([...busier, helm("new")], "a", order)).toEqual(["hgfed", "cba" + "new"]);
+    expect(split([...open.slice(0, 3), helm("new")], "a", order)).toEqual(["cbanew", ""]);
+  });
+
+  it("keeps an unsent draft's pane in the grid when a new chat or a swap would push it out", () => {
+    const open = ["a", "b", "c", "d", "e", "f", "g"].map((id) => helm(id));
+    const { grid, overflow } = splitHelmGrid(open, { focusedId: null, pins: new Set(), isUnread: () => false, keep: new Set(["f"]) });
+    expect([grid, overflow].map((part) => part.map(({ sessionId }) => sessionId).join(""))).toEqual(["abcdf", "eg"]);
+  });
+
+  it("offers to replace the pane the user would miss least", () => {
+    const open = ["a", "b", "c", "d", "e", "f", "g"].map((id) => helm(id, { waiting: id === "d" }));
+    const target = (focusedId: string, pins: string[]) => splitHelmGrid(open, { focusedId, pins: new Set(pins), isUnread: () => false }).automaticTarget?.sessionId;
+    expect(target("e", ["c"])).toBe("b");
+    expect(target("b", ["a", "c", "d", "e"])).toBe("b");
   });
 
   it("gives open Helms different colours, and opening another does not recolour the rest", () => {

@@ -73,12 +73,3 @@ export function formatReturn(at: string | Date, now = new Date()): string {
   const year = date.getFullYear() === now.getFullYear() ? undefined : "numeric";
   return `${date.toLocaleDateString(undefined, { month: "short", day: "numeric", year })}, ${time}`;
 }
-
-/** Keeps hidden chats at their old places in a saved order, so they return where they were. */
-export function keepHiddenPlaces(next: readonly string[], sequence: readonly string[], hidden: ReadonlyMap<string, string>): string[] {
-  const result = [...next];
-  sequence.forEach((id, index) => {
-    if (hidden.has(id) && !result.includes(id)) result.splice(index, 0, id);
-  });
-  return result;
-}

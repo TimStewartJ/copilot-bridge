@@ -86,6 +86,27 @@ export function createHelmRouter(helm: HelmService): express.Router {
     }
   });
 
+  router.post("/order/swap", (req, res) => {
+    const a: unknown = req.body?.a;
+    const b: unknown = req.body?.b;
+    if (!isHelmPinId(a) || !isHelmPinId(b) || a === b) {
+      return res.status(400).json({ error: "Provide the full IDs of two different chats." });
+    }
+    try {
+      res.json(helm.swapOrder(a, b));
+    } catch (error) {
+      sendError(res, error);
+    }
+  });
+
+  router.delete("/order", (_req, res) => {
+    try {
+      res.json(helm.clearOrder());
+    } catch (error) {
+      sendError(res, error);
+    }
+  });
+
   router.post("/conversations", async (req, res) => {
     const body = req.body && typeof req.body === "object" ? req.body as Record<string, unknown> : {};
     try {

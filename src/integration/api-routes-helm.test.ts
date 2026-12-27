@@ -83,6 +83,22 @@ describe("Helm routes", () => {
     expect(changed).toHaveBeenCalledTimes(2);
   });
 
+  it("saves the Multiview arrangement and tells every device", async () => {
+    const { app, ctx } = createTestApp();
+    const [a, b, unknown] = [1, 2, 3].map((n) => `aaaaaaaa-0000-4000-8000-00000000000${n}`);
+    ctx.helm!.importPins([a!, b!]);
+    const changed = vi.fn();
+    ctx.globalBus.subscribe((event) => { if (event.type === "helm:changed") changed(); });
+    await request(app).post("/api/helm/order/swap").send({ a, b: a }).expect(400);
+    await request(app).post("/api/helm/order/swap").send({ a, b: "short" }).expect(400);
+    await request(app).post("/api/helm/order/swap").send({ a, b: unknown }).expect(404);
+    expect((await request(app).post("/api/helm/order/swap").send({ a, b }).expect(200)).body).toEqual([b, a]);
+    expect((await request(app).get("/api/helm")).body.order).toEqual([b, a]);
+    expect((await request(app).delete("/api/helm/order").expect(200)).body).toEqual([]);
+    expect((await request(app).get("/api/helm")).body.order).toEqual([]);
+    expect(changed).toHaveBeenCalledTimes(2);
+  });
+
   it("saves a separate model and effort for the Helm brief", async () => {
     const { app } = createTestApp();
     const patched = await request(app).patch("/api/settings").send({ modelRoles: { helm: { model: "claude-opus-5", reasoningEffort: "high" } } });

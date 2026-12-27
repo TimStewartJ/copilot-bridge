@@ -37,6 +37,8 @@ export interface HelmState {
   pinnedPreviews?: Record<string, HelmPanePreview>;
   /** When each hidden Multiview chat returns; a past time means back but not opened yet. */
   hidden?: Record<string, string>;
+  /** The user's arrangement, shared by every device; may name chats no longer in Multiview. */
+  order?: string[];
   /** Offered when Helm opened fresh: the most recent conversation with history. */
   resumable: HelmConversation | null;
   recent: HelmConversation[];
@@ -65,6 +67,10 @@ export const putHelmHidden = (sessionId: string, until: string | null) =>
 
 export const markReturnedHelmOpened = (sessionId: string, until: string) =>
   helmRequest<Record<string, string>>(`/hidden/${encodeURIComponent(sessionId)}/opened`, { method: "POST", body: JSON.stringify({ until }) });
+
+export const swapHelmOrder = (a: string, b: string) =>
+  helmRequest<string[]>("/order/swap", { method: "POST", body: JSON.stringify({ a, b }) });
+export const clearHelmOrder = () => helmRequest<string[]>("/order", { method: "DELETE" });
 
 export const fetchHelmState = (signal?: AbortSignal) => helmRequest<HelmState>("", { signal });
 export const createHelmConversation = (options: { model?: string; card?: HelmCard } = {}) =>

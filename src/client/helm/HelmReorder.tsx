@@ -1,31 +1,9 @@
 import { createContext, useContext, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { DndContext, DragOverlay, PointerSensor, useDraggable, useDroppable, useSensor, useSensors, type CollisionDetection } from "@dnd-kit/core";
 import { GripVertical, RotateCcw } from "lucide-react";
-import { API_BASE } from "../api";
 import Sheet from "../design/Sheet";
 import { cx, DS } from "../design/tokens";
 import { paneSource, paneTitle, type HelmPane } from "./helm-panes";
-
-const ORDER_KEY = `bridge:helm-layout:${API_BASE}`;
-
-export function readPaneOrder(): string[] {
-  try {
-    const value: unknown = JSON.parse(window.sessionStorage?.getItem(ORDER_KEY) ?? "[]");
-    if (Array.isArray(value) && value.every(id => typeof id === "string")) return [...new Set<string>(value)];
-    throw new Error("Invalid pane order");
-  } catch (error) {
-    console.warn("Cannot read Helm layout.", error);
-    return [];
-  }
-}
-
-export function savePaneOrder(order: string[]) {
-  try {
-    window.sessionStorage?.setItem(ORDER_KEY, JSON.stringify(order));
-  } catch (error) {
-    console.warn("Cannot save Helm layout in this tab.", error);
-  }
-}
 
 const PickPane = createContext<(id: string) => void>(() => {});
 
@@ -86,7 +64,7 @@ export function HelmReorder({ panes, swap, reset, children }: {
           </button>
         ))}
         {reset && <button type="button" className={DS.menu.item} onClick={() => { setPicking(undefined); reset(); }}>
-          <RotateCcw size={14} aria-hidden /> Restore automatic layout
+          <RotateCcw size={14} aria-hidden /> Restore default order
         </button>}
       </Sheet>}
     </PickPane.Provider>

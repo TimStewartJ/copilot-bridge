@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatReturn, hideChoices, keepHiddenPlaces, splitHidden } from "./helm-hidden";
+import { formatReturn, hideChoices, splitHidden } from "./helm-hidden";
 
 describe("hidden Multiview chats", () => {
   it("separates chats still out from ones whose time has come, soonest first", () => {
@@ -30,13 +30,5 @@ describe("hidden Multiview chats", () => {
     const sevenDays = new Date(2026, 8, 25, 9);
     expect(formatReturn(sixDays, now)).toContain(weekday(sixDays));
     expect(formatReturn(sevenDays, now)).not.toContain(weekday(sevenDays));
-  });
-
-  it.each([
-    ["first", ["h", "a", "b"], ["b", "a"], ["h", "b", "a"]],
-    ["between and last", ["a", "h", "b", "i"], ["b", "a"], ["b", "h", "a", "i"]],
-  ])("keeps a hidden chat's place when others swap: %s", (_name, sequence, next, expected) => {
-    const hidden = new Map([["h", ""], ["i", ""]]);
-    expect(keepHiddenPlaces(next, sequence, hidden)).toEqual(expected);
   });
 });

@@ -60,26 +60,17 @@ export function orderPanes<T extends Pick<HelmConversation, "sessionId">>(open: 
   return [...open].sort((a, b) => position(a) - position(b));
 }
 
-/** Focus and pins reserve places before automatic panes compete on activity. */
+/** The shared order decides, not this device's focus or activity. `keep` never leaves the grid. */
 export function splitHelmGrid<T extends PaneActivity>(
   open: readonly T[],
-  options: { focusedId: string | null; pins: ReadonlySet<string>; isUnread: (conversation: T) => boolean; order?: readonly string[]; phone?: boolean },
+  options: { focusedId: string | null; pins: ReadonlySet<string>; isUnread: (conversation: T) => boolean; order?: readonly string[]; keep?: ReadonlySet<string>; phone?: boolean },
 ): { grid: T[]; overflow: T[]; automaticTarget?: T } {
   const ordered = orderPanes(open, options.order);
   if (options.phone || open.length <= HELM_GRID_MAX) return { grid: ordered, overflow: [] };
-  const rank = (conversation: T): number => {
-    if (conversation.sessionId === options.focusedId) return -1;
-    if (options.pins.has(conversation.sessionId)) return 0;
-    const status = helmPaneStatus(conversation, options.isUnread(conversation));
-    return status === "waiting" ? 1 : status === "idle" ? 4 : status === "watching" ? 3 : 2;
-  };
-  const manual = open.some(pane => options.order?.includes(pane.sessionId));
-  const priority = manual ? ordered : [...open].sort((a, b) =>
-    rank(a) - rank(b) || (options.pins.has(a.sessionId) ? 0 : Date.parse(b.lastActiveAt) - Date.parse(a.lastActiveAt)));
-  const chosen = new Set(priority.slice(0, HELM_GRID_MAX - 1));
+  const kept = (pane: T) => options.keep?.has(pane.sessionId) ?? false;
+  const chosen = new Set([...ordered].sort((a, b) => Number(kept(b)) - Number(kept(a))).slice(0, HELM_GRID_MAX - 1));
   const grid = ordered.filter(pane => chosen.has(pane));
   const overflow = ordered.filter(pane => !chosen.has(pane));
-  if (!manual) overflow.sort((a, b) => Number(!!b.waiting) - Number(!!a.waiting));
   // Prefer an unpinned, unfocused, idle pane; on a tie use the slot beside the list.
   const replaceable = (pane: T) => {
     const status = helmPaneStatus(pane, options.isUnread(pane));

@@ -151,6 +151,40 @@ describe("helm store", () => {
     expect(store.listHidden()).toEqual({});
   });
 
+  it("keeps one arrangement for every device, dropping chats that have left Multiview", () => {
+    const db = setupTestDb();
+    const desktop = createHelmStore(db);
+    const phone = createHelmStore(db);
+    desktop.importPins([A, B]);
+    desktop.create(C);
+    expect(desktop.swapOrder(A, D)).toBe(false);
+    expect(desktop.listOrder()).toEqual([]);
+
+    // Pins come first by default, then open Helm chats.
+    expect(desktop.swapOrder(A, C)).toBe(true);
+    expect(phone.listOrder()).toEqual([C, B, A]);
+
+    // A swap made without having seen the first one keeps it.
+    phone.setPin(D, "pinned");
+    phone.swapOrder(B, D);
+    expect(desktop.listOrder()).toEqual([C, D, A, B]);
+
+    // Leaving and coming back keeps the place until something else moves.
+    desktop.setPin(D, "unpinned");
+    expect(desktop.listOrder()).toEqual([C, D, A, B]);
+    desktop.swapOrder(A, B);
+    expect(desktop.listOrder()).toEqual([C, B, A]);
+
+    // A swap made during the hand-over could already have placed the replacement.
+    phone.setPin(D, "pinned");
+    phone.swapOrder(D, A);
+    phone.replaceSessionSlot(C, D);
+    expect(desktop.listOrder()).toEqual([D, B, A]);
+
+    desktop.clearOrder();
+    expect(phone.listOrder()).toEqual([]);
+  });
+
   it("replaces a pinned chat or open Helm pane in its exact Multiview slot", () => {
     const db = setupTestDb();
     const store = createHelmStore(db);

@@ -65,15 +65,16 @@ import {
   type HelmPanePreview,
   type HelmState,
 } from "./helm-api";
-import { helmColors, helmGridClass, helmPaneStatus, helmTileGridClass, orderPanes, splitHelmGrid, type HelmPaneStatus } from "./helm-layout";
+import { helmColors, helmGridClass, helmPaneStatus, helmTileGridClass, splitHelmGrid, type HelmPaneStatus } from "./helm-layout";
 import { clearHelmScreen, composerLeaveWarning, updateHelmScreen } from "./helm-screen";
 import { paneSource, paneTitle, useHelmPanes, type HelmPane } from "./helm-panes";
-import { HelmGrip, HelmReorder, readPaneOrder, savePaneOrder, useHelmGrip } from "./HelmReorder";
+import { HelmGrip, HelmReorder, useHelmGrip } from "./HelmReorder";
+import { useHelmOrder } from "./helm-order";
 import { usePinnedChatHeaders, type PinnedChatActions } from "./PinnedChatHeaders";
 import { PaneFrame } from "./PaneFrame";
 import { usePreviewSpring } from "./preview-spring";
 import { helmPinLabel, refreshHelmPins, useHelmPins } from "./helm-pins";
-import { formatReturn, keepHiddenPlaces, useHelmHidden } from "./helm-hidden";
+import { formatReturn, useHelmHidden } from "./helm-hidden";
 import { HiddenButton, HiddenList, HideButton, HideMenu } from "./HelmHidden";
 import type { ContextMenuPosition } from "../components/ContextMenu";
 import { HelmBriefToggle, useHelmBriefCollapsed } from "./HelmPage";
@@ -616,6 +617,7 @@ function HelmTile({
   );
 }
 
+const NO_PANES: HelmPane[] = [];
 const SWIPE_MIN_PX = 70;
 const HIDDEN_TOAST = "helm-hidden";
 
@@ -655,7 +657,10 @@ export default function HelmView(props: HelmViewProps) {
   const pins = pinState.ids;
   const canReturnRef = useRef<() => boolean>(() => true);
   const { hidden, returned } = useHelmHidden(() => canReturnRef.current());
-  const allPanes = useHelmPanes(state, pins, props.sessions, props.tasks);
+  const loadedPanes = useHelmPanes(state, pins, props.sessions, props.tasks);
+  // Half the chats, or all of them before their order, would open the wrong ones and then jump.
+  const settled = (!!state || helmQuery.isError) && (pinState.ready || !!pinState.error);
+  const allPanes = settled ? loadedPanes : NO_PANES;
   // Hidden chats stay in the full list, so links and the hidden list can still open them.
   const panes = useMemo(() => returned.size
     ? allPanes.map(pane => returned.has(pane.sessionId) ? { ...pane, returned: true } : pane) : allPanes, [allPanes, returned]);
@@ -673,16 +678,27 @@ export default function HelmView(props: HelmViewProps) {
   const mostRecentId = useMemo(() => [...visible]
     .sort((a, b) => (Date.parse(b.lastActiveAt) || 0) - (Date.parse(a.lastActiveAt) || 0))[0]?.sessionId ?? null, [visible]);
   const preferredId = focusedId && byId.has(focusedId) && !hidden.has(focusedId) ? focusedId : mostRecentId;
-  const [order, setOrder] = useState(readPaneOrder);
+  const reportError = useCallback((error: unknown) => setActionError(error instanceof Error ? error.message : String(error)), []);
+  const { order, swap: swapOrder, reset: resetOrder } = useHelmOrder(reportError);
+  const mountedPanes = useRef(new Map<string, HTMLElement>());
+  // A new chat or another device's swap must not unmount an unsent image or a recording.
+  const unsent = [...mountedPanes.current].flatMap(([id, pane]) => composerLeaveWarning(pane) ? id : []).join();
+  const [, recheckUnsent] = useState(0);
+  useEffect(() => {
+    if (!unsent) return;
+    // Sending or removing the draft need not render this view, and its pane should then give way.
+    const timer = setInterval(() => recheckUnsent((count) => count + 1), 2_000);
+    return () => clearInterval(timer);
+  }, [unsent]);
   const { grid, overflow, automaticTarget } = useMemo(() => splitHelmGrid(visible, {
-    focusedId: preferredId, pins, isUnread: unread, order, phone,
-  }), [visible, preferredId, pins, unread, order, phone]);
+    focusedId: preferredId, pins, isUnread: unread, order, keep: new Set(unsent.split(",")), phone,
+  }), [visible, preferredId, pins, unread, order, unsent, phone]);
   const open = useMemo(() => [...grid, ...overflow], [grid, overflow]);
   const numbers = useMemo(() => new Map(open.map((pane, index) => [pane.sessionId, index + 1])), [open]);
   const activeId = grid.some(pane => pane.sessionId === preferredId) ? preferredId : grid[0]?.sessionId ?? null;
   const phoneParam = searchParams.get("c");
-  // Never offer another chat's composer while a linked pane might still be loading.
-  const waitingForTarget = !!phoneParam && !byId.has(phoneParam) && (!pinState.ready || !state);
+  // Never offer another chat's composer, or a fresh one, while the chats might still be loading.
+  const waiting = !settled || (!!phoneParam && !byId.has(phoneParam) && (!pinState.ready || !state));
   const linkedPane = phoneParam && byId.has(phoneParam) ? phoneParam : null;
   // A chat coming back would swap a lone phone chat for the overview; this keeps it open.
   const [stayId, setStayId] = useState<string | null>(null);
@@ -693,7 +709,6 @@ export default function HelmView(props: HelmViewProps) {
     queryClient.setQueryData<HelmState>(helmStateQueryKey, (previous) => (previous ? update(previous) : previous));
   }, [queryClient]);
   const refreshHelm = useCallback(() => queryClient.invalidateQueries({ queryKey: helmStateQueryKey }), [queryClient]);
-  const reportError = (error: unknown) => setActionError(error instanceof Error ? error.message : String(error));
 
   // Bumped after the commit that mounts the target, whose composer ignores a value it mounted with.
   const [pendingFocus, setPendingFocus] = useState<{ id: string } | null>(null);
@@ -718,7 +733,6 @@ export default function HelmView(props: HelmViewProps) {
     setFocusedId(sessionId);
   }, [location.pathname, navigate]);
 
-  const mountedPanes = useRef(new Map<string, HTMLElement>());
   const { showToast, dismissToast } = useToast();
   const canDemote = useCallback((id: string) => {
     const draft = mountedPanes.current.get(id)?.querySelector<HTMLElement>("[data-draft-in-flight]");
@@ -733,10 +747,6 @@ export default function HelmView(props: HelmViewProps) {
     setZoomedId((zoomed) => (zoomed ? sessionId : zoomed));
     setPendingFocus({ id: sessionId });
   }, [selectPane]);
-  const arrange = useCallback((next: string[]) => {
-    setOrder(next);
-    savePaneOrder(next);
-  }, []);
   const swap = useCallback((a: string, b: string, reveal = false) => {
     if (a === b || !byId.has(a) || !byId.has(b) || props.exitingIds.has(a) || props.exitingIds.has(b)) return;
     const aVisible = grid.some(pane => pane.sessionId === a);
@@ -746,12 +756,11 @@ export default function HelmView(props: HelmViewProps) {
       if (!canDemote(outgoing)) return;
       if (reveal || activeId === outgoing) focusChat(aVisible ? b : a);
     }
-    const next = open.map(({ sessionId }) => sessionId === a ? b : sessionId === b ? a : sessionId);
-    arrange(keepHiddenPlaces(next, orderPanes(panes, order).map(pane => pane.sessionId), hidden));
-  }, [activeId, byId, props.exitingIds, grid, open, panes, order, hidden, canDemote, focusChat, arrange]);
+    void swapOrder(panes.map(pane => pane.sessionId), a, b);
+  }, [activeId, byId, props.exitingIds, grid, panes, canDemote, focusChat, swapOrder]);
   const reset = order.length ? () => {
-    const automatic = splitHelmGrid(visible, { focusedId: activeId, pins, isUnread: unread, phone });
-    if (grid.every(pane => automatic.grid.includes(pane) || canDemote(pane.sessionId))) arrange([]);
+    const standard = splitHelmGrid(visible, { focusedId: activeId, pins, isUnread: unread, phone });
+    if (grid.every(pane => standard.grid.includes(pane) || canDemote(pane.sessionId))) void resetOrder();
   } : undefined;
   const saveHidden = useCallback(async (write: Promise<Record<string, string>>) => {
     const next = await write;
@@ -782,29 +791,24 @@ export default function HelmView(props: HelmViewProps) {
     if (job.status !== "succeeded" || job.mode !== "fresh" || !job.sessionId) return;
     const prevId = job.sourceSessionId;
     const nextId = job.sessionId;
-    const inOrder = order.includes(prevId);
-    if (inOrder) {
-      arrange(order.map((id) => (id === prevId ? nextId : id)));
-    }
     if (draftOwnerId === prevId) setDraftOwnerId(null);
     if (zoomedId === prevId) setZoomedId(nextId);
     props.onTasksChanged();
     void refreshHelm();
-    void refreshHelmPins();
+    const refreshed = refreshHelmPins();
     if (phoneChatId === prevId) {
       navigate(`/helm?c=${encodeURIComponent(nextId)}`, { replace: true });
       return { navigated: true };
     }
     if (!phone && focusedRef.current === prevId) {
       selectPane(nextId);
-      setOpenedId(nextId);
+      // Until both lists name it, it looks unplaced, and revealing it would move it.
+      void refreshed.finally(() => setOpenedId(nextId));
       return { navigated: true };
     }
   }), [
-    arrange,
     draftOwnerId,
     navigate,
-    order,
     phone,
     phoneChatId,
     props,
@@ -829,12 +833,13 @@ export default function HelmView(props: HelmViewProps) {
   // Another device can unpin the pane being read here. Its zoom and links must not carry over.
   const previousPins = useRef(pins);
   useEffect(() => {
+    if (!settled) return;
     const before = previousPins.current;
     previousPins.current = pins;
     const removed = (id: string | null) => id && before.has(id) && !byId.has(id);
     if (zoomedId && (phone || !byId.has(zoomedId))) setZoomedId(null);
     if (removed(phoneParam) || ((!phone || !phoneParam) && removed(focusedId))) navigate(location.pathname, { replace: true });
-  }, [pins, byId, zoomedId, phoneParam, phone, focusedId, navigate, location.pathname]);
+  }, [settled, pins, byId, zoomedId, phoneParam, phone, focusedId, navigate, location.pathname]);
 
   // Keep the chosen pane chosen: a reply elsewhere must not move reading and the microphone.
   useEffect(() => {
@@ -1091,7 +1096,7 @@ export default function HelmView(props: HelmViewProps) {
     expanded={hiding?.sessionId === pane.sessionId} onOpen={position => openHideMenu(pane.sessionId, position)} />;
   const [sheetTarget, setSheetTarget] = useState<PaneSheet | null>(null);
   const targetPane = sheetTarget && renderedIds.includes(sheetTarget.sessionId) ? byId.get(sheetTarget.sessionId) : null;
-  const managing = targetPane?.kind === "helm" && !waitingForTarget ? targetPane : null;
+  const managing = targetPane?.kind === "helm" && !waiting ? targetPane : null;
   if (sheetTarget && (!managing || (sheetTarget.kind === "card" && !managing.card))) setSheetTarget(null);
   const actionsFor = (conversation: HelmPane) => {
     if (conversation.kind === "missing") return null;
@@ -1160,9 +1165,9 @@ export default function HelmView(props: HelmViewProps) {
   ));
 
   useEffect(() => {
-    if (waitingForTarget) clearHelmScreen();
+    if (waiting) clearHelmScreen();
     else updateHelmScreen({ focusedId: screenFocusId, draftVisible: open.length === 0 });
-  }, [open.length, screenFocusId, waitingForTarget]);
+  }, [open.length, screenFocusId, waiting]);
   useEffect(() => () => clearHelmScreen(), []);
 
   function archiveChat(id: string, archive: boolean) {
@@ -1264,7 +1269,7 @@ export default function HelmView(props: HelmViewProps) {
     </div>
   );
 
-  if (waitingForTarget) return errorBar || <span role="status" className={cx(DS.text.meta, "m-auto")}>Loading chat…</span>;
+  if (waiting) return errorBar || <span role="status" className={cx(DS.text.meta, "m-auto")}>Loading chat…</span>;
 
   const paneFor = (conversation: HelmPane | null, options: { focused: boolean; statusLine?: HelmChatPaneProps["statusLine"]; hideStatusLine?: boolean }) => {
     if (conversation?.kind === "missing") return <div className="m-auto flex flex-col items-center gap-2 p-3">
