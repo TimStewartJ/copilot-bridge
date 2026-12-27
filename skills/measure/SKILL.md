@@ -38,7 +38,7 @@ You own the number: what it measures, why it is what it is, and whether a differ
    - Write a rubric of three to six concrete criteria for the judge only. Request one second opinion per <model_roles>: a fresh `rubber-duck` without overrides for this chat model's outputs, or one `draw_reviewers` call excluding all observed author models. Have the judge score all outputs in one pass under neutral labels, never model or variant names. Check `read_session(agentModels: true)` and record the observed judge model and any limits on independence.
    - Grade what each agent did from its record (`GET /api/sessions/<id>/messages-fast` lists every tool call with its arguments and result), not from what it says it did. Save what you need before scratch chats expire after a day idle.
    - Read every output yourself. If you disagree with the judge, suspect the rubric first.
-9. Report the verdict first: better, worse, no difference beyond the one that matters, or inconclusive. Then the median and range per side, n, the machine and data, the limiter, and what you did not check, with a link to the raw values. Save a measurement that will be repeated (a scorecard, a benchmark) to the knowledge base so the next run compares against it.
+9. Report the verdict first: better, worse, no difference beyond the one that matters, or inconclusive. Then the median and range per side, n, the machine and data, the limiter, and what you did not check, with a link to the raw values. Keep a measurement that will be repeated (a scorecard, a benchmark) in the project's repo, or in the page where the user already tracks it, so the next run compares against it.
 
 ## Gates
 

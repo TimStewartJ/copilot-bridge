@@ -35,7 +35,7 @@ export function buildTaskTidyPrompt(task: Pick<Task, "id" | "title" | "kind" | "
     "- Instructions: lasting rules for every session, written as general principles that make sense to someone who was not there. Not stories of what went wrong, one-off exceptions, dated events or the ids of past items.",
     `- Notes: ${CURRENT_NOTES_GUIDANCE} Use momentum for the next step or outside dependency.`,
     "- Check task_history_list and the source before proposing to preserve anything. For changing facts keep a pointer to the source rather than yesterday's value.",
-    "- Default to no Docs write. Only propose a requested document or a reference that answers a specific reusable question. Name the question and include only what answers it, never a copy of the old notes.",
+    "- Default to no Docs write. Only propose a page the user asked for or would open to read, never material that mainly helps agents work or a copy of the old notes.",
     ...(task.kind !== "ongoing" && !task.doneWhen?.trim()
       ? ["- This task has no \"done when\". Suggest one: what must be true, checkable by someone else, for it to be finished."]
       : []),
@@ -45,7 +45,7 @@ export function buildTaskTidyPrompt(task: Pick<Task, "id" | "title" | "kind" | "
     "2. Preserve accepted requirements, open decisions and user-written rules that may still apply. When unsure, keep the passage and ask.",
     "3. Ask the user with ask_user which changes to apply.",
     "4. Before applying, read the task again. If its instructions or notes changed since your proposal, propose again from the new text.",
-    "5. Apply only the selected changes. Save any approved reference or missing history entry before removing its source; on retry, check what already succeeded. Remove approved obsolete material without making a copy.",
+    "5. Apply only the selected changes. Save any approved page or missing history entry before removing its source; on retry, check what already succeeded. Remove approved obsolete material without making a copy.",
     "6. Report what changed, including what was dropped.",
   ].join("\n");
 }

@@ -24,7 +24,7 @@ You own the answer and how far each part of it can be trusted.
 7. Compare at least two independent sources for each deciding claim. Note disagreements and which source is closer to the fact.
 8. Measure instead of quoting when you can: run the code, call the API, compute the number.
 9. Distinguish measured or primary-sourced claims from inferences or unknowns, noting the date checked where freshness matters.
-10. If the user will reuse the findings, save the full report and evidence table to the knowledge base with docs_write and link the page.
+10. Give the findings in the reply, and attach the full report and evidence table with send_attachment when they are too long for it. Save a knowledge base page with docs_write when the user asks for one, and link it.
 
 ## Gates
 

@@ -21,7 +21,7 @@ You own turning repeated mistakes into enforcement that fails the next time, and
    - a test;
    - documentation, only when nothing above can catch it.
 5. Prove each new check: reproduce a real past instance (in a scratch branch or a fixture), run the check and keep the failing output, then show it passes on the corrected code.
-6. Keep a rule table with columns rule | what enforces it, in the user's instructions file or a knowledge base page (docs_write). Add one row per new rule and fix rows whose enforcement changed.
+6. Keep a rule table with columns rule | what enforces it, in the user's instructions file or the project's repo. Add one row per new rule and fix rows whose enforcement changed.
 7. Propose the full set with ask_user: the mistake, its instances, the fix and level, and the failing-then-passing proof. Apply only what the user approves.
 8. Edit only the user's own files or the repository's checks. Never edit bundled skills; they ship with the Bridge and are replaced on update. Commit by path if the edited folder is a git repository.
 9. Record each applied rule with task_history_add when the chat has a task.

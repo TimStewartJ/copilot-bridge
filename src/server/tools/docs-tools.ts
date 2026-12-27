@@ -106,21 +106,21 @@ export function createDocsToolDefinitions(ctx: AppContext): BridgeToolDefinition
       },
     }),
     defineBridgeTool("docs_write", {
-      description: "Write a requested document or a reusable reference. Search for an existing page first. A task update, tidy-up or note limit is not a request for a page. Do not copy stale notes, run logs or handoffs into new or existing Docs. Tagged or reference pages need frontmatter title, description and tags. Link using [[page-path|Display Text]]. For database entries use docs_db_add.",
+      description: "Create or replace a page the user would open to read or use. Material that mainly helps agents work stays with that work, not in Docs, unless the user asks. Search for an existing page first. A task update, tidy-up or note limit is not a request for a page. Tagged pages need a frontmatter description. Link using [[page-path|Display Text]]. For database entries use docs_db_add.",
       parameters: {
         type: "object",
         properties: {
           path: { type: "string", description: "Page path relative to docs root (e.g., 'guides/room-access')" },
           content: { type: "string", description: "Raw markdown content (may include YAML frontmatter)" },
-          userRequested: { type: "boolean", description: "For a new page: true only if the user explicitly asked for this document, not just for a task update." },
-          referenceQuestion: { type: "string", description: "Otherwise, for a new page: the specific question a future reader can use it to answer independently of this task's status. Write only the reference that answers it." },
+          userRequested: { type: "boolean", description: "For a new page: true only if the user asked to save this in Docs or to keep it for themselves, not just for a task update. A request to document a project means its repo unless the user says Docs." },
+          referenceQuestion: { type: "string", description: "Otherwise, for a new page: the question the user would open it to answer, independently of this task's status. Write only what answers it. Not for material that mainly helps agents work." },
         },
         required: ["path", "content"],
       },
       handler: async (args: DocsWriteArgs) => {
         try {
           if (args.userRequested !== true && !args.referenceQuestion?.trim() && !ctx.docsStore!.hasPage(args.path)) {
-            return toolFailure("New page not written. For a requested document set userRequested; for a reusable reference give its referenceQuestion. For a task update, replace stale notes in place and leave discarded material out of Docs.");
+            return toolFailure("New page not written. For a requested document set userRequested; for another page the user would open to read, give its referenceQuestion. Material that mainly helps agents work stays with that work instead.");
           }
           const page = ctx.docsStore!.writePage(args.path, args.content);
           const indexResult = ctx.docsIndex!.indexPage(page);
@@ -131,7 +131,7 @@ export function createDocsToolDefinitions(ctx: AppContext): BridgeToolDefinition
       },
     }),
     defineBridgeTool("docs_edit", {
-      description: "Make a surgical string replacement in a knowledge base page. Finds exactly one occurrence of old_str in the raw markdown (frontmatter + body) and replaces it with new_str. Tagged or reference pages must still include a frontmatter description after the edit. Supports [[wikilinks]] — use [[page-path]] or [[page-path|Display Text]] to link between pages. Errors if old_str is not found or matches multiple times — include more surrounding context to disambiguate.",
+      description: "Make a surgical string replacement in a knowledge base page. Keep the page current by changing the text that is there. Do not add an entry for each change, even if the page already has some, unless the user asks for that. Finds exactly one occurrence of old_str in the raw markdown (frontmatter + body) and replaces it with new_str. Tagged pages must still have a frontmatter description after the edit. Supports [[wikilinks]] — use [[page-path]] or [[page-path|Display Text]] to link between pages. Errors if old_str is not found or matches multiple times — include more surrounding context to disambiguate.",
       parameters: { type: "object", properties: { path: { type: "string", description: "Page path relative to docs root (e.g., 'notes/my-page')" }, old_str: { type: "string", description: "The exact string to find in the raw page content" }, new_str: { type: "string", description: "The replacement string" } }, required: ["path", "old_str", "new_str"] },
       handler: async (args: DocsEditArgs) => {
         try {
