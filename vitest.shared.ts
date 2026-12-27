@@ -1,8 +1,12 @@
-import { scrubAmbientRuntimeEnv, useRunHomeDir, useRunTempDir } from "./src/test-support/hermetic-test-env.js";
+import {
+  blockGitHubCliLogin, scrubAmbientRuntimeEnv, useRunHomeDir, useRunTempDir,
+} from "./src/test-support/hermetic-test-env.js";
 
 // Runs before any worker starts, so all inherit the scrubbed env and the run's temp and home.
 scrubAmbientRuntimeEnv();
-useRunHomeDir(useRunTempDir());
+const runTempDir = useRunTempDir();
+useRunHomeDir(runTempDir);
+blockGitHubCliLogin(runTempDir);
 
 const isWindows = process.platform === "win32";
 

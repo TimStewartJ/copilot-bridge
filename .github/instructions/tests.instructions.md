@@ -36,7 +36,7 @@ Every test is code someone has to keep passing through later refactors, so add o
 - Production deadlines (session release and retirement budgets, capacity waits, RPC bounds) run on real timers. A test that holds such an operation open and then asserts on state calls `freezeLifecycleDeadlines()` from `src/server/__tests__/helpers.ts` and restores real timers in `afterEach`.
 - Background work a test starts must finish before the test ends, or it races temp-directory cleanup and the next test.
 - A run keeps its temp files in one folder of its own (`useRunTempDir` in `src/test-support/hermetic-test-env.ts`), removed when the run ends. `os.tmpdir()` is that folder in every worker and child process, so keep using `makeTestDir` and never build a path under `/tmp` by hand. `HOME` (and `USERPROFILE`) point at a `home` folder inside it (`useRunHomeDir`), so code that falls back to `os.homedir()`, such as a `SessionManager` built without `copilotHome`, never writes into the real `~/.copilot`.
-- Tests never see the live Bridge environment: `vitest.shared.ts` strips inherited `BRIDGE_*`, `COPILOT_*`, and GitHub token variables. Stub what a test needs with `vi.stubEnv()` or `withTestEnv()`.
+- Tests never see the live Bridge environment: `vitest.shared.ts` strips inherited `BRIDGE_*`, `COPILOT_*`, and GitHub token variables, and points `GH_CONFIG_DIR` at a config `gh` cannot read, because `gh` otherwise takes the login from the OS credential store. Do not set `GH_CONFIG_DIR` to an empty folder to sign out. Stub what a test needs with `vi.stubEnv()` or `withTestEnv()`.
 
 ## Platform mocking
 
@@ -45,6 +45,7 @@ Every test is code someone has to keep passing through later refactors, so add o
 - Name tests that drive real OS process trees (PowerShell/CIM snapshots, `taskkill`, staged backend children, the Copilot CLI) `*.native.test.ts`. Only the `native` project runs them, one file at a time on Windows.
 - If a real integration test can fail because of local machine policy, skip only that test behind a narrow capability probe, and keep the mocked unit tests mandatory.
 - Do not `skipIf(isWindows)` behavior that can be tested with mocks.
+- A program may print a Windows path with `/` or `\`, whichever form it was given. Before masking or comparing a path inside another program's output, cover both forms (`normalizePath` in `test-paths.ts`).
 - Use `createDirectoryLink` (junctions on Windows, symlinks on POSIX) instead of `fs.symlinkSync`, and `src/server/__tests__/test-paths.ts` for fake homes, normalized path assertions, and fake executable paths.
 
 ## Client React tests

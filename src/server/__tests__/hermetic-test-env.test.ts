@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { isAmbientRuntimeEnvKey, scrubAmbientRuntimeEnv, useRunTempDir } from "../../test-support/hermetic-test-env.js";
+import { getProcessHost } from "../process-host.js";
 import { makeTestDir } from "./helpers.js";
 
 describe("hermetic test environment", () => {
@@ -34,6 +35,10 @@ describe("hermetic test environment", () => {
     const ambientKeys = Object.keys(process.env).filter(isAmbientRuntimeEnvKey);
     // The shared config sets only this guard for tests after the scrub runs.
     expect(ambientKeys).toEqual(["BRIDGE_DISABLE_BACKGROUND_LOG_RETENTION"]);
+  });
+
+  it("keeps the developer's stored GitHub login away from tests", async () => {
+    await expect(getProcessHost().execFile("gh", ["auth", "token", "--hostname", "github.com"])).rejects.toThrow();
   });
 
   it("gives a run one temp folder, clears those of killed runs, and reuses it for nested loads", () => {

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
@@ -35,7 +35,8 @@ export function useRunTempDir(env: NodeJS.ProcessEnv = process.env, parent = tmp
       // Another run removed it, or still owns something in it.
     }
   }
-  const dir = mkdtempSync(join(parent, RUN_TEMP_PREFIX));
+  // The long form: a Windows 8.3 temp path never matches what other programs print for it.
+  const dir = realpathSync.native(mkdtempSync(join(parent, RUN_TEMP_PREFIX)));
   // os.tmpdir() reads TMPDIR on POSIX and TEMP, then TMP, on Windows.
   env.TMPDIR = env.TEMP = env.TMP = dir;
   process.once("exit", () => {
@@ -54,4 +55,13 @@ export function useRunHomeDir(runTempDir: string, env: NodeJS.ProcessEnv = proce
   mkdirSync(home, { recursive: true });
   env.HOME = env.USERPROFILE = home;
   return home;
+}
+
+/** Signs `gh` out: with an empty config it still finds the login in the OS credential store. */
+export function blockGitHubCliLogin(runTempDir: string, env: NodeJS.ProcessEnv = process.env): void {
+  const configDir = join(runTempDir, "gh-signed-out");
+  mkdirSync(configDir, { recursive: true });
+  // gh refuses to start on a config it cannot parse, before it looks for any token.
+  writeFileSync(join(configDir, "config.yml"), "signed out: [");
+  env.GH_CONFIG_DIR = configDir;
 }

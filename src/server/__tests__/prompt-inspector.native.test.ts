@@ -19,6 +19,7 @@ import { createSessionManager } from "../session-manager.js";
 import { createTestApp } from "./test-app.js";
 import { makeTestDir, makeTestRuntimePaths, registerTestAppCleanup } from "./helpers.js";
 import { stopCopilotRuntime } from "./copilot-native-runtime.js";
+import { normalizePath } from "./test-paths.js";
 
 // The CLI defers on-demand tools only once a chat has enough of them.
 const DEFERRED_TOOLS = [...DEFERRED_BRIDGE_TOOL_NAMES].filter((name) => !BRIDGE_EXCLUDED_TOOLS.includes(name)).slice(0, 12);
@@ -133,7 +134,9 @@ async function fixture() {
 
 /** Everything that legitimately differs between two runs of the same chat. */
 function comparable(text: string, ids: readonly string[]): string {
-  return ids.reduce((value, id) => value.replaceAll(id, "<volatile>"), text)
+  // The CLI prints Windows paths with either separator, and escapes them inside JSON.
+  const forms = ids.flatMap((id) => [JSON.stringify(id).slice(1, -1), id, normalizePath(id)]);
+  return forms.reduce((value, form) => value.replaceAll(form, "<volatile>"), text)
     .replace(/copilot-bridge-prompt-[\w-]+/g, "<root>").replace(/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}/g, "<id>")
     .replace(/\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})?/g, "<time>");
 }
@@ -335,7 +338,7 @@ describe("prompt inspector", () => {
     expect(service.inference()).toEqual([]);
     expect(ctx.helmStore!.list()).toEqual([]);
 
-    Object.assign(ctx.runtimePaths!.env, { BRIDGE_COPILOT_GITHUB_TOKEN: "", GH_CONFIG_DIR: makeTestDir("prompt-inspector-gh") });
+    Object.assign(ctx.runtimePaths!.env, { BRIDGE_COPILOT_GITHUB_TOKEN: "" });
     await expect(inspector.capture({ chatType: "task" })).rejects.toMatchObject({ code: "not_signed_in" });
     expect(await captureDirs()).toEqual([]);
   });
