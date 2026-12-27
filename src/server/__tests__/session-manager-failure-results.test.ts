@@ -145,8 +145,8 @@ describe("session manager failure results", () => {
       expect(nextChat?.content).toContain(current);
     }
     const page = { path: "workshop/access", content: "Collect the key at reception." };
-    expect(await call("docs_write", { ...page, referenceQuestion: "  " })).toMatchObject({ resultType: "failure" });
-    expect(await call("docs_write", { ...page, referenceQuestion: "Where do workshop hosts collect the key?" })).toMatchObject({ success: true });
+    expect(await call("docs_write", { ...page, referenceQuestion: "Where do workshop hosts collect the key?" })).toMatchObject({ resultType: "failure" });
+    expect(await call("docs_write", { ...page, userRequested: true })).toMatchObject({ success: true });
     expect(await call("docs_write", { ...page, content: "Call reception before collecting the key." })).toMatchObject({ success: true });
     expect(await call("docs_write", { path, content: "The May booking record.", userRequested: true })).toMatchObject({ success: true });
   });

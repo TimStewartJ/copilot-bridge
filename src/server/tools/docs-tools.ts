@@ -53,7 +53,7 @@ export interface RegisterDocsToolsOptions {
 
 type DocsSearchArgs = { query: string; limit?: number; offset?: number };
 type DocsPathArgs = { path: string };
-type DocsWriteArgs = { path: string; content: string; userRequested?: boolean; referenceQuestion?: string };
+type DocsWriteArgs = { path: string; content: string; userRequested?: boolean };
 type DocsEditArgs = { path: string; old_str: string; new_str: string };
 type DocsListArgs = { folder?: string };
 type DocsFolderArgs = { folder: string };
@@ -112,15 +112,14 @@ export function createDocsToolDefinitions(ctx: AppContext): BridgeToolDefinition
         properties: {
           path: { type: "string", description: "Page path relative to docs root (e.g., 'guides/room-access')" },
           content: { type: "string", description: "Raw markdown content (may include YAML frontmatter)" },
-          userRequested: { type: "boolean", description: "For a new page: true only if the user asked to save this in Docs or to keep it for themselves, not just for a task update. A request to document a project means its repo unless the user says Docs." },
-          referenceQuestion: { type: "string", description: "Otherwise, for a new page: the question the user would open it to answer, independently of this task's status. Write only what answers it. Not for material that mainly helps agents work." },
+          userRequested: { type: "boolean", description: "For a new page: true only if the user asked to save this in Docs or to keep it for themselves, not just for a task update. A request to document a project means its repo unless the user says Docs. Expecting it to be useful later is not a request." },
         },
         required: ["path", "content"],
       },
       handler: async (args: DocsWriteArgs) => {
         try {
-          if (args.userRequested !== true && !args.referenceQuestion?.trim() && !ctx.docsStore!.hasPage(args.path)) {
-            return toolFailure("New page not written. For a requested document set userRequested; for another page the user would open to read, give its referenceQuestion. Material that mainly helps agents work stays with that work instead.");
+          if (args.userRequested !== true && !ctx.docsStore!.hasPage(args.path)) {
+            return toolFailure("New page not written. If the user asked for this page, set userRequested. Otherwise give the content in the reply or an attached file; material that mainly helps agents work stays with that work.");
           }
           const page = ctx.docsStore!.writePage(args.path, args.content);
           const indexResult = ctx.docsIndex!.indexPage(page);
