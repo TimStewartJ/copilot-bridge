@@ -115,6 +115,8 @@ const LIST_LIMITS: Array<[string, (schema: any) => any, (count: number) => unkno
   ["proposals", (s) => s.proposals, (count) => ({ summary: "x", items: [], proposals: Array(count).fill({ bridge: "local", text: "Close it" }) })],
   ["watching", (s) => s.watching, (count) => ({ summary: "x", items: [], watching: Array(count).fill({ bridge: "local", text: "A reply" }) })],
   ["handled", (s) => s.handled, (count) => ({ summary: "x", items: [], handled: Array(count).fill({ bridge: "local", sessionId: "s-r", why: "FYI" }) })],
+  ["people", (s) => s.memory.properties.people, (count) => withMemory({ people: Array.from({ length: count }, (_, index) => ({ key: `k${index}`, text: "Buyer" })) })],
+  ["dates", (s) => s.memory.properties.dates, (count) => withMemory({ dates: Array.from({ length: count }, (_, index) => ({ key: `k${index}`, text: "Rent due" })) })],
 ];
 
 function statedLimit(field: { description?: string }): number {

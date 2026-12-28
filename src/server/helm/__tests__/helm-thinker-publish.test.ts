@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { HelmMemoryEntry } from "../../../shared/helm-thinker.js";
-import type { PacketBridge, ThinkerPacket } from "../thinker/context.js";
+import { renderThinkerPacket, type PacketBridge, type ThinkerPacket } from "../thinker/context.js";
 import { validatePublication } from "../thinker/publish.js";
 
 function bridge(overrides: Partial<PacketBridge> = {}): PacketBridge {
@@ -150,6 +150,24 @@ describe("thinker publication", () => {
     expect(big.ok).toBe(false);
     if (big.ok) return;
     expect(big.errors.at(-1)).toMatch(/121 thread entries; the limit is 120/);
+  });
+
+  it("tells a run how many new dates fit, as the publication check counts them", () => {
+    const kept = [
+      ...Array.from({ length: 48 }, (_, index) => memory({ id: `d${index}`, kind: "date", key: `d${index}`, text: "Kept" })),
+      memory({ id: "gone", kind: "date", key: "gone", text: "Old", status: "forgotten" }),
+      memory({ id: "p0", kind: "person", key: "bryce", text: "Buyer" }),
+    ];
+    const room = JSON.parse(renderThinkerPacket({ ...packet(), memory: kept })).memoryRoom;
+    expect(room).toEqual({ people: 49, dates: 2 });
+    const accepts = (count: number, extra: object = {}) => validatePublication({
+      summary: "x", items: [],
+      memory: { dates: [{ key: "d0", text: "Updated" }, ...Array.from({ length: count }, (_, index) => ({ key: `new${index}`, text: "New" }))], ...extra },
+    }, packet(), kept).ok;
+    expect(accepts(room.dates)).toBe(true);
+    expect(accepts(room.dates + 1)).toBe(false);
+    expect(accepts(room.dates + 1, { drop: ["d1"] })).toBe(true);
+    expect(accepts(room.dates + 1, { drop: ["p0"] })).toBe(false);
   });
 
   it("records which outside sources a memory line cites, only by names the run was given", () => {

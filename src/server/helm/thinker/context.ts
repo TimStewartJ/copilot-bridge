@@ -1,7 +1,7 @@
 // Thinker's input packet; records what it showed so a published action points only at real items.
 import type { HomeInputSummary, HomePage, HomeSection, HomeSnapshot } from "../../../shared/home.js";
 import type { TaskOverviewRow } from "../../../shared/task-overview.js";
-import { HELM_REMOVED_SOURCE, HELM_STALE_AFTER_DAYS, type HelmThreadOwner, type HelmBridgeStatus, type HelmMemoryEntry, type HelmWatcherEvent } from "../../../shared/helm-thinker.js";
+import { HELM_MEMORY_LIMITS, HELM_REMOVED_SOURCE, HELM_STALE_AFTER_DAYS, type HelmThreadOwner, type HelmBridgeStatus, type HelmMemoryEntry, type HelmMemoryKind, type HelmWatcherEvent } from "../../../shared/helm-thinker.js";
 import type { HelmFeedbackRecord } from "./store.js";
 import type { HelmSource, SourceSession } from "./sources.js";
 import { mapWithConcurrency } from "../../map-with-concurrency.js";
@@ -405,6 +405,12 @@ export function countChanges(packet: ThinkerPacket): number {
   return packet.bridges.reduce((sum, bridge) => sum + bridge.tasks.filter((task) => task.changed).length + bridge.questions.length + bridge.replies.length, 0);
 }
 
+/** How many new entries of a kind a publication may add before it has to drop some. */
+function memoryRoom(memory: readonly HelmMemoryEntry[], kind: HelmMemoryKind): number {
+  const kept = memory.filter((entry) => entry.kind === kind && entry.status !== "forgotten").length;
+  return Math.max(0, HELM_MEMORY_LIMITS[kind] - kept);
+}
+
 /** The packet as the model reads it; unchanged tasks are one line, and are dropped first. */
 export function renderThinkerPacket(packet: ThinkerPacket): string {
   const nowMs = Date.parse(packet.now);
@@ -436,6 +442,7 @@ export function renderThinkerPacket(packet: ThinkerPacket): string {
         ...(event.stderr ? { stderr: clip(event.stderr, 1000) } : {}),
       })),
     } : {}),
+    memoryRoom: { people: memoryRoom(packet.memory, "person"), dates: memoryRoom(packet.memory, "date") },
     memory: memory.filter((entry) => entry.kind !== "thread"),
     feedbackSinceLastBrief: packet.feedback.map((feedback) => ({ item: feedback.itemTitle, kind: feedback.kind, ...(feedback.note ? { note: feedback.note } : {}), at: feedback.at })),
     lastBriefItems: packet.previousItems,

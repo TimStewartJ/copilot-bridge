@@ -520,6 +520,7 @@ export class HelmThinker {
     // Limits go in descriptions, not the schema, so validatePublication reports all at once.
     const chars = (max: number, lead = "") => ({ type: "string", description: `${lead}At most ${max} characters.` });
     const entryText = chars(HELM_ENTRY_MAX_CHARS);
+    const keptEntries = (kind: "person" | "date", room: string) => `At most ${HELM_MEMORY_LIMITS[kind]} kept in all, counting those already in memory; memoryRoom.${room} new keys fit before you must drop some.`;
     return defineBridgeTool("helm_publish", {
       description: "Publish this run's brief and memory updates. Call exactly once at the end; if it returns errors, fix them and call again. Only the first successful call counts.",
       parameters: {
@@ -604,12 +605,12 @@ export class HelmThinker {
                 },
               },
               removeThreads: { type: "array", items: { type: "string" } },
-              people: { type: "array", items: { type: "object", properties: { key: { type: "string" }, text: entryText, source: { type: "string" }, from: { type: "array", items: { type: "string" }, description: "Names from outsideSources this line rests on (what you read there this run, or a from it already had). Leave out when it rests on none." } }, required: ["key", "text"] } },
-              dates: { type: "array", items: { type: "object", properties: { key: { type: "string" }, text: entryText, source: { type: "string" }, from: { type: "array", items: { type: "string" }, description: "Names from outsideSources this line rests on (what you read there this run, or a from it already had). Leave out when it rests on none." } }, required: ["key", "text"] } },
+              people: { type: "array", description: keptEntries("person", "people"), items: { type: "object", properties: { key: { type: "string" }, text: entryText, source: { type: "string" }, from: { type: "array", items: { type: "string" }, description: "Names from outsideSources this line rests on (what you read there this run, or a from it already had). Leave out when it rests on none." } }, required: ["key", "text"] } },
+              dates: { type: "array", description: keptEntries("date", "dates"), items: { type: "object", properties: { key: { type: "string" }, text: entryText, source: { type: "string" }, from: { type: "array", items: { type: "string" }, description: "Names from outsideSources this line rests on (what you read there this run, or a from it already had). Leave out when it rests on none." } }, required: ["key", "text"] } },
               proposeRules: { type: "array", items: { type: "object", properties: { text: entryText, source: { type: "string" } }, required: ["text"] } },
               proposePriorities: { type: "array", items: { type: "object", properties: { text: entryText, source: { type: "string" } }, required: ["text"] } },
               confirm: { type: "array", items: { type: "string" } },
-              drop: { type: "array", items: { type: "string" } },
+              drop: { type: "array", items: { type: "string" }, description: "Ids of memory entries to forget. Never one authored by the user." },
             },
           },
         },
