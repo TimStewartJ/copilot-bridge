@@ -38,6 +38,7 @@ export function runGit(cwd: string, args: string[], timeoutMs = LOCAL_GIT_TIMEOU
     encoding: "utf-8",
     env: withNonInteractiveCommandEnv(),
     timeout: timeoutMs,
+    windowsHide: true,
   }).then(
     ({ stdout }): GitCommandResult => ({ ok: true, output: stdout.trim() }),
     (error): GitCommandResult => ({ ok: false, error: formatGitError(error) }),

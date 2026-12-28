@@ -194,7 +194,7 @@ export class SessionRunStateController {
       isBeforeSend: () => sendPhase === "pending",
       markPromptAccepted: () => {
         const current = this.sessionRuns.get(sessionId);
-        if (current) {
+        if (current && !completed) {
           this.sessionRuns.set(sessionId, { ...current, promptAccepted: true });
           // Only with a live record: its idle transition is what clears the marker again.
           this.runMarkerHook(sessionId, "persist", () =>

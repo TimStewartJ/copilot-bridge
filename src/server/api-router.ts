@@ -1550,8 +1550,9 @@ export function createApiRouter(
       if (resume && deferredPromptStore) {
         resumingRuns = queueRestartRecoveryPrompts({ deferredPromptStore, globalBus: ctx.globalBus }, interruptedRuns);
       } else {
-        // Else a run whose abort outlasts shutdown keeps its marker and resumes at next boot.
-        for (const run of interruptedRuns) ctx.interruptedRunStore?.clear(run.sessionId);
+        // Shutdown keeps the markers of runs it cuts off, and the user asked for no resume.
+        const cutOff = [...interruptedRuns.map((run) => run.sessionId), ...ctx.sessionManager.getPendingBackendResumeIds()];
+        for (const sessionId of cutOff) ctx.sessionManager.cancelRunRecovery(sessionId);
       }
     } catch (error) {
       console.error("[management] Failed to queue restart recovery prompts:", error);

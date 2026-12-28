@@ -41,7 +41,7 @@ describe("createGitPullRebaseCommand", () => {
 });
 
 describe("runGit", () => {
-  it("invokes git with --no-pager, the provided cwd, the non-interactive env, and the default or explicit timeout", async () => {
+  it("invokes git with --no-pager, the provided cwd, the non-interactive env, a hidden window, and the default or explicit timeout", async () => {
     const { runGit } = await loadGitCommandModule();
     execFileMock.mockImplementation((_command, _args, _options, callback) => {
       callback(null, "  on output\n", "");
@@ -56,8 +56,9 @@ describe("runGit", () => {
         encoding: "utf-8",
         env: expect.objectContaining(NON_INTERACTIVE_ENV),
         timeout: 5_000,
+        windowsHide: true,
       })],
-      ["git", ["--no-pager", "fetch"], expect.objectContaining({ timeout: 1_234 })],
+      ["git", ["--no-pager", "fetch"], expect.objectContaining({ timeout: 1_234, windowsHide: true })],
     ]);
   });
 });

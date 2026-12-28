@@ -4,6 +4,10 @@ import { BRIDGE_RESTARTING_MESSAGE } from "../backend-availability.js";
 import { CopilotBackend } from "../agent-backend/copilot-backend.js";
 import { createEventBusRegistry } from "../event-bus.js";
 import { createSessionTitlesStore } from "../session-titles.js";
+import { createDeferredPromptStore } from "../deferred-prompt-store.js";
+import { createSessionMetaStore } from "../session-meta-store.js";
+import { createInterruptedRunStore } from "../interrupted-run-store.js";
+import { queueBootRecoveryPrompts } from "../restart-resume.js";
 import { setupTestDb, createTestBus, makeAgentSessionStub, testPath } from "./helpers.js";
 import type { BrowserLifecycle, BrowserShutdownOutcome } from "../browser-lifecycle.js";
 
@@ -155,6 +159,86 @@ describe("SessionManager graceful shutdown", () => {
     expect(abortTriggerWorkers).toHaveBeenCalledOnce();
     expect(manager.getActiveSessions()).toEqual([]);
     expect(stop).toHaveBeenCalledOnce();
+  });
+
+  describe("a reply cut off by shutdown", () => {
+    async function startReply(options?: { attentionMode?: "quiet" }) {
+      const db = setupTestDb();
+      const markers = createInterruptedRunStore(db);
+      const prompts = createDeferredPromptStore(db);
+      const meta = createSessionMetaStore(db);
+      const archiveAndRestore = () => {
+        meta.setArchived("session-1", true);
+        meta.setArchived("session-1", false);
+      };
+      const manager = createManager({
+        interruptedRunStore: markers, deferredPromptStore: prompts, chatGeneration: prompts.chatGeneration,
+      }) as any;
+      const session = makeSession();
+      manager.backend = { resumeSession: vi.fn().mockResolvedValue(session), stop: vi.fn().mockResolvedValue(undefined) };
+      manager.startWork("session-1", "hello", undefined, options);
+      await vi.waitFor(() => expect(markers.list()).toHaveLength(1));
+      const boot = () => {
+        queueBootRecoveryPrompts({ deferredPromptStore: prompts, globalBus: createTestBus() }, markers);
+        return prompts.listForSession("session-1").filter((prompt) => prompt.status === "pending").length;
+      };
+      const emit = (event: object) => {
+        for (const [handler] of [...session.on.mock.calls]) handler(event as any);
+      };
+      return { manager, session, markers, boot, emit, archiveAndRestore };
+    }
+
+    it("resumes once on the next boot, also when that boot exits before delivery", async () => {
+      const { manager, boot } = await startReply();
+      await manager.gracefulShutdown();
+      expect(boot()).toBe(1);
+      expect(boot()).toBe(1);
+    });
+
+    it("does not resume an automated turn", async () => {
+      const { manager, boot } = await startReply({ attentionMode: "quiet" });
+      await manager.gracefulShutdown();
+      expect(boot()).toBe(0);
+    });
+
+    it.each(["before", "during"])("does not resume when the user pressed Stop %s shutdown", async (when) => {
+      const { manager, session, markers, boot, emit } = await startReply();
+      let confirmAbort!: () => void;
+      session.abort.mockImplementation(() => new Promise<void>((resolve) => { confirmAbort = resolve; }));
+      const steps = [() => manager.abortSession("session-1"), () => manager.gracefulShutdown()];
+      if (when === "during") steps.reverse();
+      const work = steps.map((step) => step());
+      await vi.waitFor(() => expect(session.abort).toHaveBeenCalled());
+      // A late acknowledgement of the prompt must not bring the marker back.
+      emit({ type: "user.message", data: { content: "hello" }, timestamp: new Date().toISOString() });
+      expect(markers.list()).toEqual([]);
+      emit({ type: "abort", data: {}, timestamp: new Date().toISOString() });
+      confirmAbort();
+      await Promise.all(work);
+      expect(boot()).toBe(0);
+    });
+
+    it.each(["before shutdown", "after shutdown", "after boot"])("does not resume a chat archived and restored %s", async (when) => {
+      const { manager, boot, emit, archiveAndRestore } = await startReply();
+      if (when === "before shutdown") {
+        archiveAndRestore();
+        emit({ type: "user.message", data: { content: "hello" }, timestamp: new Date().toISOString() });
+      }
+      await manager.gracefulShutdown();
+      if (when === "after boot") expect(boot()).toBe(1);
+      if (when !== "before shutdown") archiveAndRestore();
+      expect(boot()).toBe(0);
+    });
+
+    it("does not resume a reply that finished while shutdown was stopping it", async () => {
+      const { manager, session, markers, boot, emit } = await startReply();
+      session.abort.mockImplementation(async () => {
+        emit({ type: "session.idle", data: {}, timestamp: new Date().toISOString() });
+      });
+      await manager.gracefulShutdown();
+      expect(markers.list()).toEqual([]);
+      expect(boot()).toBe(0);
+    });
   });
 
   it("bounds a hung backend stop and forces stop without blocking shutdown", async () => {

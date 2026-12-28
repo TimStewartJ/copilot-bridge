@@ -851,7 +851,7 @@ function initSchema(db: DatabaseSync): void {
       ON deferred_prompts(sessionId, status, runAt);
 
     -- Accepted runs still in flight. A row that survives to the next boot marks a run
-    -- cut off by a server kill or crash, since graceful shutdown drives runs to idle.
+    -- cut off by a server kill, crash or graceful shutdown.
     -- retryScheduled is 1 while lastResumedAt names a resume that was put off, not one made at once.
     CREATE TABLE IF NOT EXISTS interrupted_run_markers (
       sessionId TEXT PRIMARY KEY,

@@ -1,4 +1,4 @@
-// Durable markers so a run cut off by a server kill or crash can be resumed on boot.
+// Durable markers so a run cut off by a server exit can be resumed on boot.
 
 import type { DatabaseSync } from "./db.js";
 

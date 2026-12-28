@@ -33,6 +33,7 @@ describe("api router server management reliability", () => {
       { sessionId: "session-a", promptAccepted: true, attentionMode: "normal" },
       { sessionId: "session-b", promptAccepted: true, attentionMode: "quiet" },
       { sessionId: "session-c", promptAccepted: false, attentionMode: "normal" },
+      { sessionId: "session-d", promptAccepted: true, attentionMode: "normal", stopped: true },
     ]);
     shutdown.mockImplementation(async () => {
       expect(ctx.deferredPromptStore!.listForSession("session-a")).toEqual([
@@ -40,23 +41,25 @@ describe("api router server management reliability", () => {
       ]);
       expect(ctx.deferredPromptStore!.listForSession("session-b")).toEqual([]);
       expect(ctx.deferredPromptStore!.listForSession("session-c")).toEqual([]);
+      expect(ctx.deferredPromptStore!.listForSession("session-d")).toEqual([]);
     });
     const response = await request(app).post("/api/server/restart").send({ force: true, resume: true });
     expect(response.status).toBe(202);
-    expect(response.body).toEqual({ ok: true, forced: true, abortedRuns: 3, resumingRuns: 1 });
+    expect(response.body).toEqual({ ok: true, forced: true, abortedRuns: 4, resumingRuns: 1 });
     expect(shutdown).toHaveBeenCalledOnce();
   });
 
-  it("clears interrupted-run markers before shutdown when the user declines resume", async () => {
+  it("withdraws the recovery of every cut-off run before shutdown when the user declines resume", async () => {
     const { app, ctx, shutdown } = setupRestart();
     ctx.sessionManager.getActiveRuns = vi.fn<typeof ctx.sessionManager.getActiveRuns>(() => [{ sessionId: "session-a", promptAccepted: true, attentionMode: "normal" }]);
-    ctx.interruptedRunStore!.markAccepted("session-a", "normal");
-    ctx.interruptedRunStore!.markAccepted("unrelated-session", "normal");
-    shutdown.mockImplementation(async () => {
-      expect(ctx.interruptedRunStore!.list().map((marker) => marker.sessionId)).toEqual(["unrelated-session"]);
-    });
+    ctx.sessionManager.getPendingBackendResumeIds = () => ["session-b"];
+    const withdrawn: string[] = [];
+    ctx.sessionManager.cancelRunRecovery = (sessionId) => { withdrawn.push(sessionId); return true; };
+    let withdrawnAtShutdown: string[] = [];
+    shutdown.mockImplementation(async () => { withdrawnAtShutdown = [...withdrawn]; });
     const response = await request(app).post("/api/server/restart").send({ force: true });
     expect(response.status).toBe(202);
+    expect(withdrawnAtShutdown).toEqual(["session-a", "session-b"]);
     expect(shutdown).toHaveBeenCalledOnce();
   });
 

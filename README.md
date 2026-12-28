@@ -692,8 +692,10 @@ has reported it for 60 seconds, at most three times per hour, and only reports (
 plus optional webhook) when that budget is spent or automatic recovery is suppressed.
 Shutdown can always reach the current owner.
 Accepted interactive work uses the existing continuation/cooldown policy; quiet
-defer turns are not automatically continued. Expiring a resume barrier also requires
-fenced recovery rather than admitting another handle.
+defer turns are not automatically continued. A service shutdown in the middle of an
+accepted reply, or while its backend recovery is pending, leaves the run to the same
+boot recovery as a crash. Stop, archiving the chat or a finished reply prevents that.
+Expiring a resume barrier also requires fenced recovery rather than admitting another handle.
 
 **Contract limit:** release acknowledges SDK handle ownership, not zero remaining OS
 processes. Linux experiments on SDK 1.0.13 / CLI 1.0.84-3 found attached children

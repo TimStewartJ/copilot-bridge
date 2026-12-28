@@ -131,6 +131,16 @@ describe("SessionRunStateController interrupted-run markers", () => {
     expect(markers.list()).toEqual([]);
   });
 
+  it("does not bring the marker back when a finished run's prompt is accepted late", () => {
+    const { controller } = createController();
+    controller.setSessionRunState("session-1", "busy");
+    const run = controller.createRunController("session-1", createEventBusRegistry().getOrCreateBus("session-1"));
+    run.completeAborted("");
+    run.markPromptAccepted();
+
+    expect(markers.list()).toEqual([]);
+  });
+
   it("records quiet attention so automated turns are not resumed", () => {
     const { controller } = createController();
     controller.setSessionRunState("session-1", "busy");
@@ -326,6 +336,7 @@ describe("SessionManager and a resume that was put off", () => {
       copilotHome: runtimePaths.copilotHome,
       runtimePaths,
       interruptedRunStore: markers,
+      deferredPromptStore: prompts,
       onPostponedResumeSuperseded,
     }) as any;
   }
@@ -341,6 +352,18 @@ describe("SessionManager and a resume that was put off", () => {
 
     expect(superseded).toHaveBeenCalledExactlyOnceWith("session-1");
     expect(markers.list()).toEqual([]);
+  });
+
+  it("withdraws a waiting resume when the user presses Stop with no run in flight", async () => {
+    const manager = createManager(vi.fn());
+    markers.markAccepted("session-1", "normal");
+    queueBootRecoveryPrompts({ deferredPromptStore: prompts, globalBus: createTestBus() }, markers);
+
+    await expect(manager.abortSession("session-1")).resolves.toBe(true);
+
+    expect(pendingRecoveryPrompts("session-1")).toBe(0);
+    expect(markers.list()).toEqual([]);
+    await expect(manager.abortSession("session-1")).resolves.toBe(false);
   });
 
   it("says nothing when an ordinary run ends", () => {
@@ -371,6 +394,15 @@ describe("cancelScheduledRestartResume", () => {
     expect(prompts.get(other.id)?.status).toBe("pending");
     expect(pendingRecoveryPrompts("session-2")).toBe(1);
     expect(cancelScheduledRestartResume(deps(), "session-1")).toBe(0);
+  });
+
+  it("withdraws a resume that is being delivered only for a Stop", () => {
+    const { id } = prompts.create("session-1", RESTART_RECOVERY_CONTINUE_PROMPT, "2026-01-01T12:00:00.000Z");
+    prompts.claimDue(id, 60_000);
+
+    expect(cancelScheduledRestartResume(deps(), "session-1")).toBe(0);
+    expect(cancelScheduledRestartResume(deps(), "session-1", { includeRunning: true })).toBe(1);
+    expect(prompts.get(id)?.status).toBe("cancelled");
   });
 });
 

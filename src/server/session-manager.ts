@@ -1037,6 +1037,9 @@ export class SessionManager {
   private readonly disposableWorkerSessions = new Set<AgentSession>();
   private readonly deletingSessions = new Set<string>();
   private shuttingDown = false;
+  private readonly stoppedRuns = new WeakSet<SessionRunController>();
+  /** Sessions with a run that service shutdown cuts off; their markers outlive the run. */
+  private readonly shutdownInterruptedSessions = new Set<string>();
   private readonly sessionHolds = new SessionHolds();
   private sessionObjects = new Map<string, AgentSession>();
   private readonly configVersions = new Map<string, number>();
@@ -1227,11 +1230,17 @@ export class SessionManager {
       },
       chatGeneration: deps.chatGeneration,
       persistAcceptedRun: (sessionId, attentionMode) => {
+        const run = this.activeRunControllers.get(sessionId);
+        if (run && this.stoppedRuns.has(run)) return;
         if (this.isAutomationTurnCurrent(sessionId)) {
           this.deps.interruptedRunStore?.markAccepted(sessionId, attentionMode);
+          if (this.shuttingDown) this.shutdownInterruptedSessions.add(sessionId);
         }
       },
       clearAcceptedRun: (sessionId) => {
+        // Only a finished reply or a Stop ends a run the service cut off; boot recovery owns it.
+        const cutOff = this.shutdownInterruptedSessions.has(sessionId) || this.pendingBackendAutoResumes.has(sessionId);
+        if (cutOff && deps.eventBusRegistry.getBus(sessionId)?.getTerminalState().terminalType !== "done") return;
         if (this.deps.interruptedRunStore?.clear(sessionId)) this.deps.onPostponedResumeSuperseded?.(sessionId);
       },
       logger: console,
@@ -1360,6 +1369,7 @@ export class SessionManager {
       abortSession: (sessionId) => this.abortSession(
         sessionId,
         createDeadline(SESSION_ABORT_TIMEOUT_MS),
+        { forShutdown: this.shuttingDown },
       ),
       markCachedSessionForEviction: (sessionId, reason) => this.markCachedSessionForEviction(sessionId, reason),
       deferMcpStatusSessionEviction: (sessionId, reason) => this.deferMcpStatusSessionEviction(sessionId, reason),
@@ -4004,6 +4014,7 @@ export class SessionManager {
           chatGeneration: controller.chatGeneration,
           promptAccepted: record?.promptAccepted === true,
           attentionMode: record?.attentionMode === "quiet" ? "quiet" : "normal",
+          ...(this.stoppedRuns.has(controller) ? { stopped: true as const } : {}),
         };
       });
   }
@@ -4357,7 +4368,10 @@ export class SessionManager {
     this.emitBackendStatus();
   }
 
-  private getAutoResumeSkipReason(run: InterruptedRun): "prompt_not_accepted" | "quiet_turn" | "cooldown" | undefined {
+  private getAutoResumeSkipReason(
+    run: InterruptedRun,
+  ): "stopped" | "prompt_not_accepted" | "quiet_turn" | "cooldown" | undefined {
+    if (run.stopped) return "stopped";
     if (!run.promptAccepted) return "prompt_not_accepted";
     if (run.attentionMode === "quiet") return "quiet_turn";
     const lastAt = this.backendAutoResumeAt.get(run.sessionId);
@@ -4368,13 +4382,15 @@ export class SessionManager {
   private async autoResumeInterruptedRuns(resumable: InterruptedRun[]): Promise<number> {
     let resumed = 0;
     for (const run of resumable) {
-      this.pendingBackendAutoResumes.delete(run.sessionId);
       if (this.shuttingDown) break;
       const sid = run.sessionId.slice(0, 8);
       const idleDeadline = createDeadline(BACKEND_AUTO_RESUME_IDLE_WAIT_MS);
       while (this.isSessionBusy(run.sessionId) && remainingMs(idleDeadline) > 0) {
         await new Promise((resolve) => setTimeout(resolve, Math.min(250, remainingMs(idleDeadline))));
       }
+      if (this.shuttingDown) break;
+      // Stop withdraws the pending resume.
+      if (!this.pendingBackendAutoResumes.delete(run.sessionId)) continue;
       if (this.isSessionBusy(run.sessionId)) {
         console.warn(`[sdk] [${sid}] Skipping backend-recovery resume: session is still busy`);
         this.markSessionAttention(run.sessionId);
@@ -4382,7 +4398,10 @@ export class SessionManager {
         continue;
       }
       const canDeliver = () => this.isAutomationTurnCurrent(run.sessionId, run.chatGeneration);
-      if (!canDeliver()) continue;
+      if (!canDeliver()) {
+        this.deps.interruptedRunStore?.clear(run.sessionId);
+        continue;
+      }
       try {
         this.backendAutoResumeAt.set(run.sessionId, Date.now());
         this.startWork(run.sessionId, BACKEND_RECOVERY_CONTINUE_PROMPT, undefined, {
@@ -4394,6 +4413,7 @@ export class SessionManager {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         console.error(`[sdk] [${sid}] Backend-recovery resume failed: ${message}`);
+        this.deps.interruptedRunStore?.clear(run.sessionId);
         this.markSessionAttention(run.sessionId);
         this.recordSpan("backend.autoResume", 0, run.sessionId, { outcome: "failed", error: message });
       }
@@ -6226,15 +6246,42 @@ export class SessionManager {
 
   private readonly pendingStops = new WeakMap<AgentSession, Promise<unknown>>();
 
+  /** Chats whose cut-off run waits for a replacement backend. */
+  getPendingBackendResumeIds(): string[] {
+    return [...this.pendingBackendAutoResumes];
+  }
+
+  /** Withdraws every way the chat's cut-off run could resume; true when a resume was waiting. */
+  cancelRunRecovery(sessionId: string): boolean {
+    const run = this.activeRunControllers.get(sessionId);
+    if (run) this.stoppedRuns.add(run);
+    this.shutdownInterruptedSessions.delete(sessionId);
+    const pending = this.pendingBackendAutoResumes.delete(sessionId);
+    const { deferredPromptStore, globalBus, interruptedRunStore } = this.deps;
+    try {
+      const cancelled = deferredPromptStore
+        ? cancelScheduledRestartResume({ deferredPromptStore, globalBus }, sessionId, { includeRunning: true })
+        : 0;
+      interruptedRunStore?.clear(sessionId);
+      return pending || cancelled > 0;
+    } catch (error) {
+      console.error(`[restart-resume] [${sessionId.slice(0, 8)}] Could not withdraw the resume:`, error);
+      return pending;
+    }
+  }
+
   // Bounded so a hung SDK abort never blocks teardown or an HTTP request.
   async abortSession(
     sessionId: string,
     deadline: Deadline = createDeadline(ABORT_REQUEST_TIMEOUT_MS),
+    /** `forShutdown`: the service is stopping, not the user, so the run may resume on boot. */
+    options: { forShutdown?: boolean } = {},
   ): Promise<boolean> {
+    const withdrawn = !options.forShutdown && this.cancelRunRecovery(sessionId);
     if (!this.shuttingDown) this.deps.deferredPromptStore?.cancelPendingPeers(sessionId);
     this.sessionRunner.cancelCustomAutopilot(sessionId);
     if (this.sessionRunner.cancelProviderRetry(sessionId)) return true;
-    if (!this.runStateController.hasSessionRun(sessionId)) return false;
+    if (!this.runStateController.hasSessionRun(sessionId)) return withdrawn;
 
     const runController = this.activeRunControllers.get(sessionId);
     const bus = this.deps.eventBusRegistry.getBus(sessionId);
@@ -7725,13 +7772,17 @@ export class SessionManager {
 
   /** Refuses new work from this tick, so it lands with the restart's idle check. */
   stopAdmittingWork(): void {
+    if (this.shuttingDown) return;
     this.shuttingDown = true;
+    for (const [sessionId, run] of this.activeRunControllers) {
+      if (!run.isCompleted() && !this.stoppedRuns.has(run)) this.shutdownInterruptedSessions.add(sessionId);
+    }
   }
 
   async gracefulShutdown(
     deadline: Deadline = createDeadline(GRACEFUL_SHUTDOWN_BUDGET_MS),
   ): Promise<void> {
-    this.shuttingDown = true;
+    this.stopAdmittingWork();
     if (this.deps.annex) await this.deps.annex.close();
     // A check failing with "Bridge is restarting" is requeued without using a defer attempt.
     this.triggerWorker.abortAll();
@@ -7751,7 +7802,7 @@ export class SessionManager {
         active.map(async (sessionId) => {
           const sid = sessionId.slice(0, 8);
           try {
-            if (await this.abortSession(sessionId, abortDeadline)) {
+            if (await this.abortSession(sessionId, abortDeadline, { forShutdown: true })) {
               console.log(`[sdk] [${sid}] Aborted for shutdown`);
             }
           } catch (err) {

@@ -8,6 +8,7 @@ import { createSessionTitlesStore } from "../server/session-titles.js";
 import { createSessionMetaStore } from "../server/session-meta-store.js";
 import { createTaskStore } from "../server/task-store.js";
 import { createTelemetryStore } from "../server/telemetry-store.js";
+import { createInterruptedRunStore } from "../server/interrupted-run-store.js";
 import {
   BACKEND_DISCONNECTED_MESSAGE,
   BACKEND_RECONNECTING_MESSAGE,
@@ -97,6 +98,7 @@ function createManager(backends: unknown[], options: { runtimePaths?: RuntimePat
   const globalBus = createTestBus();
   const telemetryStore = createTelemetryStore(db);
   const statusEvents: any[] = [];
+  const markers = createInterruptedRunStore(db);
   globalBus.subscribe((event) => statusEvents.push(event));
   const createBackendSpy = vi.fn(() => {
     const backend = backends.shift();
@@ -112,10 +114,11 @@ function createManager(backends: unknown[], options: { runtimePaths?: RuntimePat
     config: { sessionMcpServers: {} },
     copilotHome,
     telemetryStore,
+    interruptedRunStore: markers,
     createBackend: createBackendSpy,
     ...options,
   };
-  return { manager: new SessionManager(deps) as any, createBackendSpy, statusEvents, telemetryStore, copilotHome };
+  return { manager: new SessionManager(deps) as any, createBackendSpy, statusEvents, telemetryStore, copilotHome, markers };
 }
 
 function readLossRecords(runtimePaths: RuntimePaths): BackendLossRecord[] {
@@ -245,6 +248,36 @@ describe("SessionManager backend disconnect recovery", () => {
     // Finish the resumed turn so the run settles.
     resumedInteractive.emit({ type: "session.idle", data: {}, timestamp: new Date().toISOString() });
     await flushMicrotasks();
+  });
+
+  it.each(["shutdown", "stop"] as const)("on %s during recovery, the cut-off run keeps its boot recovery only for shutdown", async (action) => {
+    vi.useFakeTimers();
+    const live = makeSession("session-interactive");
+    const dead = createFakeBackend("dead", { "session-interactive": live });
+    let finishFence!: () => void;
+    dead.fence.mockImplementation(() => new Promise<void>((resolve) => { finishFence = resolve; }));
+    const fresh = createFakeBackend("fresh", { "session-interactive": makeSession("session-interactive") });
+    const { manager, markers } = createManager([dead, fresh]);
+    await manager.initialize();
+    manager.startWork("session-interactive", "do the thing");
+    await vi.waitFor(() => expect(markers.list()).toHaveLength(1));
+    dead.simulateDisconnect();
+    await vi.waitFor(() => expect(manager.isSessionBusy("session-interactive")).toBe(false));
+    expect(markers.list()).toHaveLength(1);
+
+    if (action === "stop") await expect(manager.abortSession("session-interactive")).resolves.toBe(true);
+    const closing = action === "shutdown" ? manager.gracefulShutdown() : undefined;
+    finishFence();
+    if (closing) {
+      await vi.advanceTimersByTimeAsync(15_000);
+      await closing;
+    } else {
+      await vi.waitFor(() => expect(manager.getBackendStatus()).toMatchObject({ state: "ready", recoveryCount: 1 }));
+    }
+
+    await flushMicrotasks();
+    expect(fresh.resumeSession).not.toHaveBeenCalled();
+    expect(markers.list()).toHaveLength(action === "shutdown" ? 1 : 0);
   });
 
   it("leaves a durable record that names a restart the Bridge chose and the session behind it", async () => {

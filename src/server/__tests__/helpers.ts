@@ -288,6 +288,8 @@ export function createMockSessionManager() {
     getLifecycleBlockingSessionIds: () => [],
     getEffectiveSessionCwd: () => undefined,
     getActiveRuns: () => [],
+    getPendingBackendResumeIds: () => [],
+    cancelRunRecovery: () => false,
     isRuntimeIdle: async () => true,
     stopAdmittingWork: () => {},
     isSessionWarm: () => false,

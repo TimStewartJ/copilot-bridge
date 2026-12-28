@@ -18,6 +18,8 @@ export interface InterruptedRun {
   chatGeneration?: number | null;
   promptAccepted: boolean;
   attentionMode: "normal" | "quiet";
+  /** The user pressed Stop and the run has not ended yet. */
+  stopped?: true;
 }
 
 interface RestartResumeDeps {
@@ -104,19 +106,18 @@ export function queueBootRecoveryPrompts(
       continue;
     }
 
-    if (marker.retryScheduled) {
-      // The resume that was put off is still in the queue: this exit came before it was made.
-      if (pendingRecoveryPrompts(deps.deferredPromptStore, sessionId).length > 0) {
-        result.retryScheduled.push({ sessionId, resumeAt: marker.lastResumedAt! });
-        continue;
-      }
-      if (sinceResumeMs >= 0) {
-        // It was made and the server went down again: drop the marker so nothing resumes this run.
-        markerStore.clear(sessionId);
-        result.gaveUp.push(sessionId);
-        announce(sessionId, RESTART_RESUME_GAVE_UP_MESSAGE);
-        continue;
-      }
+    // This exit came before the queued resume was made, so it is not another failed try.
+    if (pendingRecoveryPrompts(deps.deferredPromptStore, sessionId).length > 0) {
+      if (marker.retryScheduled) result.retryScheduled.push({ sessionId, resumeAt: marker.lastResumedAt! });
+      else result.resumed.push(sessionId);
+      continue;
+    }
+    if (marker.retryScheduled && sinceResumeMs >= 0) {
+      // It was made and the server went down again: drop the marker so nothing resumes this run.
+      markerStore.clear(sessionId);
+      result.gaveUp.push(sessionId);
+      announce(sessionId, RESTART_RESUME_GAVE_UP_MESSAGE);
+      continue;
     }
 
     const resumeAt = new Date(
@@ -142,12 +143,16 @@ export function queueBootRecoveryPrompts(
 }
 
 /** The run ended normally while a put-off resume waits: the user continued, so drop the resume. */
-export function cancelScheduledRestartResume(deps: RestartResumeDeps, sessionId: string): number {
+export function cancelScheduledRestartResume(
+  deps: RestartResumeDeps,
+  sessionId: string,
+  /** Also a resume being delivered now, which would otherwise be queued again after a Stop. */
+  options: { includeRunning?: boolean } = {},
+): number {
   let cancelled = 0;
-  for (const prompt of deps.deferredPromptStore.listForSession(sessionId)) {
-    if (prompt.status === "pending" && isRestartRecoveryPrompt(prompt.prompt) && deps.deferredPromptStore.cancelById(prompt.id)) {
-      cancelled += 1;
-    }
+  for (const prompt of pendingRecoveryPrompts(deps.deferredPromptStore, sessionId)) {
+    if (prompt.status === "running" && !options.includeRunning) continue;
+    if (deps.deferredPromptStore.cancelById(prompt.id)) cancelled += 1;
   }
   return cancelled;
 }
@@ -162,7 +167,7 @@ export function queueRestartRecoveryPrompts(
 ): number {
   const sessionIds = [...new Set(interrupted
     .filter((run) => {
-      if (!run.promptAccepted || run.attentionMode !== "normal") return false;
+      if (!run.promptAccepted || run.stopped || run.attentionMode !== "normal") return false;
       const current = deps.deferredPromptStore.chatGeneration(run.sessionId);
       return current !== null && (run.chatGeneration === undefined || run.chatGeneration === current);
     })
