@@ -14,7 +14,7 @@ describe("installed Copilot package contract", () => {
   const sdkPackageJsonPath = fileURLToPath(new URL("../package.json", import.meta.resolve("@microsoft/copilot-sdk")));
   const cliPackageJsonPath = join(dirname(require.resolve("@github/copilot/npm-loader.js")), "package.json");
 
-  it("pins the stable SDK and selected CLI package", () => {
+  it("pins a stable or preview SDK and the CLI it declares", () => {
     expect(sdkPackageJsonPath, "No installed @microsoft/copilot-sdk package.json found.").toBeTruthy();
     expect(cliPackageJsonPath, "No installed @github/copilot package.json found.").toBeTruthy();
     const packageJson = JSON.parse(readFileSync(sdkPackageJsonPath!, "utf-8")) as {
@@ -26,7 +26,7 @@ describe("installed Copilot package contract", () => {
     const cliPackageJson = JSON.parse(readFileSync(cliPackageJsonPath!, "utf-8")) as {
       version?: string;
     };
-    expect(packageJson.version).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(packageJson.version).toMatch(/^\d+\.\d+\.\d+(-preview\.\d+)?$/);
     expect(packageJson.copilotCliVersion).toBe(cliPackageJson.version);
     expect(packageJson.dependencies).not.toHaveProperty("@github/copilot");
     expect(packageJson.optionalDependencies).toMatchObject({
