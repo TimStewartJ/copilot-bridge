@@ -313,6 +313,7 @@ async function captureScreens(input: {
       throw error;
     });
   } finally {
+    await broker.shutdownPublic();
     await rm(browserHome, { recursive: true, force: true, maxRetries: 5 }).catch(() => undefined);
   }
 }

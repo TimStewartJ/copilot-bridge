@@ -1,5 +1,6 @@
 import { join, sep } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { FAKE_CDP_URL, FAKE_CDP_URL_OUTPUT } from "../../test-support/fake-shared-tabs.js";
 import { testCopilotHome } from "./test-paths.js";
 
 const COPILOT_HOME = testCopilotHome();
@@ -65,6 +66,8 @@ interface BrowserCall {
   session?: string;
   profile?: string;
   headed?: string;
+  /** The DevTools address of the tabs it was run on, when they are in the shared browser. */
+  tabs?: string;
 }
 
 /** What agent-browser prints for a command, or the text it fails with. */
@@ -148,6 +151,7 @@ function mockAgentBrowser(
       session: options?.env?.AGENT_BROWSER_SESSION,
       profile: options?.env?.AGENT_BROWSER_PROFILE,
       headed: options?.env?.AGENT_BROWSER_HEADED,
+      tabs: options?.env?.AGENT_BROWSER_CDP,
     };
     const answer = reply(call, calls) ?? defaultReply(call);
     calls.push(call);
@@ -161,6 +165,7 @@ function mockAgentBrowser(
 function defaultReply(call: BrowserCall): BrowserReply {
   if (call.command === "eval") return evalOutput(pageSignals());
   if (call.command === "get url") return "about:blank";
+  if (call.command === "get cdp-url") return FAKE_CDP_URL_OUTPUT;
   if (call.command === "get title") return "";
   if (call.command === "open") return "opened";
   if (call.command === "snapshot") return "snapshot";
@@ -307,8 +312,9 @@ describe("browser_fetch tool", () => {
     // The session log, which the user can open, says what was asked for.
     expect(result.sessionLog).toContain("https://nowhere.invalid/");
     expect(result.sessionLog).toContain("#content");
-    expect(calls.every((call) => call.session?.includes("copilot-bridge-public-"))).toBe(true);
-    expect(calls.at(-1)).toMatchObject({ command: "close", profile: PUBLIC_SLOT_1_PROFILE });
+    expect(calls.find((call) => call.command === "get cdp-url")).toMatchObject({ profile: PUBLIC_SLOT_1_PROFILE });
+    expect(calls.find((call) => call.command === "open")).toMatchObject({ tabs: `${FAKE_CDP_URL}-tabs-1` });
+    expect(calls.at(-1)).toMatchObject({ command: "close", tabs: `${FAKE_CDP_URL}-tabs-1` });
     expect(directories).toContain(PUBLIC_SLOT_1_PROFILE);
     expect(rmSyncMock).not.toHaveBeenCalled();
   });
@@ -330,7 +336,7 @@ describe("browser_fetch tool", () => {
     expect(result.textResultForLlm).toContain("refused this request");
   });
 
-  it("closes the public browser after each fetch and uses the same profile for the next", async () => {
+  it("closes its tabs after each fetch and uses the same public browser for the next", async () => {
     const calls = mockAgentBrowser((call) => (call.command === "eval"
       ? evalOutput(pageSignals({ url: "https://example.com/articles/42", title: "Article 42" }))
       : undefined));
@@ -345,11 +351,13 @@ describe("browser_fetch tool", () => {
 
     const opens = calls.filter((call) => call.command === "open");
     expect(opens.map((call) => call.args[1])).toEqual(["https://example.com/first", "https://example.com/second"]);
-    expect(opens[1].session).toBe(opens[0].session);
-    expect(calls.every((call) => call.profile === PUBLIC_SLOT_1_PROFILE)).toBe(true);
-    // Each fetch ends by closing its browser, so the second starts a new one on the kept profile.
-    expect(calls[firstFetchCalls - 1].command).toBe("close");
-    expect(calls.at(-1)?.command).toBe("close");
+    expect(opens.map((call) => call.tabs)).toEqual([`${FAKE_CDP_URL}-tabs-1`, `${FAKE_CDP_URL}-tabs-2`]);
+    expect(calls[firstFetchCalls - 1]).toMatchObject({ command: "close", tabs: opens[0].tabs });
+    expect(calls.at(-1)).toMatchObject({ command: "close", tabs: opens[1].tabs });
+    // The browser was started once and never closed.
+    expect(calls.filter((call) => call.command === "get cdp-url")).toHaveLength(1);
+    expect(calls.slice(0, firstFetchCalls).filter((call) => call.command === "close" && !call.tabs)).toHaveLength(1);
+    expect(calls.slice(firstFetchCalls).every((call) => call.tabs)).toBe(true);
     expect([...directories].filter((directory) => directory.includes("browser-public"))).toEqual([PUBLIC_SLOT_1_PROFILE]);
     expect(rmSyncMock).not.toHaveBeenCalled();
   });

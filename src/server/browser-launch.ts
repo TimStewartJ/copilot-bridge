@@ -28,6 +28,8 @@ export interface BrowserTarget {
   idleTimeoutMs?: number;
   /** Shutdown also stops the daemon, which would idle on for a browser closed after each use. */
   stopDaemonOnShutdown?: boolean;
+  /** DevTools address of tabs in a browser others use too, which commands must never close. */
+  attachedTo?: string;
 }
 
 export interface BrowserLaunchConfig {
@@ -372,6 +374,10 @@ export async function buildBrowserEnv(
     ...(launch.executable.path ? { AGENT_BROWSER_EXECUTABLE_PATH: launch.executable.path } : {}),
     ...(target.idleTimeoutMs !== undefined ? { AGENT_BROWSER_IDLE_TIMEOUT_MS: String(target.idleTimeoutMs) } : {}),
   };
+  if (target.attachedTo) {
+    env.AGENT_BROWSER_CDP = target.attachedTo;
+    delete env.AGENT_BROWSER_PROFILE;
+  }
   if (launch.userAgentOverride) {
     env.AGENT_BROWSER_USER_AGENT = launch.userAgentOverride;
   } else {

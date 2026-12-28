@@ -1,5 +1,6 @@
 import { join, sep } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { FAKE_CDP_URL, FAKE_CDP_URL_OUTPUT } from "../../test-support/fake-shared-tabs.js";
 import { testCopilotHome } from "./test-paths.js";
 
 const COPILOT_HOME = testCopilotHome();
@@ -65,6 +66,8 @@ interface BrowserCall {
   args: string[];
   session?: string;
   profile?: string;
+  /** The DevTools address of the tabs it was run on, when they are in the shared browser. */
+  tabs?: string;
 }
 
 /** What agent-browser prints for a command, or the text it fails with. */
@@ -133,14 +136,21 @@ function mockAgentBrowser(
       args,
       session: options?.env?.AGENT_BROWSER_SESSION,
       profile: options?.env?.AGENT_BROWSER_PROFILE,
+      tabs: options?.env?.AGENT_BROWSER_CDP,
     };
-    const answer = reply(call, calls) ?? (call.command === "eval" ? evalOutput(pageSignals()) : "ok");
+    const answer = reply(call, calls) ?? defaultReply(call);
     calls.push(call);
     if (typeof answer === "string") cb(null, { stdout: answer, stderr: "" });
     else cb({ stderr: answer.fails });
     return {} as any;
   });
   return calls;
+}
+
+function defaultReply(call: BrowserCall): BrowserReply {
+  if (call.command === "eval") return evalOutput(pageSignals());
+  if (call.command === "get cdp-url") return FAKE_CDP_URL_OUTPUT;
+  return "ok";
 }
 
 describe("browser_exec tool", () => {
@@ -219,7 +229,7 @@ describe("browser_exec tool", () => {
     expect(calls).toEqual([]);
   });
 
-  it("uses the public context by default, captures final state and keeps the profile for the next call", async () => {
+  it("uses the public context by default, captures final state and leaves the shared browser open", async () => {
     const calls = mockAgentBrowser((call) => {
       if (call.command === "snapshot") return "snapshot-output";
       if (call.command === "get url") return "https://example.com";
@@ -242,11 +252,13 @@ describe("browser_exec tool", () => {
     // An ordinary page: nothing is said about a block.
     expect(Object.keys(result).sort()).toEqual(["context", "finalState", "steps"]);
 
-    expect(calls.length).toBeGreaterThan(0);
-    expect(calls.every((call) => call.session?.includes("copilot-bridge-public-"))).toBe(true);
-    expect(calls.every((call) => call.profile === PUBLIC_SLOT_1_PROFILE)).toBe(true);
-    // The browser is closed when the call returns; its profile stays.
-    expect(calls.at(-1)?.command).toBe("close");
+    // The browser starts on the kept profile; everything after runs on the call's own tabs.
+    const start = calls.findIndex((call) => call.command === "get cdp-url") + 1;
+    expect(calls.slice(0, start).every((call) => call.profile === PUBLIC_SLOT_1_PROFILE)).toBe(true);
+    const own = calls.slice(start);
+    expect(new Set(own.map((call) => call.tabs))).toEqual(new Set([`${FAKE_CDP_URL}-tabs-1`]));
+    // Only the tabs' own daemon is closed when the call returns.
+    expect(own.at(-1)?.command).toBe("close");
     expect(directories).toContain(PUBLIC_SLOT_1_PROFILE);
     expect(rmMock).not.toHaveBeenCalledWith(PUBLIC_SLOT_1_PROFILE, expect.anything());
     expect(rmSyncMock).not.toHaveBeenCalled();

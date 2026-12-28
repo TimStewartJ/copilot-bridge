@@ -967,6 +967,30 @@ describe("agent-browser wrapper", () => {
       ]);
     });
 
+    it("kills nothing for tabs in a shared browser, neither after a failed command nor to close them", async () => {
+      const listings = mockFailedCloseAndListings("powershell.exe", [
+        windowsListing([windowsDaemon(100, 1_000), windowsBrowser(200, 100, 2_000)]),
+      ]);
+      const signals = recordSignals();
+      const mod = await importForPlatform("win32");
+      const browserTarget = {
+        sessionName: "bridge-tabs-0123456789ab",
+        profileDir: WINDOWS_PROFILE,
+        stopDaemonOnShutdown: true,
+        attachedTo: "ws://127.0.0.1:9333/devtools/browser/tabs",
+      };
+
+      await expect(mod.shutdownBridgeBrowser(browserTarget)).resolves.toMatchObject({ closeOk: false, terminatedPids: [], remainingPids: [] });
+      const output = "Chrome exited early without writing DevToolsActivePort";
+      execFileMock.mockClear().mockImplementation(callbackFailure({ stderr: output }));
+      await expect(mod.ab(["open", "https://example.com"], undefined, { browserTarget })).resolves.toEqual({ ok: false, output });
+
+      expect(execFileMock).toHaveBeenCalledOnce();
+      expect(listings.listingCalls()).toBe(0);
+      expect(signals).toEqual([]);
+      expect(unlinkSyncMock).not.toHaveBeenCalled();
+    });
+
     it("finds the daemon through the parent id on POSIX", async () => {
       vi.stubEnv("AGENT_BROWSER_SOCKET_DIR", undefined);
       vi.stubEnv("XDG_RUNTIME_DIR", "/run/user/1000");

@@ -41,7 +41,7 @@ export interface RegisterBrowserSessionToolsOptions {
   hiddenTools?: ReadonlySet<string>;
 }
 
-type BrowserSessionStartArgs = { context: "public" | "authenticated"; purpose?: string };
+type BrowserSessionStartArgs = { context: "public" | "authenticated"; purpose?: string; separate?: boolean };
 type BrowserSessionExecArgs = { browserSessionId: string; commands: unknown; capture?: unknown };
 type BrowserSessionGetStateArgs = {
   browserSessionId: string;
@@ -126,7 +126,8 @@ export function createBrowserSessionToolDefinitions(ctx: AppContext): BridgeTool
   return [
     defineSessionBridgeTool("browser_session_start", {
       description:
-        "Keep a browser open across calls and browser_session_handoff. Public is signed out and keeps cookies. " +
+        "Keep a browser open across calls and browser_session_handoff. Public is signed out; its cookies, carts and store " +
+        "choices are kept and shared by every agent. " +
         "Authenticated uses the dedicated signed-in Bridge profile and is serialized; provide purpose.",
       parameters: {
         type: "object" as const,
@@ -138,6 +139,11 @@ export function createBrowserSessionToolDefinitions(ctx: AppContext): BridgeTool
           purpose: {
             type: "string",
             description: "Brief reason; required for authenticated.",
+          },
+          separate: {
+            type: "boolean",
+            description: "Public only: a blank browser of its own, deleted on close, for work that needs its own cart, location or sign-in. "
+              + "Sites may ask it for more human checks.",
           },
         },
         required: ["context"],
@@ -151,11 +157,13 @@ export function createBrowserSessionToolDefinitions(ctx: AppContext): BridgeTool
         if (context === "authenticated" && !purpose) {
           return toolFailure("purpose is required for an authenticated browser session.");
         }
+        const separate = args.separate === true;
+        if (separate && context !== "public") return toolFailure("separate is only for a public browser session.");
         const missing = await agentBrowserMissingFailure();
         if (missing) return missing;
         let record;
         try {
-          record = await browserSessionStore.createSession(invocation.sessionId, context, purpose || undefined);
+          record = await browserSessionStore.createSession(invocation.sessionId, context, purpose || undefined, { separate });
         } catch (err) {
           return toolFailure("Failed to start browser session.", {
             detail: `Failed to start browser session: ${String(err).slice(0, 400)}`,
@@ -167,6 +175,7 @@ export function createBrowserSessionToolDefinitions(ctx: AppContext): BridgeTool
           browserContext: record.context,
           ownerSessionId: invocation.sessionId,
           browserSession: record.browserTarget.sessionName,
+          separate,
         });
         return {
           browserSessionId: record.id,

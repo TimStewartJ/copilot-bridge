@@ -176,7 +176,8 @@ agent-browser click @e1
 
 For this skill, raw browser state is separate from the Bridge broker:
 
-- `browser_fetch` and `browser_web_search` use the Bridge's public profiles, which keep cookies between uses
+- `browser_fetch` and `browser_web_search` use the Bridge's public browser. All agents share it: each has its own tabs, but cookies, carts and store choices are common and kept between uses
+- for work that needs its own cart, location or sign-in, use `browser_session_start` with `separate: true`
 - `browser_exec` and `browser_session_*` use the explicitly selected public or authenticated context
 - raw `agent-browser` commands do **not** inherit either broker-managed context
 - an ad hoc `--profile` or named session creates a third state boundary and must remain public

@@ -45,7 +45,7 @@ export function createBrowserFetchTools(ctx: AppContext): BridgeToolDefinition[]
     defineBridgeTool("browser_fetch", {
       description:
         "Read a rendered accessibility snapshot. Confirm canonical results from web_search/browser_web_search or use instead " +
-        "of web_fetch for JavaScript/SPAs, bot blocks or blank/broken content. Public (default) is signed out and keeps cookies. " +
+        "of web_fetch for JavaScript/SPAs, bot blocks or blank/broken content. Public (default) is signed out; cookies are kept and shared by all agents. " +
         "Use authenticated only if the page explicitly needs the dedicated signed-in Bridge profile; reason is required. " +
         "blocked reports human checks/refusals and next steps. Refs aren't reusable; use browser_exec within one call or browser_session_* " +
         "across calls, with explicit context. Use the browser skill only for unsupported low-level public workflows.",

@@ -101,7 +101,7 @@ export function createBrowserExecTools(ctx: AppContext): BridgeToolDefinition[] 
     defineBridgeTool("browser_exec", {
       description:
         "Run browser steps when browser_fetch is too narrow; the Bridge handles profiles, readiness and recovery. " +
-        "Public (default) is signed out, retains cookies and closes after the call. Use authenticated only when the task explicitly needs " +
+        "Public (default) is signed out, shares cookies and carts with other agents, and closes its tabs after the call. Use authenticated only when the task explicitly needs " +
         "the dedicated signed-in Bridge profile; reason is required and calls are serialized. " +
         "blocked reports human checks/refusals and next steps. Snapshot refs work only in the same commands array; use browser_session_* across calls.",
       parameters: {

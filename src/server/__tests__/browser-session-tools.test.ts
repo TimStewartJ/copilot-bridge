@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PageSignals } from "../browser-page-check.js";
+import { FAKE_CDP_URL } from "../../test-support/fake-shared-tabs.js";
 import { testCopilotHome, testPath } from "./test-paths.js";
 
 const COPILOT_HOME = testCopilotHome();
@@ -111,6 +112,7 @@ function fakeAgentBrowser(
   const answer = (command: string[]): AgentBrowserReply => {
     const [name, argument] = command;
     if (name === "get" && argument === "url") return { data: { url: browser.page.url } };
+    if (name === "get" && argument === "cdp-url") return { data: { cdpUrl: FAKE_CDP_URL } };
     if (name === "get" && argument === "title") return { data: { title: browser.page.title } };
     if (name === "open") return { data: { url: browser.page.url, title: browser.page.title } };
     if (name === "snapshot") return { data: { snapshot: `- heading "${browser.page.title}" [ref=e1]` } };
@@ -274,7 +276,7 @@ describe("browser session tools", () => {
 
     const started = await tools.browser_session_start.handler({ context: "public", purpose: "Read an article" }, invocation) as any;
     const record = runtime.sessions.getSession(started.browserSessionId);
-    const beforeOtherChat = browser.calls.length;
+    const startCalls = browser.calls.length;
     const refused = await tools.browser_session_exec.handler({
       browserSessionId: started.browserSessionId,
       commands: [{ command: "get", args: ["title"] }],
@@ -283,7 +285,7 @@ describe("browser session tools", () => {
       resultType: "failure",
       textResultForLlm: "Browser session belongs to a different Copilot session",
     });
-    expect(browser.calls).toHaveLength(beforeOtherChat);
+    expect(browser.calls).toHaveLength(startCalls);
 
     const first = await tools.browser_session_exec.handler({
       browserSessionId: started.browserSessionId,
@@ -309,21 +311,22 @@ describe("browser session tools", () => {
     expect(second).not.toHaveProperty("captcha");
     expect(second.state.title).toEqual({ ok: true, output: "Example Domain" });
     expect(second.state).not.toHaveProperty("url");
-    // Every command, the page check included, ran in the session's own browser.
-    expect(new Set(browser.calls.map((call) => call.session))).toEqual(new Set([record?.browserTarget.sessionName]));
+    // Every command, the page check included, ran in the session's own tabs.
+    expect(new Set(browser.calls.slice(startCalls).map((call) => call.session))).toEqual(new Set([record?.browserTarget.sessionName]));
     expect(closed).toEqual({ success: true, browserSessionId: started.browserSessionId });
     expect(browser.calls.slice(usedBeforeClose).map((call) => call.command)).toEqual([["close"]]);
     expect(runtime.sessions.getSession(started.browserSessionId)).toBeUndefined();
 
-    // The browser is gone; what it stored stays for the next browser on this profile.
+    // The tabs are gone; the browser and what it stored stay for the next session.
     expect(rmSyncMock).not.toHaveBeenCalled();
     // What is removed with a session are the files a viewer picked for its pages.
     expect(rmMock).not.toHaveBeenCalledWith(expect.stringContaining("browser-public"), expect.anything());
     const next = await tools.browser_session_start.handler({ context: "public" }, invocation) as any;
     expect(runtime.sessions.getSession(next.browserSessionId)).toMatchObject({
       publicSlot: 1,
-      browserTarget: record?.browserTarget,
+      browserTarget: { profileDir },
     });
+    expect(browser.calls.filter(({ command }) => command[1] === "cdp-url")).toHaveLength(1);
   });
 
   describe("page check", () => {

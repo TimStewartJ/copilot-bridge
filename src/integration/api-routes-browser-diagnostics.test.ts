@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { request } from "../test-support/api-routes.js";
 import { createTestApp } from "../test-support/api-routes.js";
+import { FAKE_CDP_URL } from "../test-support/fake-shared-tabs.js";
 import { testPath } from "../server/__tests__/test-paths.js";
 import type { AppContext } from "../server/app-context.js";
 import {
@@ -65,12 +66,15 @@ function cleanShutdown(overrides: Partial<BrowserShutdownResult> = {}): BrowserS
   };
 }
 
+/** Any command succeeds, and the browser is where a fake one is. */
+const answerCommand = (): BrowserCommandResult => ({ ok: true, output: "", data: { cdpUrl: FAKE_CDP_URL } });
+
 /** Answers the agent-browser `stream` commands of the live view; any other command succeeds. */
 function answerStreamCommands(answers: { status: BrowserCommandResult; enable?: BrowserCommandResult }): void {
   abMock.mockImplementation(async (command) => {
     if (command[0] === "stream" && command[1] === "status") return answers.status;
     if (command[0] === "stream" && command[1] === "enable" && answers.enable) return answers.enable;
-    return { ok: true, output: "" };
+    return answerCommand();
   });
 }
 
@@ -122,7 +126,7 @@ beforeEach(() => {
     expectedOrigin: "https://exampleorg.visualstudio.com",
   });
 
-  abMock.mockReset().mockResolvedValue({ ok: true, output: "" });
+  abMock.mockReset().mockResolvedValue(answerCommand());
   getAgentBrowserVersionMock.mockReset().mockResolvedValue("0.38.2");
   isAgentBrowserInstalledMock.mockReset().mockResolvedValue(true);
   shutdownBridgeBrowserMock.mockReset().mockImplementation(async () => cleanShutdown());
@@ -407,7 +411,7 @@ describe("POST /api/browser/sessions/:browserSessionId/live", () => {
   it("answers 409 when the session's browser does not start", async () => {
     const local = createTestApp();
     const session = await startBrowserSession(local.ctx);
-    const { BrowserUnavailableError } = await import("../server/browser-broker.js");
+    const { BrowserUnavailableError } = await import("../server/browser-shared-public.js");
     // What the broker reports when its readiness check fails; the check itself has its own tests.
     const createTicket = vi.spyOn(browserRuntimeOf(local.ctx).live, "createTicket").mockRejectedValue(
       new BrowserUnavailableError("Browser public context is unavailable: Chrome exited early"),

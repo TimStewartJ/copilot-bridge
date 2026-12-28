@@ -394,6 +394,15 @@ describe("buildBrowserEnv", () => {
     expect(baseEnv).toStrictEqual(before);
   });
 
+  it("connects to a shared browser's tabs instead of starting a browser on the profile", async () => {
+    const attachedTo = "ws://127.0.0.1:9333/devtools/browser/tabs";
+
+    const env = await launch.buildBrowserEnv({ ...target, attachedTo }, { AGENT_BROWSER_PROFILE: testPath("another-profile") });
+
+    expect(env).toMatchObject({ AGENT_BROWSER_SESSION: target.sessionName, AGENT_BROWSER_CDP: attachedTo });
+    expect(env).not.toHaveProperty("AGENT_BROWSER_PROFILE");
+  });
+
   it("inherits the executable and idle timeout when neither is set on the target", async () => {
     const fromEnvironment = testPath("browsers", "from-env");
 

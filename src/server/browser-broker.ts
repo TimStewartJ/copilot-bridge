@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 
 import type { AuthenticatedServiceCheck } from "../shared/browser-diagnostics.js";
 import type { TelemetryStore } from "./telemetry-store.js";
@@ -15,7 +15,15 @@ import {
   type BrowserLaunchConfig,
   type BrowserTarget,
 } from "./agent-browser.js";
-import { PublicProfilePool } from "./browser-public-profiles.js";
+import { localDevToolsUrl } from "./browser-devtools.js";
+import { PublicProfilePool, type PublicProfile } from "./browser-public-profiles.js";
+import {
+  BrowserUnavailableError,
+  SharedPublicBrowser,
+  type BrowserStartReason,
+  type OpenSharedTabs,
+  type PublicTabs,
+} from "./browser-shared-public.js";
 import { getProcessHost } from "./process-host.js";
 
 export type BrowserContext = "public" | "authenticated";
@@ -47,10 +55,8 @@ export interface BrowserBrokerSnapshot {
 export interface BrowserBrokerLease {
   context: BrowserContext;
   browserTarget: BrowserTarget;
-  /** The public profile the lease holds until it is disposed. Public leases only. */
+  /** The public profile the browser runs on. Public leases only. */
   publicSlot?: number;
-  /** The public profile is new to this lease, so nothing in it can block a browser. */
-  publicProfileIsNew?: boolean;
 }
 
 export interface PublicProfileStats {
@@ -65,14 +71,6 @@ export interface BrowserBrokerOperationOptions {
   skipReadiness?: boolean;
   /** Part of a person's work in a held browser (see holdTarget), so it runs during the hold. */
   duringHold?: boolean;
-}
-
-/** The browser would not start. Says nothing about a page. */
-export class BrowserUnavailableError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "BrowserUnavailableError";
-  }
 }
 
 export interface BrowserBrokerOptions {
@@ -94,6 +92,9 @@ export interface BrowserBrokerOptions {
   ) => Promise<Awaited<ReturnType<typeof shutdownBridgeBrowser>>>;
   removeProfile?: (profileDir: string) => Promise<void>;
   profileRemoveRetryDelaysMs?: readonly number[];
+  openSharedTabs?: OpenSharedTabs;
+  /** How long the shared public browser stays open with nobody using it. */
+  publicIdleCloseMs?: number;
 }
 
 interface MutableBrowserContextHealth {
@@ -143,6 +144,10 @@ export class BrowserBroker {
   private readonly runCommand: NonNullable<BrowserBrokerOptions["runCommand"]>;
   private readonly shutdownTarget: NonNullable<BrowserBrokerOptions["shutdownTarget"]>;
   private readonly publicProfiles: PublicProfilePool;
+  private readonly separateProfiles: PublicProfilePool;
+  private readonly sharedPublic: SharedPublicBrowser;
+  /** The tabs behind each public lease that has no browser of its own, by session name. */
+  private readonly publicTabs = new Map<string, PublicTabs>();
   private readonly publicWaiters: Array<() => void> = [];
   /** Browsers a person is acting in, by session name, with what they were asked to do. */
   private readonly heldTargets = new Map<string, { purpose: string }>();
@@ -175,13 +180,28 @@ export class BrowserBroker {
     this.runCommand = options.runCommand ?? ((command, timeout, commandOptions) =>
       ab(command, timeout, commandOptions));
     this.shutdownTarget = options.shutdownTarget ?? shutdownBridgeBrowser;
-    this.publicProfiles = new PublicProfilePool({
+    const profileOptions = {
       copilotHome: this.copilotHome,
       daemonIdleTimeoutMs: PUBLIC_BROWSER_DAEMON_IDLE_TIMEOUT_MS,
       getBrowserLaunchConfig: this.getBrowserLaunchConfig,
-      shutdownTarget: (target) => this.shutdownTarget(target, this.telemetryStore),
+      shutdownTarget: (target: BrowserTarget) => this.shutdownTarget(target, this.telemetryStore),
       removeProfile: options.removeProfile ?? ((profileDir) => getProcessHost().removeTree(profileDir)),
       removeRetryDelaysMs: options.profileRemoveRetryDelaysMs,
+    };
+    this.publicProfiles = new PublicProfilePool(profileOptions);
+    this.separateProfiles = new PublicProfilePool({ ...profileOptions, throwaway: true });
+    this.sharedPublic = new SharedPublicBrowser({
+      profiles: this.publicProfiles,
+      start: (profile, reason) => this.startSharedPublic(profile, reason),
+      stop: async (profile) => browserIsGone(await this.shutdownTarget(profile.browserTarget, this.telemetryStore)),
+      keepAlive: (profile) => this.runCommand(["get", "cdp-url"], undefined, {
+        toolName: "browser_keep_alive",
+        browserTarget: profile.browserTarget,
+        skipRecovery: true,
+      }),
+      discard: (slot, reason) => this.discardPublicProfile(this.publicProfiles, slot, reason),
+      openTabs: options.openSharedTabs,
+      idleCloseMs: options.publicIdleCloseMs,
     });
   }
 
@@ -215,7 +235,7 @@ export class BrowserBroker {
     this.authenticatedServiceChecks.set(check.service, { ...check });
   }
 
-  /** Runs one operation in a browser closed afterwards; a public one keeps its profile. */
+  /** Runs one operation in tabs of its own, closed afterwards. */
   async withEphemeralContext<T>(
     context: BrowserContext,
     options: BrowserBrokerOperationOptions,
@@ -226,66 +246,40 @@ export class BrowserBroker {
       return this.withTarget({ context, browserTarget: target }, options, fn);
     }
 
-    // Capacity first: a call that is only waiting its turn holds no profile.
+    // Capacity first: a call that is only waiting its turn has no tabs.
     const release = await this.acquirePublic();
     try {
-      const first = await this.runEphemeralPublic(options, fn, false);
-      if (first.ok) return first.value;
-      if (!(first.failure instanceof BrowserUnavailableError)) throw first.failure;
-      if (first.profileIsNew) {
-        // The host cannot start browsers; drop the folder or every failed call leaves one.
-        await this.discardPublicProfile(first.slot, options);
-        throw first.failure;
+      const lease = await this.createSessionTarget("public", { reason: options });
+      try {
+        return await this.runOnTarget(lease, options, fn);
+      } finally {
+        await this.disposeSessionTarget(lease, options);
       }
-      // Retry on an unused profile: failing again blames the host, starting blames the old profile.
-      const second = await this.runEphemeralPublic(options, fn, true);
-      const startedOnUnused = second.ok || !(second.failure instanceof BrowserUnavailableError);
-      await this.discardPublicProfile(startedOnUnused ? first.slot : second.slot, options);
-      if (second.ok) return second.value;
-      throw startedOnUnused ? second.failure : first.failure;
     } finally {
       release();
     }
   }
 
-  private async runEphemeralPublic<T>(
-    options: BrowserBrokerOperationOptions,
-    fn: (lease: BrowserBrokerLease) => Promise<T>,
-    unused: boolean,
-  ): Promise<
-    | { ok: true; value: T; slot: number }
-    | { ok: false; failure: unknown; slot: number; profileIsNew: boolean }
-  > {
-    const lease = await this.createSessionTarget("public", { unused });
-    const slot = lease.publicSlot!;
-    let outcome: Awaited<ReturnType<typeof this.runEphemeralPublic<T>>>;
-    try {
-      outcome = { ok: true, value: await this.runOnTarget(lease, options, fn), slot };
-    } catch (failure) {
-      outcome = { ok: false, failure, slot, profileIsNew: lease.publicProfileIsNew === true };
-    }
-    try {
-      await this.disposeSessionTarget(lease, {
-        toolName: options.toolName,
-        browserOpId: options.browserOpId,
-        metadata: options.metadata,
-      });
-    } catch (cleanupError) {
-      // The operation's outcome stands; drop the profile, it's checked before reuse and idles out.
-      this.publicProfiles.release(slot);
-      console.error(
-        `[browser] Public browser cleanup failed after the operation ${outcome.ok ? "succeeded" : "failed"}:`,
-        cleanupError,
-      );
-    }
-    return outcome;
+  /** Starts the browser every public lease gets its tabs in, and finds its DevTools address. */
+  private async startSharedPublic(profile: PublicProfile, reason: BrowserStartReason): Promise<string> {
+    const { browserTarget, slot } = profile;
+    await this.ensureReady({ context: "public", browserTarget, publicSlot: slot }, reason);
+    const endpoint = await this.runCommand(["get", "cdp-url"], undefined, {
+      telemetryStore: this.telemetryStore,
+      toolName: reason.toolName,
+      browserOpId: reason.browserOpId,
+      browserTarget,
+    });
+    const url = endpoint.ok ? localDevToolsUrl(endpoint.data?.cdpUrl) : undefined;
+    if (!url) throw new Error(`The public browser did not give its DevTools address: ${endpoint.output.slice(0, 200)}`);
+    return url;
   }
 
   /** Removes a public profile no browser should start on again, unless it was taken meanwhile. */
-  private async discardPublicProfile(slot: number, options: BrowserBrokerOperationOptions): Promise<void> {
+  private async discardPublicProfile(profiles: PublicProfilePool, slot: number, options: BrowserStartReason): Promise<void> {
     let removed = false;
     try {
-      removed = await this.publicProfiles.removeIfIdle(slot);
+      removed = await profiles.removeIfIdle(slot);
     } catch (error) {
       console.warn(
         `[browser] Failed to remove public profile ${slot}, on which the browser does not start:`,
@@ -300,10 +294,10 @@ export class BrowserBroker {
     });
   }
 
-  /** A target kept across operations; a public one holds its own profile until disposed. */
+  /** A target kept across operations. A public one has tabs of its own, or a `separate` browser. */
   async createSessionTarget(
     context: BrowserContext,
-    options: { unused?: boolean } = {},
+    options: { separate?: boolean; reason?: BrowserStartReason } = {},
   ): Promise<BrowserBrokerLease> {
     if (context === "authenticated") {
       return {
@@ -312,22 +306,40 @@ export class BrowserBroker {
       };
     }
 
-    const profile = await this.publicProfiles.lease(options);
-    return {
-      context,
-      publicSlot: profile.slot,
-      publicProfileIsNew: profile.isNew,
-      browserTarget: profile.browserTarget,
-    };
+    if (options.separate) {
+      const { slot, browserTarget } = await this.separateProfiles.lease({ unused: true });
+      return { context, publicSlot: slot, browserTarget };
+    }
+    const reason = options.reason ?? { toolName: "browser_session_start", browserOpId: randomUUID() };
+    const tabs = await this.sharedPublic.openTabs(reason).catch((error: unknown) => {
+      this.markFailure(context, error);
+      throw error;
+    });
+    const { slot, browserTarget } = tabs.profile;
+    // Never reused, as a leftover daemon would be on old tabs; short, as a socket path has it.
+    const sessionName = `bridge-tabs-${randomBytes(6).toString("hex")}`;
+    this.publicTabs.set(sessionName, tabs);
+    return { context, publicSlot: slot, browserTarget: { ...browserTarget, sessionName, attachedTo: tabs.group.url } };
   }
 
-  /** Throws if the browser won't close cleanly; the caller keeps the profile and may retry. */
+  /** Closes a public lease's tabs or browser. Throws, for a retry, if its browser stays open. */
   async disposeSessionTarget(
     lease: BrowserBrokerLease,
     options: BrowserBrokerOperationOptions,
   ): Promise<void> {
     const slot = lease.publicSlot;
     if (lease.context === "authenticated" || slot === undefined) return;
+
+    const tabs = this.publicTabs.get(lease.browserTarget.sessionName);
+    if (tabs) {
+      this.publicTabs.delete(lease.browserTarget.sessionName);
+      this.heldTargets.delete(lease.browserTarget.sessionName);
+      // The daemon first, while it can still answer. One that does not exits by itself when idle.
+      await this.shutdownTarget(lease.browserTarget, this.telemetryStore).catch(() => undefined);
+      await tabs.group.close();
+      tabs.release();
+      return;
+    }
 
     const startedAt = Date.now();
     let shutdown: Awaited<ReturnType<typeof shutdownBridgeBrowser>> | undefined;
@@ -340,10 +352,11 @@ export class BrowserBroker {
     this.heldTargets.delete(lease.browserTarget.sessionName);
     const closed = !shutdownError && !!shutdown && browserIsGone(shutdown);
     if (closed) {
-      this.publicProfiles.release(slot);
+      this.separateProfiles.release(slot);
+      await this.discardPublicProfile(this.separateProfiles, slot, options);
     } else {
       // The caller still holds the profile and may try again; nothing else is given it meanwhile.
-      this.publicProfiles.markUnclean(slot);
+      this.separateProfiles.markUnclean(slot);
     }
 
     safeRecordBrowserSpan(this.telemetryStore, "browser.public.cleanup", Date.now() - startedAt, {
@@ -405,9 +418,16 @@ export class BrowserBroker {
 
   /** Removes the browsing data of every public profile no browser is using. */
   async resetPublicProfiles(): Promise<{ cleared: number; inUse: number }> {
-    const result = await this.publicProfiles.reset();
+    await this.sharedPublic.closeIfUnused();
+    const [shared, separate] = [await this.publicProfiles.reset(), await this.separateProfiles.reset()];
+    const result = { cleared: shared.cleared + separate.cleared, inUse: shared.inUse + separate.inUse };
     safeRecordBrowserSpan(this.telemetryStore, "browser.public.reset", 0, result);
     return result;
+  }
+
+  /** Closes the public browser agents share, when the Bridge or a script is done. */
+  shutdownPublic(): Promise<void> {
+    return this.sharedPublic.close();
   }
 
   async withTarget<T>(
@@ -444,6 +464,9 @@ export class BrowserBroker {
     try {
       // Checked after taking the target: it may have been handed to the user while this waited.
       this.assertNotHeld(lease, options);
+      if (this.publicTabs.get(lease.browserTarget.sessionName)?.group.closed) {
+        throw new Error("The public browser closed, and this session's tabs with it. Start a new browser session.");
+      }
     } catch (error) {
       releaseTarget();
       throw error;
@@ -521,7 +544,7 @@ export class BrowserBroker {
 
   private async ensureReady(
     lease: BrowserBrokerLease,
-    options: BrowserBrokerOperationOptions,
+    options: BrowserStartReason,
   ): Promise<void> {
     const state = this.health[lease.context];
     state.status = "starting";

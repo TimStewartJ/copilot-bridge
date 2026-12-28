@@ -15,6 +15,8 @@ export interface PublicProfile {
 
 export interface PublicProfilePoolOptions {
   copilotHome: string;
+  /** Throwaway profiles, kept apart so what was left in one never becomes the lasting one. */
+  throwaway?: boolean;
   /** How long a public browser's daemon may idle before it closes the browser by itself. */
   daemonIdleTimeoutMs: number;
   getBrowserLaunchConfig: () => BrowserLaunchConfig;
@@ -25,12 +27,13 @@ export interface PublicProfilePoolOptions {
 }
 
 const PROFILE_ROOT = "browser-public";
+const THROWAWAY_PROFILE_ROOT = "browser-separate";
 const SLOT_NAME = /^slot-([1-9]\d*)$/;
-/** Folders of the throwaway profiles that public browsers used before they kept their profile. */
+/** Folders of the profiles that public browsers used before they kept their profile. */
 const LEGACY_PROFILE_PREFIX = "profile-";
 /** More browsers than this at once means handles are leaking, not that more profiles are needed. */
 const MAX_SLOTS = 32;
-const LEGACY_PROFILE_MAX_AGE_MS = 6 * 60 * 60 * 1000;
+const THROWAWAY_PROFILE_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 /** A profile nothing has used for this long is removed; the lowest slots stay in use and warm. */
 const UNUSED_SLOT_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 const SWEEP_INTERVAL_MS = 60 * 60 * 1000;
@@ -55,16 +58,17 @@ export class PublicProfilePool {
   private nextSweepAt = 0;
 
   constructor(private readonly options: PublicProfilePoolOptions) {
-    this.root = join(options.copilotHome, PROFILE_ROOT);
+    this.root = join(options.copilotHome, options.throwaway ? THROWAWAY_PROFILE_ROOT : PROFILE_ROOT);
     this.removeRetryDelaysMs = options.removeRetryDelaysMs ?? REMOVE_RETRY_DELAYS_MS;
   }
 
-  /** Leases the lowest free profile so one stays warmest; with `unused`, only a new one. */
+  /** Leases the lowest free profile there is, or a new one; with `unused`, only a new one. */
   async lease(options: { unused?: boolean } = {}): Promise<PublicProfile> {
     await this.sweep();
     const existing = new Set(await this.list());
-    for (let slot = 1; slot <= MAX_SLOTS; slot++) {
-      if (this.leased.has(slot) || (options.unused && existing.has(slot))) continue;
+    const unused = Array.from({ length: MAX_SLOTS }, (_, index) => index + 1).filter((slot) => !existing.has(slot));
+    for (const slot of options.unused ? unused : [...existing, ...unused]) {
+      if (this.leased.has(slot)) continue;
       this.leased.add(slot);
       try {
         const browserTarget = this.targetOf(slot);
@@ -144,7 +148,7 @@ export class PublicProfilePool {
     // Other Bridge instances on the host (a staged preview) number their profiles the same way.
     const instance = createHash("sha1").update(this.options.copilotHome).digest("hex").slice(0, 8);
     return {
-      sessionName: `copilot-bridge-public-${instance}-${slot}`,
+      sessionName: `copilot-bridge-${this.options.throwaway ? "own" : "public"}-${instance}-${slot}`,
       profileDir: join(this.root, `slot-${slot}`),
       idleTimeoutMs: this.options.daemonIdleTimeoutMs,
       stopDaemonOnShutdown: true,
@@ -191,8 +195,8 @@ export class PublicProfilePool {
     for (const name of names) {
       const slot = slotOf(name);
       const maxAgeMs = slot !== undefined
-        ? UNUSED_SLOT_MAX_AGE_MS
-        : name.startsWith(LEGACY_PROFILE_PREFIX) ? LEGACY_PROFILE_MAX_AGE_MS : undefined;
+        ? this.options.throwaway ? THROWAWAY_PROFILE_MAX_AGE_MS : UNUSED_SLOT_MAX_AGE_MS
+        : name.startsWith(LEGACY_PROFILE_PREFIX) ? THROWAWAY_PROFILE_MAX_AGE_MS : undefined;
       if (maxAgeMs === undefined) continue;
       try {
         if (now - (await stat(join(this.root, name))).mtimeMs <= maxAgeMs) continue;

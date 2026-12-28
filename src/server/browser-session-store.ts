@@ -66,10 +66,15 @@ export class BrowserSessionStore {
     this.sweepHandle.unref?.();
   }
 
-  async createSession(ownerSessionId: string, context: BrowserContext, purpose?: string): Promise<BrowserSessionRecord> {
+  async createSession(
+    ownerSessionId: string,
+    context: BrowserContext,
+    purpose?: string,
+    options: { separate?: boolean } = {},
+  ): Promise<BrowserSessionRecord> {
     const createdAt = Date.now();
     const id = `bs_${randomUUID().slice(0, 8)}`;
-    const lease = await this.browserBroker.createSessionTarget(context);
+    const lease = await this.browserBroker.createSessionTarget(context, options);
 
     const record: BrowserSessionRecord = {
       id,

@@ -10,12 +10,13 @@ import {
 import {
   BROWSER_SESSION_IDLE_TIMEOUT_MS,
   BrowserBroker,
-  BrowserUnavailableError,
   PUBLIC_BROWSER_DAEMON_IDLE_TIMEOUT_MS,
   type BrowserBrokerLease,
   type BrowserBrokerOptions,
 } from "../browser-broker.js";
+import { BrowserUnavailableError } from "../browser-shared-public.js";
 import type { TelemetryStore } from "../telemetry-store.js";
+import { FAKE_CDP_URL, fakeSharedTabs } from "../../test-support/fake-shared-tabs.js";
 import { makeTestDir } from "./helpers.js";
 import { testExecutablePath } from "./test-paths.js";
 
@@ -61,6 +62,11 @@ function slotDir(copilotHome: string, slot: number): string {
   return join(publicRoot(copilotHome), `slot-${slot}`);
 }
 
+/** The profile of a browser that belongs to one session alone. */
+function separateDir(copilotHome: string, slot: number): string {
+  return join(copilotHome, "browser-separate", `slot-${slot}`);
+}
+
 /** The slot a public target belongs to, from the number its session name ends with. */
 function slotOf(target: BrowserTarget): number {
   return Number(target.sessionName.slice(target.sessionName.lastIndexOf("-") + 1));
@@ -71,16 +77,22 @@ function mockShutdown(outcome: (slot: number) => BrowserShutdownResult = () => s
   return vi.fn<ShutdownTarget>(async (target) => outcome(slotOf(target)));
 }
 
-/** The slots whose browser was shut down, in order. */
+/** The shared profiles whose browser was shut down, in order; not the tabs that were closed. */
 function closedSlots(shutdownTarget: ReturnType<typeof mockShutdown>): number[] {
-  return shutdownTarget.mock.calls.map(([target]) => slotOf(target));
+  return shutdownTarget.mock.calls
+    .flatMap(([target]) => (target.sessionName.startsWith("copilot-bridge-public-") ? [slotOf(target)] : []));
 }
 
 /** A browser that answers its readiness commands while `starts()` says so. */
 function mockBrowser(starts: () => boolean = () => true, failureOutput = "Chrome exited early") {
   return vi.fn<RunCommand>(async () => (starts()
-    ? { ok: true, output: "about:blank" }
+    ? { ok: true, output: "about:blank", data: { cdpUrl: FAKE_CDP_URL } }
     : { ok: false, output: failureOutput }));
+}
+
+/** A broker that never runs the agent-browser of the machine. */
+function makeBroker(options: BrowserBrokerOptions): BrowserBroker {
+  return new BrowserBroker({ runCommand: mockBrowser(), ...options });
 }
 
 /** Removes the directory for real, as the process host does in production. */
@@ -107,9 +119,9 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
-/** A folder under the public profile root that was last changed `ageMs` before now. */
-async function makeAgedDirectory(copilotHome: string, name: string, ageMs: number): Promise<string> {
-  const directory = join(publicRoot(copilotHome), name);
+/** A folder under a public profile root that was last changed `ageMs` before now. */
+async function makeAgedDirectory(copilotHome: string, name: string, ageMs: number, root = "browser-public"): Promise<string> {
+  const directory = join(copilotHome, root, name);
   await mkdir(directory, { recursive: true });
   await writeFile(join(directory, "Preferences"), "{}");
   await setAge(directory, ageMs);
@@ -146,44 +158,57 @@ afterEach(async () => {
 });
 
 describe("browser broker", () => {
-  it("gives a public browser a profile and a daemon of its own, apart from the authenticated browser's", async () => {
+  it("gives public leases tabs of their own in one browser, and a separate one a browser apart from it", async () => {
     const root = makeTestDir("browser-broker-public");
     const executablePath = testExecutablePath("chrome");
     let launchConfig: BrowserLaunchConfig = { masterProfileDirectory: join(root, "authenticated-profile") };
-    const broker = new BrowserBroker({
+    const runCommand = mockBrowser();
+    const broker = makeBroker({
       copilotHome: root,
       getBrowserLaunchConfig: () => launchConfig,
+      runCommand,
       shutdownTarget: mockShutdown(),
     });
 
     const lease = await broker.createSessionTarget("public");
+    const other = await broker.createSessionTarget("public");
     const authenticated = await broker.createSessionTarget("authenticated");
 
+    const hostTarget: BrowserTarget = {
+      sessionName: expect.stringMatching(/^copilot-bridge-public-[a-f0-9]{8}-1$/),
+      profileDir: slotDir(root, 1),
+      // The daemon outlives an idle session handle and stops with the browser when one is lost.
+      idleTimeoutMs: PUBLIC_BROWSER_DAEMON_IDLE_TIMEOUT_MS,
+      stopDaemonOnShutdown: true,
+    };
+    expect(runCommand.mock.calls.map(([command, , options]) => [command.join(" "), options.browserTarget])).toEqual([
+      ["tab list", hostTarget],
+      ["dialog status", hostTarget],
+      ["get cdp-url", hostTarget],
+    ]);
     expect(lease).toEqual({
       context: "public",
       publicSlot: 1,
-      publicProfileIsNew: true,
       browserTarget: {
-        sessionName: expect.stringMatching(/^copilot-bridge-public-[a-f0-9]{8}-1$/),
-        profileDir: slotDir(root, 1),
-        // The daemon outlives an idle session handle and stops with the browser when one is lost.
-        idleTimeoutMs: PUBLIC_BROWSER_DAEMON_IDLE_TIMEOUT_MS,
-        stopDaemonOnShutdown: true,
+        ...hostTarget,
+        sessionName: expect.stringMatching(/^bridge-tabs-[a-f0-9]{12}$/),
+        attachedTo: `${FAKE_CDP_URL}-tabs-1`,
       },
     });
+    expect(other.browserTarget).toMatchObject({ profileDir: slotDir(root, 1), attachedTo: `${FAKE_CDP_URL}-tabs-2` });
+    expect(other.browserTarget.sessionName).not.toBe(lease.browserTarget.sessionName);
     expect(PUBLIC_BROWSER_DAEMON_IDLE_TIMEOUT_MS).toBeGreaterThan(BROWSER_SESSION_IDLE_TIMEOUT_MS);
     expect(authenticated).toEqual({ context: "authenticated", browserTarget: broker.getAuthenticatedTarget() });
     expect(authenticated.browserTarget.profileDir).toBe(join(root, "authenticated-profile"));
-    expect(authenticated.browserTarget.sessionName).not.toBe(lease.browserTarget.sessionName);
     expect(authenticated.browserTarget).not.toHaveProperty("stopDaemonOnShutdown");
     expect(authenticated.browserTarget).not.toHaveProperty("idleTimeoutMs");
 
     launchConfig = { ...launchConfig, headed: true, executablePath };
-    const next = await broker.createSessionTarget("public");
-    expect(next.browserTarget).toEqual({
-      ...lease.browserTarget,
-      sessionName: lease.browserTarget.sessionName.replace(/-1$/, "-2"),
-      profileDir: slotDir(root, 2),
+    const separate = await broker.createSessionTarget("public", { separate: true });
+    expect(separate.browserTarget).toEqual({
+      ...hostTarget,
+      sessionName: expect.stringMatching(/^copilot-bridge-own-[a-f0-9]{8}-1$/),
+      profileDir: separateDir(root, 1),
       headed: true,
       executablePath,
     });
@@ -191,7 +216,7 @@ describe("browser broker", () => {
 
   it("serializes authenticated operations", async () => {
     const root = makeTestDir("browser-broker-auth");
-    const broker = new BrowserBroker({ copilotHome: root });
+    const broker = makeBroker({ copilotHome: root });
     const order: string[] = [];
     let releaseFirst!: () => void;
 
@@ -217,9 +242,9 @@ describe("browser broker", () => {
     expect(health).not.toHaveProperty("lastProbeAt");
   });
 
-  it("bounds concurrent public operations, each on a profile of its own, and holds none for one that waits", async () => {
+  it("bounds concurrent public operations, which share one browser that stays open after them", async () => {
     const root = makeTestDir("browser-broker-concurrency");
-    const broker = new BrowserBroker({
+    const broker = makeBroker({
       copilotHome: root,
       publicConcurrency: 2,
       shutdownTarget: vi.fn(async () => successfulShutdown()),
@@ -251,28 +276,26 @@ describe("browser broker", () => {
     const third = occupy("public-3");
 
     expect(broker.getSnapshot().public).toMatchObject({ activeOperations: 2, queuedOperations: 1 });
-    expect([first.slot, second.slot].sort()).toEqual([1, 2]);
-    // The one that waits its turn has no profile yet.
+    expect([first.slot, second.slot]).toEqual([1, 1]);
+    // The one that waits its turn has no tabs yet.
     expect(third.slot).toBeUndefined();
-    await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 2, inUse: 2 });
 
     first.finish();
     await first.done;
     await third.entered;
-    // It takes the profile that came free and not a third one.
-    expect(third.slot).toBe(first.slot);
+    expect(third.slot).toBe(1);
     expect(broker.getSnapshot().public).toMatchObject({ activeOperations: 2, queuedOperations: 0 });
     second.finish();
     third.finish();
     await Promise.all([second.done, third.done]);
 
     expect(broker.getSnapshot().public).toMatchObject({ activeOperations: 0, queuedOperations: 0 });
-    await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 2, inUse: 0 });
+    await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 1, inUse: 1 });
   });
 
   it("serializes operations that share one public session target", async () => {
     const root = makeTestDir("browser-broker-public-session");
-    const broker = new BrowserBroker({
+    const broker = makeBroker({
       copilotHome: root,
       publicConcurrency: 2,
       shutdownTarget: vi.fn(async () => successfulShutdown()),
@@ -315,7 +338,7 @@ describe("browser broker", () => {
         : { ok: true, output: "ready" })
       .mockResolvedValueOnce({ ok: false, output: "connection refused" });
     const { telemetryStore, spansNamed } = spanRecorder();
-    const broker = new BrowserBroker({ copilotHome: root, runCommand, telemetryStore });
+    const broker = makeBroker({ copilotHome: root, runCommand, telemetryStore });
 
     await broker.withEphemeralContext("authenticated", OP, async () => undefined);
 
@@ -335,7 +358,7 @@ describe("browser broker", () => {
   it("records an unavailable state when readiness fails without an explanation", async () => {
     const root = makeTestDir("browser-broker-unavailable");
     const { telemetryStore, spansNamed } = spanRecorder();
-    const broker = new BrowserBroker({
+    const broker = makeBroker({
       copilotHome: root,
       runCommand: vi.fn(async () => ({ ok: false, output: " \n" })),
       telemetryStore,
@@ -364,7 +387,7 @@ describe("browser broker", () => {
   it("drains active authenticated work, rejects queued work, then shuts down", async () => {
     const root = makeTestDir("browser-broker-shutdown");
     const order: string[] = [];
-    const broker = new BrowserBroker({
+    const broker = makeBroker({
       copilotHome: root,
       shutdownTarget: vi.fn(async () => {
         order.push("shutdown");
@@ -399,35 +422,31 @@ describe("browser broker", () => {
 
   it("keeps the outcome of a public operation when the cleanup after it fails", async () => {
     const root = makeTestDir("browser-broker-cleanup-after-operation");
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
     const removeProfile = mockRemoveProfile();
     const shutdownTarget = mockShutdown();
-    const broker = new BrowserBroker({ copilotHome: root, shutdownTarget, removeProfile });
+    const broker = makeBroker({ copilotHome: root, shutdownTarget, removeProfile });
 
-    // The check before the profile's first use passes; closing the browser afterwards throws.
+    // The check before the profile's first use passes; closing the tabs' daemon afterwards throws.
     shutdownTarget
       .mockResolvedValueOnce(successfulShutdown())
       .mockRejectedValueOnce(new Error("shutdown failed"));
     await expect(broker.withEphemeralContext("public", QUIET, async () => "the page")).resolves.toBe("the page");
 
-    // The profile is checked again, and this time the browser's processes outlive the shutdown.
-    shutdownTarget
-      .mockResolvedValueOnce(successfulShutdown())
-      .mockResolvedValueOnce(shutdownLeaving(77, 78));
+    shutdownTarget.mockResolvedValueOnce(shutdownLeaving(77, 78));
     await expect(broker.withEphemeralContext("public", QUIET, async () => {
       throw new Error("the page did not load");
     })).rejects.toThrow("the page did not load");
 
-    // The profile is neither removed nor left held: the cleanup failure is logged, not thrown.
+    // Neither operation is left as a user of the browser, which a reset may therefore close.
     expect(removeProfile).not.toHaveBeenCalled();
-    await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 1, inUse: 0 });
+    await expect(broker.resetPublicProfiles()).resolves.toEqual({ cleared: 1, inUse: 0 });
   });
 
   it("gives its place back when no profile could be leased for a public operation", async () => {
     const root = makeTestDir("browser-broker-lease-fails");
     const shutdownTarget = mockShutdown();
     shutdownTarget.mockRejectedValueOnce(new Error("process list unavailable"));
-    const broker = new BrowserBroker({ copilotHome: root, publicConcurrency: 1, shutdownTarget });
+    const broker = makeBroker({ copilotHome: root, publicConcurrency: 1, shutdownTarget });
     const operation = vi.fn(async (lease: BrowserBrokerLease) => lease.publicSlot);
 
     await expect(broker.withEphemeralContext("public", QUIET, operation))
@@ -440,10 +459,10 @@ describe("browser broker", () => {
     expect(broker.getSnapshot().public).toMatchObject({ activeOperations: 0, queuedOperations: 0 });
   });
 
-  it("probes a context in a browser of its own, runs what it is given in that browser, and reports the health either way", async () => {
+  it("probes a public context in tabs of its own, runs what it is given there, and reports the health either way", async () => {
     const root = makeTestDir("browser-broker-probe");
     const shutdownTarget = mockShutdown();
-    const broker = new BrowserBroker({ copilotHome: root, runCommand: mockBrowser(), shutdownTarget });
+    const broker = makeBroker({ copilotHome: root, runCommand: mockBrowser(), shutdownTarget });
     const seen: Array<{ lease: BrowserBrokerLease; inUse: number }> = [];
     const inBrowser = vi.fn(async (lease: BrowserBrokerLease) => {
       seen.push({ lease, inUse: (await broker.getPublicProfileStats()).inUse });
@@ -451,16 +470,16 @@ describe("browser broker", () => {
 
     await expect(broker.probe("public", inBrowser)).resolves.toMatchObject({ context: "public", status: "ready" });
 
-    // It ran once the browser was up, on the probe's profile, and the browser closed after.
+    // It ran once the browser was up, and the probe's tabs closed after.
     expect(seen).toEqual([{ lease: expect.objectContaining({ context: "public", publicSlot: 1 }), inUse: 1 }]);
     expect(shutdownTarget).toHaveBeenLastCalledWith(seen[0].lease.browserTarget, undefined);
-    await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 1, inUse: 0 });
+    await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 1, inUse: 1 });
 
     // What it throws is the probe's finding, not the probe's failure.
     inBrowser.mockRejectedValueOnce(new Error("the stream sent no picture"));
     const health = await broker.probe("public", inBrowser);
     expect(health).toMatchObject({ context: "public", status: "degraded", lastError: "the stream sent no picture" });
-    await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 1, inUse: 0 });
+    await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 1, inUse: 1 });
 
     // Without one, it only starts the browser.
     await expect(broker.probe("public")).resolves.toMatchObject({ status: "ready" });
@@ -472,15 +491,14 @@ describe("browser broker", () => {
 });
 
 describe("public browser targets", () => {
-
   it("gives another Bridge on the host other session names and keeps its own across restarts", async () => {
     const root = makeTestDir("browser-broker-instance-a");
     const otherRoot = makeTestDir("browser-broker-instance-b");
     const sessionNameOf = async (copilotHome: string) => {
-      const broker = new BrowserBroker({ copilotHome, shutdownTarget: mockShutdown() });
-      const lease = await broker.createSessionTarget("public");
-      expect(lease.publicSlot).toBe(1);
-      return lease.browserTarget.sessionName;
+      const runCommand = mockBrowser();
+      const broker = makeBroker({ copilotHome, runCommand, shutdownTarget: mockShutdown() });
+      expect((await broker.createSessionTarget("public")).publicSlot).toBe(1);
+      return runCommand.mock.calls[0][2].browserTarget!.sessionName;
     };
 
     const name = await sessionNameOf(root);
@@ -491,166 +509,137 @@ describe("public browser targets", () => {
     expect(otherName).not.toBe(name);
     expect(otherName).toMatch(/^copilot-bridge-public-[a-f0-9]{8}-1$/);
   });
-
 });
 
 describe("public profile slots", () => {
-  it("uses the same profile for one operation after another and keeps what the browser left in it", async () => {
+  it("uses the same profile for one browser after another and keeps what the first left in it", async () => {
     const root = makeTestDir("browser-broker-slot-reuse");
     const removeProfile = mockRemoveProfile();
-    const broker = new BrowserBroker({ copilotHome: root, shutdownTarget: mockShutdown(), removeProfile });
+    const tabs = fakeSharedTabs();
+    const broker = makeBroker({ copilotHome: root, shutdownTarget: mockShutdown(), removeProfile, openSharedTabs: tabs.openSharedTabs });
     const leases: BrowserBrokerLease[] = [];
 
     await broker.withEphemeralContext("public", QUIET, async (lease) => {
       leases.push(lease);
       await writeFile(join(lease.browserTarget.profileDir, "Cookies"), "left by the first");
     });
+    tabs.crash();
     const found = await broker.withEphemeralContext("public", QUIET, async (lease) => {
       leases.push(lease);
-
       return readFile(join(lease.browserTarget.profileDir, "Cookies"), "utf-8");
     });
 
     expect(leases.map((lease) => lease.publicSlot)).toEqual([1, 1]);
-    expect(leases[1].browserTarget).toEqual(leases[0].browserTarget);
+    expect(tabs.browsers).toHaveLength(2);
     expect(leases[0].browserTarget.profileDir).toBe(slotDir(root, 1));
     expect(found).toBe("left by the first");
     expect(await readdir(publicRoot(root))).toEqual(["slot-1"]);
     expect(removeProfile).not.toHaveBeenCalled();
   });
 
-  it("never hands one profile to two leases that are requested together", async () => {
+  it("never hands one profile to two separate browsers that are requested together", async () => {
     const root = makeTestDir("browser-broker-slot-together");
-    const broker = new BrowserBroker({ copilotHome: root, shutdownTarget: mockShutdown() });
+    const broker = makeBroker({ copilotHome: root, shutdownTarget: mockShutdown() });
 
-    const leases = await Promise.all(Array.from({ length: 6 }, () => broker.createSessionTarget("public")));
+    const leases = await Promise.all(Array.from({ length: 6 }, () => broker.createSessionTarget("public", { separate: true })));
 
     expect(leases.map((lease) => lease.publicSlot).sort((a, b) => a! - b!)).toEqual([1, 2, 3, 4, 5, 6]);
     expect(new Set(leases.map((lease) => lease.browserTarget.sessionName)).size).toBe(6);
     expect(new Set(leases.map((lease) => lease.browserTarget.profileDir)).size).toBe(6);
-    await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 6, inUse: 6 });
   });
 
-  it("skips a profile whose leftover browser will not die and tries it again for the next lease", async () => {
+  it("skips a profile whose leftover browser will not die and tries it again for the next browser", async () => {
     const root = makeTestDir("browser-broker-slot-stuck");
+    await mkdir(slotDir(root, 1), { recursive: true });
     let stuck = true;
     const shutdownTarget = mockShutdown((slot) => (slot === 1 && stuck ? shutdownLeaving(123) : successfulShutdown()));
-    const broker = new BrowserBroker({ copilotHome: root, shutdownTarget });
+    const tabs = fakeSharedTabs();
+    const broker = makeBroker({ copilotHome: root, shutdownTarget, openSharedTabs: tabs.openSharedTabs });
+    const slotOfNextBrowser = async () => {
+      tabs.crash();
+      shutdownTarget.mockClear();
+      return (await broker.createSessionTarget("public")).publicSlot;
+    };
 
-    const first = await broker.createSessionTarget("public");
-
-    expect(first.publicSlot).toBe(2);
-    expect(first.browserTarget.profileDir).toBe(slotDir(root, 2));
+    await expect(slotOfNextBrowser()).resolves.toBe(2);
     expect(closedSlots(shutdownTarget)).toEqual([1, 2]);
-    await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 1, inUse: 1 });
+    await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 2, inUse: 1 });
 
-    const second = await broker.createSessionTarget("public");
-    expect(second.publicSlot).toBe(3);
-    expect(closedSlots(shutdownTarget)).toEqual([1, 2, 1, 3]);
+    // The crashed browser is cleaned up; its profile then needs no check, unlike the first.
+    await expect(slotOfNextBrowser()).resolves.toBe(2);
+    expect(closedSlots(shutdownTarget)).toEqual([2, 1]);
 
     stuck = false;
-    const third = await broker.createSessionTarget("public");
-    expect(third.publicSlot).toBe(1);
-    expect(closedSlots(shutdownTarget)).toEqual([1, 2, 1, 3, 1]);
+    await expect(slotOfNextBrowser()).resolves.toBe(1);
+    expect(closedSlots(shutdownTarget)).toEqual([2, 1]);
   });
 
-  it("leaves a profile with its holder when closing its browser threw, until closing it works", async () => {
+  it.each([
+    ["closing it threw", () => Promise.reject(new Error("shutdown failed")), "shutdown failed"],
+    ["it outlives the shutdown", async () => shutdownLeaving(4242, 4243), "Public browser processes remained after cleanup: 4242, 4243"],
+    [
+      "neither its close nor the process list could say that it closed",
+      async () => ({ ...successfulShutdown(), ok: false, closeOk: false, processListFailed: true }),
+      "did not confirm that it closed",
+    ],
+  ])("leaves a separate browser's profile with its holder when %s, and removes it once closing works", async (_name, close, message) => {
     const root = makeTestDir("browser-broker-slot-failed-cleanup");
     const shutdownTarget = mockShutdown();
     const removeProfile = mockRemoveProfile();
-    const broker = new BrowserBroker({ copilotHome: root, shutdownTarget, removeProfile });
-    const lease = await broker.createSessionTarget("public");
-    await writeFile(join(lease.browserTarget.profileDir, "Cookies"), "kept");
-    shutdownTarget.mockRejectedValueOnce(new Error("shutdown failed"));
+    const broker = makeBroker({ copilotHome: root, shutdownTarget, removeProfile });
+    const lease = await broker.createSessionTarget("public", { separate: true });
+    shutdownTarget.mockImplementationOnce(close);
 
-    await expect(broker.disposeSessionTarget(lease, OP)).rejects.toThrow("shutdown failed");
+    await expect(broker.disposeSessionTarget(lease, OP)).rejects.toThrow(message);
 
-    // Nothing else is given the profile while its holder may try again.
-    await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 1, inUse: 1 });
-    expect((await broker.createSessionTarget("public")).publicSlot).toBe(2);
-
-    await expect(broker.disposeSessionTarget(lease, OP)).resolves.toBeUndefined();
-    await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 2, inUse: 1 });
-
-    // After a failed shutdown the profile's state is unknown, so it is checked before reuse.
-    shutdownTarget.mockClear();
-    const next = await broker.createSessionTarget("public");
-    expect(next.publicSlot).toBe(1);
-    expect(closedSlots(shutdownTarget)).toEqual([1]);
-    await expect(readFile(join(slotDir(root, 1), "Cookies"), "utf-8")).resolves.toBe("kept");
-
-    // That check and a clean shutdown make the profile trusted again.
-    await expect(broker.disposeSessionTarget(next, OP)).resolves.toBeUndefined();
-    shutdownTarget.mockClear();
-    expect((await broker.createSessionTarget("public")).publicSlot).toBe(1);
-    expect(shutdownTarget).not.toHaveBeenCalled();
+    // Nothing else is given the profile or clears it while its holder may try again.
+    await expect(broker.resetPublicProfiles()).resolves.toEqual({ cleared: 0, inUse: 1 });
+    expect((await broker.createSessionTarget("public", { separate: true })).publicSlot).toBe(2);
     expect(removeProfile).not.toHaveBeenCalled();
-  });
-
-  it("leaves a profile with its holder while its browser outlives the shutdown, and says which processes remained", async () => {
-    const root = makeTestDir("browser-broker-slot-remaining-pids");
-    const shutdownTarget = mockShutdown();
-    const broker = new BrowserBroker({ copilotHome: root, shutdownTarget });
-    const lease = await broker.createSessionTarget("public");
-    shutdownTarget.mockResolvedValueOnce(shutdownLeaving(4242, 4243));
-
-    await expect(broker.disposeSessionTarget(lease, OP))
-      .rejects.toThrow("Public browser processes remained after cleanup: 4242, 4243");
-
-    // The next lease passes the profile over without looking at it: it is still held.
-    await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 1, inUse: 1 });
-    expect((await broker.createSessionTarget("public")).publicSlot).toBe(2);
-    expect(closedSlots(shutdownTarget)).toEqual([1, 1, 2]);
 
     await expect(broker.disposeSessionTarget(lease, OP)).resolves.toBeUndefined();
-    expect((await broker.createSessionTarget("public")).publicSlot).toBe(1);
+    expect(removeProfile.mock.calls).toEqual([[separateDir(root, 1)]]);
+    expect(await exists(separateDir(root, 1))).toBe(false);
   });
 
-  it("gives up the profile of a one-off operation whose browser would not close, and passes it over while that browser lives", async () => {
+  it("passes over the profile of a shared browser that would not close for as long as it lives", async () => {
     const root = makeTestDir("browser-broker-slot-given-up");
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
     let alive = false;
     const shutdownTarget = mockShutdown((slot) => (slot === 1 && alive ? shutdownLeaving(4242) : successfulShutdown()));
     const removeProfile = mockRemoveProfile();
-    const broker = new BrowserBroker({ copilotHome: root, shutdownTarget, removeProfile });
-    const slotOfOperation = () => broker.withEphemeralContext("public", QUIET, async (lease) => {
-      alive = true;
-      return lease.publicSlot;
-    });
+    const tabs = fakeSharedTabs();
+    const broker = makeBroker({ copilotHome: root, shutdownTarget, removeProfile, openSharedTabs: tabs.openSharedTabs });
+    const slotOfOperation = () => broker.withEphemeralContext("public", QUIET, async (lease) => lease.publicSlot);
 
-    // A one-off operation's profile is not held after it: nobody would retry the shutdown.
     await expect(slotOfOperation()).resolves.toBe(1);
-    await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 1, inUse: 0 });
-    expect(closedSlots(shutdownTarget)).toEqual([1, 1]);
+    alive = true;
+    tabs.crash();
 
-    // The check before its next use finds the browser still there.
+    // Closing what is left of it fails, and so does the check before the profile's next use.
     await expect(slotOfOperation()).resolves.toBe(2);
-    expect(closedSlots(shutdownTarget)).toEqual([1, 1, 1, 2, 2]);
+    expect(closedSlots(shutdownTarget)).toEqual([1, 1, 1, 2]);
 
     alive = false;
-    await expect(broker.withEphemeralContext("public", QUIET, async (lease) => lease.publicSlot))
-      .resolves.toBe(1);
-    expect(closedSlots(shutdownTarget)).toEqual([1, 1, 1, 2, 2, 1, 1]);
+    tabs.crash();
+    await expect(slotOfOperation()).resolves.toBe(1);
     expect(removeProfile).not.toHaveBeenCalled();
-    await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 2, inUse: 0 });
   });
 
-  it("refuses one browser more than there are public profiles", async () => {
+  it("refuses one separate browser more than there are profiles, and still shares the public one", async () => {
     const root = makeTestDir("browser-broker-slot-exhaustion");
-    const broker = new BrowserBroker({ copilotHome: root, shutdownTarget: mockShutdown() });
+    const broker = makeBroker({ copilotHome: root, shutdownTarget: mockShutdown() });
     const leases: BrowserBrokerLease[] = [];
     for (let index = 0; index < MAX_PUBLIC_SLOTS; index++) {
-      leases.push(await broker.createSessionTarget("public"));
+      leases.push(await broker.createSessionTarget("public", { separate: true }));
     }
 
     expect(leases.map((lease) => lease.publicSlot)).toEqual(Array.from({ length: MAX_PUBLIC_SLOTS }, (_, index) => index + 1));
-    await expect(broker.createSessionTarget("public")).rejects.toThrow("Every public browser profile is in use");
-    await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: MAX_PUBLIC_SLOTS, inUse: MAX_PUBLIC_SLOTS });
-    expect(await exists(slotDir(root, MAX_PUBLIC_SLOTS + 1))).toBe(false);
+    await expect(broker.createSessionTarget("public", { separate: true })).rejects.toThrow("Every public browser profile is in use");
+    expect(await exists(separateDir(root, MAX_PUBLIC_SLOTS + 1))).toBe(false);
+    expect((await broker.createSessionTarget("public")).publicSlot).toBe(1);
 
     await broker.disposeSessionTarget(leases[6], OP);
-    expect((await broker.createSessionTarget("public")).publicSlot).toBe(7);
-    await expect(broker.createSessionTarget("public")).rejects.toThrow("Every public browser profile is in use");
+    expect((await broker.createSessionTarget("public", { separate: true })).publicSlot).toBe(7);
   });
 });
 
@@ -665,16 +654,18 @@ describe("a public profile on which the browser does not start", () => {
     const runCommand = vi.fn<RunCommand>(async (_command, _timeout, commandOptions) => {
       const profileDir = commandOptions.browserTarget!.profileDir;
       return host.works && !await exists(join(profileDir, BROKEN_FILE))
-        ? { ok: true, output: "about:blank" }
+        ? { ok: true, output: "about:blank", data: { cdpUrl: FAKE_CDP_URL } }
         : { ok: false, output: `Chrome exited early (${basename(profileDir)})` };
     });
     const shutdownTarget = mockShutdown();
     const removeProfile = mockRemoveProfile();
     const { telemetryStore, spansNamed } = spanRecorder();
-    const broker = new BrowserBroker({
+    const tabs = fakeSharedTabs();
+    const broker = makeBroker({
       copilotHome: root,
       telemetryStore,
       runCommand,
+      openSharedTabs: tabs.openSharedTabs,
       shutdownTarget,
       removeProfile,
       profileRemoveRetryDelaysMs: [],
@@ -685,7 +676,7 @@ describe("a public profile on which the browser does not start", () => {
       .map(([, , commandOptions]) => basename(commandOptions.browserTarget!.profileDir))
       .filter((profile, index, profiles) => profile !== profiles[index - 1]);
     const discards = () => spansNamed("browser.public.profile_reset");
-    return { root, host, broker, runCommand, shutdownTarget, removeProfile, triedProfiles, discards };
+    return { root, host, broker, tabs, shutdownTarget, removeProfile, triedProfiles, discards };
   }
 
   /** Leaves a public profile on disk that no browser starts on. */
@@ -704,8 +695,8 @@ describe("a public profile on which the browser does not start", () => {
     })));
   }
 
-  it("runs the operation again on a profile that was never used, and discards the first one when the browser starts there", async () => {
-    const { root, broker, removeProfile, triedProfiles, discards } = createBroker("browser-broker-unstartable-retry");
+  it("starts on a profile that was never used, discards the first one, and stays on the new one from then on", async () => {
+    const { root, broker, tabs, removeProfile, triedProfiles, discards } = createBroker("browser-broker-unstartable-retry");
     await breakProfile(root, 1);
     const operation = vi.fn(async (lease: BrowserBrokerLease) => ({
       slot: lease.publicSlot,
@@ -724,10 +715,13 @@ describe("a public profile on which the browser does not start", () => {
     const health = broker.getSnapshot().public;
     expect(health).toMatchObject({ status: "ready", activeOperations: 0, queuedOperations: 0 });
     expect(health).not.toHaveProperty("lastError");
-    await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 1, inUse: 0 });
+    await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 1, inUse: 1 });
 
-    // The discarded profile's slot is the lowest free one again, and starts empty.
-    await expect(runPublic(broker)).resolves.toEqual({ slot: 1, profile: [] });
+    // The next browser finds what this one leaves there, instead of a blank profile in slot 1.
+    await writeFile(join(slotDir(root, 2), "Cookies"), "kept");
+    tabs.crash();
+    await expect(runPublic(broker)).resolves.toEqual({ slot: 2, profile: ["Cookies"] });
+    expect(await readdir(publicRoot(root))).toEqual(["slot-2"]);
     expect(removeProfile).toHaveBeenCalledTimes(1);
   });
 
@@ -748,38 +742,24 @@ describe("a public profile on which the browser does not start", () => {
 
   it("does not take a profile for free of a browser when neither its close nor the process list could say so", async () => {
     const { broker, shutdownTarget } = createBroker("browser-broker-unconfirmed-close");
-    const unconfirmed = { ...successfulShutdown(), ok: false, closeOk: false, processListFailed: true };
     // The leftover check before slot 1's first use learns nothing, so the lease moves on.
-    shutdownTarget.mockResolvedValueOnce(unconfirmed);
+    shutdownTarget.mockResolvedValueOnce({ ...successfulShutdown(), ok: false, closeOk: false, processListFailed: true });
 
-    const lease = await broker.createSessionTarget("public");
-    expect(lease.publicSlot).toBe(2);
-
-    // The same when the session's own browser is closed: the profile stays with the session.
-    shutdownTarget.mockResolvedValueOnce(unconfirmed);
-    await expect(broker.disposeSessionTarget(lease, OP)).rejects.toThrow(/did not confirm that it closed/);
-    await expect(broker.getPublicProfileStats()).resolves.toMatchObject({ inUse: 1 });
-
-    await expect(broker.disposeSessionTarget(lease, OP)).resolves.toBeUndefined();
-    await expect(broker.getPublicProfileStats()).resolves.toMatchObject({ inUse: 0 });
+    expect((await broker.createSessionTarget("public")).publicSlot).toBe(2);
   });
 
-  it("passes over every profile that exists or is held for the second run", async () => {
+  it("passes over every profile that exists for the second run", async () => {
     const { root, broker, triedProfiles, removeProfile } = createBroker("browser-broker-unstartable-unused");
-    // The first profile belongs to a browser session, the third is left from an earlier server.
-    const session = await broker.createSessionTarget("public");
-    await breakProfile(root, 2);
-    await mkdir(slotDir(root, 3));
-    await writeFile(join(slotDir(root, 3), "Cookies"), "from an earlier server");
+    await breakProfile(root, 1);
+    await mkdir(slotDir(root, 2));
+    await writeFile(join(slotDir(root, 2), "Cookies"), "from an earlier server");
 
-    await expect(runPublic(broker)).resolves.toEqual({ slot: 4, profile: [] });
+    await expect(runPublic(broker)).resolves.toEqual({ slot: 3, profile: [] });
 
-    expect(session.publicSlot).toBe(1);
-    expect(triedProfiles()).toEqual(["slot-2", "slot-4"]);
-    expect(removeProfile.mock.calls).toEqual([[slotDir(root, 2)]]);
-    expect((await readdir(publicRoot(root))).sort()).toEqual(["slot-1", "slot-3", "slot-4"]);
-    await expect(readFile(join(slotDir(root, 3), "Cookies"), "utf-8")).resolves.toBe("from an earlier server");
-    await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 3, inUse: 1 });
+    expect(triedProfiles()).toEqual(["slot-1", "slot-3"]);
+    expect(removeProfile.mock.calls).toEqual([[slotDir(root, 1)]]);
+    await expect(readFile(join(slotDir(root, 2), "Cookies"), "utf-8")).resolves.toBe("from an earlier server");
+    await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 2, inUse: 1 });
   });
 
   it("tries no second profile when the first was made for this very operation, and removes its folder again", async () => {
@@ -874,66 +854,6 @@ describe("a public profile on which the browser does not start", () => {
     expect(broker.getSnapshot().public.status).toBe("degraded");
   });
 
-  it("runs an operation once that skips the readiness check, whatever it fails with", async () => {
-    const { root, host, broker, removeProfile, runCommand } = createBroker("browser-broker-unstartable-skip-readiness");
-    const brokenFile = await breakProfile(root, 1);
-    host.works = false;
-    const operation = vi.fn(async () => {
-      throw new Error("Chrome exited early");
-    });
-
-    await expect(broker.withEphemeralContext("public", QUIET, operation))
-      .rejects.toThrow("Chrome exited early");
-
-    expect(runCommand).not.toHaveBeenCalled();
-    expect(operation).toHaveBeenCalledTimes(1);
-    expect(removeProfile).not.toHaveBeenCalled();
-    await expect(readFile(brokenFile, "utf-8")).resolves.toBe("{ broken");
-  });
-
-  it("keeps its turn across both runs, so that nothing waiting comes between them", async () => {
-    const { root, broker } = createBroker("browser-broker-unstartable-capacity", { publicConcurrency: 1 });
-    await breakProfile(root, 1);
-    const order: string[] = [];
-    let waitingDuringSecondRun: number | undefined;
-
-    await withoutReadinessWaits(() => Promise.all([
-      broker.withEphemeralContext("public", OP, async (lease) => {
-        waitingDuringSecondRun = broker.getSnapshot().public.queuedOperations;
-        order.push(`first on ${lease.publicSlot}`);
-      }),
-      broker.withEphemeralContext("public", OP, async (lease) => {
-        order.push(`second on ${lease.publicSlot}`);
-      }),
-    ]));
-
-    // The second run did not queue behind the other operation, which got the slot later.
-    expect(order).toEqual(["first on 2", "second on 1"]);
-    expect(waitingDuringSecondRun).toBe(1);
-    expect(broker.getSnapshot().public).toMatchObject({ status: "ready", activeOperations: 0, queuedOperations: 0 });
-    // And it was given back once: the next operation does not wait.
-    await expect(runPublic(broker)).resolves.toEqual({ slot: 1, profile: [] });
-  });
-
-  it("leaves the first profile alone when something else took it in the meantime", async () => {
-    const { root, broker, removeProfile, discards } = createBroker("browser-broker-unstartable-taken");
-    const brokenFile = await breakProfile(root, 1);
-    let session: BrowserBrokerLease | undefined;
-
-    const slot = await withoutReadinessWaits(() => broker.withEphemeralContext("public", OP, async (lease) => {
-      // A browser session starts while the operation runs on the fresh profile.
-      session = await broker.createSessionTarget("public");
-      return lease.publicSlot;
-    }));
-
-    expect(slot).toBe(2);
-    expect(session?.publicSlot).toBe(1);
-    expect(removeProfile).not.toHaveBeenCalled();
-    expect(discards()).toEqual([expect.objectContaining({ publicSlot: 1, removed: false })]);
-    await expect(readFile(brokenFile, "utf-8")).resolves.toBe("{ broken");
-    await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 2, inUse: 1 });
-  });
-
   it("tries again to remove the first profile while its files are still open", async () => {
     const stillOpen = Object.assign(new Error("EBUSY: resource busy or locked, unlink 'lockfile'"), { code: "EBUSY" });
     // The production waits between the attempts; they do not take their time here.
@@ -963,37 +883,35 @@ describe("a public profile on which the browser does not start", () => {
     await expect(readFile(brokenFile, "utf-8")).resolves.toBe("{ broken");
     expect(broker.getSnapshot().public.status).toBe("ready");
     // The profile is not left held by the removal that failed.
-    await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 2, inUse: 0 });
+    await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 2, inUse: 1 });
   });
 
   describe("when the first browser could not be closed cleanly", () => {
-    /** A broker that has checked and used its first profile, which is broken now. */
-    async function createBrokerWithUsedProfile(prefix: string) {
+    /** A broker with a broken first profile, on which the check before its use finds no browser. */
+    async function createBrokerWithBrokenProfile(prefix: string) {
       const created = createBroker(prefix);
-      await created.broker.disposeSessionTarget(await created.broker.createSessionTarget("public"), OP);
       const brokenFile = await breakProfile(created.root, 1);
-      created.shutdownTarget.mockClear();
-      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      created.shutdownTarget.mockResolvedValueOnce(successfulShutdown());
       return { ...created, brokenFile };
     }
 
     it("keeps the first profile while a browser is still running on it", async () => {
       const { broker, shutdownTarget, removeProfile, brokenFile } =
-        await createBrokerWithUsedProfile("browser-broker-unstartable-leftover");
+        await createBrokerWithBrokenProfile("browser-broker-unstartable-leftover");
       shutdownTarget.mockImplementation(async (target) => (slotOf(target) === 1 ? shutdownLeaving(900) : successfulShutdown()));
 
       await expect(runPublic(broker)).resolves.toEqual({ slot: 2, profile: [] });
 
-      // Closed after the first run, checked and closed around the second, then checked again.
-      expect(closedSlots(shutdownTarget)).toEqual([1, 2, 2, 1]);
+      // Checked, closed after it did not start, and checked again once the second one had.
+      expect(closedSlots(shutdownTarget)).toEqual([1, 1, 2, 1]);
       expect(removeProfile).not.toHaveBeenCalled();
       await expect(readFile(brokenFile, "utf-8")).resolves.toBe("{ broken");
-      await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 2, inUse: 0 });
+      await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 2, inUse: 1 });
     });
 
     it("discards the first profile once that browser is gone", async () => {
       const { root, broker, shutdownTarget, removeProfile } =
-        await createBrokerWithUsedProfile("browser-broker-unstartable-leftover-gone");
+        await createBrokerWithBrokenProfile("browser-broker-unstartable-leftover-gone");
       shutdownTarget.mockResolvedValueOnce(shutdownLeaving(900));
 
       await expect(runPublic(broker)).resolves.toEqual({ slot: 2, profile: [] });
@@ -1005,10 +923,9 @@ describe("a public profile on which the browser does not start", () => {
     it("keeps the first profile, and the operation's value, when it cannot be checked for a browser", async () => {
       vi.spyOn(console, "warn").mockImplementation(() => undefined);
       const { broker, shutdownTarget, removeProfile, brokenFile } =
-        await createBrokerWithUsedProfile("browser-broker-unstartable-leftover-unknown");
+        await createBrokerWithBrokenProfile("browser-broker-unstartable-leftover-unknown");
       shutdownTarget
         .mockResolvedValueOnce(shutdownLeaving(900))
-        .mockResolvedValueOnce(successfulShutdown())
         .mockResolvedValueOnce(successfulShutdown())
         .mockRejectedValueOnce(new Error("process list unavailable"));
 
@@ -1016,33 +933,14 @@ describe("a public profile on which the browser does not start", () => {
 
       expect(removeProfile).not.toHaveBeenCalled();
       await expect(readFile(brokenFile, "utf-8")).resolves.toBe("{ broken");
-      await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 2, inUse: 0 });
+      await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 2, inUse: 1 });
     });
   });
 
-  it("returns the value and discards the first profile even when the second browser cannot be closed", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const { root, broker, shutdownTarget, removeProfile } = createBroker("browser-broker-unstartable-second-cleanup");
-    await breakProfile(root, 1);
-    let closesOfSecond = 0;
-    shutdownTarget.mockImplementation(async (target) => {
-      // The check before the second profile's first use passes; closing its browser throws.
-      if (slotOf(target) === 2 && ++closesOfSecond === 2) throw new Error("shutdown failed");
-      return successfulShutdown();
-    });
-
-    await expect(runPublic(broker)).resolves.toEqual({ slot: 2, profile: [] });
-
-    expect(removeProfile.mock.calls).toEqual([[slotDir(root, 1)]]);
-    expect(await readdir(publicRoot(root))).toEqual(["slot-2"]);
-    await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 1, inUse: 0 });
-  });
-
-  it("tries no second profile for a browser session or for the authenticated browser", async () => {
+  it("tries no second profile for a separate browser or for the authenticated one", async () => {
     const { root, host, broker, removeProfile, shutdownTarget, triedProfiles } =
       createBroker("browser-broker-unstartable-session");
-    const lease = await broker.createSessionTarget("public");
-    await writeFile(join(lease.browserTarget.profileDir, "Cookies"), "kept");
+    const lease = await broker.createSessionTarget("public", { separate: true });
     host.works = false;
     const operation = vi.fn(async () => "never reached");
 
@@ -1051,9 +949,7 @@ describe("a public profile on which the browser does not start", () => {
 
     expect(failure).toBeInstanceOf(BrowserUnavailableError);
     expect(failure).toMatchObject({ message: "Browser public context is unavailable: Chrome exited early (slot-1)" });
-    // Closing the session's browser keeps its profile, as it does for any other.
     await expect(broker.disposeSessionTarget(lease, OP)).resolves.toBeUndefined();
-    await expect(readFile(join(slotDir(root, 1), "Cookies"), "utf-8")).resolves.toBe("kept");
 
     // The authenticated profile is never the broker's to replace, and its browser stays open.
     shutdownTarget.mockClear();
@@ -1065,7 +961,8 @@ describe("a public profile on which the browser does not start", () => {
     expect(triedProfiles()).toEqual(["slot-1", "browser-profile"]);
     expect(shutdownTarget).not.toHaveBeenCalled();
     expect(operation).not.toHaveBeenCalled();
-    expect(removeProfile).not.toHaveBeenCalled();
+    // Its own profile went with the separate browser.
+    expect(removeProfile.mock.calls).toEqual([[separateDir(root, 1)]]);
   });
 });
 
@@ -1078,7 +975,7 @@ describe("a browser the user is acting in", () => {
     const root = makeTestDir(prefix);
     const runCommand = mockBrowser();
     const shutdownTarget = mockShutdown();
-    const broker = new BrowserBroker({ copilotHome: root, runCommand, shutdownTarget, ...options });
+    const broker = makeBroker({ copilotHome: root, runCommand, shutdownTarget, ...options });
     return { root, broker, runCommand, shutdownTarget };
   }
 
@@ -1101,6 +998,7 @@ describe("a browser the user is acting in", () => {
   it("takes operations again once the user has handed it back, and is handed back only by the handover that took it", async () => {
     const { broker, runCommand } = createBroker("browser-broker-held-released");
     const lease = await broker.createSessionTarget("public");
+    runCommand.mockClear();
     const operation = vi.fn(async () => "ran");
     const run = () => broker.withTarget(lease, QUIET, operation);
 
@@ -1111,7 +1009,7 @@ describe("a browser the user is acting in", () => {
     // The browser is not even probed, and a refusal does not count as a browser failure.
     expect(runCommand).not.toHaveBeenCalled();
     const health = broker.getSnapshot().public;
-    expect(health).toMatchObject({ status: "stopped", activeOperations: 0, queuedOperations: 0 });
+    expect(health).toMatchObject({ status: "ready", activeOperations: 0, queuedOperations: 0 });
     expect(health).not.toHaveProperty("lastError");
     expect(health).not.toHaveProperty("lastFailureAt");
     handBackFirst();
@@ -1158,13 +1056,13 @@ describe("a browser the user is acting in", () => {
 
   it("is nobody's once it has been closed", async () => {
     const { broker } = createBroker("browser-broker-held-disposed");
-    const lease = await broker.createSessionTarget("public");
+    const lease = await broker.createSessionTarget("public", { separate: true });
     const handBack = broker.holdTarget(lease, "sign in to the store");
 
     await broker.disposeSessionTarget(lease, OP);
 
     // The next browser on the profile has the same session name and is free.
-    const next = await broker.createSessionTarget("public");
+    const next = await broker.createSessionTarget("public", { separate: true });
     expect(next.browserTarget.sessionName).toBe(lease.browserTarget.sessionName);
     await expect(broker.withTarget(next, QUIET, async () => "ran")).resolves.toBe("ran");
 
@@ -1232,17 +1130,17 @@ describe("public profile statistics and reset", () => {
     await mkdir(slotDir(root, 12));
     const shutdownTarget = mockShutdown();
     const removeProfile = mockRemoveProfile();
-    const broker = new BrowserBroker({ copilotHome: root, shutdownTarget, removeProfile });
+    const broker = makeBroker({ copilotHome: root, shutdownTarget, removeProfile });
 
     await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 1, inUse: 0 });
-    // A never-used profile is the lowest slot without a folder: here slot 1.
-    const fresh = await broker.createSessionTarget("public", { unused: true });
-    expect(fresh.publicSlot).toBe(1);
-    await broker.disposeSessionTarget(fresh, OP);
+    // A profile there is comes before a new one in a lower slot.
+    const lease = await broker.createSessionTarget("public");
+    expect(lease.publicSlot).toBe(12);
+    await broker.disposeSessionTarget(lease, OP);
 
-    await expect(broker.resetPublicProfiles()).resolves.toEqual({ cleared: 2, inUse: 0 });
+    await expect(broker.resetPublicProfiles()).resolves.toEqual({ cleared: 1, inUse: 0 });
 
-    expect(removeProfile.mock.calls.map(([profileDir]) => profileDir).sort()).toEqual([slotDir(root, 1), slotDir(root, 12)].sort());
+    expect(removeProfile.mock.calls).toEqual([[slotDir(root, 12)]]);
     for (const name of lookalikes) {
       await expect(readFile(join(publicRoot(root), name, "Preferences"), "utf-8")).resolves.toBe("{}");
     }
@@ -1252,7 +1150,7 @@ describe("public profile statistics and reset", () => {
     const root = makeTestDir("browser-broker-reset");
     const shutdownTarget = mockShutdown();
     // No removeProfile: the directories are removed the way production removes them.
-    const broker = new BrowserBroker({ copilotHome: root, shutdownTarget });
+    const broker = makeBroker({ copilotHome: root, shutdownTarget });
     await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 0, inUse: 0 });
     await expect(broker.resetPublicProfiles()).resolves.toEqual({ cleared: 0, inUse: 0 });
 
@@ -1262,33 +1160,32 @@ describe("public profile statistics and reset", () => {
     const authenticatedProfile = broker.getAuthenticatedTarget().profileDir;
     await mkdir(authenticatedProfile, { recursive: true });
     await writeFile(join(authenticatedProfile, "Cookies"), "signed in");
-    const leases = [
-      await broker.createSessionTarget("public"),
-      await broker.createSessionTarget("public"),
-      await broker.createSessionTarget("public"),
-      await broker.createSessionTarget("public"),
-    ];
-    for (const lease of leases) {
-      await mkdir(join(lease.browserTarget.profileDir, "Default"));
-      await writeFile(join(lease.browserTarget.profileDir, "Default", "Cookies"), `slot ${lease.publicSlot}`);
+    const shared = await broker.createSessionTarget("public");
+    const separate = await broker.createSessionTarget("public", { separate: true });
+    const idle = [slotDir(root, 2), separateDir(root, 2)];
+    for (const profileDir of [shared.browserTarget.profileDir, separate.browserTarget.profileDir, ...idle]) {
+      await mkdir(join(profileDir, "Default"), { recursive: true });
+      await writeFile(join(profileDir, "Default", "Cookies"), "kept");
     }
-    await broker.disposeSessionTarget(leases[1], OP);
-    await broker.disposeSessionTarget(leases[3], OP);
-    shutdownTarget.mockClear();
 
     await expect(broker.resetPublicProfiles()).resolves.toEqual({ cleared: 2, inUse: 2 });
 
-    expect((await readdir(publicRoot(root))).sort()).toEqual(["slot-1", "slot-3"]);
-    await expect(readFile(join(slotDir(root, 1), "Default", "Cookies"), "utf-8")).resolves.toBe("slot 1");
-    await expect(readFile(join(slotDir(root, 3), "Default", "Cookies"), "utf-8")).resolves.toBe("slot 3");
+    for (const profileDir of idle) expect(await exists(profileDir)).toBe(false);
+    for (const { browserTarget } of [shared, separate]) {
+      await expect(readFile(join(browserTarget.profileDir, "Default", "Cookies"), "utf-8")).resolves.toBe("kept");
+    }
     await expect(readFile(join(authenticatedProfile, "Cookies"), "utf-8")).resolves.toBe("signed in");
-    // Closed cleanly before, so no browser had to be looked for again.
-    expect(shutdownTarget).not.toHaveBeenCalled();
-    await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 2, inUse: 2 });
+    await expect(broker.withTarget(shared, QUIET, async () => "ran")).resolves.toBe("ran");
+
+    // The shared browser is still open with nobody using it: it is closed and cleared.
+    await broker.disposeSessionTarget(shared, OP);
+    shutdownTarget.mockClear();
+    await expect(broker.resetPublicProfiles()).resolves.toEqual({ cleared: 1, inUse: 1 });
+    expect(closedSlots(shutdownTarget)).toEqual([1]);
 
     // The next browser on a cleared profile starts from nothing.
     const next = await broker.createSessionTarget("public");
-    expect(next.publicSlot).toBe(2);
+    expect(next.publicSlot).toBe(1);
     expect(await readdir(next.browserTarget.profileDir)).toEqual([]);
   });
 
@@ -1312,7 +1209,7 @@ describe("public profile statistics and reset", () => {
       await rm(profileDir, { recursive: true, force: true });
     });
     // A server that has just started: it knows nothing about the profiles on disk.
-    const broker = new BrowserBroker({ copilotHome: root, shutdownTarget, removeProfile });
+    const broker = makeBroker({ copilotHome: root, shutdownTarget, removeProfile });
 
     await expect(broker.resetPublicProfiles()).resolves.toEqual({ cleared: 2, inUse: 2 });
 
@@ -1330,7 +1227,6 @@ describe("public profile statistics and reset", () => {
     await expect(readFile(join(slotDir(root, 3), "Cookies"), "utf-8")).resolves.toBe("slot 3");
     await expect(readFile(join(root, "browser-profile", "Cookies"), "utf-8")).resolves.toBe("signed in");
     await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 2, inUse: 0 });
-    expect((await broker.createSessionTarget("public")).publicSlot).toBe(1);
   });
 
   it("retries busy profiles, counting only a profile still locked after the last attempt as in use", async () => {
@@ -1349,7 +1245,7 @@ describe("public profile statistics and reset", () => {
       }
       await rm(profileDir, { recursive: true, force: true });
     });
-    const broker = new BrowserBroker({
+    const broker = makeBroker({
       copilotHome: root,
       shutdownTarget: mockShutdown(),
       removeProfile,
@@ -1387,7 +1283,7 @@ describe("sweep of unused public profiles", () => {
     const young = await makeAgedDirectory(root, "profile-4e5f6a7b", LEGACY_MAX_AGE_MS - MINUTE_MS);
     const shutdownTarget = mockShutdown();
     const removeProfile = mockRemoveProfile();
-    const broker = new BrowserBroker({ copilotHome: root, shutdownTarget, removeProfile });
+    const broker = makeBroker({ copilotHome: root, shutdownTarget, removeProfile });
 
     const lease = await broker.createSessionTarget("public");
 
@@ -1413,15 +1309,15 @@ describe("sweep of unused public profiles", () => {
       events.push(`remove ${profileDir === unused ? "slot-5" : profileDir}`);
       await rm(profileDir, { recursive: true, force: true });
     });
-    const broker = new BrowserBroker({ copilotHome: root, shutdownTarget, removeProfile });
+    const broker = makeBroker({ copilotHome: root, shutdownTarget, removeProfile });
 
     const lease = await broker.createSessionTarget("public");
 
-    expect(lease.publicSlot).toBe(1);
-    expect(events).toEqual(["close 5", "remove slot-5", "close 1"]);
+    expect(lease.publicSlot).toBe(6);
+    expect(events).toEqual(["close 5", "remove slot-5", "close 6"]);
     expect(await exists(unused)).toBe(false);
     await expect(readFile(join(recent, "Preferences"), "utf-8")).resolves.toBe("{}");
-    await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 2, inUse: 1 });
+    await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 1, inUse: 1 });
   });
 
   it("keeps an unused profile whose leftover browser will not die", async () => {
@@ -1430,38 +1326,36 @@ describe("sweep of unused public profiles", () => {
     const unused = await makeAgedDirectory(root, "slot-5", UNUSED_SLOT_MAX_AGE_MS + DAY_MS);
     const shutdownTarget = mockShutdown((slot) => (slot === 5 ? shutdownLeaving(321) : successfulShutdown()));
     const removeProfile = mockRemoveProfile();
-    const broker = new BrowserBroker({ copilotHome: root, shutdownTarget, removeProfile });
+    const broker = makeBroker({ copilotHome: root, shutdownTarget, removeProfile });
 
     const lease = await broker.createSessionTarget("public");
 
+    // Checked for the sweep and for the lease, which then took a new one.
     expect(lease.publicSlot).toBe(1);
-    expect(closedSlots(shutdownTarget)).toEqual([5, 1]);
+    expect(closedSlots(shutdownTarget)).toEqual([5, 5, 1]);
     expect(removeProfile).not.toHaveBeenCalled();
     await expect(readFile(join(unused, "Preferences"), "utf-8")).resolves.toBe("{}");
     // It was held only for the check.
     await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 2, inUse: 1 });
   });
 
-  it("does not remove an old profile that a browser is using", async () => {
+  it("removes the profile of a separate browser that was left behind after six hours, but none in use", async () => {
     const startedAt = freezeClock();
     const root = makeTestDir("browser-broker-sweep-leased");
     const shutdownTarget = mockShutdown();
     const removeProfile = mockRemoveProfile();
-    const broker = new BrowserBroker({ copilotHome: root, shutdownTarget, removeProfile });
-    const held = await broker.createSessionTarget("public");
-    await writeFile(join(held.browserTarget.profileDir, "Cookies"), "in use");
-    // A browser open for weeks with an unchanged folder, and an idle twin to prove the sweep ran.
-    await setAge(held.browserTarget.profileDir, UNUSED_SLOT_MAX_AGE_MS + DAY_MS);
-    const unused = await makeAgedDirectory(root, "slot-9", UNUSED_SLOT_MAX_AGE_MS + DAY_MS);
+    const broker = makeBroker({ copilotHome: root, shutdownTarget, removeProfile });
+    const held = await broker.createSessionTarget("public", { separate: true });
+    await setAge(held.browserTarget.profileDir, LEGACY_MAX_AGE_MS + DAY_MS);
+    const left = await makeAgedDirectory(root, "slot-9", LEGACY_MAX_AGE_MS + MINUTE_MS, "browser-separate");
     vi.setSystemTime(startedAt + HOUR_MS + MINUTE_MS);
 
-    const next = await broker.createSessionTarget("public");
+    const next = await broker.createSessionTarget("public", { separate: true });
 
     expect(next.publicSlot).toBe(2);
-    expect(removeProfile.mock.calls).toEqual([[unused]]);
-    await expect(readFile(join(held.browserTarget.profileDir, "Cookies"), "utf-8")).resolves.toBe("in use");
+    expect(removeProfile.mock.calls).toEqual([[left]]);
     // The held profile was not checked for a leftover browser either: that would close its browser.
-    expect(closedSlots(shutdownTarget)).toEqual([1, 9, 2]);
+    expect(shutdownTarget.mock.calls.map(([target]) => slotOf(target))).toEqual([1, 9, 2]);
   });
 
   it("leaves everything else in the folder alone", async () => {
@@ -1486,7 +1380,7 @@ describe("sweep of unused public profiles", () => {
     }
     const shutdownTarget = mockShutdown();
     const removeProfile = mockRemoveProfile();
-    const broker = new BrowserBroker({ copilotHome: root, shutdownTarget, removeProfile });
+    const broker = makeBroker({ copilotHome: root, shutdownTarget, removeProfile });
 
     const lease = await broker.createSessionTarget("public");
 
@@ -1505,31 +1399,31 @@ describe("sweep of unused public profiles", () => {
     const startedAt = freezeClock();
     const root = makeTestDir("browser-broker-sweep-throttle");
     const removeProfile = mockRemoveProfile();
-    const broker = new BrowserBroker({ copilotHome: root, shutdownTarget: mockShutdown(), removeProfile });
+    const broker = makeBroker({ copilotHome: root, shutdownTarget: mockShutdown(), removeProfile });
     const age = LEGACY_MAX_AGE_MS + HOUR_MS;
 
-    const first = await makeAgedDirectory(root, "profile-00000001", age);
-    await broker.createSessionTarget("public");
+    const first = await makeAgedDirectory(root, "slot-11", age, "browser-separate");
+    await broker.createSessionTarget("public", { separate: true });
     expect(removeProfile.mock.calls).toEqual([[first]]);
 
     // Old enough from the start, yet the sweep has just run.
-    const second = await makeAgedDirectory(root, "profile-00000002", age);
-    await broker.createSessionTarget("public");
+    const second = await makeAgedDirectory(root, "slot-12", age, "browser-separate");
+    await broker.createSessionTarget("public", { separate: true });
     vi.setSystemTime(startedAt + HOUR_MS - MINUTE_MS);
-    await broker.createSessionTarget("public");
+    await broker.createSessionTarget("public", { separate: true });
     expect(removeProfile).toHaveBeenCalledTimes(1);
     expect(await exists(second)).toBe(true);
 
     vi.setSystemTime(startedAt + HOUR_MS + MINUTE_MS);
-    const lease = await broker.createSessionTarget("public");
+    const lease = await broker.createSessionTarget("public", { separate: true });
     expect(lease.publicSlot).toBe(4);
     expect(removeProfile.mock.calls).toEqual([[first], [second]]);
     expect(await exists(second)).toBe(false);
 
     // And the hour starts again.
-    const third = await makeAgedDirectory(root, "profile-00000003", age);
+    const third = await makeAgedDirectory(root, "slot-13", age, "browser-separate");
     vi.setSystemTime(startedAt + 2 * HOUR_MS);
-    await broker.createSessionTarget("public");
+    await broker.createSessionTarget("public", { separate: true });
     expect(removeProfile).toHaveBeenCalledTimes(2);
     expect(await exists(third)).toBe(true);
   });
@@ -1548,7 +1442,7 @@ describe("sweep of unused public profiles", () => {
       }
       await rm(profileDir, { recursive: true, force: true });
     });
-    const broker = new BrowserBroker({
+    const broker = makeBroker({
       copilotHome: root,
       shutdownTarget: mockShutdown(),
       removeProfile,
@@ -1558,14 +1452,14 @@ describe("sweep of unused public profiles", () => {
 
     const lease = await broker.createSessionTarget("public");
 
-    expect(lease.publicSlot).toBe(1);
+    // A folder that could not be removed is not left held.
+    expect(lease.publicSlot).toBe(8);
     // Each folder was tried once.
     expect(removeProfile).toHaveBeenCalledTimes(4);
     expect(await exists(legacy)).toBe(false);
     expect(await exists(slot)).toBe(false);
     expect(await exists(busyLegacy)).toBe(true);
     expect(await exists(busySlot)).toBe(true);
-    // The profile that could not be removed is not left held.
-    await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 2, inUse: 1 });
+    await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 1, inUse: 1 });
   });
 });

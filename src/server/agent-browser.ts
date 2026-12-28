@@ -1034,7 +1034,8 @@ export async function ab(
   const commandName = commandSpanName(command);
   const attemptOptions = { ...options, browserTarget, browserOpId };
   const result = await runBrowserCommand(command, timeout, { ...attemptOptions, attempt: options.attempt ?? 1 });
-  if (result.ok || options.skipRecovery) return result;
+  // Recovery kills the profile's browser, and with it the tabs of everyone else in a shared one.
+  if (result.ok || options.skipRecovery || browserTarget.attachedTo) return result;
 
   const signature = failureSignature(result.output);
   if (!signature) return result;
@@ -1160,11 +1161,13 @@ export async function shutdownBridgeBrowser(
     const env = await buildBrowserEnv(browserTarget, process.env, launch);
     const closeResult = await runAgentBrowserJsonCommand(["close"], 10_000, env);
     openLaunches.delete(browserTarget.sessionName);
-    const forceCloseResult = await forceCloseProfileBoundBrowserProcesses(browserTarget.profileDir, telemetryStore, {
-      browserSession: browserTarget.sessionName,
-      ...(!closeResult.ok ? { closeFailureCode: failureCode(closeResult.output) } : {}),
-      cleanupPhase: "primary_shutdown",
-    }, { stopDaemons: browserTarget.stopDaemonOnShutdown === true });
+    const forceCloseResult: BrowserProcessCleanupResult = browserTarget.attachedTo
+      ? { terminatedPids: [], killedPids: [], remainingPids: [], clearedRuntimeFiles: 0 }
+      : await forceCloseProfileBoundBrowserProcesses(browserTarget.profileDir, telemetryStore, {
+          browserSession: browserTarget.sessionName,
+          ...(!closeResult.ok ? { closeFailureCode: failureCode(closeResult.output) } : {}),
+          cleanupPhase: "primary_shutdown",
+        }, { stopDaemons: browserTarget.stopDaemonOnShutdown === true });
     if (forceCloseResult.stoppedDaemonPids?.length) {
       await removeDaemonStateFiles(browserTarget.sessionName, env);
     }

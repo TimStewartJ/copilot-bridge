@@ -67,6 +67,7 @@ try {
     process.stdout.write(`${lines.join("\n")}\n`);
   }
 } finally {
+  await broker.shutdownPublic();
   await rm(copilotHome, { recursive: true, force: true });
 }
 process.exit(0);

@@ -17,6 +17,11 @@ class BridgeBrowserLifecycle implements BrowserLifecycle {
   constructor(private readonly browserBroker: BrowserBroker) {}
 
   async shutdown(): Promise<BrowserShutdownOutcome> {
+    const [outcome] = await Promise.all([this.shutdownAuthenticated(), this.browserBroker.shutdownPublic()]);
+    return outcome;
+  }
+
+  private async shutdownAuthenticated(): Promise<BrowserShutdownOutcome> {
     const target = this.browserBroker.getAuthenticatedTarget();
     if (!hasBrowserRuntimeActivity(target.profileDir)) {
       return { skipped: true, reason: "no_browser_activity", target };
@@ -26,7 +31,7 @@ class BridgeBrowserLifecycle implements BrowserLifecycle {
   }
 }
 
-/** Closes the authenticated browser of the given broker, which the rest of the Bridge shares. */
+/** Closes the browsers of the given broker, which the rest of the Bridge shares. */
 export function createBridgeBrowserLifecycle(browserBroker: BrowserBroker): BrowserLifecycle {
   return new BridgeBrowserLifecycle(browserBroker);
 }

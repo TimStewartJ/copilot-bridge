@@ -11,6 +11,7 @@ import { expect, it, vi } from "vitest";
 // Use real browser lookups and agent-browser path; the mocked bare name fails on Windows.
 vi.unmock("../browser-launch-host.js");
 vi.unmock("../agent-browser-command.js");
+vi.unmock("../browser-tab-filter.js");
 
 const { runBrowserAutomationCommands } = await import("../browser-automation.js");
 const { ab } = await import("../agent-browser.js");
@@ -117,6 +118,7 @@ it("uploads through a styled button, screenshots, drags and downloads in a real 
     await sessions.closeAll();
     pages.closeAllConnections();
     pages.close();
+    await broker.shutdownPublic();
     await rm(copilotHome, { recursive: true, force: true });
   }
 });
@@ -184,6 +186,7 @@ it.each(["public", "authenticated"] as const)("keeps dialog recovery reachable i
     if (context === "authenticated") await broker.shutdownAuthenticated();
     pages.closeAllConnections();
     pages.close();
+    await broker.shutdownPublic();
     await rm(copilotHome, { recursive: true, force: true });
   }
 });

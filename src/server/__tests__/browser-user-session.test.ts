@@ -5,6 +5,7 @@ import { BROWSER_SESSION_IDLE_TIMEOUT_MS, BrowserBroker, type BrowserBrokerLease
 import type { BrowserLiveGateway, BrowserLiveViewerListener } from "../browser-live.js";
 import { BrowserSessionStore } from "../browser-session-store.js";
 import { BrowserHandedOffError, UserBrowserSession } from "../browser-user-session.js";
+import { FAKE_CDP_URL } from "../../test-support/fake-shared-tabs.js";
 import { makeTestDir } from "./helpers.js";
 
 const HELD = "The user has this browser right now";
@@ -20,7 +21,7 @@ afterEach(async () => {
 function createUserBrowser() {
   const broker = new BrowserBroker({
     copilotHome: makeTestDir("browser-user-session"),
-    runCommand: async () => ({ ok: true, output: "about:blank" }),
+    runCommand: async () => ({ ok: true, output: "about:blank", data: { cdpUrl: FAKE_CDP_URL } }),
     shutdownTarget: async () => ({ ok: true, closeOk: true, terminatedPids: [], killedPids: [], remainingPids: [], clearedRuntimeFiles: 0 }),
   });
   const sessions = new BrowserSessionStore({ browserBroker: broker });

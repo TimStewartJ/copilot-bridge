@@ -7,6 +7,7 @@ import { makeTestDir, setupTestDb } from "./helpers.js";
 import { createSettingsStore } from "../settings-store.js";
 import { createTelemetryStore } from "../telemetry-store.js";
 import { normalizePath, pathBasename, testExecutablePath, testPath, testWindowsPath } from "./test-paths.js";
+import { FAKE_CDP_URL, FAKE_CDP_URL_OUTPUT } from "../../test-support/fake-shared-tabs.js";
 
 const { execMock, execFileMock } = vi.hoisted(() => ({
   execMock: vi.fn(),
@@ -53,7 +54,7 @@ function answerCommands(respond: (command: SeenCommand) => CommandAnswer | undef
       ? agentBrowserVersionOutput === undefined
         ? { fail: { stderr: "agent-browser: not found" } }
         : { stdout: `${agentBrowserVersionOutput}\n` }
-      : {});
+      : args[0] === "get" && args[1] === "cdp-url" ? { stdout: FAKE_CDP_URL_OUTPUT } : {});
     if ("fail" in answer) {
       cb(Object.assign(new Error("Command failed"), { stdout: answer.fail.stdout ?? "", stderr: answer.fail.stderr ?? "" }));
     } else {
@@ -324,8 +325,9 @@ describe("browser diagnostics", () => {
       expect(probe).toMatchObject({ ok: true, context: "public", state: "ready" });
       const profile = path.join(copilotHome, "browser-public", "slot-1");
       const targetProfiles = seen.flatMap((command) => command.env?.AGENT_BROWSER_PROFILE ?? []);
-      expect(seen.filter(({ args }) => args[0] === "stream").map(({ args, env }) => [...args.slice(0, 2), env?.AGENT_BROWSER_PROFILE]))
-        .toEqual([["stream", "status", profile]]);
+      // The view is checked on the probe's own tabs.
+      expect(seen.filter(({ args }) => args[0] === "stream").map(({ args, env }) => [...args.slice(0, 2), env?.AGENT_BROWSER_CDP]))
+        .toEqual([["stream", "status", `${FAKE_CDP_URL}-tabs-1`]]);
       expect(seen.some(({ args }) => args[0] === "eval")).toBe(false);
       expect(connect).not.toHaveBeenCalled();
       expect(new Set(targetProfiles)).toEqual(new Set([profile]));
@@ -422,7 +424,8 @@ describe("browser diagnostics", () => {
       expect((await mod.getBrowserDiagnostics(ctx)).contexts.public).toMatchObject({ profiles: 1, profilesInUse: 1 });
 
       await broker.disposeSessionTarget(lease, { toolName: "test", browserOpId: "op-1" });
-      expect((await mod.getBrowserDiagnostics(ctx)).contexts.public).toMatchObject({ profiles: 1, profilesInUse: 0 });
+      // The browser is still open, with nobody using it.
+      expect((await mod.getBrowserDiagnostics(ctx)).contexts.public).toMatchObject({ profiles: 1, profilesInUse: 1 });
       await expect(mod.resetPublicBrowserProfiles(ctx)).resolves.toEqual({ ok: true, cleared: 1, inUse: 0 });
       expect(existsSync(path.join(profileRoot, "slot-1"))).toBe(false);
       await expect(mod.resetPublicBrowserProfiles(ctx)).resolves.toEqual({ ok: true, cleared: 0, inUse: 0 });
@@ -576,7 +579,7 @@ describe("browser diagnostics", () => {
 
       expect(probe).toMatchObject({ ok: true, context: "public", state: "ready" });
       expect(probe).not.toHaveProperty("message");
-      const startedOn = seen.filter((command) => command.args[0] === "tab" && command.args[1] === "list")
+      const startedOn = seen.filter(({ args, env }) => args[0] === "tab" && args[1] === "list" && !env?.AGENT_BROWSER_CDP)
         .map((command) => pathBasename(command.env?.AGENT_BROWSER_PROFILE ?? ""));
       expect([...new Set(startedOn)]).toEqual(["slot-1", "slot-2"]);
       // The profile that was in the way is gone; the one the browser started on stays.
@@ -587,7 +590,7 @@ describe("browser diagnostics", () => {
       expect(result.contexts.public).toMatchObject({
         state: "ready",
         profiles: 1,
-        profilesInUse: 0,
+        profilesInUse: 1,
         functionalProbe: { state: "passed", checkedAt: probe.checkedAt },
       });
       // What went wrong on the way is still listed.

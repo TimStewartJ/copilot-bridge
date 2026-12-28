@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { FAKE_CDP_URL, FAKE_CDP_URL_OUTPUT } from "../../test-support/fake-shared-tabs.js";
 import { testCopilotHome } from "./test-paths.js";
 
 const COPILOT_HOME = testCopilotHome();
@@ -50,6 +51,8 @@ interface BrowserCall {
   command: string;
   args: string[];
   session?: string;
+  /** The DevTools address of the tabs it was run on, when they are in the shared browser. */
+  tabs?: string;
   /** The search engine whose page was open when the command ran. */
   engine?: Engine;
 }
@@ -133,12 +136,13 @@ function mockSearchEngines(pages: Partial<Record<Engine, EnginePage>> = {}): Bro
       engine = engineOf(openedUrl);
     }
     if (command === "close") engine = undefined;
-    calls.push({ command, args, session: options?.env?.AGENT_BROWSER_SESSION, engine });
+    calls.push({ command, args, session: options?.env?.AGENT_BROWSER_SESSION, tabs: options?.env?.AGENT_BROWSER_CDP, engine });
 
     const page = (engine && pages[engine]) || {};
     let answer: BrowserReply = "ok";
     if (command === "open") answer = "opened";
     else if (command === "close") answer = "closed";
+    else if (command === "get cdp-url") answer = FAKE_CDP_URL_OUTPUT;
     else if (command === "eval") answer = page.pageCheck ?? evalOutput(pageSignals(openedUrl, page.signals));
     else if (command === "snapshot") answer = page.snapshot ?? resultsSnapshot(engine ?? "");
 
@@ -239,7 +243,8 @@ describe("browser_web_search tool", () => {
       snapshot: resultsSnapshot("google"),
     });
     expect(openedEngines(calls)).toEqual(["google"]);
-    expect(calls.every((call) => call.session?.includes("copilot-bridge-public-"))).toBe(true);
+    expect(calls.find((call) => call.command === "get cdp-url")?.session).toContain("copilot-bridge-public-");
+    expect(calls.find((call) => call.command === "open")?.tabs).toBe(`${FAKE_CDP_URL}-tabs-1`);
   });
 
   it.each([

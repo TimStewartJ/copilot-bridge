@@ -18,10 +18,10 @@ import type { BrowserCommandResult, BrowserTarget } from "../agent-browser.js";
 import {
   BROWSER_SESSION_IDLE_TIMEOUT_MS,
   BrowserBroker,
-  BrowserUnavailableError,
   type BrowserBrokerLease,
   type BrowserBrokerOptions,
 } from "../browser-broker.js";
+import { BrowserUnavailableError } from "../browser-shared-public.js";
 import {
   BrowserLiveGateway,
   BrowserLiveSessionNotFoundError,
@@ -33,6 +33,7 @@ import { BrowserLogins, type BrowserLoginVault, type SignInForm } from "../brows
 import { BrowserSessionStore, type BrowserSessionRecord } from "../browser-session-store.js";
 import type { TelemetryStore } from "../telemetry-store.js";
 import { FakeChrome } from "./fake-chrome.js";
+import { FAKE_CDP_URL } from "../../test-support/fake-shared-tabs.js";
 import { makeTestDir } from "./helpers.js";
 
 const T0 = Date.parse("2026-01-15T12:00:00.000Z");
@@ -273,6 +274,7 @@ function createFakeBrowsers(prefix: string, journal: string[] = []) {
       commands.push({ command: [...command], timeout, options });
       journal.push(command.join(" "));
       if (["tab list", "dialog status"].includes(command.join(" "))) return answers.ready();
+      if (command.join(" ") === "get cdp-url") return { ok: true, output: "", data: { cdpUrl: FAKE_CDP_URL } };
       throw new Error(`The broker must not run this agent-browser command here: ${command.join(" ")}`);
     },
     shutdownTarget: async (target, telemetryStore) => {

@@ -32,12 +32,34 @@ async function moveDownload(from: string, to: string, retryDelaysMs: readonly nu
   }
 }
 
+/** Where Chrome saves is set for a whole browser, so downloads in a shared one take turns. */
+const downloadTails = new Map<string, Promise<unknown>>();
+
 /** The `download <ref> <file>` step; its result mimics an agent-browser command's. */
 export async function saveDownload(
   args: readonly string[],
   timeoutMs: number | undefined,
   commandOptions: BrowserCommandOptions,
   options: BrowserDownloadOptions = {},
+): Promise<BrowserCommandResult> {
+  const target = commandOptions.browserTarget;
+  if (!target?.attachedTo) return runDownload(args, timeoutMs, commandOptions, options);
+  const run = (downloadTails.get(target.profileDir) ?? Promise.resolve())
+    .then(() => runDownload(args, timeoutMs, commandOptions, options));
+  const tail = run.catch(() => undefined);
+  downloadTails.set(target.profileDir, tail);
+  try {
+    return await run;
+  } finally {
+    if (downloadTails.get(target.profileDir) === tail) downloadTails.delete(target.profileDir);
+  }
+}
+
+async function runDownload(
+  args: readonly string[],
+  timeoutMs: number | undefined,
+  commandOptions: BrowserCommandOptions,
+  options: BrowserDownloadOptions,
 ): Promise<BrowserCommandResult> {
   const run = options.runCommand ?? ab;
   const fail = (output: string): BrowserCommandResult => ({ ok: false, output });

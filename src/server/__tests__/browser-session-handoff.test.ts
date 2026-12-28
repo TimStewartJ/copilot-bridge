@@ -3,6 +3,7 @@ import { AUTOMATIC_ANSWERS } from "../../shared/automatic-answer.js";
 import { BROWSER_HANDOFF_ANSWERS } from "../../shared/browser-live.js";
 import type { AgentElicitationResponse } from "../agent-backend/types.js";
 import type { PageSignals } from "../browser-page-check.js";
+import { FAKE_CDP_URL } from "../../test-support/fake-shared-tabs.js";
 import { testCopilotHome } from "./test-paths.js";
 
 const COPILOT_HOME = testCopilotHome();
@@ -93,6 +94,7 @@ function fakeAgentBrowser(
   const answer = (command: string[]): AgentBrowserReply => {
     const [name, argument] = command;
     if (name === "get" && argument === "url") return { data: { url: browser.page.url } };
+    if (name === "get" && argument === "cdp-url") return { data: { cdpUrl: FAKE_CDP_URL } };
     if (name === "get" && argument === "title") return { data: { title: browser.page.title } };
     if (name === "snapshot") return { data: { snapshot: `- heading "${browser.page.title}" [ref=e1]` } };
     if (name === "eval") return { data: { result: JSON.stringify(browser.page) } };

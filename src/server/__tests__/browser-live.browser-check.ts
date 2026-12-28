@@ -15,6 +15,7 @@ import { BROWSER_LIVE_WS_PATH, type BrowserLiveCheck, type BrowserLiveServerMess
 // Use real browser lookups and agent-browser path; the mocked bare name fails on Windows.
 vi.unmock("../browser-launch-host.js");
 vi.unmock("../agent-browser-command.js");
+vi.unmock("../browser-tab-filter.js");
 
 const { ab } = await import("../agent-browser.js");
 const { BrowserBroker } = await import("../browser-broker.js");
@@ -38,11 +39,13 @@ it("shows a page of a public browser and passes a click and typed text to it", a
     expect(health.lastError).toBeUndefined();
     expect(health.status).toBe("ready");
     expect(check).toMatchObject({ ok: true });
-    // The browser was closed and its profile given back.
+    // Closing the browser gives its profile back.
+    await broker.shutdownPublic();
     await expect(broker.getPublicProfileStats()).resolves.toEqual({ profiles: 1, inUse: 0 });
   } finally {
     live.shutdown();
     await sessions.closeAll();
+    await broker.shutdownPublic();
     await rm(copilotHome, { recursive: true, force: true });
   }
 });
@@ -127,6 +130,7 @@ it("runs no commands for a view that only shows a page, and reports the page a c
       server.closeAllConnections();
       server.close();
     }
+    await broker.shutdownPublic();
     await rm(copilotHome, { recursive: true, force: true });
   }
 });
@@ -226,6 +230,7 @@ it("asks the viewer for the file when a tap in a view opens the page's file choo
       server.closeAllConnections();
       server.close();
     }
+    await broker.shutdownPublic();
     await rm(copilotHome, { recursive: true, force: true });
   }
 });
@@ -345,6 +350,7 @@ it.each([
       server.closeAllConnections();
       server.close();
     }
+    await broker.shutdownPublic();
     await rm(copilotHome, { recursive: true, force: true });
   }
 });

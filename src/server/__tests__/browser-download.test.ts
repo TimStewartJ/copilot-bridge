@@ -106,6 +106,39 @@ describe("saveDownload", () => {
     await chrome.disconnected();
   });
 
+  it("takes turns with another download in the same shared browser, also after one that failed", async () => {
+    const order: string[] = [];
+    let finishFirst!: () => void;
+    const firstMayFinish = new Promise<void>((resolve) => { finishFirst = resolve; });
+    let markClicked!: () => void;
+    const clicked = new Promise<void>((resolve) => { markClicked = resolve; });
+    const first = commands(async () => {
+      order.push("first clicks");
+      markClicked();
+      await firstMayFinish;
+      order.push("first fails");
+      return { ok: false, output: "Unknown ref: e5" };
+    });
+    const second = commands(async () => {
+      order.push("second clicks");
+      return downloading("guid-7", "the report", "completed")();
+    });
+    const inTabs = (sessionName: string) => ({
+      browserTarget: { sessionName, profileDir: join(folder, "slot-1"), attachedTo: `ws://127.0.0.1:9333/devtools/browser/${sessionName}` },
+    });
+
+    const failed = saveDownload(["@e5", join(folder, "a.pdf")], undefined, inTabs("one"), { runCommand: first });
+    const saved = saveDownload(["@e5", join(folder, "b.pdf")], undefined, inTabs("two"), { runCommand: second });
+    await clicked;
+    expect(second).not.toHaveBeenCalled();
+    finishFirst();
+
+    await expect(failed).resolves.toMatchObject({ ok: false });
+    await expect(saved).resolves.toMatchObject({ ok: true });
+    expect(order).toEqual(["first clicks", "first fails", "second clicks"]);
+    await expect(readFile(join(folder, "b.pdf"), "utf-8")).resolves.toBe("the report");
+  });
+
   it("saves a file named alone in the chat's files, in a folder that did not exist", async () => {
     const filesDir = join(folder, "new-chat");
     const click = async (): Promise<BrowserCommandResult> => {

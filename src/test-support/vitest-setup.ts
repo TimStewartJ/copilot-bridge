@@ -39,3 +39,9 @@ vi.doMock("../server/browser-launch-host.js", () => ({
   findDownloadedBrowser: async () => undefined,
   readWebGlRenderer: async () => undefined,
 }));
+
+// The real filter opens sockets to the shared public browser, which tests only pretend to start.
+vi.doMock("../server/browser-tab-filter.js", async () => {
+  const { fakeSharedTabs } = await import("./fake-shared-tabs.js");
+  return { SharedBrowserTabs: { open: fakeSharedTabs().openSharedTabs } };
+});

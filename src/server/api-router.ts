@@ -167,7 +167,7 @@ import {
   probeBrowserContext,
   resetPublicBrowserProfiles,
 } from "./browser-diagnostics.js";
-import { BrowserUnavailableError } from "./browser-broker.js";
+import { BrowserUnavailableError } from "./browser-shared-public.js";
 import { BROWSER_LIVE_FILE_LIMITS, type BrowserSavedLogin } from "../shared/browser-live.js";
 import { BrowserLiveSessionNotFoundError, BrowserLiveUnavailableError, liveFileName } from "./browser-live.js";
 import { BrowserHandedOffError } from "./browser-user-session.js";
