@@ -1,4 +1,3 @@
-import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { changelogVerdict, isRealChange, latestReleaseTag } from "../../../scripts/package-changelog.mjs";
 
@@ -14,7 +13,7 @@ describe("package changelog check", () => {
     { name: "a deleted file", path: "src/a.ts", after: null, real: true },
     { name: "whitespace in a file that is not TypeScript", path: "src/data.json", before: '{"a":1}', after: '{ "a": 1 }', real: true },
   ])("$name is a real change: $real", ({ path, before, after, real }) => {
-    expect(isRealChange(ts, path, before === null ? undefined : (before ?? SOURCE), after ?? undefined)).toBe(real);
+    expect(isRealChange(path, before === null ? undefined : (before ?? SOURCE), after ?? undefined)).toBe(real);
   });
 
   it.each([

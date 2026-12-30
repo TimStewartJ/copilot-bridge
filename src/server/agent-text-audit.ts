@@ -2,7 +2,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import ts from "typescript";
+import * as ts from "typescript/ast";
+import { parseSourceFile } from "../test-support/parse-source-file.js";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -75,7 +76,7 @@ function parseSource(comment: string, directive: string): { source?: TextSource;
 
 /** Finds the word and phrase checks in one file, with the exemption each one carries. */
 export function findPhraseChecks(fileName: string, text: string): PhraseCheck[] {
-  const sourceFile = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true, fileName.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  const sourceFile = parseSourceFile(fileName, text);
   const lines = text.split(/\r?\n/);
   const fileDirective = lines.slice(0, 40).find((line) => line.trimStart().startsWith(`// ${FILE_DIRECTIVE}`));
   const fileExemption = fileDirective ? parseSource(fileDirective, FILE_DIRECTIVE) : undefined;
@@ -97,7 +98,7 @@ export function findPhraseChecks(fileName: string, text: string): PhraseCheck[] 
       const compared = ts.isBinaryExpression(parent) && COMPARISON_TOKENS.has(parent.operatorToken.kind);
       if (searched || compared) record(node, node.getText(sourceFile));
     }
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
   visit(sourceFile);
   return checks;

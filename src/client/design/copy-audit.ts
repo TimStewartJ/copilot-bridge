@@ -1,5 +1,6 @@
 // agent-text-audit-file: code (text in client source)
-import ts from "typescript";
+import * as ts from "typescript/ast";
+import { parseSourceFile } from "../../test-support/parse-source-file";
 import type { DesignViolation } from "./audit";
 
 /** Word count is a tripwire for README's Copy rule; prose is counted as shown, across markup. */
@@ -90,7 +91,7 @@ function isNotCopyContext(node: ts.Node, source: ts.SourceFile): boolean {
 }
 
 export function findLongCopy(file: string, content: string): DesignViolation[] {
-  const source = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true, file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  const source = parseSourceFile(file, content);
   const rawLines = content.split(/\r?\n/);
   const violations = new Map<number, DesignViolation>();
   const inlineConsumed = new Set<ts.Node>();
@@ -174,7 +175,7 @@ export function findLongCopy(file: string, content: string): DesignViolation[] {
       }
       if (!ts.isTemplateExpression(node)) return;
     }
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
   visit(source);
   return [...violations.values()].sort((a, b) => a.lineNumber - b.lineNumber);

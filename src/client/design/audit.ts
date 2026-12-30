@@ -2,7 +2,8 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import ts from "typescript";
+import * as ts from "typescript/ast";
+import { parseSourceFile } from "../../test-support/parse-source-file";
 import { DESIGN_AUDIT_PENDING } from "./audit-pending";
 import { findLongCopy } from "./copy-audit";
 
@@ -142,7 +143,7 @@ function collectSourceFiles(dir: string, out: string[] = []): string[] {
 }
 
 export function findDesignViolations(file: string, content: string): DesignViolation[] {
-  const source = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true);
+  const source = parseSourceFile(file, content);
   const rawLines = content.split(/\r?\n/);
   const violations = new Map<string, DesignViolation>();
   const panelNames = new Set(["Panel"]);
@@ -216,7 +217,7 @@ export function findDesignViolations(file: string, content: string): DesignViola
         return;
       }
     }
-    ts.forEachChild(node, checkMenu);
+    node.forEachChild(checkMenu);
   };
 
   const attribute = (element: ts.JsxOpeningElement | ts.JsxSelfClosingElement, name: string) => element.attributes.properties
@@ -224,7 +225,7 @@ export function findDesignViolations(file: string, content: string): DesignViola
   const identifiers = (node: ts.Node | undefined, found = new Set<string>()): Set<string> => {
     if (!node) return found;
     if (ts.isIdentifier(node)) found.add(node.text);
-    ts.forEachChild(node, (child) => { identifiers(child, found); });
+    node.forEachChild((child) => { identifiers(child, found); });
     return found;
   };
   /** The names a button's own content switches on, such as `saving ? "Saving…" : "Save"`. */
@@ -232,7 +233,7 @@ export function findDesignViolations(file: string, content: string): DesignViola
     if (!node) return found;
     if (ts.isConditionalExpression(node)) identifiers(node.condition, found);
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) identifiers(node.left, found);
-    ts.forEachChild(node, (child) => { conditions(child, found); });
+    node.forEachChild((child) => { conditions(child, found); });
     return found;
   };
   const checkPress = (element: ts.JsxOpeningElement | ts.JsxSelfClosingElement) => {
@@ -247,7 +248,7 @@ export function findDesignViolations(file: string, content: string): DesignViola
     }
     if (!PRESS_TAGS.has(tag) || attribute(element, "busy") || attribute(element, "aria-busy") || !discardsPromise(handler)) return;
     const shown = conditions(attribute(element, "icon"));
-    if (ts.isJsxOpeningElement(element)) for (const child of element.parent.children) conditions(child, shown);
+    if (ts.isJsxOpeningElement(element) && ts.isJsxElement(element.parent)) for (const child of element.parent.children) conditions(child, shown);
     if ([...identifiers(attribute(element, "disabled"))].some((name) => shown.has(name))) return;
     report("silent-press", SILENT_PRESS_MESSAGE, click.getStart(source), click.getText(source));
   };
@@ -283,10 +284,10 @@ export function findDesignViolations(file: string, content: string): DesignViola
       }
       if (isPanel) panelDepth += 1;
       if (menuNames.has(ts.isPropertyAccessExpression(tag) ? tag.name.text : tag.getText(source))) {
-        ts.forEachChild(node, checkMenu);
+        node.forEachChild(checkMenu);
       }
     }
-    ts.forEachChild(node, (child) => visit(child, panelDepth));
+    node.forEachChild((child) => visit(child, panelDepth));
   };
   visit(source);
   return [...violations.values()].sort((a, b) => a.lineNumber - b.lineNumber || a.ruleId.localeCompare(b.ruleId));

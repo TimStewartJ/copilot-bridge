@@ -2,7 +2,9 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import ts from "typescript";
+import * as ts from "typescript/ast";
+import { parseSourceFile } from "../test-support/parse-source-file.js";
+import { collectComments } from "./comment-audit.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "..", "..");
@@ -118,7 +120,7 @@ function lineOf(sourceFile: ts.SourceFile, node: ts.Node): number {
 
 function visit(node: ts.Node, callback: (node: ts.Node) => void): void {
   callback(node);
-  ts.forEachChild(node, (child) => visit(child, callback));
+  node.forEachChild((child) => visit(child, callback));
 }
 
 function hasNumericBound(condition: ts.Expression | undefined): boolean {
@@ -143,14 +145,9 @@ function findTurnCountedWaits(sourceFile: ts.SourceFile): number[] {
   visit(sourceFile, (node) => {
     if (!ts.isBlock(node) && !ts.isSourceFile(node)) return;
     node.statements.forEach((statement, index) => {
-      const condition = ts.isForStatement(statement)
-        ? statement.condition
-        : ts.isWhileStatement(statement) || ts.isDoStatement(statement)
-          ? statement.expression
-          : undefined;
-      if (!condition || !hasNumericBound(condition)) return;
-      const loop = statement as ts.IterationStatement;
-      if (!awaitsEventLoopTurn(loop.statement, sourceFile)) return;
+      if (!ts.isForStatement(statement) && !ts.isWhileStatement(statement) && !ts.isDoStatement(statement)) return;
+      if (!hasNumericBound(ts.isForStatement(statement) ? statement.condition : statement.expression)) return;
+      if (!awaitsEventLoopTurn(statement.statement, sourceFile)) return;
       const next = node.statements[index + 1];
       if (next && ts.isThrowStatement(next)) lines.push(lineOf(sourceFile, statement));
     });
@@ -217,27 +214,14 @@ function getScanRoot(rootDir: string): string {
   return existsSync(srcDir) ? srcDir : rootDir;
 }
 
-function collectCommentSpans(filePath: string, content: string): CommentSpan[] {
-  const sourceFile = ts.createSourceFile(filePath, content, ts.ScriptTarget.Latest, false);
-  const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, ts.LanguageVariant.Standard, content);
-  const spans: CommentSpan[] = [];
-
-  for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan()) {
-    if (token !== ts.SyntaxKind.SingleLineCommentTrivia && token !== ts.SyntaxKind.MultiLineCommentTrivia) {
-      continue;
-    }
-    const start = scanner.getTokenPos();
-    const end = scanner.getTextPos();
-    spans.push({
-      start,
-      end,
-      text: content.slice(start, end),
-      startLine: sourceFile.getLineAndCharacterOfPosition(start).line,
-      endLine: sourceFile.getLineAndCharacterOfPosition(end).line,
-    });
-  }
-
-  return spans;
+function collectCommentSpans(sourceFile: ts.SourceFile): CommentSpan[] {
+  return collectComments(sourceFile).map(({ pos, end }) => ({
+    start: pos,
+    end,
+    text: sourceFile.text.slice(pos, end),
+    startLine: sourceFile.getLineAndCharacterOfPosition(pos).line,
+    endLine: sourceFile.getLineAndCharacterOfPosition(end).line,
+  }));
 }
 
 function maskCommentContent(content: string, comments: CommentSpan[]): string {
@@ -275,7 +259,8 @@ export function auditCrossPlatformTests(rootDir = REPO_ROOT): CrossPlatformAudit
 
   for (const filePath of testFiles) {
     const content = readFileSync(filePath, "utf-8");
-    const comments = collectCommentSpans(filePath, content);
+    const sourceFile = parseSourceFile(filePath, content);
+    const comments = collectCommentSpans(sourceFile);
     if (comments.some((comment) => commentHasDirective(comment.text, FILE_IGNORE_DIRECTIVE))) continue;
 
     const lineIgnore = new Set<number>();
@@ -298,7 +283,6 @@ export function auditCrossPlatformTests(rootDir = REPO_ROOT): CrossPlatformAudit
         if (rule.pattern.test(line)) report(rule.id, rule.message, index, rule.advisory);
       }
     });
-    const sourceFile = ts.createSourceFile(filePath, content, ts.ScriptTarget.Latest, false);
     for (const rule of TEST_FILE_RULES) {
       for (const index of rule.findLines(sourceFile, content)) {
         if (!lineIgnore.has(index) && !nextLineIgnore.has(index)) report(rule.id, rule.message, index);

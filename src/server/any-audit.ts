@@ -2,7 +2,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import ts from "typescript";
+import * as ts from "typescript/ast";
+import { parseSourceFile } from "../test-support/parse-source-file.js";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const TEST_PATH =
@@ -31,33 +32,28 @@ function unwrapExpression(node: ts.Expression): ts.Expression {
   return ts.isParenthesizedExpression(node) ? unwrapExpression(node.expression) : node;
 }
 
-function isAssertion(node: ts.Node): node is ts.AsExpression | ts.TypeAssertion {
-  return ts.isAsExpression(node) || ts.isTypeAssertionExpression(node);
-}
-
 /** The node an `any` belongs to, for the report: its declaration, cast or signature. */
 function owner(node: ts.Node): ts.Node {
   let current = node;
-  while (current.parent && (ts.isTypeNode(current.parent) || ts.isTypeParameterDeclaration(current.parent))) {
-    current = current.parent;
-  }
+  const isPartOfType = (parent: ts.Node) =>
+    ts.isTypeNode(parent) || ts.isExpressionWithTypeArguments(parent) || ts.isTypeParameterDeclaration(parent);
+  while (current.parent && isPartOfType(current.parent)) current = current.parent;
   return current.parent ?? current;
 }
 
 export function findAnyUsage(fileName: string, text: string): AnyUsage {
-  const kind = fileName.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
-  const source = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true, kind);
+  const source = parseSourceFile(fileName, text);
   const usage: AnyUsage = { uses: [], doubleCasts: 0 };
   const visit = (node: ts.Node) => {
     if (node.kind === ts.SyntaxKind.AnyKeyword) {
       const line = source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
       const context = owner(node).getText(source).replace(/\s+/g, " ").slice(0, 100);
       usage.uses.push({ line, text: context });
-    } else if (isAssertion(node)) {
+    } else if (ts.isAssertionExpression(node)) {
       const inner = unwrapExpression(node.expression);
-      if (isAssertion(inner) && unwrapType(inner.type).kind === ts.SyntaxKind.UnknownKeyword) usage.doubleCasts += 1;
+      if (ts.isAssertionExpression(inner) && unwrapType(inner.type).kind === ts.SyntaxKind.UnknownKeyword) usage.doubleCasts += 1;
     }
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
   visit(source);
   return usage;

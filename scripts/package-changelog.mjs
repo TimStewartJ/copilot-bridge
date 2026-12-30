@@ -2,8 +2,8 @@
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { createRequire } from "node:module";
 import { basename, join } from "node:path";
+import { API, EmitFlags } from "typescript/sync";
 
 export const RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
@@ -40,15 +40,27 @@ export function directiveComments(source) {
   return source.split(/\r?\n/).filter((line) => DIRECTIVE_COMMENT.test(line)).map((line) => line.trim());
 }
 
+let compiler;
+
+/** The file as the compiler prints it, without comments and in one layout. */
+function printWithoutComments(path, text) {
+  compiler ??= new API();
+  const parsed = compiler.createSourceFile(path, text);
+  try {
+    const emitContext = compiler.printer.createEmitContext();
+    emitContext.setEmitFlags(parsed.sourceFile, EmitFlags.NoComments | EmitFlags.NoNestedComments);
+    return compiler.printer.printNode(parsed.sourceFile, { emitContext });
+  } finally {
+    parsed.dispose();
+  }
+}
+
 /** Whether two versions differ beyond TS comments and whitespace; undefined means no file. */
-export function isRealChange(ts, path, before, after) {
+export function isRealChange(path, before, after) {
   if (before === undefined || after === undefined) return before !== after;
   if (!/\.tsx?$/.test(path)) return !Buffer.from(before).equals(Buffer.from(after));
   const [oldText, newText] = [before, after].map((content) => Buffer.from(content).toString("utf8"));
-  const printer = ts.createPrinter({ removeComments: true });
-  const kind = path.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
-  const print = (text) => printer.printFile(ts.createSourceFile(path, text, ts.ScriptTarget.Latest, false, kind));
-  if (print(oldText) !== print(newText)) return true;
+  if (printWithoutComments(path, oldText) !== printWithoutComments(path, newText)) return true;
   return directiveComments(oldText).join("\n") !== directiveComments(newText).join("\n");
 }
 
@@ -114,7 +126,6 @@ export function changelogCheck(repoRoot, packages, log = console.log) {
     log("[packages] changelog-check failed: this checkout has no git tags, so it cannot tell what each package last released. Fetch them with `git fetch --tags`.");
     return false;
   }
-  const ts = createRequire(join(repoRoot, "package.json"))("typescript");
   let ok = true;
   for (const { dir, manifest } of packages) {
     const release = latestReleaseTag(tags, basename(dir));
@@ -124,7 +135,7 @@ export function changelogCheck(repoRoot, packages, log = console.log) {
     }
     const differing = changedSourceFiles(repoRoot, dir, release.tag);
     const changedFiles = differing.filter((path) =>
-      isRealChange(ts, path, contentAtTag(repoRoot, release.tag, path), contentNow(repoRoot, path)),
+      isRealChange(path, contentAtTag(repoRoot, release.tag, path), contentNow(repoRoot, path)),
     );
     const commentOnly = differing.length - changedFiles.length;
     const changelogFile = join(dir, "CHANGELOG.md");

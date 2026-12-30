@@ -19,6 +19,13 @@ describe("any audit", () => {
     expect([usage.uses.length, usage.doubleCasts]).toEqual([uses, doubleCasts]);
   });
 
+  it("names what the type belongs to, on the right line after a byte-order mark", () => {
+    expect(findAnyUsage("example.ts", "\uFEFFclass Child extends Base<any> {}\nconst rows = [] as any[];").uses).toEqual([
+      { line: 1, text: "extends Base<any>" },
+      { line: 2, text: "[] as any[]" },
+    ]);
+  });
+
   it.each([
     ["src/server/task-store.ts", true],
     ["src/client/App.tsx", true],

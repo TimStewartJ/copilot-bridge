@@ -2,7 +2,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import ts from "typescript";
+import * as ts from "typescript/ast";
+import { parseSourceFile } from "../test-support/parse-source-file.js";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const MAX_COMMENT_LINE_COLUMNS = 100;
@@ -23,12 +24,8 @@ interface CommentRange {
   directive: boolean;
 }
 
-function scriptKind(fileName: string): ts.ScriptKind {
-  if (fileName.endsWith(".tsx")) return ts.ScriptKind.TSX;
-  return fileName.endsWith(".ts") ? ts.ScriptKind.TS : ts.ScriptKind.JS;
-}
-
-function collectComments(sourceFile: ts.SourceFile): CommentRange[] {
+/** Every comment in a file, in order. */
+export function collectComments(sourceFile: ts.SourceFile): CommentRange[] {
   const text = sourceFile.text;
   const byPos = new Map<number, ts.CommentRange>();
   const jsxText: Array<[number, number]> = [];
@@ -53,7 +50,7 @@ function collectComments(sourceFile: ts.SourceFile): CommentRange[] {
 
 /** Finds the comments in one file that break the one-line comment rule. */
 export function findCommentProblems(fileName: string, text: string): CommentProblem[] {
-  const sourceFile = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true, scriptKind(fileName));
+  const sourceFile = parseSourceFile(fileName, text);
   const lines = text.split(/\r?\n/);
   const lineOf = (pos: number) => sourceFile.getLineAndCharacterOfPosition(pos).line;
   const problems: CommentProblem[] = [];
