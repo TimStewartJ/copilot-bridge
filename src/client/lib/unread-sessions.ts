@@ -1,4 +1,5 @@
-import { getSessionActivityTime, isSessionActive, type Session, type Task } from "../api";
+import { isSessionActive, type Session, type Task } from "../api";
+import { getUnreadActivityTime } from "../../shared/session-activity.js";
 import { isSessionLinkedToTask } from "./task-session-links";
 
 type UnreadTask = Pick<Task, "id" | "title" | "status" | "muted" | "activeSessionIds">;
@@ -23,7 +24,7 @@ export function listUnreadSessions<T extends UnreadTask>({ sessions, tasks, isUn
   const unread: Array<UnreadSession<T> & { time: number }> = [];
   for (const session of sessions) {
     if (session.archived || isSessionActive(session) || session.sessionId === activeSessionId) continue;
-    const activityTime = getSessionActivityTime(session);
+    const activityTime = getUnreadActivityTime(session);
     if (!isUnread(session.sessionId, activityTime)) continue;
 
     let task = scopedTask;

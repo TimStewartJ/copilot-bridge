@@ -144,18 +144,20 @@ describe("summarizeChatTabAttention", () => {
 });
 
 describe("countTaskUnread", () => {
-  it("counts only idle unread chats other than the one being read", () => {
-    const task = createTask({ activeSessionIds: ["idle-1", "stalled-1", "needs-input", "open"] });
+  it("counts only idle unread chats other than the one being read and unused ones", () => {
+    const task = createTask({ activeSessionIds: ["fresh", "idle-1", "stalled-1", "needs-input", "open"] });
     const sessionMap = new Map<string, Session>([
+      ["fresh", createSession({ sessionId: "fresh", lastVisibleActivityAt: undefined, startTime: NOW })],
       ["idle-1", createSession({ sessionId: "idle-1" })],
       ["stalled-1", createSession({ sessionId: "stalled-1", runState: "stalled" })],
       ["needs-input", createSession({ sessionId: "needs-input", runState: "busy", needsUserInput: true })],
       ["open", createSession({ sessionId: "open" })],
     ]);
 
-    const unread = countTaskUnread(task, sessionMap, () => true, "open");
+    const unread = countTaskUnread(task, sessionMap, (_id, time) => !!time, "open");
 
     expect(unread).toBe(1);
+    expect(getTaskIndicator(task, sessionMap, (_id, time) => !!time, "open").unreadCount).toBe(1);
   });
 });
 

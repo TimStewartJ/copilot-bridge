@@ -7,7 +7,7 @@ import { isCanonicalSessionId } from "./outbound-attachments.js";
 import type { TransformedEntry } from "./event-transform.js";
 import { isRecord } from "../shared/is-record.js";
 import { mapWithConcurrency } from "./map-with-concurrency.js";
-import { maxIsoTime } from "../shared/session-activity.js";
+import { getUnreadActivityTime } from "../shared/session-activity.js";
 import { buildTaskOverview, byLongestIdle, byRecentEngagement, toOverviewSessions, type TaskOverviewContext } from "./task-overview.js";
 
 interface Session {
@@ -35,7 +35,7 @@ function clip(value: string | undefined, length = 300): string | undefined {
   return value && value.length > length ? `${value.slice(0, length)}…` : value;
 }
 function activity(session: Session): string {
-  return session.lastActivityAt ?? maxIsoTime(session.lastVisibleActivityAt, session.lastAttentionAt) ?? session.modifiedTime ?? "";
+  return getUnreadActivityTime(session) ?? session.modifiedTime ?? "";
 }
 export function latestHomeReply(messages: readonly TransformedEntry[]): Pick<HomeReply, "sourceEventId" | "excerpt" | "timestamp"> | undefined {
   const reversed = [...messages].reverse();
@@ -136,8 +136,11 @@ export function createHomeReader(ctx: HomeContext, getSessions: () => Promise<un
       });
     const readState = ctx.readStateStore.getReadState();
     const seenTasks = new Set<string>();
-    const returnSessions = visible.filter(session => ctx.sessionManager.getSessionRunState(session.sessionId) === "idle"
-      && !!activity(session) && (!readState[session.sessionId] || Date.parse(activity(session)) > Date.parse(readState[session.sessionId])))
+    const isUnread = (session: Session) => {
+      const time = getUnreadActivityTime(session), lastRead = readState[session.sessionId];
+      return !!time && (!lastRead || Date.parse(time) > Date.parse(lastRead));
+    };
+    const returnSessions = visible.filter(session => ctx.sessionManager.getSessionRunState(session.sessionId) === "idle" && isUnread(session))
       .sort((a, b) => Date.parse(activity(b)) - Date.parse(activity(a)) || a.sessionId.localeCompare(b.sessionId))
       .filter(session => {
         if (section === "replies") return true;

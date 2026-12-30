@@ -18,7 +18,7 @@ import type {
 import type { SpeechCoverage, VoiceReviewReason } from "../shared/chat-mic.js";
 import type { ChatTurnDetails } from "../shared/chat-turn-details.js";
 import type { Coordination } from "../shared/coordination.js";
-import { maxIsoTime } from "../shared/session-activity.js";
+import { getUnreadActivityTime, maxIsoTime } from "../shared/session-activity.js";
 import { isRecord } from "../shared/is-record.js";
 import { ConditionalGetCache, readEtagHeader } from "./conditional-get-cache";
 import type { McpServerConfig } from "../mcp-config";
@@ -440,11 +440,11 @@ export function isSessionActive(session: Pick<Session, "runState">): boolean {
 }
 
 
+/** For sorting and "time ago"; unread checks use getUnreadActivityTime, which ignores creation. */
 export function getSessionActivityTime(
   session: Pick<Session, "lastActivityAt" | "lastVisibleActivityAt" | "lastAttentionAt" | "modifiedTime" | "startTime">,
 ): string | undefined {
-  return session.lastActivityAt
-    ?? maxIsoTime(session.lastVisibleActivityAt, session.lastAttentionAt)
+  return getUnreadActivityTime(session)
     ?? session.modifiedTime
     ?? session.startTime;
 }

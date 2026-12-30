@@ -10,6 +10,7 @@ import {
   type BridgeLinkTarget,
 } from "../../shared/bridge-links";
 import { API_BASE, getSessionActivityTime, getSessionRunState, type Session, type Task } from "../api";
+import { getUnreadActivityTime } from "../../shared/session-activity.js";
 import { useSessionsQuery } from "../hooks/queries/useSessions";
 import { useTasksQuery } from "../hooks/queries/useTasks";
 import { computeMenuPlacement } from "../lib/menu-placement";
@@ -110,7 +111,7 @@ export function resolveBridgeReference(
             ? "stalled"
             : runState === "busy"
               ? "running"
-              : data.isUnread?.(session.sessionId, getSessionActivityTime(session))
+              : data.isUnread?.(session.sessionId, getUnreadActivityTime(session))
                 ? "unread"
                 : "idle";
       return {
@@ -134,7 +135,7 @@ export function resolveBridgeReference(
       const unread = linked.filter((session) => (
         !session.needsUserInput
         && getSessionRunState(session) === "idle"
-        && data.isUnread?.(session.sessionId, getSessionActivityTime(session))
+        && data.isUnread?.(session.sessionId, getUnreadActivityTime(session))
       )).length;
       const tone: ReferenceTone = task.status === "archived"
         ? "archived"

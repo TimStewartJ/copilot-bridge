@@ -2,7 +2,8 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { AlarmClock, Archive, ArchiveRestore, Bot, ClipboardList, EyeOff, GitFork, HardDrive, Link, Pin, PinOff, RotateCw, SquareCheckBig, Trash2, Unlink } from "lucide-react";
-import { fetchModels, getSessionActivityTime, isSessionActive, type ModelInfo, type Session, type SessionModelState, type Task } from "../api";
+import { fetchModels, isSessionActive, type ModelInfo, type Session, type SessionModelState, type Task } from "../api";
+import { getUnreadActivityTime } from "../../shared/session-activity.js";
 import { queryClient, queryKeys } from "../queryClient";
 import { helmPinLabel, type useHelmPins } from "../helm/helm-pins";
 import type useLongPressMenu from "../hooks/useLongPressMenu";
@@ -84,9 +85,11 @@ export default function SessionContextMenu({
   const canReloadFromMenu = !!onReloadSession && !!ctxSession;
   const canForkFromMenu = !!onForkSession && !!ctxSession;
   const canArchiveFromMenu = !!onArchiveSession && !!ctxSession;
+  const ctxUnreadTime = ctxSession && getUnreadActivityTime(ctxSession);
   const canMarkUnreadFromMenu = !!ctxSession
     && !!onMarkUnread
-    && !isUnread?.(ctxSession.sessionId, getSessionActivityTime(ctxSession));
+    && !!ctxUnreadTime
+    && !isUnread?.(ctxSession.sessionId, ctxUnreadTime);
   const canLinkToTaskFromMenu = !!ctxSession && !!onLinkToTask && !!tasks;
   const canUnlinkFromTaskFromMenu = !!ctxSession && !!taskContext && !!onUnlinkFromTask;
   const canDeleteFromMenu = !!onDeleteSession && !!ctxSession;

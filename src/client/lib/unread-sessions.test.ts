@@ -50,9 +50,10 @@ describe("listUnreadSessions", () => {
         createSession("archived", { archived: true }),
         createSession("open"),
         createSession("no-activity", { lastActivityAt: undefined }),
+        createSession("fresh", { lastActivityAt: undefined, startTime: AFTER_READ, modifiedTime: AFTER_READ }),
       ],
       tasks: [],
-      isUnread: readState(["never-read"]),
+      isUnread: readState(["never-read", "fresh"]),
       activeSessionId: "open",
     });
 

@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { getSessionActivityTime, getSessionRunState, isSessionActive, type Task, type Session } from "../api";
+import { getUnreadActivityTime } from "../../shared/session-activity.js";
 
 export interface TaskSessionSource {
   loading: boolean;
@@ -70,7 +71,7 @@ export function summarizeChatTabAttention(
     const needsUserInput = sessionNeedsUserInput(session);
     const unread = !isSessionActive(session)
       && session.sessionId !== activeSessionId
-      && Boolean(isUnread?.(session.sessionId, getSessionActivityTime(session)));
+      && Boolean(isUnread?.(session.sessionId, getUnreadActivityTime(session)));
     if (!unread && !needsUserInput) continue;
     count++;
     if (needsUserInput) needsUserInputCount++;
@@ -165,7 +166,7 @@ export function getTaskIndicator(
       continue;
     }
     if (sid === activeSessionId) continue;
-    if (readStateKnown && isUnread?.(sid, getSessionActivityTime(session))) unreadCount++;
+    if (readStateKnown && isUnread?.(sid, getUnreadActivityTime(session))) unreadCount++;
   }
 
   const lastActivity = getTaskLastActivity(task, sessionMap, archivedActivityByTask);
@@ -223,6 +224,6 @@ export function countTaskUnread(
   return task.activeSessionIds.filter((sid) => {
     if (sid === activeSessionId) return false;
     const session = sessionMap.get(sid);
-    return !!session && !session.archived && !isSessionActive(session) && isUnread(sid, getSessionActivityTime(session));
+    return !!session && !session.archived && !isSessionActive(session) && isUnread(sid, getUnreadActivityTime(session));
   }).length;
 }

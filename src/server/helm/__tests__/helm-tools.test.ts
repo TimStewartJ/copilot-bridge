@@ -516,6 +516,17 @@ describe("Helm tools", () => {
     expect(confirmed).toMatchObject({ success: true });
   });
 
+  it("reports a never-opened chat as unread only once it holds a message", async () => {
+    const { ctx } = createTestApp();
+    const [fresh, replied] = ["aaaaaaaa-1111-4000-8000-000000000001", "bbbbbbbb-2222-4000-8000-000000000002"];
+    const at = new Date(now).toISOString();
+    vi.spyOn(ctx.cliSessionCatalog!, "listSessions").mockResolvedValue(
+      [fresh, replied].map((sessionId) => ({ sessionId, summary: "Chat", startTime: at, modifiedTime: at })));
+    ctx.sessionMetaStore.setLastVisibleActivityAt(replied, at);
+    const chats = await ctx.sessionFacade!.listSessions();
+    expect(Object.fromEntries(chats.map((chat) => [chat.sessionId, chat.unread]))).toEqual({ [fresh]: false, [replied]: true });
+  });
+
   it("archives the entire batch or rejects overflow before changing any sessions", async () => {
     const { ctx } = createTestApp();
     const ids = Array.from({ length: 280 }, (_, i) => `aaaaaaaa-1111-4000-8000-${String(i).padStart(12, "0")}`);

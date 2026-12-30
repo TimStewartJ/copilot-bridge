@@ -1,6 +1,7 @@
 import { useState, useCallback, useEffect } from "react";
 import type { Session } from "./api";
-import { fetchReadState, getSessionActivityTime, markSessionRead, markSessionUnread } from "./api";
+import { fetchReadState, markSessionRead, markSessionUnread } from "./api";
+import { getUnreadActivityTime } from "../shared/session-activity.js";
 
 type ReadState = Record<string, string>; // sessionId → ISO lastReadAt
 
@@ -87,7 +88,7 @@ export function useReadState() {
       return sessionList.filter(
         (s) =>
           s.sessionId !== activeSessionId &&
-          isUnread(s.sessionId, getSessionActivityTime(s)),
+          isUnread(s.sessionId, getUnreadActivityTime(s)),
       ).length;
     },
     [isUnread],

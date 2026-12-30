@@ -42,10 +42,11 @@ describe("native Home composition", () => {
     for (const removed of ["works", "commitments", "human_requests", "results", "proposals", "decisions", "alerts", "focus_events", "feed_cards"]) expect(tables).not.toContain(removed);
   });
   it("keeps deferred tasks out of working sections, but not revisits, inputs, replies or deadlines", async () => {
-    const app = setup([{ sessionId: "waiting", lastActivityAt: "2026-09-21T12:00:00Z" }, { sessionId: "reply", lastActivityAt: "2026-09-21T12:00:00Z" }]);
+    const app = setup([{ sessionId: "waiting", lastActivityAt: "2026-09-21T12:00:00Z" }, { sessionId: "reply", lastActivityAt: "2026-09-21T12:00:00Z" },
+      { sessionId: "fresh", modifiedTime: "2026-09-21T13:00:00Z" }]);
     const task = app.taskStore.createTask("Deferred ongoing work", undefined, "ongoing");
     app.taskStore.updateTask(task.id, { deferred: true, nextTouchAt: "2000-01-01T00:00:00Z", nextAction: "Read comparison" });
-    for (const session of ["waiting", "reply"]) app.taskStore.linkSession(task.id, session);
+    for (const session of ["waiting", "reply", "fresh"]) app.taskStore.linkSession(task.id, session);
     app.manager.getPendingUserInputCount.mockImplementation(id => id === "waiting" ? 1 : 0);
     app.manager.getSessionRunState.mockImplementation(id => id === "waiting" ? "busy" : "idle");
     app.manager.hydratePendingInteractions.mockResolvedValue({ pendingElicitations: [], pendingShellAuths: [], pendingUserInputs: [{ requestId: "ask", question: "Choose", allowFreeform: true }] });
@@ -54,7 +55,7 @@ describe("native Home composition", () => {
     expect(home.attention).toEqual([expect.objectContaining({ id: task.id, deferred: true, reasons: expect.arrayContaining(["revisit"]) })]);
     expect(home.resume).toEqual([]);
     expect(home.inputs.items[0]).toMatchObject({ sessionId: "waiting", requestId: "ask" });
-    expect(home.replies.items[0]).toMatchObject({ sessionId: "reply", sourceEventId: "reply-reply" });
+    expect(home.replies).toMatchObject({ total: 1, items: [{ sessionId: "reply", sourceEventId: "reply-reply" }] });
     expect(home.actions.items[0].id).toBe(action.id);
     expect(app.taskStore.getTask(task.id)?.deferred).toBe(true);
     const context = formatTaskMomentumContext(app.taskStore.getTask(task.id)!);

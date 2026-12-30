@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { homedir } from "node:os";
 import type { AppContext } from "./app-context.js";
-import { maxIsoTime } from "../shared/session-activity.js";
+import { getUnreadActivityTime, maxIsoTime } from "../shared/session-activity.js";
 import { createSessionList, type SessionList } from "./session-list.js";
 import { buildSessionWorkspaceSummaryForList, getSessionStatus } from "./session-view.js";
 import { SessionBackendDeleteError } from "./session-manager.js";
@@ -113,13 +113,14 @@ export function createApiServices(ctx: AppContext, options: ApiServiceOptions = 
       const readState = ctx.readStateStore.getReadStateFor(sessions.map((session) => session.sessionId));
       return sessions.map((session): HelmSessionSummary => {
         const activity: string | undefined = session.lastActivityAt ?? session.modifiedTime ?? session.startTime;
+        const unreadTime = getUnreadActivityTime(session);
         const lastRead = readState[session.sessionId];
         return {
           sessionId: session.sessionId,
           title: typeof session.summary === "string" && session.summary.trim() ? session.summary.trim() : "Untitled session",
           runState: session.runState ?? "idle",
           needsUserInput: !!session.needsUserInput,
-          unread: !!activity && (!lastRead || Date.parse(activity) > Date.parse(lastRead)),
+          unread: !!unreadTime && (!lastRead || Date.parse(unreadTime) > Date.parse(lastRead)),
           archived: !!session.archived,
           lastActivityAt: activity,
           linkedTaskIds: Array.isArray(session.linkedTaskIds) ? session.linkedTaskIds : [],

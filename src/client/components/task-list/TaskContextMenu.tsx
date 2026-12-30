@@ -1,6 +1,7 @@
 import { useState, useMemo, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { getSessionActivityTime, type EnrichedTaskData, type Task, type Session, type TaskPatch } from "../../api";
+import { type EnrichedTaskData, type Task, type Session, type TaskPatch } from "../../api";
+import { getUnreadActivityTime } from "../../../shared/session-activity.js";
 import { Bell, BellOff, Eye, Play, CheckCircle, Archive, ArchiveRestore, Trash2, CalendarDays, X, ArrowUpDown, FolderTree, Pencil, Plus } from "lucide-react";
 import { queryKeys } from "../../queryClient";
 import { useTaskChecklistItemsQuery } from "../../hooks/queries/useChecklistItems";
@@ -120,8 +121,8 @@ export default function TaskContextMenu({
           onClick={() => {
             for (const sid of task.activeSessionIds) {
               const session = sessionMap.get(sid);
-              if (session && !session.archived && isUnread?.(sid, getSessionActivityTime(session))) {
-                markRead(sid, getSessionActivityTime(session));
+              if (session && !session.archived && isUnread?.(sid, getUnreadActivityTime(session))) {
+                markRead(sid, getUnreadActivityTime(session));
               }
             }
             closeMenu();

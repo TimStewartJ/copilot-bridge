@@ -1,6 +1,7 @@
 import { useState, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { getSessionActivityTime, getSessionRunState, type BatchAction, type Session } from "../api";
+import { getUnreadActivityTime } from "../../shared/session-activity.js";
 import { timeAgo } from "../time";
 import { ChevronDown, ChevronRight, Archive, ClipboardList, Check, CheckCheck, Loader2, Trash2, Zap, Pencil, Plus, Pin, ShipWheel, Square, SquareCheckBig, Bot, Terminal, TriangleAlert } from "lucide-react";
 import { useHelmPins } from "../helm/helm-pins";
@@ -92,7 +93,7 @@ function BulkActionBar({
   const count = selectedIds.size;
   const allSelected = activeSessions.length > 0 && activeSessions.every((s) => selectedIds.has(s.sessionId));
   const unreadSelected = activeSessions.filter(
-    (s) => selectedIds.has(s.sessionId) && isUnread?.(s.sessionId, getSessionActivityTime(s)),
+    (s) => selectedIds.has(s.sessionId) && isUnread?.(s.sessionId, getUnreadActivityTime(s)),
   );
 
   const handleToggleAll = () => {
@@ -264,7 +265,7 @@ export default function SessionList({
   const archivedCount = Math.max(archivedTotal ?? 0, archivedSessions.length);
   const archivedRemaining = Math.max(0, archivedCount - Math.min(archivedRenderLimit, archivedSessions.length));
   const unreadCount = activeSessions.filter(
-    (session) => !session.archived && isUnread?.(session.sessionId, getSessionActivityTime(session)),
+    (session) => !session.archived && isUnread?.(session.sessionId, getUnreadActivityTime(session)),
   ).length;
   const showQuickChatHeader = !!onMarkAllRead;
 
@@ -328,7 +329,7 @@ export default function SessionList({
   const renderItem = (session: Session) => {
     const id = session.sessionId;
     const isActive = id === activeSessionId;
-    const unread = !isActive && isUnread?.(id, getSessionActivityTime(session));
+    const unread = !isActive && isUnread?.(id, getUnreadActivityTime(session));
     const isArch = session.archived;
     const isArchiving = archivingIds?.has(id);
     const isExiting = exitingIds?.has(id);

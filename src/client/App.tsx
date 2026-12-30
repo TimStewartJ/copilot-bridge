@@ -110,6 +110,7 @@ import NewSessionLaunchPanel from "./components/NewSessionLaunchPanel";
 import SessionModelSummary from "./components/SessionModelSummary";
 import { AnnexLocation } from "./components/settings/Annex";
 import { isAnnexSession } from "../shared/annex";
+import { getUnreadActivityTime } from "../shared/session-activity.js";
 import SessionModelDialog from "./components/SessionModelDialog";
 import Dashboard from "./components/Dashboard";
 import WorkMapPage from "./components/WorkMapPage";
@@ -1587,7 +1588,7 @@ export default function App() {
   // ── Bulk actions for quick chats ──────────────────────────────
   const handleMarkAllRead = useCallback(() => {
     const unreadIds = globalSessions
-      .filter((s) => !s.archived && isUnread(s.sessionId, getSessionActivityTime(s)))
+      .filter((s) => !s.archived && isUnread(s.sessionId, getUnreadActivityTime(s)))
       .map((s) => s.sessionId);
     if (unreadIds.length === 0) return;
     // Mark each read locally (instant UI update)

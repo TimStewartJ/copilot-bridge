@@ -8,3 +8,10 @@ export function maxIsoTime(...values: Array<string | null | undefined>): string 
   }
   return latest?.value;
 }
+
+type RecordedActivity = { lastActivityAt?: string; lastVisibleActivityAt?: string; lastAttentionAt?: string };
+
+/** What unread checks compare with the read time; undefined when a chat has nothing to read. */
+export function getUnreadActivityTime(session: RecordedActivity): string | undefined {
+  return session.lastActivityAt ?? maxIsoTime(session.lastVisibleActivityAt, session.lastAttentionAt);
+}
