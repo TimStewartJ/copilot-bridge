@@ -136,14 +136,19 @@ describe("global search index", () => {
   });
 
   it("searches message text and titles when there are more chats than SQLite allows bound values", async () => {
-    const { copilotHome, index, sessions } = fixture();
+    const { copilotHome, db, index, sessions } = fixture();
     writeEvents(copilotHome, sessions[0]!.sessionId, []);
     writeEvents(copilotHome, sessions[1]!.sessionId, [
       event("user.message", "launch-1", "launch", "2026-09-01T10:00:00.000Z"),
     ]);
     await index.search({ ...request, q: "launch", kind: "chat" });
     await index.waitForIdle();
-    for (let i = 0; i < 33_000; i++) sessions.push({ sessionId: `unindexed-${i}`, title: "Other chat" });
+    // Written straight into the index: indexing this many one by one ran past the test timeout.
+    db.exec(`
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 33000)
+      INSERT INTO search_chats(sessionId, title, complete) SELECT 'other-' || i, 'Other chat', 1 FROM n
+    `);
+    for (let i = 1; i <= 33_000; i++) sessions.push({ sessionId: `other-${i}`, title: "Other chat" });
     const result = await index.search({ ...request, q: "launch", kind: "chat", refreshOnly: true });
     expect(result.chats.total).toBe(2);
     expect(result.chats.items.map((hit) => hit.sessionId)).toEqual([sessions[0]!.sessionId, sessions[1]!.sessionId]);

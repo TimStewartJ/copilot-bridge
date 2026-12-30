@@ -6,6 +6,7 @@ import {
   DEPLOY_SMOKE_COMMAND,
   DEPLOY_STASH_SHA,
   DEPLOY_VALIDATION_COMMANDS,
+  PREVIEW_GATE_COMMAND,
   VALIDATED_SHA,
   executedCommands,
   expectIsolatedValidationEnv,
@@ -143,12 +144,17 @@ describe("staging_deploy", () => {
     expect(executedCommands()).not.toContain('git branch -D -- staging/preview-deploy');
   });
 
-  it("uses a matching preview validation stamp to run smoke-only deploy validation", async () => {
+  const CHECKED_TREE = "3333333333333333333333333333333333333333";
+
+  it.each([
+    { files: "the files the preview checked", stampedTree: CHECKED_TREE, checksAgain: false },
+    { files: "other files", stampedTree: "4444444444444444444444444444444444444444", checksAgain: true },
+  ])("repeats the preview's check only when needed: deploying $files", async ({ stampedTree, checksAgain }) => {
     let productionHeadCalls = 0;
     const { deploy } = await setupDeployScenario({
       respond: (cmd, cwd) => {
         if (cmd === DEPLOY_SMOKE_COMMAND) return "smoke ok\n";
-        if (cmd === "npm run check:deploy") throw new Error("full deploy gate should be skipped");
+        if (cmd === `git rev-parse ${VALIDATED_SHA}^{tree}`) return `${CHECKED_TREE}\n`;
         if (cmd === "git rev-parse HEAD" && !cwd?.endsWith("preview-deploy")) {
           return ++productionHeadCalls === 1 ? `${PRODUCTION_HEAD}\n` : undefined;
         }
@@ -167,7 +173,7 @@ describe("staging_deploy", () => {
       isStagingDependencyHashPath(String(path))
         ? "same-hash\n"
         : isStagingValidationStampPath(String(path))
-        ? stagingStampJson("preview-deploy", VALIDATED_SHA)
+        ? stagingStampJson("preview-deploy", stampedTree)
         : undefined,
     );
 
@@ -176,7 +182,7 @@ describe("staging_deploy", () => {
     expect(result).toMatchObject({ success: true, commitSha: "1111111" });
     const commands = executedCommands();
     expect(commands).toContain(DEPLOY_SMOKE_COMMAND);
-    expect(commands).not.toContain("npm run check:deploy");
+    expect(commands.includes(PREVIEW_GATE_COMMAND)).toBe(checksAgain);
     expect(publishedDeployValidationStamp()).toBe(true);
     const deployStampWrite = writeFileSyncCallMock.mock.calls.find(([file]) => isDeployValidationStampPath(String(file)));
     expect(String(deployStampWrite?.[1])).toContain('"command": "npm run check:deploy"');

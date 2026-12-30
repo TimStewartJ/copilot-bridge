@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { execFileSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
@@ -903,30 +904,38 @@ describe("staging tools", () => {
     expect(execSyncMock.mock.calls.map(([cmd]) => String(cmd))).not.toContain("npm run test:xplat-audit");
   });
 
-  it("writes a staging validation stamp after successful staging_preview validation", async () => {
-    const commitSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    execSyncMock.mockImplementation((cmd: string) => {
-      if (cmd === "git rev-parse HEAD") return `${commitSha}\n`;
-      return successfulCommandOutput(cmd);
-    });
+  it("stamps the uncommitted files a preview checked as the tree a deploy's commit will have", async () => {
+    execSyncMock.mockImplementation(successfulCommandOutput);
     const tools = await loadStagingTools();
     const stagingDir = createTempDir("bridge-stage-preview-stamp-");
-    const prefix = basename(stagingDir);
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=user@example.com", ...args], { cwd: stagingDir, encoding: "utf8" }).trim();
+    const write = (name: string, text: string) => writeFileSync(join(stagingDir, name), text);
+    git("init", "--quiet");
+    for (const name of ["changed.ts", "deleted.ts", "ignored.log"]) write(name, "before\n");
+    git("add", "-A");
+    write(".gitignore", "*.log\nnode_modules\n");
+    git("add", ".gitignore");
+    git("commit", "--quiet", "-m", "Base");
+    write("changed.ts", "after\n");
+    write("added.ts", "new\n");
+    write("ignored.log", "after\n");
+    rmSync(join(stagingDir, "deleted.ts"));
+    const statusBefore = git("status", "--porcelain");
 
-    await tools.staging_preview.handler(
-      { stagingDir },
-      toolInvocation("staging_preview"),
-    );
+    await tools.staging_preview.handler({ stagingDir }, toolInvocation("staging_preview"));
 
-    const stampWrite = writeFileSyncCallMock.mock.calls.find(([file]) =>
-      isStagingValidationStampPath(String(file)),
-    );
-    expect(String(stampWrite?.[1])).toContain(`"stagingPrefix": "${prefix}"`);
-    expect(String(stampWrite?.[1])).toContain(`"stagingCommitSha": "${commitSha}"`);
-    expect(String(stampWrite?.[1])).toContain(`"command": "${PREVIEW_GATE_COMMAND}"`);
-    expect(renameSyncCallMock.mock.calls.some(([, target]) =>
-      isStagingValidationStampPath(String(target)),
-    )).toBe(true);
+    expect(git("status", "--porcelain")).toBe(statusBefore);
+    const stampWrite = writeFileSyncCallMock.mock.calls.find(([file]) => isStagingValidationStampPath(String(file)));
+    const stamp = JSON.parse(String(stampWrite?.[1]));
+    git("add", "-A");
+    git("commit", "--quiet", "-m", "Deploy");
+    expect(stamp).toMatchObject({
+      stagingPrefix: basename(stagingDir),
+      stagingTreeSha: git("rev-parse", "HEAD^{tree}"),
+      command: PREVIEW_GATE_COMMAND,
+    });
+    expect(renameSyncCallMock.mock.calls.some(([, target]) => isStagingValidationStampPath(String(target)))).toBe(true);
   });
 
   it("skips staging_preview validation when validate is false", async () => {

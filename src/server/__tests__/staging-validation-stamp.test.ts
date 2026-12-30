@@ -11,7 +11,7 @@ import { makeTestDir } from "./helpers.js";
 
 const STAMP = {
   stagingPrefix: "preview-deploy",
-  stagingCommitSha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  stagingTreeSha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   dependencyHash: "deps-1",
   gateId: "preview",
   gateVersion: 1,
@@ -30,7 +30,7 @@ describe("staging validation stamps", () => {
     expect(saved).toEqual(STAMP);
     expect(validateStagingValidationStamp(saved, {
       stagingPrefix: STAMP.stagingPrefix,
-      stagingCommitSha: STAMP.stagingCommitSha,
+      stagingTreeSha: STAMP.stagingTreeSha,
       dependencyHash: STAMP.dependencyHash,
       gateId: STAMP.gateId,
       gateVersion: STAMP.gateVersion,
@@ -48,16 +48,16 @@ describe("staging validation stamps", () => {
 
     expect(validateStagingValidationStamp(readStagingValidationStamp(dataDir, STAMP.stagingPrefix), {
       stagingPrefix: STAMP.stagingPrefix,
-      stagingCommitSha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      stagingTreeSha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       dependencyHash: STAMP.dependencyHash,
       gateId: STAMP.gateId,
       gateVersion: STAMP.gateVersion,
       command: STAMP.command,
-    })).toMatchObject({ valid: false, reason: expect.stringContaining("commit") });
+    })).toMatchObject({ valid: false, reason: expect.stringContaining("files") });
 
     expect(validateStagingValidationStamp(readStagingValidationStamp(dataDir, STAMP.stagingPrefix), {
       stagingPrefix: STAMP.stagingPrefix,
-      stagingCommitSha: STAMP.stagingCommitSha,
+      stagingTreeSha: STAMP.stagingTreeSha,
       dependencyHash: "deps-2",
       gateId: STAMP.gateId,
       gateVersion: STAMP.gateVersion,

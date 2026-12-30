@@ -147,7 +147,7 @@ import {
   type StagingPreviewDiscoveryTrigger,
 } from "./staging-preview-discovery.js";
 import { managementJobOriginSessionId, queuedManagementJobResult } from "./management-job-tool-results.js";
-import { createGitCommand, createGitPullRebaseCommand } from "./git-command.js";
+import { createGitCommand, createGitPullRebaseCommand, readWorkingTreeSha } from "./git-command.js";
 import { commandLine, commandSpec, commandText, sh, type Command } from "./shell-command.js";
 
 
@@ -1023,6 +1023,8 @@ export async function runStagingPreviewJob(
     mkdirSync(previewParent, { recursive: true });
   }
 
+  if (shouldValidate) deleteStagingValidationStamp(PRODUCTION_DATA_DIR, prefix);
+
   const depsResult = await ensureStagingDeps(stagingDir, { runCommand, log: writeLog });
   if (!depsResult.ok) {
     return commandFailure(
@@ -1036,9 +1038,8 @@ export async function runStagingPreviewJob(
   }
 
   if (shouldValidate) {
-    const preValidationHead = await runCommand(sh`git rev-parse HEAD`, stagingDir);
-    const preValidationCommitSha = preValidationHead.ok ? preValidationHead.output.trim() : "";
-    const preValidationDependencyHash = dependencySyncHash(stagingDir);
+    const checkedTree = await readWorkingTreeSha(stagingDir);
+    const checkedDependencyHash = dependencySyncHash(stagingDir);
     const validationResult = await runValidationGateAsync(PREVIEW_GATE, {
       cwd: stagingDir,
       run: (command, validationOptions) =>
@@ -1055,38 +1056,33 @@ export async function runStagingPreviewJob(
         { stagingDir, gateId: validationResult.gate.id },
       );
     }
-    const postValidationHead = await runCommand(sh`git rev-parse HEAD`, stagingDir);
-    const postValidationCommitSha = postValidationHead.ok ? postValidationHead.output.trim() : "";
-    const postValidationDependencyHash = dependencySyncHash(stagingDir);
+    const treeAfter = await readWorkingTreeSha(stagingDir);
     if (
-      preValidationCommitSha
-      && postValidationCommitSha
-      && preValidationCommitSha === postValidationCommitSha
-      && preValidationDependencyHash === postValidationDependencyHash
+      checkedTree.ok
+      && treeAfter.ok
+      && checkedTree.output === treeAfter.output
+      && checkedDependencyHash === dependencySyncHash(stagingDir)
     ) {
       try {
         writeStagingValidationStamp(PRODUCTION_DATA_DIR, {
           stagingPrefix: prefix,
-          stagingCommitSha: postValidationCommitSha,
-          dependencyHash: postValidationDependencyHash,
+          stagingTreeSha: checkedTree.output,
+          dependencyHash: checkedDependencyHash,
           gateId: PREVIEW_GATE.id,
           gateVersion: PREVIEW_GATE_VERSION,
           command: PREVIEW_GATE_COMMAND,
           source: "staging_preview",
           validatedAt: new Date().toISOString(),
         });
-        writeLog(`Staging preview validation stamp written for ${prefix} at ${postValidationCommitSha}`);
+        writeLog(`Staging preview validation stamp written for ${prefix} at tree ${checkedTree.output}`);
       } catch (error) {
         writeLog(`Staging preview validation stamp could not be written; deploy will run the full gate: ${error instanceof Error ? error.message : String(error)}`);
       }
     } else {
-      const reason = !preValidationCommitSha
-        ? `staging HEAD could not be read before validation: ${preValidationHead.ok ? "empty git rev-parse output" : preValidationHead.output.slice(-200)}`
-        : !postValidationCommitSha
-          ? `staging HEAD could not be read after validation: ${postValidationHead.ok ? "empty git rev-parse output" : postValidationHead.output.slice(-200)}`
-          : preValidationCommitSha !== postValidationCommitSha
-            ? `staging HEAD changed during validation (${preValidationCommitSha} -> ${postValidationCommitSha})`
-            : "dependency inputs changed during validation";
+      const unreadable = [checkedTree, treeAfter].find((tree) => !tree.ok);
+      const reason = unreadable && !unreadable.ok
+        ? `the staged files could not be read: ${unreadable.error.slice(-200)}`
+        : "the staged files changed during validation";
       writeLog(`Staging preview validation stamp skipped because ${reason}`);
     }
   } else {
@@ -1764,7 +1760,20 @@ async function runStagingDeployJobImpl(
     );
   }
 
-  let validatedCommitSha = "";
+  // Read before the checks, so a commit made while they run is caught as a mismatch below.
+  const validatedHeadResult = await runCommand(sh`git rev-parse HEAD`, stagingDir);
+  const validatedCommitSha = validatedHeadResult.ok ? validatedHeadResult.output.trim() : "";
+  if (!validatedCommitSha) {
+    await unstashProduction();
+    return commandFailure(
+      "Failed to identify the staging commit to deploy.",
+      "The staging commit SHA could not be read, so nothing was checked or merged. The staging worktree is still intact for retry.",
+      "git rev-parse HEAD",
+      stagingDir,
+      validatedHeadResult.output || "(empty output)",
+      { stagingDir, branch, prodBranch },
+    );
+  }
   let dependencyHash: string | null = null;
   const stagingStamp = readStagingValidationStamp(PRODUCTION_DATA_DIR, prefix);
   let stagingValidation: ReturnType<typeof validateStagingValidationStamp> = {
@@ -1772,28 +1781,24 @@ async function runStagingDeployJobImpl(
     reason: "missing staging validation stamp",
   };
   if (stagingStamp) {
-    const candidateHeadResult = await runCommand(sh`git rev-parse HEAD`, stagingDir);
-    const candidateCommitSha = candidateHeadResult.ok ? candidateHeadResult.output.trim() : "";
-    if (candidateCommitSha) {
+    const tree = await runCommand(createGitCommand(["rev-parse", `${validatedCommitSha}^{tree}`]), stagingDir);
+    if (tree.ok) {
       dependencyHash = dependencySyncHash(stagingDir);
       stagingValidation = validateStagingValidationStamp(stagingStamp, {
         stagingPrefix: prefix,
-        stagingCommitSha: candidateCommitSha,
+        stagingTreeSha: tree.output.trim(),
         dependencyHash,
         gateId: PREVIEW_GATE.id,
         gateVersion: PREVIEW_GATE_VERSION,
         command: PREVIEW_GATE_COMMAND,
       });
-      if (stagingValidation.valid) {
-        validatedCommitSha = candidateCommitSha;
-      }
     } else {
-      writeLog(`Preview validation stamp not used: staging HEAD could not be read (${candidateHeadResult.ok ? "empty git rev-parse output" : candidateHeadResult.output.slice(-200)})`);
+      stagingValidation = { valid: false, reason: `the files to deploy could not be read: ${tree.output.slice(-200)}` };
     }
   }
   const deployGate = stagingValidation.valid ? DEPLOY_SMOKE_GATE : STAGING_DEPLOY_GATE;
   if (stagingValidation.valid) {
-    writeLog(`Preview validation stamp matched for ${prefix} at ${validatedCommitSha} — running smoke-only deploy validation`);
+    writeLog(`Preview validation stamp matched for ${prefix} — running smoke-only deploy validation`);
   } else {
     writeLog(`Preview validation stamp not used: ${stagingValidation.reason}`);
   }
@@ -1813,29 +1818,6 @@ async function runStagingDeployJobImpl(
       validationResult.result.output,
       { stagingDir, branch, prodBranch, gateId: validationResult.gate.id },
     );
-  }
-  if (!validatedCommitSha) {
-    const validatedHeadResult = await runCommand(sh`git rev-parse HEAD`, stagingDir);
-    if (!validatedHeadResult.ok) {
-      await unstashProduction();
-      return commandFailure(
-        "Failed to identify the validated staging commit.",
-        "Deploy validation passed, but the staging commit SHA could not be read. The staging worktree is still intact for retry.",
-        "git rev-parse HEAD",
-        stagingDir,
-        validatedHeadResult.output,
-        { stagingDir, branch, prodBranch },
-      );
-    }
-    validatedCommitSha = validatedHeadResult.output.trim();
-    if (!validatedCommitSha) {
-      await unstashProduction();
-      return stagingFailure(
-        "Failed to identify the validated staging commit.",
-        "Deploy validation passed, but git rev-parse returned an empty commit SHA. The staging worktree is still intact for retry.",
-        { toolTelemetry: { stagingDir, branch, prodBranch } },
-      );
-    }
   }
   dependencyHash ??= dependencySyncHash(stagingDir);
   const validationElapsedMs = validationResult.results.reduce((total, entry) => total + entry.elapsedMs, 0);

@@ -5,7 +5,8 @@ import { isRecord } from "../shared/is-record.js";
 
 export interface StagingValidationStamp {
   stagingPrefix: string;
-  stagingCommitSha: string;
+  /** The git tree of the files that were checked: they are usually not committed yet. */
+  stagingTreeSha: string;
   dependencyHash: string;
   gateId: string;
   gateVersion: number;
@@ -16,7 +17,7 @@ export interface StagingValidationStamp {
 
 export interface StagingValidationStampExpectation {
   stagingPrefix: string;
-  stagingCommitSha: string;
+  stagingTreeSha: string;
   dependencyHash: string;
   gateId: string;
   gateVersion: number;
@@ -45,7 +46,7 @@ export function readStagingValidationStamp(dataDir: string, stagingPrefix: strin
     if (!isRecord(parsed)) return null;
     const {
       stagingPrefix: parsedPrefix,
-      stagingCommitSha,
+      stagingTreeSha,
       dependencyHash,
       gateId,
       gateVersion,
@@ -55,7 +56,7 @@ export function readStagingValidationStamp(dataDir: string, stagingPrefix: strin
     } = parsed;
     if (
       typeof parsedPrefix !== "string"
-      || typeof stagingCommitSha !== "string"
+      || typeof stagingTreeSha !== "string"
       || typeof dependencyHash !== "string"
       || typeof gateId !== "string"
       || typeof gateVersion !== "number"
@@ -67,7 +68,7 @@ export function readStagingValidationStamp(dataDir: string, stagingPrefix: strin
     }
     return {
       stagingPrefix: parsedPrefix,
-      stagingCommitSha,
+      stagingTreeSha,
       dependencyHash,
       gateId,
       gateVersion,
@@ -101,8 +102,8 @@ export function validateStagingValidationStamp(
   if (stamp.stagingPrefix !== expected.stagingPrefix) {
     return { valid: false, reason: "stamp staging prefix does not match current staging worktree" };
   }
-  if (stamp.stagingCommitSha !== expected.stagingCommitSha) {
-    return { valid: false, reason: "stamp commit does not match current staging HEAD" };
+  if (stamp.stagingTreeSha !== expected.stagingTreeSha) {
+    return { valid: false, reason: "the files to deploy are not the ones the preview checked" };
   }
   if (stamp.dependencyHash !== expected.dependencyHash) {
     return { valid: false, reason: "stamp dependency hash does not match current dependencies" };

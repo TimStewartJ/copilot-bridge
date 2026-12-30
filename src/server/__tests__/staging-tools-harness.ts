@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import express from "express";
+import { PREVIEW_GATE_VERSION } from "../validation-pipeline.js";
 import {
   buildPublicUrlMock,
   captureProcessIdentityMock,
@@ -120,13 +121,13 @@ export function stashMarkerOf(cmd: string): string {
   return cmd.slice(cmd.lastIndexOf(" ") + 1);
 }
 
-export function stagingStampJson(prefix: string, commitSha: string, dependencyHash = "same-hash"): string {
+export function stagingStampJson(prefix: string, treeSha: string, dependencyHash = "same-hash"): string {
   return JSON.stringify({
     stagingPrefix: prefix,
-    stagingCommitSha: commitSha,
+    stagingTreeSha: treeSha,
     dependencyHash,
     gateId: "preview",
-    gateVersion: 1,
+    gateVersion: PREVIEW_GATE_VERSION,
     command: PREVIEW_GATE_COMMAND,
     source: "staging_preview",
     validatedAt: "2026-05-18T20:00:00.000Z",
