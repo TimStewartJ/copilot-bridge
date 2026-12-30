@@ -565,7 +565,7 @@ function initSchema(db: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_helm_conversations_lastActiveAt ON helm_conversations(lastActiveAt);
 
-    -- Any chat can be pinned. Remember unpins so a late browser import cannot undo them.
+    -- Multiview, lowest position on top. Any chat can be pinned. Remember unpins so a late browser import cannot undo them.
     CREATE TABLE IF NOT EXISTS helm_pins (
       position INTEGER PRIMARY KEY,
       sessionId TEXT NOT NULL UNIQUE,
@@ -576,12 +576,6 @@ function initSchema(db: DatabaseSync): void {
     CREATE TABLE IF NOT EXISTS helm_hidden (
       sessionId TEXT PRIMARY KEY,
       until TEXT NOT NULL
-    );
-
-    -- The user's Multiview arrangement; empty until they first swap two chats.
-    CREATE TABLE IF NOT EXISTS helm_order (
-      position INTEGER PRIMARY KEY,
-      sessionId TEXT NOT NULL UNIQUE
     );
 
     -- Helm's brief and memory: layered memory, one row per run (with its brief), item states, feedback,

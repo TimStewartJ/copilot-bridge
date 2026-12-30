@@ -72,6 +72,29 @@ export function createHelmRouter(helm: HelmService, readSessions: (ids: readonly
     }
   });
 
+  router.post("/pins/swap", (req, res) => {
+    const a: unknown = req.body?.a;
+    const b: unknown = req.body?.b;
+    if (!isHelmPinId(a) || !isHelmPinId(b) || a === b) {
+      return res.status(400).json({ error: "Provide the full IDs of two different chats." });
+    }
+    try {
+      helm.swapPins(a, b);
+      res.json({ ok: true });
+    } catch (error) {
+      sendError(res, error);
+    }
+  });
+
+  router.post("/pins/:id/top", (req, res) => {
+    try {
+      helm.movePinToTop(req.params.id);
+      res.json({ ok: true });
+    } catch (error) {
+      sendError(res, error);
+    }
+  });
+
   router.put("/hidden/:id", (req, res) => {
     const until: unknown = req.body?.until;
     if (!isHelmPinId(req.params.id) || (until !== null && (typeof until !== "string" || Number.isNaN(Date.parse(until))))) {
@@ -90,27 +113,6 @@ export function createHelmRouter(helm: HelmService, readSessions: (ids: readonly
     if (typeof until !== "string") return res.status(400).json({ error: "Provide the return time." });
     try {
       res.json(helm.clearReturned(req.params.id, until));
-    } catch (error) {
-      sendError(res, error);
-    }
-  });
-
-  router.post("/order/swap", (req, res) => {
-    const a: unknown = req.body?.a;
-    const b: unknown = req.body?.b;
-    if (!isHelmPinId(a) || !isHelmPinId(b) || a === b) {
-      return res.status(400).json({ error: "Provide the full IDs of two different chats." });
-    }
-    try {
-      res.json(helm.swapOrder(a, b));
-    } catch (error) {
-      sendError(res, error);
-    }
-  });
-
-  router.delete("/order", (_req, res) => {
-    try {
-      res.json(helm.clearOrder());
     } catch (error) {
       sendError(res, error);
     }

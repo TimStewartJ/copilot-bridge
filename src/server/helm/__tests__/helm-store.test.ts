@@ -3,7 +3,7 @@ import { setupTestDb } from "../../__tests__/helpers.js";
 import { createSessionMetaStore } from "../../session-meta-store.js";
 import { initializeChatTriggerRetirement } from "../../triggers/retirement.js";
 import { createTriggerStore } from "../../triggers/store.js";
-import { createHelmStore, pinHelmChatsOnce } from "../helm-store.js";
+import { createHelmStore, mergeHelmOrderOnce, pinHelmChatsOnce } from "../helm-store.js";
 
 const A = "aaaaaaaa-0000-4000-8000-000000000001";
 const B = "bbbbbbbb-0000-4000-8000-000000000002";
@@ -64,7 +64,7 @@ describe("helm store", () => {
     phone.importPins([C, B, A]);
     expect(phone.listPins()).toEqual([A, C]);
     phone.setPin(B, "pinned");
-    expect(desktop.listPins()).toEqual([A, C, B]);
+    expect(desktop.listPins()).toEqual([B, A, C]);
     expect(desktop.isHelmSession(B)).toBe(false);
   });
 
@@ -175,36 +175,45 @@ describe("helm store", () => {
     expect(store.listHidden()).toEqual({});
   });
 
-  it("keeps one arrangement for every device, dropping chats that have left Multiview", () => {
+  it("puts a new pin on top, and moves only what a swap or a move names", () => {
     const db = setupTestDb();
     const desktop = createHelmStore(db);
     const phone = createHelmStore(db);
-    desktop.importPins([A, B, C]);
-    expect(desktop.swapOrder(A, D)).toBe(false);
-    expect(desktop.listOrder()).toEqual([]);
+    for (const id of [A, B, C, E]) desktop.setPin(id, "pinned");
+    desktop.setPin(E, "unpinned");
+    expect(phone.listPins()).toEqual([C, B, A]);
 
-    expect(desktop.swapOrder(A, C)).toBe(true);
-    expect(phone.listOrder()).toEqual([C, B, A]);
+    expect(phone.swapPins(C, A)).toBe(true);
+    expect(desktop.listPins()).toEqual([A, B, C]);
+    desktop.setPin(D, "pinned");
+    desktop.setPin(B, "pinned");
+    expect(desktop.listPins()).toEqual([D, A, B, C]);
+    expect(desktop.movePinToTop(B)).toBe(true);
+    expect(desktop.listPins()).toEqual([B, D, A, C]);
 
-    // A swap made without having seen the first one keeps it.
-    phone.setPin(D, "pinned");
-    phone.swapOrder(B, D);
-    expect(desktop.listOrder()).toEqual([C, D, A, B]);
+    expect(desktop.swapPins(A, E)).toBe(false);
+    expect(desktop.movePinToTop(E)).toBe(false);
+    expect(desktop.listPins()).toEqual([B, D, A, C]);
+  });
 
-    // Leaving and coming back keeps the place until something else moves.
-    desktop.setPin(D, "unpinned");
-    expect(desktop.listOrder()).toEqual([C, D, A, B]);
-    desktop.swapOrder(A, B);
-    expect(desktop.listOrder()).toEqual([C, B, A]);
-
-    // A swap made during the hand-over could already have placed the replacement.
-    phone.setPin(D, "pinned");
-    phone.swapOrder(D, A);
-    phone.replaceSessionSlot(C, D);
-    expect(desktop.listOrder()).toEqual([D, B, A]);
-
-    desktop.clearOrder();
-    expect(phone.listOrder()).toEqual([]);
+  it("carries the old saved arrangement into the pins, again after a rollback, and keeps unpins", () => {
+    const db = setupTestDb();
+    const store = createHelmStore(db);
+    // What the release before this one leaves behind.
+    const arrange = (...ids: string[]) => {
+      db.exec("CREATE TABLE helm_order (position INTEGER PRIMARY KEY, sessionId TEXT NOT NULL UNIQUE)");
+      for (const id of ids) db.prepare("INSERT INTO helm_order (sessionId) VALUES (?)").run(id);
+    };
+    store.importPins([A, B, C, D, E]);
+    store.setPin(B, "unpinned");
+    arrange(D, B, A);
+    mergeHelmOrderOnce(db);
+    expect(store.listPins()).toEqual([D, A, C, E]);
+    mergeHelmOrderOnce(db);
+    arrange();
+    mergeHelmOrderOnce(db);
+    expect(store.listPins()).toEqual([D, A, C, E]);
+    expect(store.importPins([B])).toBe(false);
   });
 
   it("replaces a pinned chat or open Helm pane in its exact Multiview slot", () => {

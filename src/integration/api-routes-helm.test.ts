@@ -107,14 +107,15 @@ describe("Helm routes", () => {
     const [a, b, unknown] = [1, 2, 3].map((n) => `aaaaaaaa-0000-4000-8000-00000000000${n}`);
     ctx.helm!.importPins([a!, b!]);
     const changed = vi.fn();
-    ctx.globalBus.subscribe((event) => { if (event.type === "helm:changed") changed(); });
-    await request(app).post("/api/helm/order/swap").send({ a, b: a }).expect(400);
-    await request(app).post("/api/helm/order/swap").send({ a, b: "short" }).expect(400);
-    await request(app).post("/api/helm/order/swap").send({ a, b: unknown }).expect(404);
-    expect((await request(app).post("/api/helm/order/swap").send({ a, b }).expect(200)).body).toEqual([b, a]);
-    expect((await request(app).get("/api/helm")).body.order).toEqual([b, a]);
-    expect((await request(app).delete("/api/helm/order").expect(200)).body).toEqual([]);
-    expect((await request(app).get("/api/helm")).body.order).toEqual([]);
+    ctx.globalBus.subscribe((event) => { if (event.type === "helm:changed" && event.reason === "pins") changed(); });
+    await request(app).post("/api/helm/pins/swap").send({ a, b: a }).expect(400);
+    await request(app).post("/api/helm/pins/swap").send({ a, b: "short" }).expect(400);
+    await request(app).post("/api/helm/pins/swap").send({ a, b: unknown }).expect(404);
+    await request(app).post(`/api/helm/pins/${unknown}/top`).expect(404);
+    await request(app).post("/api/helm/pins/swap").send({ a, b }).expect(200);
+    expect((await request(app).get("/api/helm/pins")).body).toEqual([b, a]);
+    await request(app).post(`/api/helm/pins/${a}/top`).expect(200);
+    expect((await request(app).get("/api/helm/pins")).body).toEqual([a, b]);
     expect(changed).toHaveBeenCalledTimes(2);
   });
 

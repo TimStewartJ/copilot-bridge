@@ -136,7 +136,7 @@ describe("HelmService conversations", () => {
     ]);
     helm.setPin(opened[1], false);
     await helm.resumeConversation(opened[1]);
-    expect(helm.listPins()).toEqual([...opened.slice(2), extra.sessionId, first.sessionId, opened[1]]);
+    expect(helm.listPins()).toEqual([opened[1], first.sessionId, extra.sessionId, ...opened.slice(2).reverse()]);
     expect(deleted).toEqual([]);
   });
 
@@ -183,7 +183,7 @@ describe("HelmService conversations", () => {
     expect(store.isHelmSession(first.sessionId)).toBe(true);
     await helm.resumeConversation(first.sessionId);
     expect(ctx.sessionMetaStore.isArchived(first.sessionId)).toBe(false);
-    expect(helm.listPins()).toEqual([active.sessionId, first.sessionId]);
+    expect(helm.listPins()).toEqual([first.sessionId, active.sessionId]);
     expect((await helm.getState()).open.map((entry) => entry.sessionId)).toEqual([first.sessionId, active.sessionId]);
   });
 

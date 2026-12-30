@@ -1,9 +1,9 @@
 import { useCallback, useMemo, useState } from "react";
-import { useQuery, type QueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, type QueryClient } from "@tanstack/react-query";
 import { HELM_PIN_IMPORT_BATCH, isHelmPinId } from "../../shared/helm-pins";
 import { API_BASE } from "../api";
 import { queryClient } from "../queryClient";
-import { fetchHelmPins, helmStateQueryKey, importHelmPins, putHelmPin, refreshHelmState, upsertOpen, type HelmConversation, type HelmState } from "./helm-api";
+import { fetchHelmPins, helmStateQueryKey, importHelmPins, moveHelmPinToTop, putHelmPin, refreshHelmState, swapHelmPins, upsertOpen, type HelmConversation, type HelmState } from "./helm-api";
 
 // Preview paths share an origin with production but must not import its pins.
 const PREFIX = `bridge:helm-pins:${API_BASE}:`;
@@ -57,11 +57,14 @@ async function loadPins({ signal }: { signal: AbortSignal }) {
   return pins;
 }
 
+const MOVES = { mutationKey: ["helm", "pins", "move"] };
+
 export async function refreshHelmPins() {
   const filter = { queryKey: helmPinsQueryKey };
   // Invalidation alone reuses an in-flight first read, even one older than the event.
   if (!queryClient.getQueryData(helmPinsQueryKey)) await queryClient.cancelQueries(filter);
-  await queryClient.invalidateQueries(filter);
+  // A list read between two moves would undo the second; the last one refreshes it.
+  if (!queryClient.isMutating(MOVES)) await queryClient.invalidateQueries(filter);
   await refreshHelmState(queryClient);
 }
 
@@ -76,8 +79,35 @@ export async function showInMultiview(client: QueryClient, conversation: HelmCon
   client.setQueryData<HelmState>(helmStateQueryKey, (previous) =>
     upsertOpen(previous ?? { current: null, open: [], resumable: null, recent: [] }, conversation));
   queryClient.setQueryData<string[]>(helmPinsQueryKey, (previous) =>
-    previous && !previous.includes(conversation.sessionId) ? [...previous, conversation.sessionId] : previous);
+    previous && !previous.includes(conversation.sessionId) ? [conversation.sessionId, ...previous] : previous);
   void refreshHelmPins();
+}
+
+type Rearrangement = { swap: readonly [string, string] } | { top: string };
+
+function rearrange(pins: readonly string[], move: Rearrangement): string[] {
+  if ("top" in move) return [move.top, ...pins.filter((id) => id !== move.top)];
+  const [a, b] = move.swap;
+  return pins.map((id) => id === a ? b : id === b ? a : id);
+}
+
+/** Moves chats in Multiview's shared order, shown here before the server has answered. */
+export function useRearrangePins(onError: (error: unknown) => void) {
+  return useMutation({
+    ...MOVES,
+    mutationFn: (move: Rearrangement) => "top" in move ? moveHelmPinToTop(move.top) : swapHelmPins(...move.swap),
+    // One at a time, so two quick moves reach the server in the order they were made.
+    scope: { id: "helm-pins" },
+    onMutate: async (move) => {
+      await queryClient.cancelQueries({ queryKey: helmPinsQueryKey });
+      queryClient.setQueryData<string[]>(helmPinsQueryKey, (pins) => pins && rearrange(pins, move));
+    },
+    onError,
+    // Not awaited: a pin changed while this read ran would count as a move and skip its own.
+    onSettled: () => {
+      if (queryClient.isMutating(MOVES) === 1) void queryClient.invalidateQueries({ queryKey: helmPinsQueryKey });
+    },
+  }, queryClient).mutate;
 }
 
 export function useHelmPins() {

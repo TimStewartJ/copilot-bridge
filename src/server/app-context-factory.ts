@@ -41,7 +41,7 @@ import type { AppContext } from "./app-context.js";
 import { createTranscriptionService } from "./transcription-service.js";
 import { createVoiceJobManager } from "./voice-job-manager.js";
 import { createVoiceRuntime, followSelectedSpeechModel } from "./voice/voice-runtime.js";
-import { createHelmStore, pinHelmChatsOnce } from "./helm/helm-store.js";
+import { createHelmStore, mergeHelmOrderOnce, pinHelmChatsOnce } from "./helm/helm-store.js";
 import { createHelmThinkerStore } from "./helm/thinker/store.js";
 import type { RuntimePaths } from "./runtime-paths.js";
 import { createDeferredPromptStore } from "./deferred-prompt-store.js";
@@ -168,6 +168,7 @@ export function createAppContext(options: CreateAppContextOptions): CreatedAppCo
     fetchMissing: !(options.isStaging && runtimePaths.env.BRIDGE_VOICE_DIR?.trim()),
   });
   pinHelmChatsOnce(db);
+  mergeHelmOrderOnce(db);
   const helmStore = createHelmStore(db);
   const helmThinkerStore = createHelmThinkerStore(db);
 

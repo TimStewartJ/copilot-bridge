@@ -17,34 +17,15 @@ function helm(id: string, overrides: Partial<HelmConversation> = {}): HelmConver
 }
 
 describe("helm layout", () => {
-  it("gives chats the same places whatever this device focuses and whichever chats are active", () => {
-    const ids = ["a", "b", "c", "d", "e", "f", "g", "h"];
-    const open = ids.map((id) => helm(id));
-    const busier = ids.map((id, index) => helm(id, { lastActiveAt: `2026-09-18T0${index}:00:00.000Z`, waiting: id === "h" }));
-    const split = (panes: HelmConversation[], focusedId: string | null, order?: string[]) => {
-      const { grid, overflow } = splitHelmGrid(panes, { focusedId, isUnread: (entry) => entry.sessionId === "g", order });
+  it("fills the grid from the top of the list and leaves the rest in order", () => {
+    const split = (ids: string, options = {}) => {
+      const { grid, overflow } = splitHelmGrid([...ids].map((id) => helm(id)), options);
       return [grid, overflow].map((part) => part.map(({ sessionId }) => sessionId).join(""));
     };
-    expect(split(open.slice(0, 6), "b")).toEqual(["abcdef", ""]);
-    expect(split(open, null)).toEqual(["abcde", "fgh"]);
-    expect(split(busier, "h")).toEqual(["abcde", "fgh"]);
-    const order = ["h", "gone", "g", "f", "e", "d", "c", "b", "a"];
-    expect(split(open, null, order)).toEqual(["hgfed", "cba"]);
-    expect(split([...busier, helm("new")], "a", order)).toEqual(["hgfed", "cba" + "new"]);
-    expect(split([...open.slice(0, 3), helm("new")], "a", order)).toEqual(["cbanew", ""]);
-  });
-
-  it("keeps an unsent draft's pane in the grid when a new chat or a swap would push it out", () => {
-    const open = ["a", "b", "c", "d", "e", "f", "g"].map((id) => helm(id));
-    const { grid, overflow } = splitHelmGrid(open, { focusedId: null, isUnread: () => false, keep: new Set(["f"]) });
-    expect([grid, overflow].map((part) => part.map(({ sessionId }) => sessionId).join(""))).toEqual(["abcdf", "eg"]);
-  });
-
-  it("offers to replace the pane the user would miss least", () => {
-    const open = ["a", "b", "c", "d", "e", "f", "g"].map((id) => helm(id, { waiting: id === "d" }));
-    const target = (focusedId: string) => splitHelmGrid(open, { focusedId, isUnread: () => false }).automaticTarget?.sessionId;
-    expect(target("e")).toBe("c");
-    expect(target("b")).toBe("e");
+    expect(split("abcdef")).toEqual(["abcdef", ""]);
+    expect(split("abcdefgh")).toEqual(["abcde", "fgh"]);
+    expect(split("abcdefgh", { phone: true })).toEqual(["abcdefgh", ""]);
+    expect(split("nabcdefg", { keep: new Set(["e"]) })).toEqual(["nabce", "dfg"]);
   });
 
   it("gives open Helms different colours, and opening another does not recolour the rest", () => {

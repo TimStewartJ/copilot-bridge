@@ -143,13 +143,13 @@ describe("Helm tools", () => {
     await run({ action: "pin" });
     ctx.helm!.setPin(missing, true);
     expect(await run({ action: "list" })).toMatchObject({ pins: [
-      { sessionId: HELM_SESSION_ID, openHelm: true },
-      { sessionId: archived, title: "Old draft", archived: true, openHelm: false },
       { link: `bridge://session/${missing}`, title: null },
+      { sessionId: archived, title: "Old draft", archived: true, openHelm: false },
+      { sessionId: HELM_SESSION_ID, openHelm: true },
     ] });
     await run({ action: "unpin", session: "aaaaaaaa" });
     expect(await run({ action: "unpin" })).toMatchObject({ pinnedInMultiview: false, openHelm: true, archived: false });
-    expect(changes).toEqual([[HELM_SESSION_ID], [HELM_SESSION_ID, archived], [HELM_SESSION_ID, archived, missing], [HELM_SESSION_ID, archived], [archived]]);
+    expect(changes).toEqual([[HELM_SESSION_ID], [archived, HELM_SESSION_ID], [missing, archived, HELM_SESSION_ID], [archived, HELM_SESSION_ID], [archived]]);
   });
 
   it.each(["schedule", "event"] as const)("scopes inherited task tools in a %s look and stops writes on downgrade", async trigger => {

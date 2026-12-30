@@ -59,7 +59,7 @@ describe("setSessionsArchived", () => {
     helm.setPin(ID(3), "pinned");
     setSessionsArchived({ sessionMetaStore, globalBus }, result.sessionIds, false);
     helm.importPins([ID(1)]);
-    expect(helm.listPins()).toEqual([ID(4), ID(2), ID(3)]);
+    expect(helm.listPins()).toEqual([ID(3), ID(4), ID(2)]);
   });
 });
 

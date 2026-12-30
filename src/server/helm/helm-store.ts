@@ -48,6 +48,7 @@ function writeCurrent(db: DatabaseSync, sessionId: string | null): void {
   if (sessionId) db.prepare("UPDATE helm_conversations SET isCurrent = 1 WHERE sessionId = ? AND isOpen = 1").run(sessionId);
 }
 
+const ABOVE_ALL = "(SELECT COALESCE(MIN(position), 1) - 1 FROM helm_pins)";
 const PINS_MARKER = "migration:helm-chats-to-pins";
 
 /** One-time: every Helm chat was in Multiview while open. Open ones keep their places, last. */
@@ -60,6 +61,20 @@ export function pinHelmChatsOnce(db: DatabaseSync): void {
     db.prepare(`INSERT INTO helm_pins (sessionId, state)
       SELECT sessionId, CASE WHEN isOpen = 1 THEN 'pinned' ELSE 'unpinned' END FROM helm_conversations
       WHERE sessionId NOT IN (SELECT sessionId FROM helm_pins) ORDER BY createdAt, rowid`).run();
+  });
+}
+
+/** One-time: the arrangement used to live beside the pins; now the pins themselves are in order. */
+export function mergeHelmOrderOnce(db: DatabaseSync): void {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'helm_order'").get()) return;
+  runImmediateTransaction(db, () => {
+    type PinRow = { sessionId: string };
+    const pins = db.prepare(`SELECT p.sessionId FROM helm_pins p LEFT JOIN helm_order o USING (sessionId)
+      WHERE p.state = 'pinned' ORDER BY o.position IS NULL, o.position, p.position`).all() as PinRow[];
+    // From the bottom up, each above every row so far; unpinned rows hold positions too.
+    const toTop = db.prepare(`UPDATE helm_pins SET position = ${ABOVE_ALL} WHERE sessionId = ?`);
+    for (const { sessionId } of pins.reverse()) toTop.run(sessionId);
+    db.exec("DROP TABLE helm_order");
   });
 }
 
@@ -112,6 +127,7 @@ export function createHelmStore(db: DatabaseSync) {
     return rows.map(hydrate);
   }
 
+  /** Multiview's one order, top first, on every device. */
   function listPins(): string[] {
     type PinRow = { sessionId: string };
     const rows = db.prepare("SELECT sessionId FROM helm_pins WHERE state = 'pinned' ORDER BY position").all() as PinRow[];
@@ -122,7 +138,7 @@ export function createHelmStore(db: DatabaseSync) {
   function listArchivedPins(): string[] {
     type PinRow = { sessionId: string };
     const rows = db.prepare(`SELECT p.sessionId FROM helm_pins p JOIN bridge_session_state s USING (sessionId)
-      WHERE p.state = 'unpinned' AND s.archived = 1 ORDER BY s.archivedAt DESC, p.position DESC`).all() as PinRow[];
+      WHERE p.state = 'unpinned' AND s.archived = 1 ORDER BY s.archivedAt DESC, p.position`).all() as PinRow[];
     return rows.map((row) => row.sessionId);
   }
 
@@ -130,14 +146,14 @@ export function createHelmStore(db: DatabaseSync) {
 
   type PinState = "pinned" | "unpinned" | "deleted";
 
-  /** A repeat keeps its place; a re-pin gets a new position at the end. */
+  /** A new pin or a re-pin goes to the top; a repeat keeps its place. */
   function setPin(sessionId: string, state: PinState) {
     return runImmediateTransaction(db, () => {
       type StateRow = { state: PinState };
       const row = db.prepare("SELECT state FROM helm_pins WHERE sessionId = ?").get(sessionId) as StateRow | undefined;
       if (row?.state === "deleted") return "deleted";
       if (row?.state === state || (!row && state === "unpinned")) return "unchanged";
-      db.prepare("INSERT OR REPLACE INTO helm_pins (sessionId, state) VALUES (?, ?)").run(sessionId, state);
+      db.prepare(`INSERT OR REPLACE INTO helm_pins (position, sessionId, state) VALUES (${ABOVE_ALL}, ?, ?)`).run(sessionId, state);
       dropHiddenUnlessShown(db, sessionId);
       return state === "pinned" || row?.state === "pinned" ? "changed" : "unchanged";
     });
@@ -174,32 +190,28 @@ export function createHelmStore(db: DatabaseSync) {
     });
   }
 
-  /** May name chats that have left Multiview; the next swap drops them. */
-  function listOrder(): string[] {
-    type OrderRow = { sessionId: string };
-    const rows = db.prepare("SELECT sessionId FROM helm_order ORDER BY position").all() as OrderRow[];
-    return rows.map((row) => row.sessionId);
-  }
+  const pinPosition = db.prepare("SELECT position FROM helm_pins WHERE sessionId = ? AND state = 'pinned'");
+  const placePin = db.prepare("UPDATE helm_pins SET position = ? WHERE sessionId = ?");
 
   /** Returns false when either chat is not in Multiview. */
-  function swapOrder(a: string, b: string): boolean {
+  function swapPins(a: string, b: string): boolean {
     return runImmediateTransaction(db, () => {
-      const shown = listPins();
-      const order = [...new Set([...listOrder(), ...shown])].filter((id) => shown.includes(id));
-      const first = order.indexOf(a);
-      const second = order.indexOf(b);
-      if (first < 0 || second < 0) return false;
-      order[first] = b;
-      order[second] = a;
-      clearOrder();
-      const insert = db.prepare("INSERT INTO helm_order (sessionId) VALUES (?)");
-      for (const id of order) insert.run(id);
+      type PlaceRow = { position: number };
+      const first = pinPosition.get(a) as PlaceRow | undefined;
+      const second = pinPosition.get(b) as PlaceRow | undefined;
+      if (!first || !second) return false;
+      // Positions are unique, so one chat steps aside while the other takes its place.
+      db.prepare(`UPDATE helm_pins SET position = ${ABOVE_ALL} WHERE sessionId = ?`).run(a);
+      placePin.run(first.position, b);
+      placePin.run(second.position, a);
       return true;
     });
   }
 
-  function clearOrder(): void {
-    db.prepare("DELETE FROM helm_order").run();
+  /** Returns false when the chat is not in Multiview. */
+  function movePinToTop(sessionId: string): boolean {
+    return !!db.prepare(`UPDATE helm_pins SET position = ${ABOVE_ALL} WHERE sessionId = ? AND state = 'pinned'`)
+      .run(sessionId).changes;
   }
 
   function setCurrent(sessionId: string | null): void {
@@ -361,8 +373,6 @@ export function createHelmStore(db: DatabaseSync) {
       if (replacedPin || replacedHelm) {
         db.prepare("DELETE FROM helm_hidden WHERE sessionId = ?").run(newSessionId);
         db.prepare("UPDATE helm_hidden SET sessionId = ? WHERE sessionId = ?").run(newSessionId, oldSessionId);
-        db.prepare("DELETE FROM helm_order WHERE sessionId = ?").run(newSessionId);
-        db.prepare("UPDATE helm_order SET sessionId = ? WHERE sessionId = ?").run(newSessionId, oldSessionId);
       }
       return { replacedPin, replacedHelm };
     });
@@ -372,7 +382,7 @@ export function createHelmStore(db: DatabaseSync) {
 
   return {
     isHelmSession: ownership.has,
-    listPins, setPin, importPins, listHidden, setHidden, clearReturned, listOrder, swapOrder, clearOrder,
+    listPins, setPin, importPins, listHidden, setHidden, clearReturned, swapPins, movePinToTop,
     release, replaceSessionSlot, listArchivedPins, wasEverPinned: (id: string) => !!everPinned.get(id),
     legacyArchiveIds: () => (db.prepare(`
       SELECT h.sessionId FROM helm_conversations h LEFT JOIN bridge_session_state s USING (sessionId)

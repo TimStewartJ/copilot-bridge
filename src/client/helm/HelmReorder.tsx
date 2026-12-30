@@ -1,6 +1,6 @@
 import { createContext, useContext, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { DndContext, DragOverlay, PointerSensor, useDraggable, useDroppable, useSensor, useSensors, type CollisionDetection } from "@dnd-kit/core";
-import { GripVertical, RotateCcw } from "lucide-react";
+import { GripVertical } from "lucide-react";
 import Sheet from "../design/Sheet";
 import { cx, DS } from "../design/tokens";
 import { paneSource, paneTitle, type HelmPane } from "./helm-panes";
@@ -15,10 +15,9 @@ const visibleSlot: CollisionDetection = ({ pointerCoordinates, droppableContaine
   return id && droppableContainers.some(slot => slot.id === id) ? [{ id }] : [];
 };
 
-export function HelmReorder({ panes, swap, reset, children }: {
+export function HelmReorder({ panes, swap, children }: {
   panes: HelmPane[];
   swap(a: string, b: string): void;
-  reset?: () => void;
   children: ReactNode;
 }) {
   const [picking, setPicking] = useState<string>();
@@ -63,9 +62,6 @@ export function HelmReorder({ panes, swap, reset, children }: {
             <span className="min-w-0 truncate" title={paneSource(pane)}>{paneTitle(pane)}</span>
           </button>
         ))}
-        {reset && <button type="button" className={DS.menu.item} onClick={() => { setPicking(undefined); reset(); }}>
-          <RotateCcw size={14} aria-hidden /> Restore default order
-        </button>}
       </Sheet>}
     </PickPane.Provider>
   );

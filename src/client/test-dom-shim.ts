@@ -105,6 +105,7 @@ function createBaseNode(nodeType: number, ownerDocument: FakeDocument): FakeNode
     parentNode: null,
     childNodes: [],
     appendChild(child) {
+      child.parentNode?.removeChild(child);
       child.parentNode = this;
       this.childNodes.push(child);
       return child;
@@ -118,6 +119,7 @@ function createBaseNode(nodeType: number, ownerDocument: FakeDocument): FakeNode
       return child;
     },
     insertBefore(child, before) {
+      child.parentNode?.removeChild(child);
       const index = before ? this.childNodes.indexOf(before) : -1;
       child.parentNode = this;
       if (index >= 0) {

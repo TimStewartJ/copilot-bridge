@@ -312,7 +312,7 @@ interface HelmPinsArgs {
 
 export function createHelmPinsTool(ctx: AppContext): BridgeToolDefinition {
   return defineSessionBridgeTool<HelmPinsArgs>("helm_pins", {
-    description: "List saved Helm Multiview pins in order, or pin or unpin an existing chat across devices. "
+    description: "List saved Helm Multiview pins, top first, or pin or unpin an existing chat across devices. "
       + "openHelm marks a chat with the Helm role that is not archived. Unpinning takes a chat out of Multiview without closing, archiving or moving it.",
     parameters: {
       type: "object",

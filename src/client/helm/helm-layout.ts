@@ -36,31 +36,14 @@ export function helmColors(open: readonly Pick<HelmConversation, "sessionId">[])
   return colors;
 }
 
-/** A saved order first, then chats it has not seen in their own order. */
-export function orderPanes<T extends Pick<HelmConversation, "sessionId">>(open: readonly T[], order: readonly string[] = []): T[] {
-  const positions = new Map(order.map((id, index) => [id, index]));
-  const position = (pane: T) => positions.get(pane.sessionId) ?? positions.size;
-  return [...open].sort((a, b) => position(a) - position(b));
-}
-
-/** The shared order decides, not this device's focus or activity. `keep` never leaves the grid. */
-export function splitHelmGrid<T extends PaneActivity>(
-  open: readonly T[],
-  options: { focusedId: string | null; isUnread: (conversation: T) => boolean; order?: readonly string[]; keep?: ReadonlySet<string>; phone?: boolean },
-): { grid: T[]; overflow: T[]; automaticTarget?: T } {
-  const ordered = orderPanes(open, options.order);
-  if (options.phone || open.length <= HELM_GRID_MAX) return { grid: ordered, overflow: [] };
+/** The first chats fill the grid and the rest overflow. `keep` never leaves the grid. */
+export function splitHelmGrid<T extends Pick<PaneActivity, "sessionId">>(
+  open: readonly T[], options: { keep?: ReadonlySet<string>; phone?: boolean } = {},
+): { grid: readonly T[]; overflow: readonly T[] } {
+  if (options.phone || open.length <= HELM_GRID_MAX) return { grid: open, overflow: [] };
   const kept = (pane: T) => options.keep?.has(pane.sessionId) ?? false;
-  const chosen = new Set([...ordered].sort((a, b) => Number(kept(b)) - Number(kept(a))).slice(0, HELM_GRID_MAX - 1));
-  const grid = ordered.filter(pane => chosen.has(pane));
-  const overflow = ordered.filter(pane => !chosen.has(pane));
-  // Prefer an unfocused, idle pane; on a tie use the slot beside the list.
-  const replaceable = (pane: T) => {
-    const status = helmPaneStatus(pane, options.isUnread(pane));
-    return (pane.sessionId === options.focusedId ? 0 : 3)
-      + (status === "idle" ? 2 : status === "waiting" ? 0 : 1);
-  };
-  return { grid, overflow, automaticTarget: grid.reduce((a, b) => replaceable(a) > replaceable(b) ? a : b) };
+  const chosen = new Set([...open].sort((a, b) => Number(kept(b)) - Number(kept(a))).slice(0, HELM_GRID_MAX - 1));
+  return { grid: open.filter(pane => chosen.has(pane)), overflow: open.filter(pane => !chosen.has(pane)) };
 }
 
 /** Grid classes for a count of panes; odd counts give the first pane a double-height slot. */
