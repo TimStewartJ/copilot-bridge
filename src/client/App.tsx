@@ -138,10 +138,8 @@ import PullToRefresh, { type PullToRefreshScrollRestoration } from "./components
 import { MobileBottomNav } from "./components/MobileBottomNav";
 import { MobileWorkSegments } from "./components/MobileWorkSegments";
 import { MobileDetailHeader } from "./components/MobileDetailHeader";
-import { useIsMobile, useMediaQuery } from "./useIsMobile";
-import { HELM_PAGE_WIDE_QUERY } from "./helm/HelmPage";
+import { useIsMobile } from "./useIsMobile";
 import { composerLeaveWarning, useHelmScreen } from "./helm/helm-screen";
-import { isHelmBriefVisible } from "./helm/helm-layout";
 import { useFavicon } from "./useFavicon";
 import { useDocumentTitle } from "./useDocumentTitle";
 import { resolveDocumentTitle } from "./lib/document-title";
@@ -169,21 +167,17 @@ export default function App() {
   const { location, navigationType, open: searchOpen, close: closeSearch } = useSearchBackground();
   const isHelmRoute = location.pathname === "/helm";
   const isMobile = useIsMobile();
-  const helmPageWide = useMediaQuery(HELM_PAGE_WIDE_QUERY);
   const homeSearch = new URLSearchParams(location.search);
   const isHelmBriefRoute = location.pathname === "/" || location.pathname === "/dashboard/home";
-  // Wide Home shows the Helm conversation beside the brief.
-  const helmTalkVisible = isHelmRoute || (isHelmBriefRoute && helmPageWide);
+  // Only a phone gives the brief a screen of its own.
+  const helmTalkVisible = isHelmRoute || (isHelmBriefRoute && !isMobile);
   const helmScreen = useHelmScreen();
   const helmStateQuery = useHelmStateQuery();
   const { ids: helmPins, ready: pinsLoaded } = useHelmPins();
   const { data: settings, isLoading: settingsLoading } = useSettingsQuery();
   const { hidden: hiddenHelmIds } = useHelmHidden();
   const visibleHelmCount = [...helmPins].filter(id => !hiddenHelmIds.has(id)).length;
-  const helmBriefVisible = isHelmBriefVisible({
-    pane: isHelmRoute ? "talk" : isHelmBriefRoute ? "brief" : null,
-    wide: helmPageWide, openCount: visibleHelmCount, mode: settings?.helmBriefMode,
-  });
+  const helmBriefVisible = isMobile ? isHelmBriefRoute : helmTalkVisible && helmScreen.briefOpen;
   const { hasAttention, hasAttentionRef } = usePageAttention();
   const pageHasAttention = hasAttention && !searchOpen;
   const searchOpenRef = useRef(searchOpen);
@@ -612,7 +606,6 @@ export default function App() {
       case "helm:changed":
         if (event.reason === "brief") refetch(helmBriefStatusKey, helmBriefKey, calendarRootKey);
         else if (event.reason === "pins") void refreshHelmPins();
-        else if (event.reason === "layout") refetch(queryKeys.settings);
         else void refreshHelmState(queryClient);
         break;
       case "session:reset":
@@ -690,7 +683,7 @@ export default function App() {
   }, [activeSessionId, activeTaskId]);
 
   // The open chat, or Helm's conversation while on screen (it has no chat route of its own).
-  const readingSessionId = activeSessionId ?? (helmTalkVisible ? helmScreen.focusedId : null);
+  const readingSessionId = activeSessionId ?? (helmTalkVisible && !helmScreen.briefOpen ? helmScreen.focusedId : null);
   const readingSessionIdRef = useRef(readingSessionId);
   readingSessionIdRef.current = readingSessionId;
   const markUnreadAndHold = useCallback((sessionId: string) => {

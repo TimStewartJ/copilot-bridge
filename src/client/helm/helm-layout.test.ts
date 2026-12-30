@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { HelmConversation } from "./helm-api";
-import { helmColors, isHelmBriefVisible, splitHelmGrid } from "./helm-layout";
+import { helmColors, splitHelmGrid } from "./helm-layout";
 
 function helm(id: string, overrides: Partial<HelmConversation> = {}): HelmConversation {
   return {
@@ -17,18 +17,6 @@ function helm(id: string, overrides: Partial<HelmConversation> = {}): HelmConver
 }
 
 describe("helm layout", () => {
-  it.each([
-    ["talk", true, 4, "auto", false],
-    ["brief", true, 4, "auto", true],
-    ["talk", true, 4, "expanded", true],
-    ["brief", true, 1, "collapsed", false],
-    ["brief", false, 1, "collapsed", true],
-    ["talk", false, 1, "expanded", false],
-    [null, true, 1, "expanded", false],
-  ] as const)("limits the brief override to split views (%s, wide: %s, %i chats, %s)", (pane, wide, openCount, mode, visible) => {
-    expect(isHelmBriefVisible({ pane, wide, openCount, mode })).toBe(visible);
-  });
-
   it("gives chats the same places whatever this device focuses and whichever chats are active", () => {
     const ids = ["a", "b", "c", "d", "e", "f", "g", "h"];
     const open = ids.map((id) => helm(id));

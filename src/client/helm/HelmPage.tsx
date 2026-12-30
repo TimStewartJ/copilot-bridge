@@ -1,75 +1,79 @@
-// Panes switch by URL (Home brief, /helm talk) so Back works; phones switch with tabs instead.
-import { Activity, createContext, useContext, type ReactNode } from "react";
-import { MessageSquare, Newspaper, PanelLeftClose, PanelLeftOpen } from "lucide-react";
-import { useNavigate } from "react-router-dom";
-import { Button, SegmentedControl } from "../design/primitives";
-import { useIsMobile, useMediaQuery } from "../useIsMobile";
-import { useHelmPins } from "./helm-pins";
-import { useHelmHidden } from "./helm-hidden";
-import { isHelmBriefVisible, type HelmPagePane } from "./helm-layout";
-import { settingsWriter, useSettingsQuery } from "../hooks/queries/useSettings";
-import { useToast } from "../useToast";
+// A phone has a tab each for the brief and the chats; wider screens open the brief over the chats.
+import { Activity, createContext, useContext, useEffect, useRef, type ReactNode } from "react";
+import { Newspaper, X } from "lucide-react";
+import { useLocation } from "react-router-dom";
+import { useModalDialog } from "../components/shared/useModalDialog";
+import { Button, IconButton, StatusIcon } from "../design/primitives";
+import { DS, cx } from "../design/tokens";
+import { useIsMobile } from "../useIsMobile";
+import { updateHelmScreen, useHelmScreen } from "./helm-screen";
+import { FLOATING_FRAME, containTab } from "./PaneFrame";
+import { usePreviewSpring } from "./preview-spring";
+import { useHelmBriefStatusQuery } from "./thinker-api";
 
-export const HELM_PAGE_WIDE_QUERY = "(min-width: 1280px)";
+/** The brief grows out of its button, as a chat preview grows out of its slot. */
+const BRIEF_SLOT = "brief";
 
-const BriefColumn = createContext<boolean | null>(null);
+const BriefPopup = createContext(false);
 
-export function useHelmBriefCollapsed() {
-  return useContext(BriefColumn) === false;
+export function HelmBriefToggle() {
+  return useContext(BriefPopup) ? <BriefButton /> : null;
 }
 
-/** Stays in the chat header so the same button can bring the brief back. */
-export function HelmBriefToggle() {
-  const expanded = useContext(BriefColumn);
-  const { showToast } = useToast();
-  if (expanded === null) return null;
-  const Icon = expanded ? PanelLeftClose : PanelLeftOpen;
-  const label = expanded ? "Collapse Helm's brief" : "Show Helm's brief";
-  return <Button variant="ghost" size="sm" aria-label={label} title={label}
-    aria-expanded={expanded} aria-controls="helm-brief"
-    onClick={() => {
-      void settingsWriter.patch({ helmBriefMode: expanded ? "collapsed" : "expanded" }).catch(() => {
-        showToast({ tone: "error", title: "Couldn't save the brief layout. Try again." });
-      });
-    }}>
-    <Icon size={15} aria-hidden="true" />Brief
+function BriefButton() {
+  const { briefOpen } = useHelmScreen();
+  const status = useHelmBriefStatusQuery().data;
+  const fresh = !!status?.runId && !status.seen;
+  const label = fresh ? "Open Helm's brief, new" : "Open Helm's brief";
+  return <Button variant="ghost" size="sm" aria-label={label} title={label} aria-haspopup="dialog" aria-expanded={briefOpen}
+    data-helm-slot={BRIEF_SLOT} onClick={() => updateHelmScreen({ briefOpen: true })}>
+    <span className="relative flex">
+      <Newspaper size={15} aria-hidden="true" />
+      {fresh && <span className={DS.status.corner}><StatusIcon kind="unread" decorative /></span>}
+    </span>Brief
   </Button>;
 }
 
-export default function HelmPage({ pane, brief, talk }: {
-  pane: HelmPagePane;
-  brief: (layout: "full" | "column") => ReactNode;
+function BriefDialog({ open, children }: { open: boolean; children: ReactNode }) {
+  const closeButton = useRef<HTMLDivElement>(null);
+  const { previewRef, closePreview } = usePreviewSpring(open ? BRIEF_SLOT : null, () => true, () => updateHelmScreen({ briefOpen: false }));
+  const { dialogProps } = useModalDialog({ open, onDismiss: closePreview, label: "Helm's brief" });
+  useEffect(() => {
+    if (!open) return;
+    closeButton.current?.querySelector?.<HTMLElement>("button")?.focus({ preventScroll: true });
+    return () => document.querySelector?.<HTMLElement>(`button[data-helm-slot="${BRIEF_SLOT}"]`)?.focus({ preventScroll: true });
+  }, [open]);
+  return <div className={DS.surface.scrim} onClick={event => { if (event.target === event.currentTarget) closePreview(); }}>
+    <div ref={open ? previewRef : undefined} {...(open ? dialogProps : {})} onKeyDown={containTab} className={cx(DS.surface.dialog, "flex-none overflow-clip")}>
+      <div className={cx("relative flex min-h-0 min-w-0 flex-col bg-surface-canvas", FLOATING_FRAME)}>
+        <div ref={closeButton} className="flex min-h-9 shrink-0 items-center gap-2 border-b border-border bg-bg-secondary pl-3 pr-1">
+          <Newspaper size={15} aria-hidden="true" className="shrink-0 text-text-secondary" />
+          <span className="min-w-0 flex-1 truncate text-sm font-medium text-text-primary">Brief</span>
+          <IconButton label="Close brief" onClick={closePreview}><X size={16} /></IconButton>
+        </div>
+        {children}
+      </div>
+    </div>
+  </div>;
+}
+
+export default function HelmPage({ briefRoute, brief, talk }: {
+  /** The address is Home's, which on a phone shows the brief by itself. */
+  briefRoute: boolean;
+  brief: ReactNode;
   talk: ReactNode;
 }) {
-  const wide = useMediaQuery(HELM_PAGE_WIDE_QUERY);
   const phone = useIsMobile();
-  const navigate = useNavigate();
-  const { hidden } = useHelmHidden();
-  const openCount = [...useHelmPins().ids].filter(id => !hidden.has(id)).length;
-  const { data: settings } = useSettingsQuery();
-  const visible = isHelmBriefVisible({ pane, wide, openCount, mode: settings?.helmBriefMode });
-  if (wide) {
-    return <div className="flex min-h-0 flex-1">
-      <Activity mode={visible ? "visible" : "hidden"}>
-        <section id="helm-brief" aria-label="Helm's brief" className="flex w-[30rem] shrink-0 flex-col border-r border-border 2xl:w-[34rem]">
-          {brief("column")}
-        </section>
-      </Activity>
-      <section aria-label="Talk to Helm" className="flex min-w-0 flex-1 flex-col">
-        <BriefColumn value={visible}>{talk}</BriefColumn>
-      </section>
-    </div>;
-  }
-  return <div className="flex min-h-0 flex-1 flex-col">
-    {/* Same bar as the Work tab's Tasks/Chats switch, so it stays still across tabs. */}
-    {!phone && <div className="flex shrink-0 items-center border-b border-border bg-bg-secondary px-4 py-3">
-      <SegmentedControl<HelmPagePane> ariaLabel="Brief or talk" value={pane} fullWidth
-        options={[
-          { value: "brief", label: "Brief", icon: <Newspaper size={14} aria-hidden="true" /> },
-          { value: "talk", label: "Talk", icon: <MessageSquare size={14} aria-hidden="true" /> },
-        ]}
-        onChange={(next) => { if (next !== pane) navigate(next === "talk" ? "/helm" : "/dashboard/home", { replace: true }); }} />
-    </div>}
-    {visible ? brief("full") : talk}
+  const { briefOpen } = useHelmScreen();
+  const { key } = useLocation();
+  // Asking Helm about a card, or pressing Home, goes to the chats behind the brief.
+  useEffect(() => () => updateHelmScreen({ briefOpen: false }), [key, phone]);
+  if (phone) return <div className="flex min-h-0 flex-1 flex-col">{briefRoute ? brief : talk}</div>;
+  return <div className="flex min-h-0 flex-1">
+    <section aria-label="Talk to Helm" inert={briefOpen} className="flex min-w-0 flex-1 flex-col">
+      <BriefPopup value={true}>{talk}</BriefPopup>
+    </section>
+    {/* Hidden rather than removed, so a half-written answer survives closing it. */}
+    <Activity mode={briefOpen ? "visible" : "hidden"}><BriefDialog open={briefOpen}>{brief}</BriefDialog></Activity>
   </div>;
 }

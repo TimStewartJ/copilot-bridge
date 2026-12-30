@@ -73,7 +73,7 @@ import { helmPinLabel, refreshHelmPins, showInMultiview, useHelmPins } from "./h
 import { formatReturn, useHelmHidden } from "./helm-hidden";
 import { HiddenButton, HiddenList, HideButton, HideMenu } from "./HelmHidden";
 import type { ContextMenuPosition } from "../components/ContextMenu";
-import { HelmBriefToggle, useHelmBriefCollapsed } from "./HelmPage";
+import { HelmBriefToggle } from "./HelmPage";
 import { AttachedHelmCard } from "./AskHelm";
 import { DS, cx } from "../design/tokens";
 import { Button, IconButton, IdentitySwatch, StatusIcon } from "../design/primitives";
@@ -598,7 +598,6 @@ export default function HelmView(props: HelmViewProps) {
   const queryClient = useQueryClient();
   const helmQuery = useHelmStateQuery();
   const phone = useIsMobile();
-  const briefCollapsed = useHelmBriefCollapsed();
   const navigate = useNavigate();
   const location = useLocation();
   const [searchParams] = useSearchParams();
@@ -1111,7 +1110,7 @@ export default function HelmView(props: HelmViewProps) {
   ));
 
   useEffect(() => {
-    if (waiting) clearHelmScreen();
+    if (waiting) updateHelmScreen({ focusedId: null, draftVisible: false });
     else updateHelmScreen({ focusedId: screenFocusId, draftVisible: open.length === 0 });
   }, [open.length, screenFocusId, waiting]);
   useEffect(() => () => clearHelmScreen(), []);
@@ -1585,7 +1584,7 @@ export default function HelmView(props: HelmViewProps) {
       </header>
       {!zoomed && errorBar}
       <HelmReorder panes={open} swap={swap} reset={reset}>
-        <div className={cx("group/helm-grid grid min-h-0 flex-1 gap-px bg-border", helmGridClass(open.length, briefCollapsed))}>
+        <div className={cx("group/helm-grid grid min-h-0 flex-1 gap-px bg-border", helmGridClass(open.length))}>
           {/* One array: the draft keeps its key and slot when its send opens a Helm. */}
           {[...open.length ? [] : [
             <section key="draft" ref={trackPane(HELM_DRAFT_COMPOSER_KEY)} inert={!!zoomed} aria-label="New Helm" className="relative flex min-h-0 min-w-0 flex-col bg-surface-canvas">

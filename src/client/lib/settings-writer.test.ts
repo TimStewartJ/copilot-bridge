@@ -299,17 +299,17 @@ describe("settings writer", () => {
     expect(env.writer.getSnapshot().settings).toMatchObject({ model: "gpt-b", favicon: "from-other-tab" });
   });
 
-  it("does not let a delayed recheck undo a newer brief toggle", async () => {
+  it("does not let a delayed recheck undo a newer choice", async () => {
     const env = setup();
     const recheck = deferred<AppSettings>();
     env.fetch.mockImplementationOnce(() => recheck.promise);
-    const hide = env.writer.patch({ helmBriefMode: "collapsed" });
+    const dark = env.writer.patch({ theme: "dark" });
     env.fetched({});
-    const hidden = await hide;
-    await env.writer.patch({ helmBriefMode: "expanded" });
-    recheck.resolve(hidden);
+    const saved = await dark;
+    await env.writer.patch({ theme: "light" });
+    recheck.resolve(saved);
     await flush();
-    expect(env.cache?.helmBriefMode).toBe("expanded");
+    expect(env.cache?.theme).toBe("light");
   });
 
   it("sends an explicit clear for a removed setting", async () => {

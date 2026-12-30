@@ -15,7 +15,6 @@ import type {
   SessionModelUsage,
   SessionModelUsageOptions,
 } from "../shared/session-model-move.js";
-import type { HelmBriefMode } from "../shared/helm-brief-mode.js";
 import type { SpeechCoverage, VoiceReviewReason } from "../shared/chat-mic.js";
 import type { ChatTurnDetails } from "../shared/chat-turn-details.js";
 import type { Coordination } from "../shared/coordination.js";
@@ -2505,7 +2504,6 @@ export interface AppSettings {
   favicon?: string;
   theme?: ThemePreference;
   motion?: MotionPreference;
-  helmBriefMode?: HelmBriefMode;
   identity?: string;
   userName?: string;
   customInstructions?: string;

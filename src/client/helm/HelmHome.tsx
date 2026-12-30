@@ -33,12 +33,9 @@ interface Props {
   onSelectTask: (id: string, opts?: { checklistItemId?: string }) => void;
   onSelectSession: (id: string, taskId?: string) => void;
   scrollRestoration?: PullToRefreshScrollRestoration;
-  /** "column" when the brief shares the page with the Helm conversation: one narrow column. */
-  layout?: "full" | "column";
 }
 
-export default function HelmHome({ onSelectTask, onSelectSession, scrollRestoration, layout = "full" }: Props) {
-  const column = layout === "column";
+export default function HelmHome({ onSelectTask, onSelectSession, scrollRestoration }: Props) {
   const navigate = useNavigate();
   // On a phone, What Helm knows opens from the Helm tab's menu, so the day's title keeps the line.
   const phone = useIsMobile();
@@ -84,7 +81,7 @@ export default function HelmHome({ onSelectTask, onSelectSession, scrollRestorat
   const needsCount = openItems.length + (reviews.data?.length ?? 0);
   const reviewRows = <HomeReviewFindings query={reviews} onSelectSession={onSelectSession} />;
   return <div className="flex-1 min-h-0 relative"><PullToRefresh className="absolute inset-0" scrollRestoration={scrollRestoration} onRefresh={async () => { await invalidate(); }}>
-    <div className={column ? "space-y-6 px-4 py-5" : cx(DS.layout.pageColumn, "max-w-6xl space-y-6")}>
+    <div className={cx(DS.layout.pageColumn, "max-w-6xl space-y-6")}>
       <header className="space-y-2">
         <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
           <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
@@ -114,7 +111,7 @@ export default function HelmHome({ onSelectTask, onSelectSession, scrollRestorat
         {run?.sources.filter((source) => !source.ok).map((source) => <Notice key={source.serverId} tone="warning" title={`${source.name} couldn't be read`}>{source.error}</Notice>)}
       </header>
 
-      {!phone && <HomeWeekStrip compact={column} askHelm />}
+      {!phone && <HomeWeekStrip askHelm />}
 
       {data?.lastFailure && !data.running && <Notice tone="warning" title="Helm's last look didn't finish">{data.lastFailure.error ?? "Unknown error"} ({formatAgo(data.lastFailure.startedAt)})</Notice>}
       {data?.preview && <Notice tone="neutral" title="Staged preview">Previews don't think on a schedule or change other Bridges.</Notice>}
@@ -135,7 +132,7 @@ export default function HelmHome({ onSelectTask, onSelectSession, scrollRestorat
           {data.settings.enabled && data.settings.times.length > 0 && <p className={DS.text.prose}>Runs at {data.settings.times.join(" and ")} by itself.</p>}
           <div className="mt-3 flex gap-2"><Button variant="primary" disabled={!!data.running || starting} onClick={() => think()}><Brain size={15} />Think now</Button></div>
         </Section>
-        : <div className={column ? "space-y-6" : "grid items-start gap-6 xl:grid-cols-[minmax(0,1.55fr)_minmax(300px,1fr)]"}>
+        : <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1.55fr)_minmax(300px,1fr)]">
           <div className="min-w-0 space-y-6">
             <Section label="Needs you" count={needsCount || undefined} level="page" surface>
               {reviewRows}

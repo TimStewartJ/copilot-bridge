@@ -22,23 +22,6 @@ afterEach(() => {
 });
 
 describe("Settings routes", () => {
-  it("shares only committed Helm layout changes", async () => {
-    const changes: string[] = [];
-    ctx.globalBus.subscribe((event) => {
-      if (event.type === "helm:changed" && event.reason === "layout") {
-        changes.push(ctx.settingsStore.getSettings().helmBriefMode ?? "auto");
-      }
-    });
-    const save = (helmBriefMode: string) => request(app).patch("/api/settings").send({ helmBriefMode });
-    await save("collapsed").expect(200);
-    await save("collapsed").expect(200);
-    await save("invalid").expect(400);
-    expect((await request(app).get("/api/settings")).body).toMatchObject({ helmBriefMode: "collapsed" });
-    await save("expanded").expect(200);
-    await save("auto").expect(200);
-    expect(changes).toEqual(["collapsed", "expanded", "auto"]);
-  });
-
   it("PATCH /api/settings model change does NOT evict cached sessions", async () => {
     const sessionManager = createMockSessionManager();
     const evictSpy = vi.fn();

@@ -6,6 +6,8 @@ export interface HelmScreen {
   focusedId: string | null;
   /** The fresh Helm composer (no conversation yet) is on screen. */
   draftVisible: boolean;
+  /** The brief is open over the chats, which are then not being read. */
+  briefOpen: boolean;
 }
 
 export function composerLeaveWarning(root: ParentNode | undefined): string | null {
@@ -14,14 +16,14 @@ export function composerLeaveWarning(root: ParentNode | undefined): string | nul
     : null;
 }
 
-const EMPTY: HelmScreen = { focusedId: null, draftVisible: false };
+const EMPTY: HelmScreen = { focusedId: null, draftVisible: false, briefOpen: false };
 
 let screen: HelmScreen = EMPTY;
 const listeners = new Set<() => void>();
 
 export function updateHelmScreen(patch: Partial<HelmScreen>): void {
   const next = { ...screen, ...patch };
-  if (next.focusedId === screen.focusedId && next.draftVisible === screen.draftVisible) return;
+  if (next.focusedId === screen.focusedId && next.draftVisible === screen.draftVisible && next.briefOpen === screen.briefOpen) return;
   screen = next;
   for (const listener of listeners) listener();
 }
@@ -36,6 +38,8 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
+export const readHelmScreen = (): HelmScreen => screen;
+
 export function useHelmScreen(): HelmScreen {
-  return useSyncExternalStore(subscribe, () => screen, () => EMPTY);
+  return useSyncExternalStore(subscribe, readHelmScreen, () => EMPTY);
 }

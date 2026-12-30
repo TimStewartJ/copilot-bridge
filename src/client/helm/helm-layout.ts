@@ -1,26 +1,9 @@
 // How open Helms share the screen: grid shape, which fit, their colours and their states.
-import type { HelmBriefMode } from "../../shared/helm-brief-mode";
 import { IDENTITY_COLORS, type IdentityColor } from "../design/identity";
 import type { HelmConversation } from "./helm-api";
 
 /** When the chats outnumber the slots, the last slot holds the overflow list. */
 export const HELM_GRID_MAX = 6;
-
-const HELM_BRIEF_FOLD_AT = 4;
-
-export type HelmPagePane = "brief" | "talk";
-
-/** The page and the brief's read timer must agree, even when the brief is cached. */
-export function isHelmBriefVisible({ pane, wide, openCount, mode = "auto" }: {
-  pane: HelmPagePane | null;
-  wide: boolean;
-  openCount: number;
-  mode: HelmBriefMode | undefined;
-}): boolean {
-  if (!wide || pane === null) return pane === "brief";
-  if (mode !== "auto") return mode === "expanded";
-  return pane === "brief" || openCount < HELM_BRIEF_FOLD_AT;
-}
 
 export type HelmPaneStatus = "waiting" | "working" | "stalled" | "unread" | "returned" | "watching" | "idle";
 
@@ -81,12 +64,12 @@ export function splitHelmGrid<T extends PaneActivity>(
 }
 
 /** Grid classes for a count of panes; odd counts give the first pane a double-height slot. */
-export function helmGridClass(count: number, briefCollapsed: boolean): string {
+export function helmGridClass(count: number): string {
   switch (count) {
     case 0:
     case 1: return "grid-cols-1";
     case 2: return "grid-cols-2";
-    case 3: return `${briefCollapsed ? "grid-cols-2" : "grid-cols-[1.35fr_1fr]"} grid-rows-2 [&>*:first-child]:row-span-2`;
+    case 3: return "grid-cols-2 grid-rows-2 [&>*:first-child]:row-span-2";
     case 4: return "grid-cols-2 grid-rows-2";
     case 5: return "grid-cols-[1.3fr_1fr_1fr] grid-rows-2 [&>*:first-child]:row-span-2";
     default: return "grid-cols-3 grid-rows-2";

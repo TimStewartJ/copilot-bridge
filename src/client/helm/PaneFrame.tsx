@@ -3,7 +3,10 @@ import { useModalDialog } from "../components/shared/useModalDialog";
 import { DS, cx } from "../design/tokens";
 import { paneTitle, type HelmPane } from "./helm-panes";
 
-function containTab(event: KeyboardEvent<HTMLElement>) {
+/** The size every pop-up over the chats shares. */
+export const FLOATING_FRAME = "h-[calc(80dvh-2px)] w-[calc(100vw-2rem-2px)] md:w-[calc(80vw-2px)]";
+
+export function containTab(event: KeyboardEvent<HTMLElement>) {
   if (event.key !== "Tab" || event.defaultPrevented) return;
   const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
     "a[href], button, input, select, textarea, summary, [tabindex], [contenteditable=true]",
@@ -41,7 +44,7 @@ export function PaneFrame({ preview, previewRef, onClose, menuOpen, children }: 
     <div ref={id ? previewRef : undefined} {...(id ? dialogProps : {})} onKeyDown={id ? containTab : undefined}
       className={id ? cx(DS.surface.dialog, "flex-none overflow-clip") : "contents"}>
       <div ref={frame} className={cx("@container/helm-pane relative flex min-h-0 min-w-0 flex-col",
-        id ? "h-[calc(80dvh-2px)] w-[calc(100vw-2rem-2px)] md:w-[calc(80vw-2px)]" : "flex-1")}>
+        id ? FLOATING_FRAME : "flex-1")}>
         {children}
       </div>
     </div>

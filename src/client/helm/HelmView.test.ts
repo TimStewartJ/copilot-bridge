@@ -1,5 +1,5 @@
 import { createElement, useEffect, type ReactNode } from "react";
-import { createPath, MemoryRouter, Router, type To } from "react-router-dom";
+import { createPath, MemoryRouter, Router, useNavigate, type To } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { HELM_DRAFT_COMPOSER_KEY } from "../lib/composer-key";
 import { createKeyEventDom } from "../test-modal-dialog-dom";
@@ -11,6 +11,8 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { queryClient, queryKeys } from "../queryClient";
 import { patchSessionQueryData } from "../hooks/queries/useSessions";
 import { helmPinsQueryKey } from "./helm-pins";
+import { readHelmScreen } from "./helm-screen";
+import { helmBriefStatusKey } from "./thinker-api";
 import { installDialogDom } from "../test-dialog-harness";
 
 const SESSION_A = "aaaaaaaa-0000-4000-8000-000000000001";
@@ -385,30 +387,29 @@ describe("HelmView", () => {
     expect(api.sendChatMessage).not.toHaveBeenCalled();
   });
 
-  it("can hide and restore the brief beside one chat without losing either pane", async ({ onTestFinished }) => {
-    queryClient.setQueryData(queryKeys.settings, {});
-    onTestFinished(() => queryClient.removeQueries({ queryKey: queryKeys.settings }));
-    api.patchSettings.mockImplementation(async (patch) => patch);
+  it("opens the brief over the chats, keeps a half-written answer when closed, and closes to show an asked chat", async () => {
     state.helm = helmState({ current: conversation({}) });
-    const page = createElement(HelmPage, {
-      pane: "talk", brief: () => createElement("textarea"), talk: createElement(HelmView, props),
-    });
-    await harness.render(createElement(QueryClientProvider, { client: queryClient },
-      createElement(MemoryRouter, { initialEntries: ["/helm"] }, page)));
+    queryClient.setQueryData(helmBriefStatusKey, { runId: "run-1", seen: false, running: false });
+    let go!: (to: string) => void;
+    const Address = () => { const navigate = useNavigate(); go = (to) => void navigate(to); return null; };
+    await harness.render(createElement(QueryClientProvider, { client: queryClient }, createElement(MemoryRouter, { initialEntries: ["/dashboard/home"] },
+      createElement(Address), createElement(HelmPage, { briefRoute: true, brief: createElement("textarea"), talk: createElement(HelmView, props) }))));
     const { container } = harness.dom;
     const toggle = () => findButton(container, (_props, text) => text === "Brief");
-    const panel = findAllByTag(container, "SECTION").find((el) => el.getAttribute("id") === toggle()["aria-controls"]);
-    const reply = findAllByTag(container, "TEXTAREA")[0];
-    expect(toggle()["aria-expanded"]).toBe(true);
+    const dialog = () => findAllByTag(container, "DIV").find((el) => getReactProps(el)?.["aria-label"] === "Helm's brief");
+    const chats = () => getReactProps(findAllByTag(container, "SECTION").find((el) => getReactProps(el)?.["aria-label"] === "Talk to Helm"))!;
+    const answer = findAllByTag(container, "TEXTAREA")[0];
+    expect(toggle()["aria-label"]).toBe("Open Helm's brief, new");
+    expect(dialog()).toBeUndefined();
     await harness.act(() => toggle().onClick());
-    await waitUntilAct(harness.act, () => !toggle()["aria-expanded"]);
-    expect(api.patchSettings).toHaveBeenLastCalledWith({ helmBriefMode: "collapsed" });
-    expect(panel.style.display).toBe("none");
+    expect(dialog()).toBeDefined();
+    expect([chats().inert, readHelmScreen().briefOpen]).toEqual([true, true]);
+    await harness.act(() => findButton(container, (p) => p["aria-label"] === "Close brief").onClick());
+    expect(dialog()).toBeUndefined();
+    expect(findAllByTag(container, "TEXTAREA")[0]).toBe(answer);
     await harness.act(() => toggle().onClick());
-    await waitUntilAct(harness.act, () => toggle()["aria-expanded"]);
-    expect(api.patchSettings).toHaveBeenLastCalledWith({ helmBriefMode: "expanded" });
-    expect(panel.style.display).not.toBe("none");
-    expect(findAllByTag(container, "TEXTAREA")[0]).toBe(reply);
+    await harness.act(() => go(`/helm?c=${SESSION_A}`));
+    expect(dialog()).toBeUndefined();
     expect(state.chatViewMounts).toBe(1);
   });
 

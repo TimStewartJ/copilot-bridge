@@ -213,7 +213,7 @@ describe("settings-store", () => {
 
   it("reads and saves a row from before hands-free voice was removed, keeping every other preference", () => {
     const kept = {
-      theme: "dark", helmBriefMode: "collapsed", customInstructions: "Prefer TypeScript.", model: "gpt-6.1-sol",
+      theme: "dark", customInstructions: "Prefer TypeScript.", model: "gpt-6.1-sol",
       modelPresets: { preset1: { model: "gpt-6-luna", reasoningEffort: "max" } },
       chatMic: { speechModel: "parakeet-v3", keepHeldRecordings: true },
     };

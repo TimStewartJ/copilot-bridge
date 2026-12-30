@@ -80,7 +80,6 @@ const MESSAGE_LABELS: Partial<Record<SettingsKey, string>> = {
   deferWorker: "trigger workers",
   browser: "browser settings",
   deployGuards: "deploy guards",
-  helmBriefMode: "Helm brief layout",
   modelPresets: "model presets",
   lastModelPreset: "model preset",
 };
