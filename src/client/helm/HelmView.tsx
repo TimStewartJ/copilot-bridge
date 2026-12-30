@@ -63,7 +63,7 @@ import {
 } from "./helm-api";
 import { helmColors, helmGridClass, helmPaneStatus, helmTileGridClass, splitHelmGrid, type HelmPaneStatus } from "./helm-layout";
 import { clearHelmScreen, composerLeaveWarning, updateHelmScreen } from "./helm-screen";
-import { isPaneBusy, paneSource, paneTitle, useHelmPanes, type ChatPane, type HelmPane } from "./helm-panes";
+import { isPaneBusy, isPaneEmpty, paneSource, paneTitle, useHelmPanes, type ChatPane, type HelmPane } from "./helm-panes";
 import { HelmGrip, HelmReorder, useHelmGrip } from "./HelmReorder";
 import { useHelmOrder } from "./helm-order";
 import { usePinnedChatHeaders, type PinnedChatActions } from "./PinnedChatHeaders";
@@ -88,6 +88,7 @@ const SUGGESTIONS = [
 type CreateAndSend = NonNullable<ComponentProps<typeof ChatView>["onCreateAndSend"]>;
 
 export interface HelmViewProps extends PinnedChatActions {
+  onDeleteSession: (sessionId: string, options?: { ifEmpty?: boolean }) => void;
   onPendingTaskPin: (sessionId: string | null) => void;
   exitingIds: ReadonlySet<string>;
   externallyInUse: ReadonlySet<string>;
@@ -1124,10 +1125,29 @@ export default function HelmView(props: HelmViewProps) {
     }
     props.onArchiveSession(id, archive);
   }
+  /** Nothing was sent, so only text still in the composer is worth asking about. */
+  function deleteEmptyChat(id: string) {
+    setMenuOpen(false);
+    setActionError(null);
+    if (!canLeavePane(id)) return;
+    const recording = props.getVoiceJob(id);
+    if (isActiveVoiceBackgroundJob(recording)) {
+      setActionError("Finish voice input in this chat before deleting it.");
+      return;
+    }
+    const draft = readDraft(id);
+    const unsent = !!draft?.text.trim() || !!draft?.attachments?.length || !!recording;
+    if (unsent && !window.confirm("Delete this chat and what you haven't sent?")) return;
+    props.onDeleteSession(id, { ifEmpty: true });
+  }
   function deleteChat(id: string, name: string) {
     if (window.confirm(`Delete "${name}"? This can't be undone.`)) props.onDeleteSession(id);
   }
-  const deletePane = (id: string) => deleteChat(id, byId.get(id)?.title ?? id.slice(0, 8));
+  const deletePane = (id: string) => {
+    const pane = byId.get(id);
+    if (isPaneEmpty(pane)) deleteEmptyChat(id);
+    else deleteChat(id, pane?.title ?? id.slice(0, 8));
+  };
   const menuPins = { ...pinState, setPin: async (id: string, pin: boolean) => {
     const warning = composerLeaveWarning(mountedPanes.current.get(id));
     if (warning) throw new Error(warning);
@@ -1264,10 +1284,11 @@ export default function HelmView(props: HelmViewProps) {
     if (!pane || pane.kind === "missing") return null;
     const { sessionId } = pane;
     const { archived } = pane.session;
-    const label = archived ? "Unarchive chat" : "Archive chat";
-    const Icon = archived ? ArchiveRestore : Archive;
+    const empty = isPaneEmpty(pane);
+    const label = empty ? "Delete chat" : archived ? "Unarchive chat" : "Archive chat";
+    const Icon = empty ? Trash2 : archived ? ArchiveRestore : Archive;
     const disabled = props.exitingIds.has(sessionId);
-    const onClick = () => archiveChat(sessionId, !archived);
+    const onClick = () => empty ? deleteEmptyChat(sessionId) : archiveChat(sessionId, !archived);
     return phone ? (
       <button type="button" className={DS.menu.item} disabled={disabled} onClick={onClick}>
         <Icon size={16} aria-hidden="true" />

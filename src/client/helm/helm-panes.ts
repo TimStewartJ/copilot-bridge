@@ -38,6 +38,11 @@ export function isPaneBusy(pane: ChatPane): boolean {
   return isSessionActive(pane.session) || pane.replying || !!pane.helm?.busy;
 }
 
+/** The server says whether a chat is unused: a zero turn count can still hold a summary. */
+export function isPaneEmpty(pane: HelmPane | null | undefined): boolean {
+  return pane?.kind === "chat" && !!pane.helm?.unused && !isPaneBusy(pane);
+}
+
 export function paneTitle(pane: HelmPane): string {
   return pane.title;
 }

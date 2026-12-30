@@ -163,7 +163,7 @@ function createProps() {
     getDraft: vi.fn((_key: string): typeof SENT_DRAFT | null => null),
     setDraft: vi.fn(),
     clearDraft: vi.fn(),
-    readDraft: vi.fn(() => SENT_DRAFT),
+    readDraft: vi.fn((_key: string): { text: string } | null => SENT_DRAFT),
     releaseDraft: vi.fn(),
     restoreDraft: vi.fn(),
     getVoiceJob: vi.fn<HelmViewProps["getVoiceJob"]>(() => null),
@@ -618,6 +618,37 @@ describe("HelmView", () => {
     expect(api.patchSession).toHaveBeenCalledWith(estimate.sessionId, { archived: false });
     await render();
     expect(panes()).toEqual(["Dealer quotes", "First estimate"]);
+  });
+
+  it("deletes a chat nobody has written in, and asks first only about something unsent", async ({ onTestFinished }) => {
+    const chat = conversation({});
+    state.helm = helmState({ current: chat, open: [chat, conversation({ sessionId: SESSION_B, title: null, turnCount: 0, unused: true })] });
+    const confirm = vi.fn(() => false);
+    Object.assign(window, { confirm });
+    onTestFinished(() => { Reflect.deleteProperty(window, "confirm"); });
+    await render();
+    const root = harness.dom.container;
+    const buttons = (label: string) => findAllByTag(root, "BUTTON").filter((el) => getReactProps(el)?.["aria-label"] === label);
+    expect([buttons("Archive chat").length, buttons("Delete chat").length]).toEqual([1, 1]);
+    const remove = () => harness.act(() => getReactProps(buttons("Delete chat")[0])!.onClick());
+    props.readDraft.mockImplementation((key) => key === SESSION_B ? { text: "Compare the quotes" } : null);
+    await remove();
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(props.onDeleteSession).not.toHaveBeenCalled();
+    props.readDraft.mockImplementation(() => null);
+    props.getVoiceJob.mockImplementation((id) => id === SESSION_B ? { composerKey: id, submitMode: "insert", status: "error" } : null);
+    await remove();
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(props.onDeleteSession).not.toHaveBeenCalled();
+    props.getVoiceJob.mockImplementation(() => null);
+    await remove();
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(props.onDeleteSession).toHaveBeenCalledWith(SESSION_B, { ifEmpty: true });
+    await harness.act(() => findButton(root, (p) => p["data-chat-header"] === SESSION_B)
+      .onContextMenu({ preventDefault: vi.fn(), clientX: 90, clientY: 50 }));
+    const items = findAllByTag(root, "BUTTON").map((button) => button.textContent);
+    expect(items).toContain("Delete");
+    expect(items).not.toContain("Archive");
   });
 
   it("offers no composer until both the pins and the open chats have loaded", async () => {

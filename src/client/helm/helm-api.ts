@@ -13,6 +13,8 @@ export interface HelmConversation {
   createdAt: string;
   lastActiveAt: string;
   turnCount: number;
+  /** Nobody has written here and it holds nothing, so it can be deleted without asking. */
+  unused?: true;
   busy: boolean;
   triggerActive?: boolean;
   replying: boolean;

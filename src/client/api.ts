@@ -1380,8 +1380,9 @@ export function cancelSessionModelMove(jobId: string): Promise<SessionModelMoveS
   return apiFetch<SessionModelMoveState>("/api/session-model-move/cancel", { jobId });
 }
 
-export async function deleteSession(id: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/sessions/${id}`, { method: "DELETE" });
+/** `ifEmpty` refuses once the chat has a message, such as one just sent from another device. */
+export async function deleteSession(id: string, { ifEmpty = false } = {}): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/sessions/${id}${ifEmpty ? "?ifEmpty=true" : ""}`, { method: "DELETE" });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }));
     throw new Error(err.error || res.statusText);

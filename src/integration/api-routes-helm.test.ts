@@ -61,6 +61,25 @@ describe("Helm routes", () => {
     expect(changes).toEqual([[id], []]);
   });
 
+  it("deletes an empty chat, but never one with a message or a carried-over summary", async () => {
+    const { app, ctx } = createTestApp();
+    const path = "/api/sessions/aaaaaaaa-0000-4000-8000-000000000001?ifEmpty=true";
+    const messages = vi.spyOn(ctx.sessionManager, "readMessagesFromDisk");
+    const remove = vi.spyOn(ctx.sessionManager, "deleteSession");
+    messages.mockResolvedValue({ messages: [{ id: "a" }] } as never);
+    await request(app).delete(path).expect(409);
+    messages.mockResolvedValue({ messages: [] } as never);
+    const busy = vi.spyOn(ctx.sessionManager, "isSessionBusy").mockReturnValue(true);
+    await request(app).delete(path).expect(409);
+    busy.mockReturnValue(false);
+    ctx.sessionManager.getPendingHandoffSummary = () => "What the earlier chat decided";
+    await request(app).delete(path).expect(409);
+    ctx.sessionManager.getPendingHandoffSummary = () => undefined;
+    expect(remove).not.toHaveBeenCalled();
+    await request(app).delete(path).expect(200);
+    expect(remove).toHaveBeenCalledOnce();
+  });
+
   it("hides a Multiview chat until a time and shows it again", async () => {
     const { app, ctx } = createTestApp();
     const id = "aaaaaaaa-0000-4000-8000-000000000001";

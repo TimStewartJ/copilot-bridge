@@ -1435,8 +1435,9 @@ export default function App() {
     }
   };
 
-  const handleDeleteSession = async (sessionId: string) => {
-    retireComposer(sessionId);
+  const handleDeleteSession = async (sessionId: string, options?: { ifEmpty?: boolean }) => {
+    // The server may refuse this one, and unsent work must then still be there.
+    if (!options?.ifEmpty) retireComposer(sessionId);
     const nextId = activeSessionId === sessionId ? getNextSessionId(sessionId) : null;
     // Animate out before removing
     setExitingIds((prev) => new Set(prev).add(sessionId));
@@ -1451,7 +1452,8 @@ export default function App() {
     }
     await new Promise((r) => setTimeout(r, EXIT_ANIM_MS));
     try {
-      await deleteSession(sessionId);
+      await deleteSession(sessionId, options);
+      if (options?.ifEmpty) retireComposer(sessionId);
       await Promise.all([invalidateAllSessionQueries(), invalidateTasks()]);
     } catch (err) {
       showFailure("Could not delete the chat", err);

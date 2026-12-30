@@ -413,6 +413,19 @@ describe("Helm session profiles", () => {
     expect(pins.get(elsewhere.sessionId)).toBe("/projects/site");
   });
 
+  it("calls a new chat unused until someone writes in it, but never one that carries a summary over", async () => {
+    const { helm, ctx } = createHarness();
+    const { sessionId } = await helm.createConversation();
+    const unused = async () => (await helm.getState()).open.find((entry) => entry.sessionId === sessionId)?.unused;
+    expect(await unused()).toBe(true);
+    ctx.sessionManager.getPendingHandoffSummary = () => "What the earlier chat decided";
+    expect(await unused()).toBeUndefined();
+    ctx.sessionManager.getPendingHandoffSummary = () => undefined;
+    helm.recordTurn(sessionId);
+    expect(await unused()).toBeUndefined();
+    helm.dispose();
+  });
+
   it("serves durable previews for open/pinned Helms and pinned chats and lazily backfills NULL rows", async () => {
     const { helm, ctx, copilotHome, globalBus } = createHarness();
     const openHelm = await helm.createConversation();

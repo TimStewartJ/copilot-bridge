@@ -9,6 +9,7 @@ import { stat as statAsync, readFile, rm } from "node:fs/promises";
 import { join, basename } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import type { AppContext } from "./app-context.js";
+import { holdsNothing } from "./unused-chat.js";
 import { requestEditActor } from "./task-edit-telemetry.js";
 import { registerHomeRoutes } from "./home.js";
 import { registerCalendarRoutes } from "./calendar-router.js";
@@ -3282,10 +3283,16 @@ export function createApiRouter(
     }
   });
 
-  // DELETE /sessions/:id — permanently delete a session
+  // DELETE /sessions/:id: ifEmpty=true refuses a chat that has anything to lose.
   router.delete("/sessions/:id", async (req, res) => {
     const sessionId = req.params.id;
     try {
+      if (req.query.ifEmpty === "true") {
+        const { messages } = await ctx.sessionManager.readMessagesFromDisk(sessionId, { limit: 1 });
+        if (messages.length || !holdsNothing(ctx, sessionId) || ctx.sessionManager.isSessionBusy(sessionId)) {
+          return res.status(409).json({ error: "This chat is no longer empty." });
+        }
+      }
       await deleteSessionWithOwnedState(sessionId, "route:session:delete");
       emitReadStateChanged();
       res.json({ ok: true });

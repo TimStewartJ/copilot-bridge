@@ -21,6 +21,7 @@ import { applyHelmChatProfile } from "./helm-session-profile.js";
 import { resolveSessionCreationOptions } from "../session-creation-options.js";
 import { createHelmOpenTaskChatTool } from "../tools/session-tools.js";
 import type { HelmConversationRecord, HelmStore } from "./helm-store.js";
+import { holdsNothing } from "../unused-chat.js";
 import {
   createHelmToolDefinitions,
   HELM_TOOL_NAMES,
@@ -34,6 +35,8 @@ export interface HelmConversationView {
   createdAt: string;
   lastActiveAt: string;
   turnCount: number;
+  /** Nobody has written here and it holds nothing, so it can be deleted without asking. */
+  unused?: true;
   busy: boolean;
   /** This chat owns a scheduled or running trigger, or its delivery is in progress. */
   triggerActive?: boolean;
@@ -434,6 +437,7 @@ export class HelmService {
       createdAt: record.createdAt,
       lastActiveAt: record.lastActiveAt,
       turnCount: record.turnCount,
+      ...(visible && record.turnCount === 0 && !record.lastReplyAt && holdsNothing(this.ctx, record.sessionId) ? { unused: true as const } : {}),
       busy: this.ctx.sessionManager.isSessionBusy(record.sessionId),
       triggerActive,
       replying: this.ctx.sessionManager.hasRunInFlight(record.sessionId) && !this.ctx.sessionManager.isSessionStalled(record.sessionId)
