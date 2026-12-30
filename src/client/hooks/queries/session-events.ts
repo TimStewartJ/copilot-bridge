@@ -144,6 +144,7 @@ export function projectSessionEvent(
     }
     case "session:agents":
       if (event.backgroundAgents) patch({ backgroundAgents: event.backgroundAgents });
+      if (isHelmSession) refetch(helmStateQueryKey);
       refetch(TASK_OVERVIEW_KEY);
       break;
     case "session:continuation":

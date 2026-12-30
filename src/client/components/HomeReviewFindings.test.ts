@@ -5,7 +5,7 @@ import { createDialogTestHarness, type DialogTestHarness } from "../test-dialog-
 import { advanceTimersByTimeAct, findAllByTag, getReactProps, waitTick } from "../test-react-harness";
 
 const api = vi.hoisted(() => ({ fetchReviewFindings: vi.fn(), acknowledgeReviewFinding: vi.fn() }));
-vi.mock("../api", () => api);
+vi.mock("../api", () => ({ ...api, API_BASE: "" }));
 import HomeReviewFindings from "./HomeReviewFindings";
 import { useReviewFindingsQuery } from "../hooks/queries/useReviewFindings";
 

@@ -9,6 +9,7 @@ import type { HelmViewProps } from "./HelmView";
 import type { Session, Task } from "../api";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { queryClient, queryKeys } from "../queryClient";
+import { patchSessionQueryData } from "../hooks/queries/useSessions";
 import { helmPinsQueryKey } from "./helm-pins";
 import { installDialogDom } from "../test-dialog-harness";
 
@@ -53,9 +54,8 @@ const api = vi.hoisted(() => ({
   createTaskSession: vi.fn(),
   setSessionContext: vi.fn(),
   startFreshHelm: vi.fn(),
-  archiveHelmConversation: vi.fn(),
-  resumeHelmConversation: vi.fn(),
-  deleteHelmConversation: vi.fn(),
+  fetchMultiviewHistory: vi.fn(),
+  patchSession: vi.fn(),
   putHelmHidden: vi.fn(),
   swapHelmOrder: vi.fn(async (_a: string, _b: string): Promise<string[]> => []),
   sendChatMessage: vi.fn(),
@@ -81,6 +81,7 @@ vi.mock("../api", async () => ({
   setSessionContext: api.setSessionContext,
   sendChatMessage: api.sendChatMessage,
   patchSettings: api.patchSettings,
+  patchSession: api.patchSession,
 }));
 vi.mock("../first-send-session-cleanup", () => ({ sendMaterializedFirstPrompt: api.sendMaterializedFirstPrompt }));
 const triggers = vi.hoisted(() => ({ list: vi.fn(), act: vi.fn() }));
@@ -93,8 +94,8 @@ vi.mock("../hooks/queries/useSessionModel", () => ({
   useSessionModelQuery: () => ({ data: { model: "gpt-5.6-luna" }, isLoading: false, isFetching: false, error: null, refetch: settings.refetchSessionModel }),
 }));
 vi.mock("../components/SessionModelDialog", () => ({
-  default: ({ sessionId, modelOnly, onClose }: { sessionId: string; modelOnly: boolean; onClose(): void }) =>
-    createElement("button", { onClick: onClose }, modelOnly ? `Editing ${sessionId}` : "Editing chat settings"),
+  default: ({ sessionId, onClose }: { sessionId: string; onClose(): void }) =>
+    createElement("button", { onClick: onClose }, `Editing ${sessionId}`),
 }));
 vi.mock("../components/ChatView", () => ({
   default: (props: Record<string, any>) => {
@@ -112,6 +113,7 @@ vi.mock("./helm-api", async () => {
   return {
     ...actual,
     ...api,
+    createHelmConversation: (...args: unknown[]) => pinned(api.createHelmConversation(...args)),
     fetchHelmPins: vi.fn(async () => [...state.pins]),
     importHelmPins: async (ids: string[]) => { for (const id of ids) state.pins.add(id); },
     putHelmPin: async (id: string, pinned: boolean) => pinned ? state.pins.add(id) : state.pins.delete(id),
@@ -119,12 +121,25 @@ vi.mock("./helm-api", async () => {
   };
 });
 
+/** As on the server, a Helm chat that opens is pinned. */
+async function pinned(opened: Promise<HelmConversation>) {
+  const helm = await opened;
+  state.pins.add(helm.sessionId);
+  return helm;
+}
+
+function pin(...ids: string[]) {
+  for (const id of ids) state.pins.add(id);
+  queryClient.setQueryData(helmPinsQueryKey, [...state.pins]);
+}
+
 const { default: HelmView } = await import("./HelmView");
 const { default: HelmPage } = await import("./HelmPage");
 
 function helmState(overrides: Partial<HelmState>): HelmState {
   // As on the server, the phone app's current conversation is one of the open ones.
   const open = overrides.open ?? (overrides.current ? [overrides.current] : []);
+  pin(...open.map(({ sessionId }) => sessionId));
   return { current: null, resumable: null, recent: [], ...overrides, open };
 }
 
@@ -191,21 +206,78 @@ describe("HelmView", () => {
     harness = await createReactDomHarness();
   });
 
+  // First in the file: a page imports the old browser pins only once.
+  it("restores existing task pins and archives them only when nothing is being dictated", async () => {
+    const { API_BASE } = await import("../api");
+    const saved = new Map<string, string>();
+    saved.set(`bridge:helm-pins:${API_BASE}:${SESSION_B}`, "42");
+    saved.set(`bridge:helm-pins:/staging/other:${SESSION_A}`, "41");
+    state.helm = helmState({ current: conversation({}) });
+    queryClient.removeQueries({ queryKey: helmPinsQueryKey });
+    Object.assign(window, {
+      localStorage: {
+        get length() { return saved.size; }, key: (i: number) => [...saved.keys()][i],
+        getItem: (k: string) => saved.get(k), setItem: (k: string, v: string) => saved.set(k, v),
+      },
+    });
+    props.sessions = [{ sessionId: SESSION_B, summary: "First estimate", runState: "idle",
+      linkedTaskIds: ["survey"], triggerSummary: { count: 0, runningCount: 0, nextRunAt: null } }];
+    props.tasks = [survey];
+    props.externallyInUse.add(SESSION_B);
+    const root = harness.dom.container;
+    const panes = () => findAllByTag(root, "SECTION").map((el) => getReactProps(el)?.["aria-label"]);
+    const click = (label: string, within: unknown = root) => harness.act(() => findButton(within, (p) => p["aria-label"] === label).onClick());
+    await render();
+    await waitUntilAct(harness.act, () => panes().length === 2);
+    expect(panes()).toEqual(["Morning triage", "First estimate"]);
+    const archive = "Archive chat";
+    props.getVoiceJob.mockImplementation((id) => id === SESSION_B ? { composerKey: id, submitMode: "insert", status: "transcribing" } : null);
+    await render();
+    await click("Preview First estimate · Roof repair");
+    const header = () => getReactProps(findAllByTag(root, "A").find(el => el.textContent?.includes("First estimate")))!;
+    expect(header().href).toBe(`/tasks/survey/sessions/${SESSION_B}`);
+    const openMenu = () => harness.act(() => header().onContextMenu({ preventDefault: vi.fn(), clientX: 90, clientY: 50 }));
+    await openMenu();
+    expect(root.textContent).toContain("Unlink from Task");
+    await harness.act(() => findButton(root, (_, text) => text === "Archive").onClick());
+    await click(archive, findAllByTag(root, "SECTION")[1]);
+    expect(props.onArchiveSession).not.toHaveBeenCalled();
+    await click("Close preview");
+    props.getVoiceJob.mockImplementation(() => null);
+    await render();
+    await click(archive, findAllByTag(root, "SECTION")[1]);
+    expect(props.onArchiveSession).toHaveBeenCalledWith(SESSION_B, true);
+    props.exitingIds.add(SESSION_B);
+    await render();
+    expect(state.chatViews[SESSION_B]!.newWorkDisabled).toBe(true);
+    expect(state.chatViews[SESSION_A]!.newWorkDisabled).toBe(false);
+    props.exitingIds.delete(SESSION_B);
+    await render();
+    expect(state.chatViews[SESSION_B]).toMatchObject({ warmOnOpen: false, externallyInUse: true, emptyState: undefined, composerKey: SESSION_B });
+    await click("Unpin from Multiview", findAllByTag(root, "SECTION")[1]);
+    expect(panes()).toEqual(["Morning triage"]);
+    for (const mutation of Object.values(api)) expect(mutation).not.toHaveBeenCalled();
+  });
+
   it("creates the conversation with the first message and keeps the view mounted through it", async () => {
     state.helm = helmState({});
-    api.createHelmConversation.mockResolvedValue(conversation({ sessionId: SESSION_B, turnCount: 0, title: null }));
+    const created = conversation({ sessionId: SESSION_B, turnCount: 0, title: null });
+    let finishCreating!: (value: HelmConversation) => void;
+    api.createHelmConversation.mockReturnValueOnce(new Promise((resolve) => { finishCreating = resolve; }));
     api.sendMaterializedFirstPrompt.mockResolvedValue(undefined);
     await render();
     expect(state.chatViewProps).toMatchObject({ sessionId: null, composerKey: HELM_DRAFT_COMPOSER_KEY });
 
     const onSessionCreated = vi.fn();
-    await harness.act(() => state.chatViewProps!.onCreateAndSend(
-      "what needs me?",
-      undefined,
-      "interactive",
-      "client-1",
-      onSessionCreated,
-    ));
+    let sent!: Promise<void>;
+    await harness.act(() => {
+      sent = state.chatViewProps!.onCreateAndSend("what needs me?", undefined, "interactive", "client-1", onSessionCreated);
+    });
+    // A refetch can name the chat before the request that is creating it returns.
+    await harness.act(() => { state.helm = helmState({ current: created }); });
+    await render();
+    expect(state.chatViewProps).toMatchObject({ sessionId: null });
+    await harness.act(async () => { finishCreating(created); await sent; });
     expect(api.createHelmConversation).toHaveBeenCalledOnce();
     expect(onSessionCreated).toHaveBeenCalledWith(SESSION_B);
     // The server applies the New chats choice, including effort and context.
@@ -253,13 +325,11 @@ describe("HelmView", () => {
   it("offers the way back after opening fresh, and resumes it", async () => {
     const earlier = conversation({});
     state.helm = helmState({ resumable: earlier, recent: [earlier] });
-    api.resumeHelmConversation.mockResolvedValue({ ...earlier });
     await render();
     const resume = findButton(harness.dom.container, (_props, text) => text.includes("Pick up where you left off"));
     await harness.act(() => resume.onClick());
-    await waitUntilAct(harness.act, () => (state.helm as HelmState).current?.sessionId === SESSION_A);
-    expect(api.resumeHelmConversation).toHaveBeenCalledWith(SESSION_A);
-    expect((state.helm as HelmState).recent).toEqual([]);
+    await waitUntilAct(harness.act, () => state.chatViewProps?.sessionId === SESSION_A);
+    expect(api.patchSession).toHaveBeenCalledWith(SESSION_A, { archived: false });
   });
 
   it("starts as an ordinary Helm chat with the chat mic", async () => {
@@ -292,7 +362,6 @@ describe("HelmView", () => {
     await waitUntilAct(harness.act, () => (state.helm as HelmState).open.length === 2);
 
     expect(api.startFreshHelm).not.toHaveBeenCalled();
-    expect(api.deleteHelmConversation).not.toHaveBeenCalled();
     expect((state.helm as HelmState).open.map((entry) => entry.sessionId)).toEqual([SESSION_A, SESSION_B]);
     expect(api.setSessionContext).not.toHaveBeenCalled();
     props.tasks = [survey];
@@ -347,7 +416,6 @@ describe("HelmView", () => {
     const first = conversation({});
     const second = conversation({ sessionId: SESSION_B, title: "Dealer quotes", createdAt: "2026-09-18T08:30:00.000Z", lastActiveAt: "2026-09-18T08:45:00.000Z" });
     state.helm = helmState({ current: first, open: [first, second] });
-    api.archiveHelmConversation.mockResolvedValue(helmState({ current: null, open: [first], recent: [second] }));
     await render();
 
     const a = state.chatViews[SESSION_A]!;
@@ -368,9 +436,7 @@ describe("HelmView", () => {
 
     const archive = findButton(paneB, (buttonProps) => buttonProps["aria-label"] === "Archive chat");
     await harness.act(() => archive.onClick());
-    await waitUntilAct(harness.act, () => (state.helm as HelmState).open.length === 1);
-    expect(api.archiveHelmConversation).toHaveBeenCalledWith(SESSION_B);
-    expect(api.deleteHelmConversation).not.toHaveBeenCalled();
+    expect(props.onArchiveSession).toHaveBeenCalledWith(SESSION_B, true);
   });
 
   it("hides a chat, opens it from the list without unhiding it, and never sends the fresh composer to it", async () => {
@@ -399,6 +465,7 @@ describe("HelmView", () => {
 
     await harness.act(() => state.chatViews.draft!.onSubmitVoiceCapture({ composerKey: HELM_DRAFT_COMPOSER_KEY, audio: { size: 1 }, submitMode: "autosend" }));
     expect(api.createHelmConversation).toHaveBeenCalledOnce();
+    state.pins.delete(SESSION_B);
     state.helm = helmState({ current: chat, open: [chat], hidden: { [SESSION_A]: until } });
     await render();
 
@@ -413,14 +480,12 @@ describe("HelmView", () => {
     expect(panes()).toEqual(["Morning triage"]);
   });
 
-  it("swaps only the chosen slot even when every pane is pinned and activity changes", async () => {
+  it("swaps only the chosen slot even when activity changes", async () => {
     await harness.cleanup();
     harness = await createReactDomHarness({ installDom: installDialogDom });
     const open = Array.from("ABCDEFG", (id) => conversation({ sessionId: id, title: id, preview: { text: `Reply ${id}`, tone: "normal" }, waiting: id === "G" }));
     state.helm = helmState({ open });
     const pins = open.map(({ sessionId }) => sessionId);
-    state.pins = new Set(pins);
-    queryClient.setQueryData(helmPinsQueryKey, pins);
     const show = () => harness.render(createElement(QueryClientProvider, { client: queryClient },
       createElement(MemoryRouter, { initialEntries: ["/helm"] }, createElement(HelmView, props))));
     const panes = () => findAllByTag(harness.dom.container, "SECTION");
@@ -502,80 +567,68 @@ describe("HelmView", () => {
     expect(harness.dom.container.textContent).toContain("no longer in Multiview");
   });
 
-  it("restores existing task pins and keeps automatic and recent Helm toggles independent of session ownership", async () => {
-    const { API_BASE } = await import("../api");
-    const saved = new Map<string, string>();
-    saved.set(`bridge:helm-pins:${API_BASE}:${SESSION_B}`, "42");
-    saved.set(`bridge:helm-pins:/staging/other:${SESSION_A}`, "41");
-    queryClient.removeQueries({ queryKey: helmPinsQueryKey });
-    Object.assign(window, {
-      localStorage: {
-        get length() { return saved.size; }, key: (i: number) => [...saved.keys()][i],
-        getItem: (k: string) => saved.get(k), setItem: (k: string, v: string) => saved.set(k, v),
-      },
-    });
-    const recent = conversation({ sessionId: "cccccccc-0000-4000-8000-000000000003", title: "Yesterday" });
-    state.helm = helmState({ current: conversation({}), recent: [recent] });
-    props.sessions = [{ sessionId: SESSION_B, summary: "First estimate", runState: "idle",
-      linkedTaskIds: ["survey"], triggerSummary: { count: 0, runningCount: 0, nextRunAt: null } }];
+  it("gives a Helm chat the menu of any other chat, and brings any archived one back", async ({ onTestFinished }) => {
+    await harness.cleanup();
+    harness = await createReactDomHarness({ installDom: installDialogDom });
+    const chat = conversation({ chat: { runState: "idle", eventLogSizeBytes: 2048 } });
+    const other = conversation({ sessionId: SESSION_B, title: "Dealer quotes" });
+    state.helm = helmState({ current: chat, open: [chat, other] });
+    const confirm = vi.fn(() => false);
+    Object.assign(window, { confirm });
+    onTestFinished(() => { Reflect.deleteProperty(window, "confirm"); });
     props.tasks = [survey];
-    props.externallyInUse.add(SESSION_B);
+    await render();
     const root = harness.dom.container;
     const panes = () => findAllByTag(root, "SECTION").map((el) => getReactProps(el)?.["aria-label"]);
-    const click = (label: string, within: unknown = root) => harness.act(() => findButton(within, (p) => p["aria-label"] === label).onClick());
-    await render();
-    await waitUntilAct(harness.act, () => panes().length === 2);
-    expect(panes()).toEqual(["First estimate", "Morning triage"]);
-    const archive = "Archive and unpin chat";
-    expect(findAllByTag(root, "BUTTON").filter((button) => getReactProps(button)?.["aria-label"] === archive)).toHaveLength(1);
-    props.getVoiceJob.mockImplementation((id) => id === SESSION_B ? { composerKey: id, submitMode: "insert", status: "transcribing" } : null);
-    await render();
-    await click("Preview First estimate · Roof repair");
-    const header = () => getReactProps(findAllByTag(root, "A").find(el => el.textContent?.includes("First estimate")))!;
-    expect(header().href).toBe(`/tasks/survey/sessions/${SESSION_B}`);
-    const openMenu = () => harness.act(() => header().onContextMenu({ preventDefault: vi.fn(), clientX: 90, clientY: 50 }));
-    await openMenu();
-    expect(root.textContent).toContain("Unlink from Task");
-    await harness.act(() => findButton(root, (_, text) => text === "Archive").onClick());
-    await click(archive);
-    expect(props.onArchiveSession).not.toHaveBeenCalled();
-    await click("Close preview");
-    props.getVoiceJob.mockImplementation(() => null);
-    await render();
-    await click(archive, findAllByTag(root, "SECTION")[0]);
-    expect(props.onArchiveSession).toHaveBeenCalledWith(SESSION_B, true);
-    props.exitingIds.add(SESSION_B);
-    await render();
-    expect(state.chatViews[SESSION_B]!.newWorkDisabled).toBe(true);
-    expect(state.chatViews[SESSION_A]!.newWorkDisabled).toBe(false);
-    props.exitingIds.delete(SESSION_B);
-    await render();
-    expect(state.chatViews[SESSION_B]).toMatchObject({ warmOnOpen: false, externallyInUse: true, emptyState: undefined, composerKey: SESSION_B });
-    await click("Pin to Helm multi-view");
-    expect(state.chatViews[SESSION_A]!.warmOnOpen).toBe(false);
+    const open = () => harness.act(() => findButton(root, (p) => p["data-chat-header"] === SESSION_A)
+      .onContextMenu({ preventDefault: vi.fn(), clientX: 90, clientY: 50 }));
+    const pick = (label: string) => harness.act(() => findButton(root, (_, text) => text === label).onClick());
+    await open();
+    const items = findAllByTag(root, "BUTTON").map((button) => button.textContent);
+    expect(items).toEqual(expect.arrayContaining(["Select", "Unpin from Multiview", "Hide until…", "Reload MCPs", "Fork", "Archive", "Link to Task…", "Delete"]));
+    await pick("Fork");
+    expect(props.onForkChat).toHaveBeenCalledWith(SESSION_A, undefined);
+    await open();
+    await pick("Delete");
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(props.onDeleteSession).not.toHaveBeenCalled();
+    await open();
+    await pick("Change Model...");
+    expect(root.textContent).toContain(`Editing ${SESSION_A}`);
+
+    await open();
+    const recording = vi.spyOn(findAllByTag(root, "SECTION")[0], "querySelector").mockReturnValue({ dataset: { draftInFlight: "busy" } });
+    await pick("Unpin from Multiview");
     expect(panes()).toHaveLength(2);
-    await click("Unpin from Helm multi-view", findAllByTag(root, "SECTION")[1]);
-    expect(panes()).toHaveLength(2);
-    await click("Unpin from Helm multi-view");
-    expect(panes()).toEqual(["Morning triage"]);
-    await click("Helm chat history");
-    await click("Pin to Helm multi-view: Yesterday (cccccccc)");
-    await harness.render(null);
+    recording.mockRestore();
+    await pick("Unpin from Multiview");
+    await waitUntilAct(harness.act, () => panes().length === 1);
+    expect(panes()).toEqual(["Dealer quotes"]);
+    expect(findAllByTag(root, "HEADER")[0]!.textContent).toMatch(/^(Brief)?Dealer quotes/);
+    const estimate: Session = { sessionId: "cccccccc-0000-4000-8000-000000000003", summary: "First estimate", archived: true,
+      archivedAt: "2026-09-18T09:00:00.000Z", linkedTaskIds: ["survey"], triggerSummary: { count: 0, runningCount: 0, nextRunAt: null } };
+    api.fetchMultiviewHistory.mockResolvedValue([estimate]);
+    await harness.act(() => findButton(root, (p) => p["aria-label"] === "Multiview history").onClick());
+    await waitUntilAct(harness.act, () => root.textContent!.includes("Roof repair · Archived"));
+    // A live update visits every cached list, this one included.
+    expect(() => patchSessionQueryData(queryClient, [estimate.sessionId], { summary: "First estimate" })).not.toThrow();
+    api.patchSession.mockImplementation(async () => { props.sessions = [{ ...estimate, archived: false }]; });
+    await harness.act(() => findButton(root, (p) => p["aria-label"] === "Bring back First estimate").onClick());
+    await waitUntilAct(harness.act, () => state.pins.has(estimate.sessionId));
+    expect(api.patchSession).toHaveBeenCalledWith(estimate.sessionId, { archived: false });
     await render();
-    expect(panes()).toEqual(["Yesterday", "Morning triage"]);
-    expect(state.chatViews[recent.sessionId]!.warmOnOpen).toBe(false);
-    for (const mutation of Object.values(api)) expect(mutation).not.toHaveBeenCalled();
+    expect(panes()).toEqual(["Dealer quotes", "First estimate"]);
   });
 
   it("offers no composer until both the pins and the open chats have loaded", async () => {
-    queryClient.removeQueries({ queryKey: helmPinsQueryKey });
     const { fetchHelmPins } = await import("./helm-api");
     let loadPins!: (ids: string[]) => void;
     vi.mocked(fetchHelmPins).mockReturnValueOnce(new Promise((resolve) => { loadPins = resolve; }));
     state.helm = helmState({ open: [conversation({})] });
+    queryClient.removeQueries({ queryKey: helmPinsQueryKey });
     await render();
     expect(state.chatViewMounts).toBe(0);
-    await harness.act(async () => loadPins([]));
+    await harness.act(async () => loadPins([SESSION_A]));
     await waitUntilAct(harness.act, () => state.chatViewMounts > 0);
     expect(Object.keys(state.chatViews)).toEqual([SESSION_A]);
   });
@@ -610,8 +663,7 @@ describe("HelmView", () => {
 
   it("banners a pinned chat's unread completed reply, not mid-turn activity or an empty idle", async () => {
     device.phone = true;
-    state.pins.add(SESSION_B);
-    queryClient.setQueryData(helmPinsQueryKey, [SESSION_B]);
+    pin(SESSION_B);
     const current = conversation({});
     const old = "2026-09-18T09:00:00.000Z";
     const progress = "2026-09-18T09:05:00.000Z";
@@ -652,8 +704,7 @@ describe("HelmView", () => {
 
   it("opens a loading pin in its task without replaying the desktop pane link", async () => {
     state.helm = helmState({ current: conversation({}) });
-    state.pins.add(SESSION_B);
-    queryClient.setQueryData(helmPinsQueryKey, [SESSION_B]);
+    pin(SESSION_B);
     props.tasks = [{ ...survey, activeSessionIds: [SESSION_B] }];
     const paths: string[] = [];
     const createHref = (to: To) => typeof to === "string" ? to : createPath(to);
@@ -674,6 +725,21 @@ describe("HelmView", () => {
     await harness.act(() => getReactProps(title)!.onClick({ button: 0, preventDefault: vi.fn() }));
     await show();
     expect(paths).toEqual(["/helm", `/tasks/survey/sessions/${SESSION_B}`]);
+  });
+
+  it.each([false, true])("lets a chat that did not load leave Multiview from its menu (phone: %s)", async (phone) => {
+    device.phone = phone;
+    state.helm = helmState({ current: conversation({}) });
+    pin(SESSION_B);
+    await render();
+    const root = harness.dom.container;
+    await harness.act(() => findButton(root, (p) => p["data-chat-header"] === SESSION_B)
+      .onContextMenu({ preventDefault: vi.fn(), clientX: 90, clientY: 50 }));
+    const items = findAllByTag(root, "BUTTON").map((button) => button.textContent);
+    expect(items).toEqual(expect.arrayContaining(["Copy Session ID", "Unpin from Multiview", "Hide until…"]));
+    expect(items).not.toContain("Fork");
+    await harness.act(() => findButton(root, (_, text) => text === "Unpin from Multiview").onClick());
+    await waitUntilAct(harness.act, () => !queryClient.getQueryData<string[]>(helmPinsQueryKey)?.includes(SESSION_B));
   });
 
   it("waits for a linked phone pin rather than offering the open Helm's composer", async () => {
@@ -709,7 +775,7 @@ describe("HelmView", () => {
     const open = (pane: unknown) => {
       const button = monitor(pane)!;
       const siblings = findAllByTag(button.parentNode, "BUTTON");
-      expect(getReactProps(siblings[siblings.indexOf(button) + 1])?.["aria-label"]).toBe("Pin to Helm multi-view");
+      expect(getReactProps(siblings[siblings.indexOf(button) + 1])?.["aria-label"]).toBe("Unpin from Multiview");
       return harness.act(() => getReactProps(button)!.onClick({ currentTarget: button }));
     };
     expect(panes.map((pane) => monitor(pane)?.textContent)).toEqual(["1", "2"]);
@@ -725,6 +791,7 @@ describe("HelmView", () => {
     await open(panes[0]);
     await click("Resume");
     expect(triggers.act).toHaveBeenLastCalledWith({ action: "resume", id: "a" });
+    state.pins.delete(SESSION_A);
     state.helm = helmState({ open: [second] });
     await render();
     expect(root.textContent).not.toContain("Forecast");
@@ -780,7 +847,7 @@ describe("HelmView", () => {
     const root = harness.dom.container;
     const pane = findAllByTag(root, "SECTION").find((el) => getReactProps(el)?.["aria-label"] === next.title)!;
     const mounts = state.chatViewMounts;
-    await harness.act(() => findButton(pane, p => p["aria-label"] === "Preview Last departure · Open Helm").onClick());
+    await harness.act(() => findButton(pane, p => p["aria-label"] === "Preview Last departure · Helm").onClick());
     const preview = () => findAllByTag(pane, "DIV").find(el => getReactProps(el)?.role === "dialog");
     expect(getReactProps(findAllByTag(preview(), "A")[0])?.href).toBe(`/sessions/${SESSION_B}`);
     expect(state.chatViews[SESSION_B]!.urlOwner).toBe(true);
@@ -867,8 +934,7 @@ describe("HelmView", () => {
         "pinned-task-chat": { text: "Last train leaves at 8:45.", tone: "normal" },
       },
     });
-    state.pins = new Set(["pinned-task-chat"]);
-    queryClient.setQueryData(helmPinsQueryKey, ["pinned-task-chat"]);
+    pin("pinned-task-chat");
     const viewProps = { ...props, sessions: [pinnedChat] as unknown as HelmViewProps["sessions"], tasks: tasks as unknown as HelmViewProps["tasks"] };
 
     // Phone tile shows both task context and server-computed reply preview.
@@ -880,8 +946,6 @@ describe("HelmView", () => {
 
     // Desktop Overflow renders the same unified preview without fetching history.
     device.phone = false;
-    state.pins = new Set(["A", "B", "C", "D", "E", "F", "pinned-task-chat"]);
-    queryClient.setQueryData(helmPinsQueryKey, ["A", "B", "C", "D", "E", "F", "pinned-task-chat"]);
     await harness.render(createElement(QueryClientProvider, { client: queryClient },
       createElement(MemoryRouter, { initialEntries: ["/helm"] }, createElement(HelmView, viewProps))));
     const overflow = findAllByTag(harness.dom.container, "SECTION").find((s) => getReactProps(s)?.["aria-label"] === "Overflow");
@@ -929,7 +993,7 @@ describe("HelmView", () => {
 
     const header = findAllByTag(harness.dom.container, "HEADER")[0];
     expect(header?.textContent).toContain("Morning triage");
-    expect(header?.textContent).toContain("4 turns");
+    expect(header?.textContent).toContain("Helm · ");
     // Off screen until the menu opens; the menu's opener is marked when the line reports a problem.
     expect(state.chatViewProps!.statusLineTarget).toBeNull();
     await harness.act(() => state.chatViewProps!.onStatusLineProblemChange(true));
@@ -943,9 +1007,9 @@ describe("HelmView", () => {
     const dialog = findButton(harness.dom.container, (_props, text) => text === `Editing ${SESSION_A}`);
     await harness.act(() => dialog.onClick());
     await harness.act(() => menu.onClick());
-    const recent = findButton(harness.dom.container, (_props, text) => text.startsWith("Helm chat history"));
+    const recent = findButton(harness.dom.container, (_props, text) => text.startsWith("Multiview history"));
     await harness.act(() => recent.onClick());
     expect(state.chatViewProps!.statusLineTarget).toBeNull();
-    expect(findAllByTag(harness.dom.container, "DIV").some((div) => getReactProps(div)?.["aria-label"] === "Helm chat history")).toBe(true);
+    expect(findAllByTag(harness.dom.container, "DIV").some((div) => getReactProps(div)?.["aria-label"] === "Multiview history")).toBe(true);
   });
 });

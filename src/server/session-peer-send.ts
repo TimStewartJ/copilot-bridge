@@ -109,7 +109,7 @@ export async function sendSessionPeer(ctx: AppContext, caller: PeerCaller, args:
   if (caller.via === "api") {
     for (const id of [caller.sessionId, sessionId]) {
       if (isAnnexSession(id) || (isUnlistedSessionId(id) && !isScratchSessionId(id))
-        || ctx.helmStore?.isHelmSession(id) || ctx.helmThinkerStore?.isRunSession(id)) {
+        || ctx.helmThinkerStore?.isRunSession(id)) {
         throw new PeerSendError("invalid", "Use ordinary local chats or API scratch chats for peer messages.");
       }
     }

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { BridgeToolsMcpServer } from "../../agent-tools-mcp/server.js";
+import { createTaskStore, type TaskStore } from "../../task-store.js";
 import { defineBridgeTool } from "../../agent-tools-mcp/adapter.js";
 import { createEventBusRegistry } from "../../event-bus.js";
 import { createMcpServerStore } from "../../mcp-server-store.js";
@@ -65,6 +66,7 @@ function createManager(
     defaultTurnEffort?: () => string | undefined;
     computerUsePluginDirectory?: string;
     conversationContext?: SessionConfigProfile["conversationContext"];
+    taskStore?: TaskStore;
   } = {},
 ) {
   const db = setupTestDb();
@@ -118,7 +120,7 @@ function createManager(
     globalBus: createTestBus(),
     eventBusRegistry: createEventBusRegistry(),
     sessionTitles: createSessionTitlesStore(db),
-    taskStore: { findTaskBySessionId: vi.fn().mockReturnValue(null), getTask: vi.fn().mockReturnValue(null), listTasks: vi.fn().mockReturnValue([]), unlinkSession: vi.fn() } as any,
+    taskStore: options.taskStore ?? { findTaskBySessionId: vi.fn().mockReturnValue(null), getTask: vi.fn().mockReturnValue(null), listTasks: vi.fn().mockReturnValue([]), unlinkSession: vi.fn() } as any,
     config: { sessionMcpServers: {} },
     mcpServerStore,
     bridgeToolsMcpServer,
@@ -173,8 +175,8 @@ describe("SessionManager with the Helm profile", () => {
         expect(config.systemMessage.content).toMatch(/<helm>Helm's guidance<\/helm>$/);
         expect(config.tools.map((tool: { name: string }) => tool.name)).toEqual(expect.arrayContaining(["staging_deploy", "task_list", "bridge_overview"]));
         expect(config.availableTools).toBeUndefined();
-        expect(config.excludedTools).toEqual(expect.arrayContaining(["ask_user", "staging_deploy"]));
-        expect(config.excludedTools).not.toContain("playbook_select");
+        expect(config.excludedTools).toContain("staging_deploy");
+        for (const tool of ["ask_user", "playbook_select"]) expect(config.excludedTools).not.toContain(tool);
         // Helm picks playbooks like any chat; its own playbook is where every conversation starts.
         expect(config.systemMessage.sections.guidelines.content).toContain("playbook_select");
         expect(config.disabledSkills).toContain("helm");
@@ -346,6 +348,36 @@ describe("SessionManager with the Helm profile", () => {
     } finally {
       await manager.gracefulShutdown();
       db.close();
+    }
+  });
+
+  it("tells a task chat with Helm on about its task as well as its role", async () => {
+    const helmId = crypto.randomUUID();
+    const taskDb = setupTestDb();
+    const tasks = createTaskStore(taskDb, createTestBus());
+    const { id } = tasks.createTask("Garden plan");
+    tasks.updateTask(id, { instructions: "Native plants only.", notes: "Beds are measured." });
+    tasks.linkSession(id, helmId);
+    const { manager, backend, db } = createManager(new Set([helmId]), { taskStore: tasks });
+    try {
+      await manager.initialize();
+      await manager.createSession({ expectedSessionId: helmId });
+      const session = await backend.createSession.mock.results[0]!.value;
+      await manager.startWorkAndWaitForDelivery(helmId, "What next?");
+      const [{ prompt }] = session.send.mock.calls[0]!;
+      expect(prompt).toContain("Garden plan");
+      expect(prompt).toContain("Beds are measured.");
+      await vi.waitFor(() => expect(manager.isSessionBusy(helmId)).toBe(false));
+      manager.invalidateSessionConfig(helmId, "test");
+      await manager.awaitPendingConfigRefresh(helmId);
+      await manager.warmSession(helmId);
+      const { content } = backend.resumeSession.mock.calls.at(-1)![1].systemMessage;
+      expect(content).toContain("Native plants only.");
+      expect(content).toContain("<helm>Helm's guidance</helm>");
+    } finally {
+      await manager.gracefulShutdown();
+      db.close();
+      taskDb.close();
     }
   });
 

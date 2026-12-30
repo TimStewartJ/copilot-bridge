@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Loader2, RotateCw } from "lucide-react";
+import { Loader2, RotateCw, ShipWheel } from "lucide-react";
 import {
   fetchModels,
   patchSessionModel,
   putSessionPlaybook,
   refreshModels,
+  setSessionHelm,
   type CopilotContextTier,
   type ModelInfo,
   type ReasoningEffort,
@@ -14,10 +15,10 @@ import {
   type SessionPlaybookView,
 } from "../api";
 import { queryClient, queryKeys } from "../queryClient";
-import { DS } from "../design/tokens";
-import { Button, FormRow } from "../design/primitives";
+import { DS, cx } from "../design/tokens";
+import { Button, FormRow, Switch } from "../design/primitives";
 import { useModalDialog } from "./shared/useModalDialog";
-import { LaunchModelSelect, LaunchOptionRow } from "./shared/LaunchOptionControls";
+import { LaunchOptionRow } from "./shared/LaunchOptionControls";
 import ModelPresetPicker from "./shared/ModelPresetPicker";
 import PlaybookSelect from "./shared/PlaybookSelect";
 import {
@@ -35,6 +36,8 @@ import { modelSupportsLongContext } from "../../shared/copilot-context.js";
 import { formatReasoningEffortLabel } from "../reasoning-effort";
 import { useSessionModelQuery } from "../hooks/queries/useSessionModel";
 import { formatSessionModelLabel } from "../lib/session-model";
+import { isAnnexSession } from "../../shared/annex";
+import { refreshContextQueries } from "./ContextLensControl";
 import ModelSwitchCompactionPrompt, { MODEL_SWITCH_COMPACTION_TITLE } from "./ModelSwitchCompactionPrompt";
 
 const DIALOG_TITLE = "Change model";
@@ -89,13 +92,12 @@ export default function SessionModelDialog({
   sessionSummary,
   busy,
   inTask = false,
-  modelOnly = false,
+  helm = false,
   onSwitchSettled,
   onClose,
 }: {
   sessionId: string;
   /** Change just this conversation, without playbooks or shared preset memory. */
-  modelOnly?: boolean;
   onSwitchSettled?: () => void;
   /** Shown after the dialog's explanation so the user can tell which chat they are changing. */
   sessionSummary?: string;
@@ -103,6 +105,8 @@ export default function SessionModelDialog({
   busy: boolean;
   /** Clearing a chat's playbook override falls back to its task's pin when inside a task. */
   inTask?: boolean;
+  /** Whether the chat has the Helm role now. */
+  helm?: boolean;
   onClose: () => void;
 }) {
   const initialState = queryClient.getQueryData<SessionModelState>(queryKeys.sessionModel(sessionId));
@@ -114,6 +118,7 @@ export default function SessionModelDialog({
   const [reasoningDraft, setReasoningDraft] = useState<"" | ReasoningEffort>("");
   const [contextTierDraft, setContextTierDraft] = useState<"" | CopilotContextTier>(initialState?.contextTier ?? "");
   const [playbookDraft, setPlaybookDraft] = useState(() => playbookDraftFromView(initialState?.playbook));
+  const [helmDraft, setHelmDraft] = useState<boolean | null>(null);
   const [modelSwitchSaving, setModelSwitchSaving] = useState(false);
   const [modelSwitchError, setModelSwitchError] = useState<string | null>(null);
   const [modelSwitchConfirmation, setModelSwitchConfirmation] = useState<PendingModelSwitchConfirmation | null>(null);
@@ -129,10 +134,11 @@ export default function SessionModelDialog({
   }, []);
 
   const modelDialogQuery = useSessionModelQuery(sessionId);
-  const playbooksQuery = usePlaybooksQuery({ enabled: !modelOnly });
+  const playbooksQuery = usePlaybooksQuery();
   const currentPlaybookView = modelDialogQuery.data?.playbook ?? initialState?.playbook;
   const currentPlaybookDraft = playbookDraftFromView(currentPlaybookView);
-  const playbookChanged = !modelOnly && playbookDraft !== currentPlaybookDraft;
+  const playbookChanged = playbookDraft !== currentPlaybookDraft;
+  const helmChanged = helmDraft !== null && helmDraft !== helm;
   const inheritedPlaybookLabel = !canClearChatPlaybook(currentPlaybookView)
     ? playbookViewLabel(currentPlaybookView, playbooksQuery.data)
     : undefined;
@@ -176,7 +182,7 @@ export default function SessionModelDialog({
     !!reasoningDraft
     && (!supportedReasoningEfforts || supportedReasoningEfforts.includes(reasoningDraft));
   // Memory is shared with the new-chat picker.
-  const modelPresetMemory = useModelPresets({ enabled: !modelOnly });
+  const modelPresetMemory = useModelPresets();
   const dialogPresetSlot = modelPresetDraft
     ?? modelPresetMemory.findSlotForModel(modelDraft, availableModels);
   /** Applies a pick to the drafts; keeps remembered effort/context the model still supports. */
@@ -219,6 +225,7 @@ export default function SessionModelDialog({
         && (canKeepCurrentReasoningEffort || reasoningDraftCanBeSubmitted || !supportedReasoningEfforts)
       )
       || playbookChanged
+      || helmChanged
     );
 
   const loadModelOptions = useCallback(async (forceRefresh = false) => {
@@ -284,6 +291,16 @@ export default function SessionModelDialog({
     label: modelSwitchConfirmation ? MODEL_SWITCH_COMPACTION_TITLE : DIALOG_TITLE,
   });
 
+  const savePlaybookAndHelm = useCallback(async () => {
+    if (playbookChanged) {
+      projectSessionPlaybook(queryClient, sessionId, await putSessionPlaybook(sessionId, playbookDraft || null));
+    }
+    if (helmChanged) {
+      await setSessionHelm(sessionId, helmDraft);
+      void refreshContextQueries(queryClient, sessionId);
+    }
+  }, [helmChanged, helmDraft, playbookChanged, playbookDraft, sessionId]);
+
   const submitModelSwitch = useCallback(async (
     request: ModelSwitchRequest,
     compactionDecision?: SessionModelCompactionDecision,
@@ -328,7 +345,7 @@ export default function SessionModelDialog({
         current?.playbook ? { ...nextState, playbook: current.playbook } : nextState
       ));
       void queryClient.invalidateQueries({ queryKey: queryKeys.sessionUsageMetrics(sessionId), exact: true });
-      if (!modelOnly && dialogPresetSlot) {
+      if (dialogPresetSlot) {
         modelPresetMemory.remember({
           slot: dialogPresetSlot,
           modelId: savedModelId,
@@ -336,10 +353,7 @@ export default function SessionModelDialog({
           contextTier: nextContextTier,
         });
       }
-      if (playbookChanged) {
-        const nextPlaybook = await putSessionPlaybook(sessionId, playbookDraft || null);
-        projectSessionPlaybook(queryClient, sessionId, nextPlaybook);
-      }
+      await savePlaybookAndHelm();
       closeAfterSave = true;
     } catch (error) {
       if (mountedRef.current) setModelSwitchError(getErrorMessage(error));
@@ -355,11 +369,9 @@ export default function SessionModelDialog({
     modelDialogQuery.data?.reasoningEffort,
     dialogPresetSlot,
     modelPresetMemory,
-    modelOnly,
     onSwitchSettled,
     onClose,
-    playbookChanged,
-    playbookDraft,
+    savePlaybookAndHelm,
     selectedDialogDisablesReasoning,
   ]);
 
@@ -380,13 +392,12 @@ export default function SessionModelDialog({
       || (submittedReasoningEffort !== undefined && submittedReasoningEffort !== currentReasoningEffort)
       || (submittedContextTier !== undefined && submittedContextTier !== (currentContext || "default"));
 
-    if (playbookChanged && (!model || !modelChanged)) {
+    if ((playbookChanged || helmChanged) && (!model || !modelChanged)) {
       setModelSwitchSaving(true);
       setModelSwitchError(null);
       let closeAfterSave = false;
       try {
-        const nextPlaybook = await putSessionPlaybook(sessionId, playbookDraft || null);
-        projectSessionPlaybook(queryClient, sessionId, nextPlaybook);
+        await savePlaybookAndHelm();
         closeAfterSave = true;
       } catch (error) {
         if (mountedRef.current) setModelSwitchError(getErrorMessage(error));
@@ -410,8 +421,9 @@ export default function SessionModelDialog({
     modelDialogQuery.data?.model,
     modelDraft,
     onClose,
+    helmChanged,
     playbookChanged,
-    playbookDraft,
+    savePlaybookAndHelm,
     reasoningDraft,
     reasoningDraftCanBeSubmitted,
     canKeepCurrentReasoningEffort,
@@ -453,154 +465,154 @@ export default function SessionModelDialog({
       onClick={closeModelDialog}
     >
       <div
-        className={`${DS.surface.dialog} w-full max-w-md space-y-4 p-5 ${modelOnly ? "max-h-full overflow-y-auto" : ""}`}
+        className={cx(DS.surface.dialog, "flex max-h-full w-full max-w-md flex-col")}
         onClick={(event) => event.stopPropagation()}
       >
-        <div>
-          <div className={DS.text.title}>{DIALOG_TITLE}</div>
-          <p className={`mt-1 ${DS.text.prose}`}>
-            Changes apply only to this session.
-            {sessionSummary ? ` ${sessionSummary}` : ""}
-          </p>
-        </div>
-
-        <div className="text-[13px]">
-          <span className="text-text-muted">Current model</span>
-          <span className="ml-2 text-text-primary">
-            {modelDialogQuery.error
-              ? "Unable to load current model"
-              : formatSessionModelLabel(modelDialogQuery.data, modelOptions)}
-          </span>
-        </div>
-
-        <div className="space-y-3">
-          <div className="space-y-1.5">
-            {modelOptionsError ? (
-              <div className="text-xs text-error" role="alert">
-                <div>Failed to load models: {modelOptionsError}</div>
-                <Button size="sm" variant="danger" className="-ml-2.5 mt-1" onClick={() => loadModelOptions()}>Retry</Button>
-              </div>
-            ) : modelOptionsLoading ? (
-              <div className={`flex h-10 items-center text-[13px] md:h-9 ${DS.motion.live}`} role="status">
-                Loading models...
-              </div>
-            ) : modelOnly ? (
-              <LaunchModelSelect id="session-model" ariaLabel="Model for this chat" models={availableModels}
-                value={modelDraft} placeholderLabel="Choose a model" placeholderDisabled disabled={modelSwitchSaving}
-                unlistedModelId={availableModels.some((entry) => entry.id === modelDraft) ? undefined : modelDraft}
-                onChange={(id) => {
-                  modelDialogTouchedRef.current = true;
-                  setModelDraft(id);
-                  const efforts = availableModels.find((entry) => entry.id === id)?.supportedReasoningEfforts;
-                  setReasoningDraft(efforts?.find((effort) => effort === dialogSelectedReasoningEffort) ?? "");
-                }} />
-            ) : (
-              <ModelPresetPicker
-                idPrefix="session-model"
-                showSlotLabels
-                models={availableModels}
-                selectedModelId={modelDraft}
-                selectedPresetSlot={dialogPresetSlot}
-                globalDefaultModelId={modelPresetMemory.globalDefaultModelId}
-                presets={modelPresetMemory.presets}
-                disabled={modelSwitchSaving}
-                onSelectPreset={handleDialogPresetChange}
-                onSelectModel={handleDialogModelChange}
-              />
-            )}
-            {!modelOptionsError && (
-              <button
-                type="button"
-                onClick={() => { void loadModelOptions(true); }}
-                disabled={modelOptionsLoading || modelSwitchSaving}
-                className={`${DS.button.base} ${DS.button.size.sm} ${DS.button.variant.ghost} -ml-2.5`}
-              >
-                <RotateCw className={`h-3 w-3 ${modelOptionsLoading ? "animate-spin" : ""}`} aria-hidden="true" />
-                Refresh model list
-              </button>
-            )}
+        <div className="min-h-0 space-y-4 overflow-y-auto p-5">
+          <div>
+            <div className={DS.text.title}>{DIALOG_TITLE}</div>
+            <p className={`mt-1 ${DS.text.prose}`}>
+              Changes apply only to this session.
+              {sessionSummary ? ` ${sessionSummary}` : ""}
+            </p>
           </div>
 
-          {!selectedDialogDisablesReasoning && (
+          <div className="text-[13px]">
+            <span className="text-text-muted">Current model</span>
+            <span className="ml-2 text-text-primary">
+              {modelDialogQuery.error
+                ? "Unable to load current model"
+                : formatSessionModelLabel(modelDialogQuery.data, modelOptions)}
+            </span>
+          </div>
+
+          <div className="space-y-3">
             <div className="space-y-1.5">
+              {modelOptionsError ? (
+                <div className="text-xs text-error" role="alert">
+                  <div>Failed to load models: {modelOptionsError}</div>
+                  <Button size="sm" variant="danger" className="-ml-2.5 mt-1" onClick={() => loadModelOptions()}>Retry</Button>
+                </div>
+              ) : modelOptionsLoading ? (
+                <div className={`flex h-10 items-center text-[13px] md:h-9 ${DS.motion.live}`} role="status">
+                  Loading models...
+                </div>
+              ) : (
+                <ModelPresetPicker
+                  idPrefix="session-model"
+                  showSlotLabels
+                  models={availableModels}
+                  selectedModelId={modelDraft}
+                  selectedPresetSlot={dialogPresetSlot}
+                  globalDefaultModelId={modelPresetMemory.globalDefaultModelId}
+                  presets={modelPresetMemory.presets}
+                  disabled={modelSwitchSaving}
+                  onSelectPreset={handleDialogPresetChange}
+                  onSelectModel={handleDialogModelChange}
+                />
+              )}
+              {!modelOptionsError && (
+                <button
+                  type="button"
+                  onClick={() => { void loadModelOptions(true); }}
+                  disabled={modelOptionsLoading || modelSwitchSaving}
+                  className={`${DS.button.base} ${DS.button.size.sm} ${DS.button.variant.ghost} -ml-2.5`}
+                >
+                  <RotateCw className={`h-3 w-3 ${modelOptionsLoading ? "animate-spin" : ""}`} aria-hidden="true" />
+                  Refresh model list
+                </button>
+              )}
+            </div>
+
+            {!selectedDialogDisablesReasoning && (
+              <div className="space-y-1.5">
+                <LaunchOptionRow
+                  ariaLabel="Effort for this session"
+                  options={dialogReasoningOptions}
+                  selectedValue={dialogSelectedReasoningEffort}
+                  onChange={(value) => {
+                    modelDialogTouchedRef.current = true;
+                    setReasoningDraft(value ?? "");
+                  }}
+                  disabled={modelSwitchSaving}
+                />
+                {!canKeepCurrentReasoningEffort && currentEffortLookupReady && currentReasoningEffort && (
+                  <div className="text-xs text-text-faint">
+                    Current: {formatReasoningEffortLabel(currentReasoningEffort, currentDialogModel)}
+                    {" (not supported by selected model)"}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {dialogContextOptions.length > 0 && (
               <LaunchOptionRow
-                ariaLabel="Effort for this session"
-                options={dialogReasoningOptions}
-                selectedValue={dialogSelectedReasoningEffort}
+                ariaLabel="Context for this session"
+                options={dialogContextOptions}
+                selectedValue={dialogSelectedContextTier}
                 onChange={(value) => {
                   modelDialogTouchedRef.current = true;
-                  setReasoningDraft(value ?? "");
+                  setContextTierDraft(value ?? "");
                 }}
                 disabled={modelSwitchSaving}
               />
-              {!canKeepCurrentReasoningEffort && currentEffortLookupReady && currentReasoningEffort && (
-                <div className="text-xs text-text-faint">
-                  Current: {formatReasoningEffortLabel(currentReasoningEffort, currentDialogModel)}
-                  {" (not supported by selected model)"}
-                </div>
-              )}
+            )}
+
+            <FormRow
+              label="Playbook"
+              htmlFor="session-playbook"
+              help={!playbookChanged && playbookSourceLabel ? `Set by ${playbookSourceLabel}` : undefined}
+            >
+              <PlaybookSelect
+                id="session-playbook"
+                inputSize="sm"
+                playbooks={playbooksQuery.data ?? []}
+                value={playbookDraft}
+                emptyLabel={playbookEmptyLabel}
+                includeDirect
+                disabled={modelSwitchSaving}
+                onValueChange={(value) => {
+                  playbookTouchedRef.current = true;
+                  setPlaybookDraft(value);
+                }}
+              />
+            </FormRow>
+          </div>
+        </div>
+        <div className="shrink-0 space-y-3 px-5 pb-5 pt-2">
+          {modelSwitchError && (
+            <div className="text-xs text-error" role="alert">
+              {modelSwitchError}
             </div>
           )}
-
-          {dialogContextOptions.length > 0 && (
-            <LaunchOptionRow
-              ariaLabel="Context for this session"
-              options={dialogContextOptions}
-              selectedValue={dialogSelectedContextTier}
-              onChange={(value) => {
-                modelDialogTouchedRef.current = true;
-                setContextTierDraft(value ?? "");
-              }}
-              disabled={modelSwitchSaving}
-            />
+          {busy && (
+            <div className="text-xs text-text-faint" role="status">
+              This session is working. You can save once it is idle.
+            </div>
           )}
-
-          {!modelOnly && <FormRow
-            label="Playbook"
-            htmlFor="session-playbook"
-            help={!playbookChanged && playbookSourceLabel ? `Set by ${playbookSourceLabel}` : undefined}
-          >
-            <PlaybookSelect
-              id="session-playbook"
-              inputSize="sm"
-              playbooks={playbooksQuery.data ?? []}
-              value={playbookDraft}
-              emptyLabel={playbookEmptyLabel}
-              includeDirect
+          <div className="flex items-center justify-end gap-2">
+            {!isAnnexSession(sessionId) && (
+              <div className="mr-auto flex min-w-0 items-center gap-2.5">
+                <label htmlFor="session-helm" className="flex min-w-0 items-center gap-1.5 text-[13px] text-text-secondary">
+                  <ShipWheel size={14} aria-hidden="true" className="shrink-0 text-text-faint" />Helm
+                </label>
+                <Switch id="session-helm" title="Helm's instructions and tools" checked={helmDraft ?? helm}
+                  disabled={modelSwitchSaving} onChange={(event) => setHelmDraft(event.target.checked)} />
+              </div>
+            )}
+            <button
+              type="button"
+              className={`${DS.button.base} ${DS.button.size.md} ${DS.button.variant.ghost}`}
+              onClick={closeModelDialog}
               disabled={modelSwitchSaving}
-              onValueChange={(value) => {
-                playbookTouchedRef.current = true;
-                setPlaybookDraft(value);
-              }}
-            />
-          </FormRow>}
-        </div>
-
-        {modelSwitchError && (
-          <div className="text-xs text-error" role="alert">
-            {modelSwitchError}
+            >
+              Cancel
+            </button>
+            <Button variant="primary" busy={modelSwitchSaving} onClick={() => handleSaveModelSwitch()}
+              disabled={!canSaveModelSwitch} title={busy ? "This session is busy" : undefined}>
+              Save
+            </Button>
           </div>
-        )}
-
-        {busy && (
-          <div className="text-xs text-text-faint" role="status">
-            This session is working. You can save once it is idle.
-          </div>
-        )}
-
-        <div className="flex justify-end gap-2">
-          <button
-            type="button"
-            className={`${DS.button.base} ${DS.button.size.md} ${DS.button.variant.ghost}`}
-            onClick={closeModelDialog}
-            disabled={modelSwitchSaving}
-          >
-            Cancel
-          </button>
-          <Button variant="primary" busy={modelSwitchSaving} onClick={() => handleSaveModelSwitch()}
-            disabled={!canSaveModelSwitch} title={busy ? "This session is busy" : undefined}>
-            Save
-          </Button>
         </div>
       </div>
     </div>

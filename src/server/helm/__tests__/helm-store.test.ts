@@ -3,12 +3,13 @@ import { setupTestDb } from "../../__tests__/helpers.js";
 import { createSessionMetaStore } from "../../session-meta-store.js";
 import { initializeChatTriggerRetirement } from "../../triggers/retirement.js";
 import { createTriggerStore } from "../../triggers/store.js";
-import { createHelmStore } from "../helm-store.js";
+import { createHelmStore, pinHelmChatsOnce } from "../helm-store.js";
 
 const A = "aaaaaaaa-0000-4000-8000-000000000001";
 const B = "bbbbbbbb-0000-4000-8000-000000000002";
 const C = "cccccccc-0000-4000-8000-000000000003";
 const D = "dddddddd-0000-4000-8000-000000000004";
+const E = "eeeeeeee-0000-4000-8000-000000000005";
 
 describe("helm store", () => {
   it("creates conversations and keeps exactly one current", () => {
@@ -23,7 +24,7 @@ describe("helm store", () => {
     store.create(B, "2026-09-18T11:00:00.000Z");
     expect(store.getCurrent()?.sessionId).toBe(B);
     expect(store.list().map((record) => [record.sessionId, record.isCurrent])).toEqual([[B, true], [A, false]]);
-    expect(store.listOpen().map((record) => record.sessionId)).toEqual([A, B]);
+    expect(store.listByAge().map((record) => record.sessionId)).toEqual([A, B]);
 
     store.setCurrent(A);
     expect(store.list().filter((record) => record.isCurrent).map((record) => record.sessionId)).toEqual([A]);
@@ -67,12 +68,41 @@ describe("helm store", () => {
     expect(desktop.isHelmSession(B)).toBe(false);
   });
 
-  it("promotes a Helm conversation to a pinned task session without retiring its triggers", () => {
+  it("records once that every Helm chat was in Multiview, and lists the archived ones to return to", () => {
+    const db = setupTestDb();
+    const store = createHelmStore(db);
+    const meta = createSessionMetaStore(db);
+    store.create(B, "2026-09-18T11:00:00.000Z");
+    store.importPins([C]);
+    store.create(A, "2026-09-18T10:00:00.000Z");
+    store.create(D, "2026-09-18T12:00:00.000Z");
+    meta.setArchived(D, true);
+    pinHelmChatsOnce(db);
+    expect(store.listPins()).toEqual([C, A, B]);
+    expect(store.listArchivedPins()).toEqual([D]);
+    // A chat given the role later is not pinned by the next start.
+    store.setPin(A, "unpinned");
+    store.create(E);
+    pinHelmChatsOnce(db);
+    expect(store.listPins()).toEqual([C, B]);
+
+    // Ordinary chats count too; one that was never pinned does not, even if told to unpin.
+    meta.setArchived(C, true);
+    store.setPin(E, "unpinned");
+    meta.setArchived(E, true);
+    expect(store.listArchivedPins().sort()).toEqual([C, D]);
+    // Coming back is the caller's to pin, and leaves the history.
+    meta.setArchived(C, false);
+    expect(store.listPins()).toEqual([B]);
+    expect(store.listArchivedPins()).toEqual([D]);
+  });
+
+  it("makes a Helm conversation a task chat without changing its pin or retiring its triggers", () => {
     const db = setupTestDb();
     const store = createHelmStore(db);
     const triggers = createTriggerStore(db);
 
-    expect(store.promoteToTaskSession(A)).toEqual({ promoted: false, pinnedPosition: null, wasCurrent: false });
+    expect(store.release(A)).toEqual({ released: false, wasCurrent: false });
 
     store.create(A, "2026-09-18T10:00:00.000Z");
     store.create(B, "2026-09-18T11:00:00.000Z");
@@ -89,10 +119,8 @@ describe("helm store", () => {
       nextRunAt: "2026-09-18T12:10:00.000Z",
     }, "2026-09-18T12:00:00.000Z");
 
-    const promoted = store.promoteToTaskSession(C);
-    expect(promoted.promoted).toBe(true);
-    expect(promoted.wasCurrent).toBe(true);
-    expect(typeof promoted.pinnedPosition).toBe("number");
+    store.setPin(C, "pinned");
+    expect(store.release(C)).toEqual({ released: true, wasCurrent: true });
     expect(store.isHelmSession(C)).toBe(false);
     expect(store.get(C)).toBeUndefined();
     expect(store.listPins()).toEqual([C]);
@@ -110,9 +138,7 @@ describe("helm store", () => {
       nextRunAt: "2026-09-18T12:20:00.000Z",
     }, "2026-09-18T12:05:00.000Z").status).toBe("active");
 
-    // Promoting a closed Helm conversation removes ownership without pinning it.
-    db.prepare("UPDATE helm_conversations SET isOpen = 0, isCurrent = 0 WHERE sessionId = ?").run(B);
-    expect(store.promoteToTaskSession(B)).toEqual({ promoted: true, pinnedPosition: null, wasCurrent: false });
+    expect(store.release(B)).toEqual({ released: true, wasCurrent: false });
     expect(store.isHelmSession(B)).toBe(false);
     expect(store.listPins()).toEqual([C]);
   });
@@ -129,14 +155,12 @@ describe("helm store", () => {
     for (const id of [A, B, C]) expect(store.setHidden(id, until)).toBe(true);
     expect(store.listPins()).toEqual([A, B, C]);
 
-    // Unpinning leaves an open Helm in Multiview, so only the ordinary chat loses its time.
-    store.setPin(A, "unpinned");
     store.setPin(B, "unpinned");
     store.setPin(B, "pinned");
     expect(store.listHidden()).toEqual({ [A]: until, [C]: until });
 
     // Moving to a task or restarting fresh keeps the chat hidden under its new identity.
-    store.promoteToTaskSession(A);
+    store.release(A);
     store.replaceSessionSlot(C, D);
     expect(store.listHidden()).toEqual({ [A]: until, [D]: until });
 
@@ -155,12 +179,10 @@ describe("helm store", () => {
     const db = setupTestDb();
     const desktop = createHelmStore(db);
     const phone = createHelmStore(db);
-    desktop.importPins([A, B]);
-    desktop.create(C);
+    desktop.importPins([A, B, C]);
     expect(desktop.swapOrder(A, D)).toBe(false);
     expect(desktop.listOrder()).toEqual([]);
 
-    // Pins come first by default, then open Helm chats.
     expect(desktop.swapOrder(A, C)).toBe(true);
     expect(phone.listOrder()).toEqual([C, B, A]);
 
@@ -221,12 +243,14 @@ describe("helm store", () => {
       replacedPin: false,
       replacedHelm: true,
     });
-    expect(helm.listOpen().map((record) => record.sessionId)).toEqual([A, D, C]);
+    expect(helm.listByAge().filter((record) => record.isOpen).map((record) => record.sessionId)).toEqual([A, D, C]);
     expect(helm.getCurrent()).toMatchObject({ sessionId: D, isOpen: true, isCurrent: true, turnCount: 0, card });
     expect(helm.get(B)).toMatchObject({ sessionId: B, isOpen: false, isCurrent: false, turnCount: 1, card });
     expect(helm.isHelmSession(D)).toBe(true);
     expect(helm.isHelmSession(B)).toBe(true);
-    expect(helm.replaceSessionSlot(B, C)).toEqual({ replacedPin: false, replacedHelm: false });
+    // The replaced chat keeps its role, and a second fresh start carries it over too.
+    expect(helm.replaceSessionSlot(B, E)).toEqual({ replacedPin: false, replacedHelm: true });
+    expect(helm.isHelmSession(E)).toBe(true);
     expect(helm.replaceSessionSlot(D, D)).toEqual({ replacedPin: false, replacedHelm: false });
 
     // Real SQLite triggers and boot sweeps must keep oldSessionId's active triggers alive.

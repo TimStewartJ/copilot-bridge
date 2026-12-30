@@ -17,7 +17,7 @@ function optionalString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() && value.length <= 200 ? value.trim() : undefined;
 }
 
-export function createHelmRouter(helm: HelmService): express.Router {
+export function createHelmRouter(helm: HelmService, readSessions: (ids: readonly string[]) => Promise<unknown[]>): express.Router {
   const router = express.Router();
 
   router.get("/", async (_req, res) => {
@@ -32,6 +32,15 @@ export function createHelmRouter(helm: HelmService): express.Router {
     res.set("Cache-Control", "no-store");
     try {
       res.json(helm.listPins());
+    } catch (error) {
+      sendError(res, error);
+    }
+  });
+
+  /** Archived chats that were in Multiview, as chat list rows. */
+  router.get("/history", async (_req, res) => {
+    try {
+      res.json({ sessions: await readSessions(helm.listArchivedPins()) });
     } catch (error) {
       sendError(res, error);
     }

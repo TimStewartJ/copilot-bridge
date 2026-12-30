@@ -67,9 +67,6 @@ export function applyHelmSessionProfile<T extends Record<string, unknown>>(base:
   } as unknown as T;
 }
 
-/** Helm asks in its reply, as its guidance says, so it gets no form tool. */
-export const HELM_CHAT_EXCLUDED_TOOLS = ["ask_user"] as const;
-
 /** Adds Helm's tools to a chat. */
 export function applyHelmChatProfile<T extends Record<string, unknown>>(
   base: T,
@@ -78,11 +75,9 @@ export function applyHelmChatProfile<T extends Record<string, unknown>>(
   const own = createNativeBridgeTools(options.tools);
   const ownNames = new Set(own.map((tool) => tool.name));
   const baseTools = Array.isArray(base.tools) ? (base.tools as Array<{ name: string }>).filter((tool) => !ownNames.has(tool.name)) : [];
-  const excluded = Array.isArray(base.excludedTools) ? (base.excludedTools as string[]) : [];
   return {
     ...base,
     clientName: HELM_CLIENT_NAME,
     tools: [...baseTools, ...own],
-    excludedTools: [...new Set([...excluded, ...HELM_CHAT_EXCLUDED_TOOLS])],
   } as unknown as T;
 }

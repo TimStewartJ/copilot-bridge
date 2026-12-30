@@ -67,7 +67,7 @@ export function buildCaptureRequest(
   const changed = servers.some(({ id }) => isServerOn(id, choices, defaultIds) !== defaultIds.includes(id));
   return {
     chatType: choices.chatType,
-    ...(choices.chatType === "task" && choices.taskId ? { taskId: choices.taskId } : {}),
+    ...(choices.taskId ? { taskId: choices.taskId } : {}),
     ...(choices.model ? { model: choices.model } : {}),
     ...(choices.disabledTools.length > 0 ? { disabledTools: [...choices.disabledTools].sort() } : {}),
     ...(changed

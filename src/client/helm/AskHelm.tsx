@@ -6,7 +6,8 @@ import type { HelmCard } from "../../shared/helm-card";
 import { Button, Details, StatusIcon } from "../design/primitives";
 import { DS, cx } from "../design/tokens";
 import { useToast } from "../useToast";
-import { createHelmConversation, helmStateQueryKey, upsertOpen, type HelmState } from "./helm-api";
+import { createHelmConversation } from "./helm-api";
+import { showInMultiview } from "./helm-pins";
 
 export function AskHelm({ card }: { card: HelmCard }) {
   const navigate = useNavigate();
@@ -18,10 +19,7 @@ export function AskHelm({ card }: { card: HelmCard }) {
     try {
       const conversation = await createHelmConversation({ card });
       if (!conversation.card) throw new Error("The card wasn't attached. Refresh Home and try again.");
-      // A state read started before creation must not replace the new pane with the old set.
-      await cache.cancelQueries({ queryKey: helmStateQueryKey });
-      cache.setQueryData<HelmState>(helmStateQueryKey, (previous) => previous && upsertOpen(previous, conversation));
-      void cache.invalidateQueries({ queryKey: helmStateQueryKey });
+      await showInMultiview(cache, conversation);
       navigate(`/helm?c=${encodeURIComponent(conversation.sessionId)}`);
     } catch (error) {
       showToast({ tone: "error", title: "Couldn't open Helm", description: error instanceof Error ? error.message : String(error) });

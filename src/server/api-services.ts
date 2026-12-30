@@ -124,6 +124,7 @@ export function createApiServices(ctx: AppContext, options: ApiServiceOptions = 
           lastActivityAt: activity,
           linkedTaskIds: Array.isArray(session.linkedTaskIds) ? session.linkedTaskIds : [],
           intentText: session.intentText ?? null,
+          ...(session.helm === true ? { helm: true } : {}),
           ...(typeof session.triggeredBy === "string" ? { triggeredBy: session.triggeredBy } : {}),
           ...(typeof session.scheduleName === "string" && session.scheduleName ? { scheduleName: session.scheduleName } : {}),
         };

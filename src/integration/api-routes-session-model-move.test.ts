@@ -172,9 +172,11 @@ describe("session model move routes", () => {
       listSessionsFromDisk: async () => [
         { sessionId: SESSIONS.first, summary: "Chat first", modifiedTime: "2026-01-03T00:00:00.000Z" },
         { sessionId: SESSIONS.second, summary: "Chat second", modifiedTime: "2026-01-01T00:00:00.000Z" },
+        { sessionId: helmNew, modifiedTime: "2026-01-02T00:00:00.000Z" },
+        { sessionId: helmArchived, modifiedTime: "2026-01-04T00:00:00.000Z" },
       ],
     });
-    // An untitled Helm chat with no turns yet: hidden from the chat list but already on a model.
+    // An untitled Helm chat with no turns yet is still listed, and already on a model.
     ctx.helmStore!.create(helmNew, "2026-01-02T00:00:00.000Z");
     ctx.helmStore!.create(helmArchived, "2026-01-04T00:00:00.000Z");
     ctx.sessionMetaStore.setArchived(helmArchived, true);

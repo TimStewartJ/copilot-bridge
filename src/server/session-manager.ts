@@ -302,7 +302,7 @@ import {
 import { cancelScheduledRestartResume, type InterruptedRun } from "./restart-resume.js";
 import { deleteCliSessionStoreRows, sweepLeakedCliSessionStoreRows } from "./cli-session-store.js";
 import { createDisposableTitleSessionId, DISPOSABLE_TITLE_SESSION_ID_PREFIX } from "./session-name-generator.js";
-import { createListedSessionId } from "./unlisted-sessions.js";
+import { createListedSessionId, isUnlistedSessionId } from "./unlisted-sessions.js";
 import { buildCopilotClientOptions, resolveBridgeCopilotGitHubToken } from "./copilot-client-options.js";
 import type { CopilotAccount, CopilotAccountsStatus } from "../shared/copilot-accounts.js";
 import { authAccountKey } from "./copilot-accounts.js";
@@ -814,6 +814,12 @@ interface SessionResumeLifecycleOptions {
   isCancelled?: () => boolean;
   beforeResume?: () => void | Promise<void>;
   flushPendingEviction?: boolean;
+}
+
+export class SessionHelmError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
 }
 
 export class SessionHistoryUndoError extends Error {
@@ -3233,8 +3239,7 @@ export class SessionManager {
 
   /** What a new interactive chat gets and is first sent. Creates, stores and announces nothing. */
   describeNewChat(options: NewChatDescriptionOptions): NewChatDescription {
-    const { sessionId, profile } = options;
-    const task = profile ? null : options.task;
+    const { sessionId, profile, task } = options;
     const provenance = new PromptProvenance();
     const definitions = this.eligibleNativeBridgeToolDefinitions();
     const nativeBridgeTools = createNativeBridgeTools(definitions, { deferRarelyUsed: true });
@@ -5385,17 +5390,8 @@ export class SessionManager {
 
       this.requireAgentsSettled(sessionId);
       const { previousTaskIds, task } = this.deps.taskStore.setSessionTask(sessionId, normalizedTaskId);
-      let promotedFromHelm = false;
-      if (normalizedTaskId !== null && this.deps.helmStore?.isHelmSession(sessionId)) {
-        const promotion = this.deps.helmStore.promoteToTaskSession(sessionId);
-        promotedFromHelm = promotion.promoted;
-        if (promotedFromHelm) {
-          if (this.deps.sessionPlaybookStore?.get(sessionId)?.playbook === HELM_PLAYBOOK) {
-            this.deps.sessionPlaybookStore.clear(sessionId);
-          }
-          this.deps.onHelmPresentationChanged?.(sessionId);
-        }
-      }
+      // Joining a first task ends the role; one turned on inside a task moves with the chat.
+      const promotedFromHelm = normalizedTaskId !== null && !previousTaskIds.length && this.releaseHelmRole(sessionId);
 
       const targetCwd = explicitCwd
         ?? this.workspaceController.resolveAvailableTaskOrNeutralCwd(task?.cwd);
@@ -5429,6 +5425,41 @@ export class SessionManager {
         promotedFromHelm,
         deferredReload,
       };
+    });
+  }
+
+  /** The caller invalidates the chat's config, which carries the role. */
+  releaseHelmRole(sessionId: string): boolean {
+    if (!this.deps.helmStore?.release(sessionId).released) return false;
+    if (this.deps.sessionPlaybookStore?.get(sessionId)?.playbook === HELM_PLAYBOOK) this.deps.sessionPlaybookStore.clear(sessionId);
+    this.deps.onHelmPresentationChanged?.(sessionId);
+    return true;
+  }
+
+  /** Turns Helm's role and tools on or off for a chat, from its next message. */
+  async setSessionHelm(sessionId: string, enabled: boolean): Promise<void> {
+    await this.withContextMutationLock(sessionId, async () => {
+      const store = this.deps.helmStore;
+      if (!store || isAnnexSession(sessionId) || isUnlistedSessionId(sessionId) || this.deps.isThinkerRunSession?.(sessionId)) {
+        throw new SessionHelmError("Helm can't be used in this chat.", 400);
+      }
+      if (!await this.sessionExists(sessionId)) throw new SessionHelmError("Chat not found.", 404);
+      if (store.isHelmSession(sessionId) === enabled) return;
+      // A running turn keeps its tools, and its reply would be filed under the new role.
+      if (this.isSessionBusy(sessionId) || this.isSessionCreatingOrDeleting(sessionId) || this.agentRegistry.hasProtectedAgents(sessionId)) {
+        throw new SessionHelmError("Wait for this chat to finish first.", 409);
+      }
+      if (enabled) {
+        const activity = this.deps.sessionMetaStore?.getMeta(sessionId)?.lastVisibleActivityAt;
+        store.create(sessionId, activity, undefined, { turnCount: activity ? 1 : 0, current: false });
+        if (activity) store.recordReply(sessionId, activity);
+        this.deps.onHelmPresentationChanged?.(sessionId);
+      } else this.releaseHelmRole(sessionId);
+      this.invalidateSessionConfig(sessionId, "helm role changed");
+      this.resetTurnContext(sessionId);
+      await this.awaitPendingConfigRefresh(sessionId);
+      // Without an id, which would refresh only the active lists.
+      this.deps.globalBus.emit({ type: "sessions:changed" });
     });
   }
 
@@ -5508,6 +5539,7 @@ export class SessionManager {
     const duration = Date.now() - t0;
     let linkedTaskForFork = false;
     let pinnedFork = false;
+    let helmFork = false;
     try {
       // Pin workspace and task before first resume so the fork starts in its target context.
       this.persistSessionWorkspace(result.sessionId, forkCwd);
@@ -5515,11 +5547,18 @@ export class SessionManager {
         this.deps.taskStore.setSessionTask(result.sessionId, targetTask.id);
         linkedTaskForFork = true;
       }
+      // Before the first resume, which gives a Helm chat its role and tools.
+      const sourceHelm = targetTask ? undefined : this.deps.helmStore?.get(sourceSessionId);
+      if (sourceHelm) {
+        this.deps.helmStore!.create(result.sessionId, undefined, undefined, { turnCount: sourceHelm.turnCount, current: false });
+        helmFork = true;
+      }
       const sourcePlaybook = this.deps.sessionPlaybookStore?.get(sourceSessionId);
-      if (sourcePlaybook && !(hasTargetTaskOverride && sourcePlaybook.playbook === HELM_PLAYBOOK)) {
+      if (sourcePlaybook && !(targetTask && sourcePlaybook.playbook === HELM_PLAYBOOK)) {
         this.deps.sessionPlaybookStore?.set(result.sessionId, sourcePlaybook.playbook, sourcePlaybook.source);
       }
-      if (options.pinInMultiview && this.deps.helmStore) {
+      // Like any new Helm chat, a fork of one opens in Multiview.
+      if ((options.pinInMultiview ?? helmFork) && this.deps.helmStore) {
         if (this.deps.helmStore.setPin(result.sessionId, "pinned") === "changed") {
           pinnedFork = true;
           this.deps.onHelmPresentationChanged?.(result.sessionId);
@@ -5543,8 +5582,9 @@ export class SessionManager {
           this.deps.taskStore.setSessionTask(result.sessionId, null);
         } catch { /* best-effort */ }
       }
-      if (pinnedFork && this.deps.helmStore) {
+      if ((pinnedFork || helmFork) && this.deps.helmStore) {
         try {
+          this.deps.helmStore.remove(result.sessionId);
           this.deps.helmStore.setPin(result.sessionId, "deleted");
           this.deps.onHelmPresentationChanged?.(result.sessionId);
         } catch { /* best-effort */ }
@@ -6978,10 +7018,10 @@ export class SessionManager {
   /** The bridge_context block to put in front of this user message, if anything changed. */
   private prepareBridgeContext(sessionId: string): { block?: string; commit(): void } {
     const none = { commit: () => {} };
-    // Profiled chats (Helm and its looks) have no task and read the Bridge through their own tools.
+    // Helm's looks read the Bridge through their own tools.
     const profile = this.deps.resolveSessionProfile?.(sessionId);
     if (profile && !profile.usesPlaybooks) return this.prepareProfileContext(sessionId, profile);
-    const task = profile ? null : this.findLinkedTask(sessionId) ?? null;
+    const task = this.findLinkedTask(sessionId) ?? null;
     const delivered = this.deliveredTurnContext.get(sessionId) ?? { generation: 0, hashes: emptyBridgeContextHashes() };
     this.deliveredTurnContext.set(sessionId, delivered);
     const { changed, block } = selectBridgeContext(this.deps, {

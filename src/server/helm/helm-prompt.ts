@@ -38,7 +38,6 @@ export function buildHelmChatGuidance(options: { timeZone: string; defaultWorkMo
     "- Single task conversation: attach this chat to the task with session_set_context so the user's conversation and decisions carry straight into the task while keeping its Multiview slot, OR fork into the task with session_fork_to_task to keep this overview thread separate.",
     `- Kicking off multiple independent tasks in parallel: use session_open_task_chat to launch detached task chats pinned in Multiview with no relay loop. Detached task chats use the user's default model${options.defaultWorkModel ? ` (${options.defaultWorkModel})` : ""} unless the user asks for another; use list_models to find stronger ones when requested. Give each detached chat a complete, self-contained prompt and confirm briefly which chat has it.`,
     "- Direct session management: use answer_session_question once the user gives the answer, mark_sessions_read when they have heard about replies or ask to clear them, archive_sessions to tidy finished chats, and stop_session to stop a running chat once the user confirms. Keep Bridge tidy when asked: create and update tasks, momentum, actions, triggers, and docs.",
-    "- You have no form tool here: ask the user your questions in your reply.",
     "",
     "Linking to Bridge:",
     "- Bridge renders links to its own things as live chips and cards. Whenever you name a session, task or doc in chat, link it: [title](bridge://session/<ref>), [title](bridge://task/<taskId>), [title](bridge://doc/<path>). Tool results include ready-made links.",

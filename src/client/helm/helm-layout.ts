@@ -63,7 +63,7 @@ export function orderPanes<T extends Pick<HelmConversation, "sessionId">>(open: 
 /** The shared order decides, not this device's focus or activity. `keep` never leaves the grid. */
 export function splitHelmGrid<T extends PaneActivity>(
   open: readonly T[],
-  options: { focusedId: string | null; pins: ReadonlySet<string>; isUnread: (conversation: T) => boolean; order?: readonly string[]; keep?: ReadonlySet<string>; phone?: boolean },
+  options: { focusedId: string | null; isUnread: (conversation: T) => boolean; order?: readonly string[]; keep?: ReadonlySet<string>; phone?: boolean },
 ): { grid: T[]; overflow: T[]; automaticTarget?: T } {
   const ordered = orderPanes(open, options.order);
   if (options.phone || open.length <= HELM_GRID_MAX) return { grid: ordered, overflow: [] };
@@ -71,10 +71,10 @@ export function splitHelmGrid<T extends PaneActivity>(
   const chosen = new Set([...ordered].sort((a, b) => Number(kept(b)) - Number(kept(a))).slice(0, HELM_GRID_MAX - 1));
   const grid = ordered.filter(pane => chosen.has(pane));
   const overflow = ordered.filter(pane => !chosen.has(pane));
-  // Prefer an unpinned, unfocused, idle pane; on a tie use the slot beside the list.
+  // Prefer an unfocused, idle pane; on a tie use the slot beside the list.
   const replaceable = (pane: T) => {
     const status = helmPaneStatus(pane, options.isUnread(pane));
-    return (options.pins.has(pane.sessionId) ? 0 : 6) + (pane.sessionId === options.focusedId ? 0 : 3)
+    return (pane.sessionId === options.focusedId ? 0 : 3)
       + (status === "idle" ? 2 : status === "waiting" ? 0 : 1);
   };
   return { grid, overflow, automaticTarget: grid.reduce((a, b) => replaceable(a) > replaceable(b) ? a : b) };

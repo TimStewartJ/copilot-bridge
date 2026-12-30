@@ -1,6 +1,6 @@
 import { useCallback } from "react";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { API_BASE } from "../api";
+import { API_BASE, type Session } from "../api";
 import type { HelmCard } from "../../shared/helm-card";
 import type { HelmPanePreview } from "../../shared/helm-preview";
 
@@ -18,18 +18,20 @@ export interface HelmConversation {
   replying: boolean;
   /** Visible activity time of Helm's latest finished reply; null before any reply. */
   lastReplyAt: string | null;
-  /** Shown side by side in Helm. */
+  /** Not archived. */
   open?: boolean;
   /** Stopped to ask the user something. */
   waiting?: boolean;
   /** Compact Multi-view preview, computed on the server. */
   preview?: HelmPanePreview;
+  /** What a chat list row says about any chat, for one that is open or pinned. */
+  chat?: Pick<Session, "runState" | "backgroundAgents" | "hasPlan" | "eventLogSizeBytes" | "linkedTaskIds">;
 }
 
 export interface HelmState {
   /** The phone app's single conversation; the web shows `open`. */
   current: HelmConversation | null;
-  /** Conversations open side by side, oldest first. */
+  /** Conversations that are not archived, oldest first. A pin puts one in Multiview. */
   open: HelmConversation[];
   /** Completed replies, not the pinned chats' mid-turn activity. */
   pinnedReplyAt?: Record<string, string>;
@@ -75,13 +77,10 @@ export const clearHelmOrder = () => helmRequest<string[]>("/order", { method: "D
 export const fetchHelmState = (signal?: AbortSignal) => helmRequest<HelmState>("", { signal });
 export const createHelmConversation = (options: { model?: string; card?: HelmCard } = {}) =>
   helmRequest<HelmConversation>("/conversations", { method: "POST", body: JSON.stringify(options) });
-export const archiveHelmConversation = (sessionId: string) =>
-  helmRequest<HelmState>(`/conversations/${encodeURIComponent(sessionId)}/archive`, { method: "POST" });
 export const startFreshHelm = () => helmRequest<HelmState>("/fresh", { method: "POST" });
-export const resumeHelmConversation = (sessionId: string) =>
-  helmRequest<HelmConversation>(`/conversations/${encodeURIComponent(sessionId)}/resume`, { method: "POST" });
-export const deleteHelmConversation = (sessionId: string) =>
-  helmRequest<{ ok: true }>(`/conversations/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
+/** Archived chats that were in Multiview, newest first. */
+export const fetchMultiviewHistory = async (signal: AbortSignal) =>
+  (await helmRequest<{ sessions: Session[] }>("/history", { signal })).sessions;
 
 export function upsertOpen(previous: HelmState, conversation: HelmConversation): HelmState {
   const open = previous.open.some((entry) => entry.sessionId === conversation.sessionId)

@@ -49,6 +49,7 @@ import {
   SessionResetError,
   type ModelSelection,
   type SessionRunState,
+  SessionHelmError,
 } from "./session-manager.js";
 import { setSessionsArchived } from "./session-archive.js";
 import { settledTaskSessionIds } from "./session-archive-policy.js";
@@ -1092,7 +1093,7 @@ export function createApiRouter(
   if (annex) registerAnnexRoutes(annex);
 
   if (ctx.helmThinker) router.use("/helm", createHelmThinkerRouter(ctx.helmThinker));
-  if (ctx.helm) router.use("/helm", createHelmRouter(ctx.helm));
+  if (ctx.helm) router.use("/helm", createHelmRouter(ctx.helm, (ids) => sessionList.readSessions(ids, "lookup")));
   router.use("/voice", createVoiceRouter(speechSetup));
 
   const MAX_EXTERNAL_USE_SESSION_IDS = 500;
@@ -1998,6 +1999,22 @@ export function createApiRouter(
     }
   });
 
+  // PUT /sessions/:id/helm — turn Helm's role and tools on or off for one chat
+  router.put("/sessions/:id/helm", async (req, res) => {
+    if (rejectCrossSiteUiMutation(req, res, "Helm role change")) return;
+    const enabled: unknown = isRecord(req.body) ? req.body.enabled : undefined;
+    if (!isCanonicalSessionId(req.params.id) || typeof enabled !== "boolean") {
+      return res.status(400).json({ error: "Provide a full chat ID and a boolean enabled value." });
+    }
+    try {
+      await ctx.sessionManager.setSessionHelm(req.params.id, enabled);
+      sessionList.invalidate("route:session:helm");
+      res.json({ ok: true, helm: enabled });
+    } catch (err) {
+      res.status(err instanceof SessionHelmError ? err.status : 500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   const sessionResetJobs = createSessionResetJobManager({
     beginReset: ({ sourceSessionId, mode, customInstructions, carryForward }) =>
       ctx.sessionManager.beginSessionReset(sourceSessionId, {
@@ -2297,12 +2314,9 @@ export function createApiRouter(
     return Boolean(links?.length && links.every((task) => task.status === "archived"));
   };
   const sessionModelMover = createSessionModelMover({
-    // The chat list's chats plus Helm conversations, newest first; archived tasks out by default.
+    // The chat list's chats, newest first; archived tasks out by default.
     listSessions: async (includeArchived) => {
-      const [rows, helmConversations] = await Promise.all([
-        sessionList.read(includeArchived),
-        ctx.helm?.listConversationTitles((sessionId) => includeArchived || !isArchivedForModelMove(sessionId)) ?? [],
-      ]);
+      const rows = await sessionList.read(includeArchived);
       const archivedTaskIds = includeArchived
         ? undefined
         : new Set(ctx.taskStore.listTasksWithoutSessions()
@@ -2319,14 +2333,8 @@ export function createApiRouter(
           ...(typeof session.summary === "string" && session.summary ? { title: session.summary } : {}),
           activityAt: Date.parse(session.lastActivityAt ?? session.modifiedTime ?? session.startTime ?? ""),
         }));
-      const listed = new Set(chats.map((chat) => chat.sessionId));
-      const helm = helmConversations
-        .filter(({ sessionId }) => !listed.has(sessionId))
-        .map(({ sessionId, title, lastActiveAt }) => ({
-          sessionId, ...(title ? { title } : {}), activityAt: Date.parse(lastActiveAt),
-        }));
       const time = (activityAt: number) => (Number.isFinite(activityAt) ? activityAt : Number.NEGATIVE_INFINITY);
-      return [...chats, ...helm]
+      return chats
         .sort((left, right) => time(right.activityAt) - time(left.activityAt) || 0)
         .map(({ sessionId, title }) => ({ sessionId, ...(title ? { title } : {}) }));
     },
@@ -3769,7 +3777,9 @@ export function createApiRouter(
       switch (type) {
         case "session":
           ctx.sessionManager.requireAgentsSettled(sessionId);
+          const joinsFirstTask = !ctx.taskStore.findTaskBySessionId(sessionId);
           task = ctx.taskStore.linkSession(req.params.id, sessionId);
+          if (joinsFirstTask) ctx.sessionManager.releaseHelmRole(sessionId);
           // The system prompt names the task and carries its instructions.
           ctx.sessionManager.invalidateSessionConfig(sessionId, "task link changed");
           await ctx.sessionManager.awaitPendingConfigRefresh(sessionId);

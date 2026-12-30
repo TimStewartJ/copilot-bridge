@@ -231,7 +231,7 @@ function sessionContextTools(ctx: AppContext): BridgeToolDefinition[] {
   return [
   defineSessionBridgeTool("session_set_context", {
     description: "Attach or switch this chat to a task (or detach to Overview with taskId: null). "
-      + "Updates the task link, workspace, and system prompt. Moving an open Helm chat to a task keeps it pinned. "
+      + "Updates the task link, workspace, and system prompt. Moving a Helm chat into a task turns its Helm role off and keeps its Multiview pin. "
       + "Check pinnedInMultiview in the result and use helm_pins to change it after the move.",
     parameters: {
       type: "object",

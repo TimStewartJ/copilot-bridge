@@ -123,9 +123,9 @@ const HelmMemory = lazy(() => import("./helm/HelmMemory"));
 import CalendarScreen from "./calendar/CalendarScreen";
 import { useCalendarPresentation } from "./calendar/calendar-entry";
 import { helmStateQueryKey, refreshHelmState, useHelmStateQuery, type HelmConversation } from "./helm/helm-api";
-import { helmTitle } from "./helm/helm-panes";
+import { helmSession, helmTitle } from "./helm/helm-panes";
 import { AttachedHelmCard } from "./helm/AskHelm";
-import { helmPaneIds, refreshHelmPins, useHelmPins } from "./helm/helm-pins";
+import { refreshHelmPins, useHelmPins } from "./helm/helm-pins";
 import { useHelmHidden } from "./helm/helm-hidden";
 import { calendarRootKey } from "./calendar/calendar-api";
 import { helmBriefKey, helmBriefStatusKey, markHelmBriefSeen, useHelmBriefStatusQuery, useLoadedHelmBriefRunId } from "./helm/thinker-api";
@@ -178,9 +178,8 @@ export default function App() {
   const helmStateQuery = useHelmStateQuery();
   const { ids: helmPins, ready: pinsLoaded } = useHelmPins();
   const { data: settings, isLoading: settingsLoading } = useSettingsQuery();
-  const helmIds = helmPaneIds(helmStateQuery.data?.open, helmPins);
   const { hidden: hiddenHelmIds } = useHelmHidden();
-  const visibleHelmCount = [...helmIds].filter(id => !hiddenHelmIds.has(id)).length;
+  const visibleHelmCount = [...helmPins].filter(id => !hiddenHelmIds.has(id)).length;
   const helmBriefVisible = isHelmBriefVisible({
     pane: isHelmRoute ? "talk" : isHelmBriefRoute ? "brief" : null,
     wide: helmPageWide, openCount: visibleHelmCount, mode: settings?.helmBriefMode,
@@ -313,7 +312,7 @@ export default function App() {
   const mobileRouteMeta = getMobileRouteMeta(location.pathname, location.search);
   const openHelmId = homeSearch.get("c") ?? "";
   const showBottomNav = isMobile && mobileRouteMeta.showBottomNav
-    && !(isHelmRoute && helmIds.has(openHelmId) && (visibleHelmCount > 1 || hiddenHelmIds.has(openHelmId)));
+    && !(isHelmRoute && helmPins.has(openHelmId) && (visibleHelmCount > 1 || hiddenHelmIds.has(openHelmId)));
   const { entry: calendarEntry, homeBehind } = useCalendarPresentation(location, isMobile);
   const activeSessionId = mobileRouteMeta.sessionId;
   const activeTaskId = mobileRouteMeta.taskId;
@@ -373,7 +372,7 @@ export default function App() {
   // Until read state and lists load, every chat or none would look unread, so search waits.
   const unreadChatsKnown = readStateHydrated && !activeSessionsPending && !activeSessionsUnavailable && tasksQuery.data !== undefined;
   const bridgeReferenceContext = useMemo(() => ({ isUnread }), [isUnread]);
-  // Helm chats are not in the session lists; keep their drafts, and prune none until Helm loads.
+  // A new Helm chat reaches the lists late; keep its draft, and prune none until Helm loads.
   const helmDraftKeys = useMemo(() => {
     const helmState = helmStateQuery.data;
     if (!helmState) return helmStateQuery.isError ? [] : null;
@@ -854,7 +853,8 @@ export default function App() {
   const mobileChatAttention = useMemo(() => {
     return summarizeChatTabAttention(globalSessions, isUnread, activeSessionId);
   }, [globalSessions, isUnread, activeSessionId]);
-  const helmOpen = helmStateQuery.data?.open ?? [];
+  // One outside Multiview is marked in the chat list, like any other chat.
+  const helmOpen = (helmStateQuery.data?.open ?? []).filter((conversation) => helmPins.has(conversation.sessionId));
   const isHelmConversationUnread = useCallback(
     (conversation: HelmReplyState) => isHelmReplyUnread(conversation, readStateHydrated, isUnread),
     [isUnread, readStateHydrated],
@@ -872,7 +872,6 @@ export default function App() {
   const activeSessionForTitle = activeSessionId
     ? sessions.find((s) => s.sessionId === activeSessionId)
     : undefined;
-  // Helm sessions use the same chat route but are absent from the Quick Chats inventory.
   const activeHelm = helmStateQuery.data?.open.find(c => c.sessionId === activeSessionId)
     ?? helmStateQuery.data?.recent.find(c => c.sessionId === activeSessionId);
   const sessionLabel = activeHelm ? helmTitle(activeHelm) : activeSessionForTitle?.summary || activeSessionForTitle?.intentText;
@@ -884,8 +883,8 @@ export default function App() {
     sessionLabel,
     docTitle,
     docPath: mobileRouteMeta.docPath,
-    // What Home's mark stands for counts too: Helm's reply and its brief are in no chat list.
-    unreadCount: mobileTaskAttention.count + mobileChatAttention.count + Number(helmReplied) + Number(newHelmBrief),
+    // Helm's brief is in no chat list.
+    unreadCount: mobileTaskAttention.count + mobileChatAttention.count + Number(newHelmBrief),
   });
   useDocumentTitle(documentTitle);
 
@@ -1409,7 +1408,7 @@ export default function App() {
     setArchivingIds((prev) => new Set(prev).add(sessionId));
     try {
       await patchSession(sessionId, { archived });
-      if (archived && helmPins.has(sessionId)) void refreshHelmPins();
+      if (helmPins.has(sessionId) || helmSessionIdsRef.current.has(sessionId)) void refreshHelmPins();
       trackArchiveTransition(sessionId, archived);
       patchSessionInCache(sessionId, {
         archived,
@@ -1469,6 +1468,7 @@ export default function App() {
     const linkedTaskId = opts?.targetTaskId !== undefined
       ? (opts.targetTaskId ?? undefined)
       : (taskId ?? findTaskForSession(tasks, sessionId, sessions.find((s) => s.sessionId === sessionId))?.id);
+    const helmFork = !opts?.targetTaskId && helmSessionIdsRef.current.has(sessionId);
     try {
       const accepted = await startSessionFork(sessionId, opts);
       const toastId = `session-fork-${accepted.job.id}`;
@@ -1490,15 +1490,16 @@ export default function App() {
           }
 
           const newId = completed.sessionId;
-          addOptimisticSession(newId, { summary: opts?.toEventId ? "Fork from session" : "Fork of session" });
+          addOptimisticSession(newId, { summary: opts?.toEventId ? "Fork from session" : "Fork of session", ...(helmFork ? { helm: true } : {}) });
           if (linkedTaskId) linkOptimisticTaskSession(linkedTaskId, newId);
+          const inMultiview = helmFork || opts?.pinInMultiview;
+          if (inMultiview) void refreshHelmPins();
           void Promise.all([invalidateAllSessionQueries(), invalidateTasks()]).catch((error) => {
             console.error("Failed to refresh sessions after fork:", error);
           });
 
-          const destination = linkedTaskId
-            ? `/tasks/${linkedTaskId}/sessions/${newId}`
-            : `/sessions/${newId}`;
+          const destination = inMultiview ? `/helm?c=${encodeURIComponent(newId)}`
+            : linkedTaskId ? `/tasks/${linkedTaskId}/sessions/${newId}` : `/sessions/${newId}`;
           showToast({
             id: toastId,
             tone: "success",
@@ -1717,7 +1718,7 @@ export default function App() {
         onPendingTaskPin={setPendingTaskPin}
         onArchiveSession={handleArchiveSession}
         onDeleteSession={handleDeleteSession}
-        onForkChat={(id, taskId) => handleForkSession(id, undefined, taskId)}
+        onForkChat={(id, taskId) => handleForkSession(id, { pinInMultiview: true }, taskId)}
         onReloadSession={handleReloadSession}
         onMarkUnread={markUnreadAndHold}
         isUnread={isUnread}
@@ -1757,7 +1758,7 @@ export default function App() {
     </Suspense>
   );
   const openResetTargetSession = useCallback((targetSessionId: string, targetTaskId?: string | null) => {
-    if (isHelmRoute && helmIds.has(targetSessionId)) {
+    if (isHelmRoute && helmPins.has(targetSessionId)) {
       navigate(`/helm?c=${encodeURIComponent(targetSessionId)}`);
       return;
     }
@@ -1766,7 +1767,7 @@ export default function App() {
         ? `/tasks/${targetTaskId}/sessions/${targetSessionId}`
         : `/sessions/${targetSessionId}`,
     );
-  }, [helmIds, isHelmRoute, navigate]);
+  }, [helmPins, isHelmRoute, navigate]);
   const visibleResetSessionId = isHelmRoute ? (homeSearch.get("c") ?? null) : activeSessionId;
 
   return (
@@ -2570,7 +2571,7 @@ function SessionRoute({
   const sessionReloadToken = sessionId ? sessionReloadSignals[sessionId] ?? 0 : 0;
   const busySignal = sessionId ? sessionBusySignals[sessionId] ?? 0 : 0;
   const historySignal = sessionId ? sessionHistorySignals[sessionId] ?? 0 : 0;
-  const activeSession = sessions.find((s) => s.sessionId === sessionId);
+  const activeSession = sessions.find((s) => s.sessionId === sessionId) ?? (helm && helmSession(helm, !helm.open));
   const currentTask = taskId
     ? tasks.find((task) => task.id === taskId)
     : (sessionId ? findTaskForSession(tasks, sessionId, activeSession) : undefined);
@@ -2987,8 +2988,8 @@ function SessionRoute({
           sessionId={modelDialogSessionId}
           sessionSummary={title}
           busy={busy}
-          modelOnly={!!helm}
           inTask={Boolean(taskId)}
+          helm={!!helm || activeSession?.helm}
           onClose={closeModelDialog}
         />
       )}
@@ -3002,7 +3003,6 @@ function SessionRoute({
         sessionModelSummary={sessionId ? (
           <SessionModelSummary
             title={title}
-            modelOnly={!!helm}
             state={sessionModelQuery.data}
             models={modelsQuery.data}
             loading={sessionModelQuery.isLoading || sessionModelQuery.isFetching}
@@ -3021,6 +3021,7 @@ function SessionRoute({
             currentTaskTitle={currentTask?.title ?? null}
             tasks={tasks}
             busy={busy}
+            helm={!!helm || activeSession?.helm}
             unlinkedLabel="No task"
             onContextChanged={(result) => {
               navigate(

@@ -49,7 +49,7 @@ import { bridgeStatuses, buildThinkerPacket, countChanges, readBridgeForChat, re
 import { localAttentionInputs } from "../attention-live.js";
 import { buildThinkerPrompt, buildThinkerSystemPrompt, HELM_RESEARCHER_PROMPT, THINKER_NUDGE } from "./prompt.js";
 import { MAX_ACTIONS, MAX_CHARS, MAX_EVIDENCE, MAX_HANDLED, MAX_ITEMS, MAX_PROPOSALS, MAX_WATCHING, normalizeChoice, validatePublication, type HandledPlan, type MemoryOp } from "./publish.js";
-import { createLocalSource, createPeerSource, sourceLink, type HelmSource } from "./sources.js";
+import { createLocalSource, createPeerSource, isOwnTalk, sourceLink, type HelmSource } from "./sources.js";
 import { mergeSourceIds, toRunView, type HelmRunRecord, type HelmThinkerStore } from "./store.js";
 import { connectSource, RunSources, SourceError, sourceUnsupportedReason, type SourceConnector, type SourceToolInfo } from "./outside-sources.js";
 import type { McpServer } from "../../mcp-server-store.js";
@@ -1055,7 +1055,7 @@ export class HelmThinker {
     let since = { questions: 0, replies: 0 };
     if (done) {
       try {
-        const sessions = await this.facade.listSessions();
+        const sessions = (await this.facade.listSessions()).filter((session) => !isOwnTalk(session));
         const after = (iso?: string) => !!iso && Date.parse(iso) > Date.parse(done.startedAt);
         since = {
           questions: sessions.filter((session) => !session.archived && session.needsUserInput && after(session.lastActivityAt)).length,

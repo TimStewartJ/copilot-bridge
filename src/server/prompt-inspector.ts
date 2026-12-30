@@ -83,7 +83,6 @@ export function parsePromptCaptureRequest(body: unknown): PromptCaptureRequest {
     throw new PromptCaptureFailure("invalid_request", "chatType must be task or helm.");
   }
   const taskId = optionalId(body.taskId, "taskId");
-  if (taskId && chatType === "helm") throw new PromptCaptureFailure("invalid_request", "A Helm chat has no task.");
   const model = optionalId(body.model, "model");
   const disabledTools = optionalList(body.disabledTools, "disabledTools");
   const mcpServerIds = optionalList(body.mcpServerIds, "mcpServerIds");

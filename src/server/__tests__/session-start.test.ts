@@ -35,6 +35,7 @@ function createHarness(opts: { copilotHome?: string; searchTasks?: Array<{ taskI
   const sessionMetaStore = createSessionMetaStore(db);
   const helmStore = createHelmStore(db);
   helmStore.create(CALLER_ID);
+  helmStore.setPin(CALLER_ID, "pinned");
   const sessionManager = createMockSessionManager();
   sessionManager.createSession = vi.fn(async (options?: { onCreateStarting?: () => void }) => {
     options?.onCreateStarting?.();
@@ -301,7 +302,7 @@ describe("session_open_task_chat", () => {
 
     expect(await tool.handler!(args, { ...invocation, agentId: "sub-1" })).toMatchObject({ resultType: "failure" });
 
-    helmStore.promoteToTaskSession(CALLER_ID);
+    helmStore.release(CALLER_ID);
     expect(helmStore.listPins()).toContain(CALLER_ID);
     expect(await tool.handler!(args, invocation)).toMatchObject({ resultType: "failure" });
     expect(sessionManager.createTaskSession).not.toHaveBeenCalled();
@@ -312,7 +313,7 @@ describe("session_open_task_chat", () => {
     const { call, ctx, taskStore, helmStore, sessionManager } = createHarness();
     const task = taskStore.createTask("Queued task");
     vi.mocked(ctx.sessionManager.createTaskSession).mockImplementation(async (...args) => {
-      helmStore.promoteToTaskSession(CALLER_ID);
+      helmStore.release(CALLER_ID);
       args[6]?.onCreateStarting?.();
       return { sessionId: SESSION_ID };
     });
@@ -405,7 +406,7 @@ describe("session_set_context", () => {
   it("attaches, switches with cwd, and detaches to Overview while rejecting sub-agents", async () => {
     const { call, taskStore, sessionManager, helmStore } = createHarness();
     const task = taskStore.createTask("Target task");
-    helmStore.promoteToTaskSession(CALLER_ID);
+    helmStore.release(CALLER_ID);
 
     const attached = await call("session_set_context", { taskId: task.id, cwd: "/work/repo" });
     expect(sessionManager.setSessionContext).toHaveBeenCalledWith(CALLER_ID, {

@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { AlarmClock, Archive, ArchiveRestore, Bot, ClipboardList, EyeOff, GitFork, HardDrive, Link, RotateCw, ShipWheel, SquareCheckBig, Trash2, Unlink } from "lucide-react";
+import { AlarmClock, Archive, ArchiveRestore, Bot, ClipboardList, EyeOff, GitFork, HardDrive, Link, Pin, PinOff, RotateCw, SquareCheckBig, Trash2, Unlink } from "lucide-react";
 import { fetchModels, getSessionActivityTime, isSessionActive, type ModelInfo, type Session, type SessionModelState, type Task } from "../api";
 import { queryClient, queryKeys } from "../queryClient";
 import { helmPinLabel, type useHelmPins } from "../helm/helm-pins";
@@ -71,7 +71,9 @@ export default function SessionContextMenu({
     closeMenu();
     return () => { menuRef.current = null; };
   }, [location.key, closeMenu]);
-  const pinnedToHelm = !!ctxSession && helmPins.ids.has(ctxSession.sessionId);
+  const pinnedToHelm = !!ctxMenu && helmPins.ids.has(ctxMenu.id);
+  // A Multiview pane whose chat did not load has no session, and must still be able to leave.
+  const canPinFromMenu = ctxSession ? !ctxSession.isOptimistic : !!onHide;
   const ctxLogSize = describeSessionLogSize(ctxSession?.eventLogSizeBytes);
 
   // Find which task (if any) the context-menu'd session is linked to
@@ -124,9 +126,9 @@ export default function SessionContextMenu({
             />
           )}
           <CtxCopyId id={ctxMenu.id} label="Copy Session ID" onClose={closeMenu} onError={setMenuError} />
-          {ctxSession && !ctxSession.isOptimistic && (
+          {canPinFromMenu && (
             <CtxItem
-              icon={<ShipWheel size={14} aria-hidden="true" />}
+              icon={pinnedToHelm ? <PinOff size={14} aria-hidden="true" /> : <Pin size={14} aria-hidden="true" />}
               label={helmPinLabel(pinnedToHelm)}
               singleLine
               title="Applies to every device on this Bridge"
@@ -134,20 +136,20 @@ export default function SessionContextMenu({
               onClick={async () => {
                 setMenuError(null);
                 try {
-                  await helmPins.setPin(ctxSession.sessionId, !pinnedToHelm);
+                  await helmPins.setPin(ctxMenu.id, !pinnedToHelm);
                   if (menuRef.current !== ctxMenu) return;
                   closeMenu();
-                  if (!pinnedToHelm) navigate(`/helm?c=${encodeURIComponent(ctxSession.sessionId)}`);
+                  if (!pinnedToHelm) navigate(`/helm?c=${encodeURIComponent(ctxMenu.id)}`);
                 } catch (error) {
                   if (menuRef.current === ctxMenu) setMenuError(getErrorMessage(error));
                 }
               }}
             />
           )}
-          {onHide && ctxSession && (
+          {onHide && (
             <CtxItem icon={<AlarmClock size={14} aria-hidden="true" />} label="Hide until…" onClick={() => {
               closeMenu();
-              onHide(ctxSession.sessionId, { x: ctxMenu.x, y: ctxMenu.y });
+              onHide(ctxMenu.id, { x: ctxMenu.x, y: ctxMenu.y });
             }} />
           )}
           {(menuError || helmPins.error) && (
@@ -321,6 +323,7 @@ export default function SessionContextMenu({
           sessionSummary={modelDialogSession?.summary}
           busy={!!modelDialogSession && isSessionActive(modelDialogSession)}
           inTask={Boolean(taskContext || (tasks && findTaskForSession(tasks, modelDialogSessionId, modelDialogSession)))}
+          helm={modelDialogSession?.helm}
           onClose={() => setModelDialogSessionId(null)}
         />
       )}

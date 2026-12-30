@@ -93,7 +93,7 @@ function createFakeSession(
   return session;
 }
 
-async function createHarness(options: { thinkerSessionIds?: Set<string> } = {}) {
+async function createHarness(options: { thinkerSessionIds?: Set<string>; bridgeTools?: boolean } = {}) {
   const db = setupTestDb();
   const globalBus = createTestBus();
   const runtimePaths = makeTestRuntimePaths("context-switch-unit");
@@ -159,6 +159,7 @@ async function createHarness(options: { thinkerSessionIds?: Set<string> } = {}) 
     hasActiveTriggersForSession: (id) => triggerStore.hasActiveForSession(id),
     onHelmPresentationChanged: (id) => { helmPresentationEvents.push(id); },
     config: { sessionMcpServers: {} },
+    ...(options.bridgeTools ? { bridgeToolsMcpServer: { getToolDefinitions: () => [] } as any } : {}),
     clientEnv: { BRIDGE_COPILOT_GITHUB_TOKEN: "" },
     createBackend: () => backend as any,
     copilotHome: runtimePaths.copilotHome,
@@ -247,6 +248,7 @@ describe("SessionManager context switching, configVersion barrier, post-turn for
 
     const helmSessionId = crypto.randomUUID();
     h.helmStore.create(helmSessionId);
+    h.helmStore.setPin(helmSessionId, "pinned");
     h.sessionPlaybookStore.set(helmSessionId, HELM_PLAYBOOK, "agent");
     h.triggerStore.create({
       id: "trig-helm-keep",
@@ -301,6 +303,68 @@ describe("SessionManager context switching, configVersion barrier, post-turn for
       cwd: join(cwd, "does-not-exist"),
     })).rejects.toThrow(/does not exist/i);
     expect(h.taskStore.findTaskBySessionId(helmSessionId)).toBeUndefined();
+  });
+
+  it("forks a Helm chat into another Helm chat in Multiview, unless it goes into a task", async () => {
+    const h = await createHarness({ bridgeTools: true });
+    managersToClose.push(h.manager);
+    const source = crypto.randomUUID();
+    h.helmStore.create(source);
+    h.helmStore.recordTurn(source);
+    await h.manager.createSession({ expectedSessionId: source });
+
+    const fork = (await h.manager.forkSession(source)).sessionId;
+    expect(h.helmStore.get(fork)).toMatchObject({ isOpen: true, turnCount: 1 });
+    expect(h.helmStore.listPins()).toEqual([fork]);
+    // The phone app stays in the conversation it was showing.
+    expect(h.helmStore.getCurrent()?.sessionId).toBe(source);
+
+    const task = h.taskStore.createTask("Follow-up");
+    const unlinked = (await h.manager.forkSession(source, { targetTaskId: null, pinInMultiview: false })).sessionId;
+    expect(h.helmStore.isHelmSession(unlinked)).toBe(true);
+    const inTask = (await h.manager.forkSession(source, { targetTaskId: task.id })).sessionId;
+    expect(h.helmStore.isHelmSession(inTask)).toBe(false);
+
+    const failed = crypto.randomUUID();
+    h.backend.forkSession.mockResolvedValueOnce({ sessionId: failed });
+    h.backend.resumeSession.mockRejectedValueOnce(new Error("No capacity"));
+    await expect(h.manager.forkSession(source)).rejects.toThrow("No capacity");
+    expect(h.helmStore.isHelmSession(failed)).toBe(false);
+    expect(h.helmStore.listPins()).toEqual([fork]);
+  });
+
+  it("turns Helm on and off for a chat in any task, but not while it is working", async () => {
+    const h = await createHarness();
+    managersToClose.push(h.manager);
+    const [task, other] = [h.taskStore.createTask("Garden plan"), h.taskStore.createTask("Greenhouse")];
+    const id = crypto.randomUUID();
+    await h.manager.createSession({ expectedSessionId: id });
+    await h.manager.setSessionContext(id, { taskId: task.id });
+    h.triggerStore.create({
+      id: "trig-toggle", sessionId: id, prompt: "Keep running", when: { kind: "every", seconds: 600 },
+      action: { kind: "chat", via: "worker" }, nextRunAt: "2026-12-14T00:00:00.000Z",
+    });
+
+    await h.manager.warmSession(id);
+    await h.manager.setSessionHelm(id, true);
+    expect(h.helmStore.get(id)).toMatchObject({ isOpen: true, isCurrent: false });
+    expect(h.helmStore.listPins()).toEqual([]);
+    // The next message starts from a config that carries the new role.
+    expect(h.manager.isSessionWarm(id)).toBe(false);
+    // Turned on inside a task, the role is a choice the chat keeps when it moves.
+    await h.manager.setSessionContext(id, { taskId: other.id });
+    expect(h.helmStore.isHelmSession(id)).toBe(true);
+
+    h.sessionPlaybookStore.set(id, HELM_PLAYBOOK, "agent");
+    const busy = vi.spyOn(h.manager, "isSessionBusy").mockReturnValue(true);
+    await expect(h.manager.setSessionHelm(id, false)).rejects.toMatchObject({ status: 409 });
+    busy.mockRestore();
+    await h.manager.setSessionHelm(id, false);
+    expect(h.helmStore.isHelmSession(id)).toBe(false);
+    expect(h.sessionPlaybookStore.get(id)).toBeUndefined();
+    expect(h.triggerStore.get("trig-toggle")?.status).toBe("active");
+    await expect(h.manager.setSessionHelm(ANNEX_SESSION_ID, true)).rejects.toMatchObject({ status: 400 });
+    await expect(h.manager.setSessionHelm(crypto.randomUUID(), true)).rejects.toMatchObject({ status: 404 });
   });
 
   it("defers eviction during an active turn on setSessionContext and flushes once the turn ends", async () => {
@@ -492,7 +556,7 @@ describe("SessionManager context switching, configVersion barrier, post-turn for
     const helmReset = await h.manager.resetSession(helmB, { mode: "fresh", carryForward: false });
     expect(helmReset.mode).toBe("fresh");
     if (helmReset.mode !== "fresh") throw new Error("Expected fresh result");
-    expect(h.helmStore.listOpen().map((record) => record.sessionId)).toEqual([helmA, helmReset.sessionId, helmC]);
+    expect(h.helmStore.listByAge().filter((entry) => entry.isOpen).map((record) => record.sessionId)).toEqual([helmA, helmReset.sessionId, helmC]);
     expect(h.manager.isSessionWarm(helmReset.sessionId)).toBe(false);
 
     await expect(h.manager.resetSession(ANNEX_SESSION_ID, { mode: "fresh" }))

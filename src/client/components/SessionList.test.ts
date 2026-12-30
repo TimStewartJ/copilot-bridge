@@ -25,6 +25,7 @@ const apiMocks = vi.hoisted(() => ({
   patchSessionModel: vi.fn(),
   fetchPlaybooks: vi.fn(),
   putSessionPlaybook: vi.fn(),
+  setSessionHelm: vi.fn(),
   fetchSettings: vi.fn(),
   patchSettings: vi.fn(),
 }));
@@ -42,7 +43,7 @@ vi.mock("../api", async () => {
   return { ...actual, ...apiMocks };
 });
 
-vi.mock("../helm/helm-api", () => ({ fetchHelmPins: vi.fn(), putHelmPin: vi.fn(), refreshHelmState: vi.fn() }));
+vi.mock("../helm/helm-api", () => ({ helmStateQueryKey: ["helm"], fetchHelmPins: vi.fn(), putHelmPin: vi.fn(), refreshHelmState: vi.fn() }));
 
 vi.mock("./TriggerSheet", () => ({
   default: (props: unknown) => triggerSheetMock(props),
@@ -367,18 +368,18 @@ describe("SessionList rows", () => {
       ]);
       await click(action);
     };
-    const marked = () => findAllByTag(dom.container, "SPAN").some((el) => getReactProps(el)?.title === "Pinned to Helm multi-view");
+    const marked = () => findAllByTag(dom.container, "SPAN").some((el) => getReactProps(el)?.title === "Pinned to Multiview");
     navigate.mockClear();
     vi.mocked(fetchHelmPins).mockResolvedValue([]);
     vi.mocked(putHelmPin).mockRejectedValueOnce(new Error("Pin failed"));
-    await chooseHelmAction("Pin to Helm multi-view");
+    await chooseHelmAction("Pin to Multiview");
     expect(dom.container.textContent).toContain("Pin failed");
     expect(navigate).not.toHaveBeenCalled();
-    await click("Pin to Helm multi-view");
+    await click("Pin to Multiview");
     expect(marked()).toBe(true);
     expect(navigate).toHaveBeenCalledWith(`/helm?c=${session.sessionId}`);
     navigate.mockClear();
-    await chooseHelmAction("Unpin from Helm multi-view");
+    await chooseHelmAction("Unpin from Multiview");
     expect(marked()).toBe(false);
     expect(navigate).not.toHaveBeenCalled();
     expect(mutation).not.toHaveBeenCalled();
@@ -397,7 +398,7 @@ describe("SessionList rows", () => {
       await refreshed;
     });
     await advanceTimersByTimeAct(act, 0);
-    expect(findAllByTag(dom.container, "SPAN").some((el) => getReactProps(el)?.title === "Pinned to Helm multi-view")).toBe(true);
+    expect(findAllByTag(dom.container, "SPAN").some((el) => getReactProps(el)?.title === "Pinned to Multiview")).toBe(true);
   });
 
   it("lists the first chats and the open one, then toggles between all and fewer", async () => {
@@ -719,16 +720,11 @@ describe("SessionList change model dialog", () => {
     billing: { tokenPrices: { contextMax: 272_000, longContext: { contextMax: 922_000 } } },
   };
 
-  async function openModelDialog(modelState: SessionModelState, models: ModelInfo[], modelOnly = false) {
+  async function openModelDialog(modelState: SessionModelState, models: ModelInfo[]) {
     apiMocks.fetchSessionModelState.mockResolvedValue(modelState);
     apiMocks.fetchModels.mockResolvedValue(models);
 
     const harness = await createReactDomHarness({ installDom: installSelectAwareDomShim });
-    if (modelOnly) {
-      const { default: SessionModelDialog } = await import("./SessionModelDialog");
-      await harness.render(createElement(SessionModelDialog, { sessionId: "session-1", busy: false, modelOnly, onClose: vi.fn() }));
-      return harness;
-    }
     const { default: SessionList } = await import("./SessionList");
     await harness.render(createElement(SessionList, {
       variant: "global",
@@ -1093,7 +1089,7 @@ describe("SessionList change model dialog", () => {
       return tile;
     }
 
-    it.each([false, true])("only ordinary chat switches apply and remember the preset (modelOnly: %s)", async (modelOnly) => {
+    it("applies and remembers the preset", async () => {
       seedSettings({
         model: "gpt-5.6",
         modelPresets: {
@@ -1104,7 +1100,6 @@ describe("SessionList change model dialog", () => {
       const harness = await openModelDialog(
         { model: "gpt-5.6", reasoningEffort: "low", contextTier: "default", source: "live" },
         [TIERED_MODEL, CLAUDE_SONNET, CLAUDE_OPUS],
-        modelOnly,
       );
       try {
         await waitUntilAct(
@@ -1113,24 +1108,13 @@ describe("SessionList change model dialog", () => {
           { label: "model metadata" },
         );
 
-        if (modelOnly) {
-          const [select] = findAllByTag(harness.dom.container, "SELECT");
-          await harness.act(() => getReactProps(select)!.onChange({ target: { value: "claude-opus-5" } }));
-        } else {
-          expect(findTile(harness, "Standard").textContent).toContain("Claude Opus 5");
-          await clickPresetTile(harness, "Standard");
-        }
+        expect(findTile(harness, "Standard").textContent).toContain("Claude Opus 5");
+        await clickPresetTile(harness, "Standard");
         await clickButton(harness, "Save");
         await waitUntilAct(harness.act, () => apiMocks.patchSessionModel.mock.calls.length > 0, {
           label: "session model patch",
         });
 
-        if (modelOnly) {
-          expect(apiMocks.patchSessionModel).toHaveBeenCalledWith("session-1", "claude-opus-5", "low", "default");
-          expect(apiMocks.patchSettings).not.toHaveBeenCalled();
-          expect(queryClient.getQueryData<AppSettings>(queryKeys.settings)?.lastModelPreset).toBe("preset1");
-          return;
-        }
         expect(apiMocks.patchSessionModel).toHaveBeenCalledWith("session-1", "claude-opus-5", "high", "long_context");
         await waitUntilAct(harness.act, () => apiMocks.patchSettings.mock.calls.length > 0, {
           label: "settings patch",
@@ -1285,6 +1269,28 @@ describe("SessionList change model dialog", () => {
         expect(queryClient.getQueryData<SessionModelState>(queryKeys.sessionModel("session-1"))?.playbook)
           .toEqual({ playbook: "feature", label: "Feature", source: "user" });
         expect(harness.dom.container.textContent).not.toContain("Change model");
+      } finally {
+        await harness.cleanup();
+      }
+    });
+
+    it("turns Helm on without switching the model, and stays open when refused", async () => {
+      apiMocks.setSessionHelm.mockRejectedValueOnce(new Error("Wait for this chat to finish first.")).mockResolvedValueOnce({ ok: true, helm: true });
+      const harness = await openModelDialog(
+        { model: "gpt-5.6", reasoningEffort: "low", contextTier: "default", source: "live" },
+        [TIERED_MODEL],
+      );
+      const { container } = harness.dom;
+      try {
+        await waitUntilAct(harness.act, () => findAllByTag(container, "INPUT").some((input) => input.getAttribute("id") === "session-helm"));
+        const helm = findAllByTag(container, "INPUT").find((input) => input.getAttribute("id") === "session-helm")!;
+        await harness.act(() => (getReactProps(helm)?.onChange as (event: { target: { checked: boolean } }) => void)({ target: { checked: true } }));
+        await clickButton(harness, "Save");
+        await waitUntilAct(harness.act, () => container.textContent!.includes("Wait for this chat to finish first."));
+        await clickButton(harness, "Save");
+        await waitUntilAct(harness.act, () => !container.textContent!.includes("Change model"));
+        expect(apiMocks.setSessionHelm.mock.calls).toEqual([["session-1", true], ["session-1", true]]);
+        expect(apiMocks.patchSessionModel).not.toHaveBeenCalled();
       } finally {
         await harness.cleanup();
       }

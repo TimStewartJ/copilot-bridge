@@ -30,6 +30,8 @@ export interface HelmSessionSummary {
   needsUserInput: boolean;
   unread: boolean;
   archived: boolean;
+  /** Has the Helm role. */
+  helm?: boolean;
   lastActivityAt?: string;
   linkedTaskIds: string[];
   intentText?: string | null;
@@ -311,7 +313,7 @@ interface HelmPinsArgs {
 export function createHelmPinsTool(ctx: AppContext): BridgeToolDefinition {
   return defineSessionBridgeTool<HelmPinsArgs>("helm_pins", {
     description: "List saved Helm Multiview pins in order, or pin or unpin an existing chat across devices. "
-      + "openHelm means the chat is also open as a Helm conversation. Unpinning does not close, archive or move it.",
+      + "openHelm marks a chat with the Helm role that is not archived. Unpinning takes a chat out of Multiview without closing, archiving or moving it.",
     parameters: {
       type: "object",
       additionalProperties: false,
@@ -347,10 +349,9 @@ export function createHelmPinsTool(ctx: AppContext): BridgeToolDefinition {
       }
       let id = session === undefined ? invocation.sessionId : sessionReferenceId(session).toLowerCase();
       if (id.length === SESSION_REF_LENGTH) {
-        // The ordinary chat list omits Helm conversations and can omit an unavailable pin.
+        // The chat list can omit an unavailable pin.
         const ids = await sessionFacade.listArchiveCandidateIds();
         ids.add(invocation.sessionId);
-        for (const record of helmStore.list()) ids.add(record.sessionId);
         for (const pin of helm.listPins()) ids.add(pin);
         const match = indexShortRefs(ids).get(id);
         if (!match) return toolFailure(match === null ? AMBIGUOUS_SESSION_REF : "Chat not found. Use its full session link.");

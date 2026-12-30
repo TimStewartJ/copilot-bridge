@@ -11,6 +11,7 @@ import {
   Loader2,
   MessageSquarePlus,
   Minimize2,
+  ShipWheel,
   Unlink,
 } from "lucide-react";
 import {
@@ -36,6 +37,8 @@ export interface ContextLensControlProps {
   currentTaskTitle?: string | null;
   tasks: readonly Task[];
   busy?: boolean;
+  /** Whether the chat has the Helm role. */
+  helm?: boolean;
   /** Unlinked label: "Overview" inside Helm/Multiview, "No task" in standalone chats. */
   unlinkedLabel?: "Overview" | "No task";
   /** Pin newly forked chats into Multiview when triggered from Helm. */
@@ -58,6 +61,7 @@ export async function refreshContextQueries(queryClient: QueryClient, sessionId:
   await Promise.allSettled([
     queryClient.invalidateQueries({ queryKey: queryKeys.tasks }),
     queryClient.invalidateQueries({ queryKey: ["sessions"] }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.taskArchivedSessionsRoot }),
     queryClient.invalidateQueries({ queryKey: helmStateQueryKey }),
     queryClient.invalidateQueries({ queryKey: helmPinsQueryKey }),
     queryClient.invalidateQueries({ queryKey: ["dashboard"] }),
@@ -77,6 +81,7 @@ export default function ContextLensControl({
   currentTaskTitle,
   tasks,
   busy = false,
+  helm = false,
   unlinkedLabel = "No task",
   pinForkInMultiview = false,
   compact = false,
@@ -98,7 +103,8 @@ export default function ContextLensControl({
     [currentTaskId, tasks],
   );
   const resolvedTitle = currentTaskTitle ?? currentTask?.title ?? null;
-  const contextLabel = resolvedTitle ?? unlinkedLabel;
+  const contextLabel = resolvedTitle ?? (helm ? "Helm" : unlinkedLabel);
+  const contextTitle = `Context: ${contextLabel}${helm && resolvedTitle ? ", Helm is on" : ""}`;
 
   const openSheet = () => {
     onBeforeOpen?.();
@@ -316,8 +322,8 @@ export default function ContextLensControl({
         variant="ghost"
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={`Context: ${contextLabel}`}
-        title={`Context: ${contextLabel}`}
+        aria-label={contextTitle}
+        title={contextTitle}
         data-context-lens={currentTaskId ? "task" : "unlinked"}
         data-no-swipe=""
         className={cx(
@@ -326,7 +332,9 @@ export default function ContextLensControl({
         )}
         onClick={openSheet}
       >
-        {currentTaskId
+        {helm
+          ? <ShipWheel size={13} aria-hidden="true" className="shrink-0 text-text-faint" />
+          : currentTaskId
           ? <ClipboardList size={13} aria-hidden="true" className="shrink-0 text-text-faint" />
           : <Compass size={13} aria-hidden="true" className="shrink-0 text-text-faint" />}
         <span className={cx("min-w-0 truncate", compact && "max-[22rem]:hidden @max-[28rem]/helm-pane:hidden")}>

@@ -1,4 +1,4 @@
-// Helm conversations: which are open, which is current, and their history.
+// Which chats have the Helm role, with what it keeps about them, and what is pinned to Multiview.
 import type { DatabaseSync } from "../db.js";
 import type { HelmCard } from "../../shared/helm-card.js";
 import { runImmediateTransaction } from "../db-transaction.js";
@@ -13,7 +13,7 @@ export interface HelmConversationRecord {
   turnCount: number;
   /** The single conversation the phone app shows; separate from the web's open set. */
   isCurrent: boolean;
-  /** Shown side by side in Helm on the web; several can be open at once. */
+  /** Not archived. Whether it is on screen is a pin, as for every other chat. */
   isOpen: boolean;
   /** The visible activity time of Helm's latest finished reply; null until it has replied. */
   lastReplyAt: string | null;
@@ -48,11 +48,25 @@ function writeCurrent(db: DatabaseSync, sessionId: string | null): void {
   if (sessionId) db.prepare("UPDATE helm_conversations SET isCurrent = 1 WHERE sessionId = ? AND isOpen = 1").run(sessionId);
 }
 
+const PINS_MARKER = "migration:helm-chats-to-pins";
+
+/** One-time: every Helm chat was in Multiview while open. Open ones keep their places, last. */
+export function pinHelmChatsOnce(db: DatabaseSync): void {
+  if (db.prepare("SELECT 1 FROM settings WHERE key = ?").get(PINS_MARKER)) return;
+  runImmediateTransaction(db, () => {
+    const claimed = db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)").run(PINS_MARKER, new Date().toISOString());
+    if (Number(claimed.changes) === 0) return;
+    db.prepare("DELETE FROM helm_pins WHERE state = 'unpinned' AND sessionId IN (SELECT sessionId FROM helm_conversations WHERE isOpen = 1)").run();
+    db.prepare(`INSERT INTO helm_pins (sessionId, state)
+      SELECT sessionId, CASE WHEN isOpen = 1 THEN 'pinned' ELSE 'unpinned' END FROM helm_conversations
+      WHERE sessionId NOT IN (SELECT sessionId FROM helm_pins) ORDER BY createdAt, rowid`).run();
+  });
+}
+
 /** Call after a write that may take a chat out of Multiview, inside that write's transaction. */
 function dropHiddenUnlessShown(db: DatabaseSync, sessionId: string): void {
   db.prepare(`DELETE FROM helm_hidden WHERE sessionId = ?
-    AND NOT EXISTS (SELECT 1 FROM helm_pins p WHERE p.sessionId = helm_hidden.sessionId AND p.state = 'pinned')
-    AND NOT EXISTS (SELECT 1 FROM helm_conversations c WHERE c.sessionId = helm_hidden.sessionId AND c.isOpen = 1)`).run(sessionId);
+    AND NOT EXISTS (SELECT 1 FROM helm_pins p WHERE p.sessionId = helm_hidden.sessionId AND p.state = 'pinned')`).run(sessionId);
 }
 
 /** Runs in the session archive transaction, after the trigger retirement reason is set. */
@@ -92,11 +106,9 @@ export function createHelmStore(db: DatabaseSync) {
     return row ? hydrate(row) : undefined;
   }
 
-  /** Open conversations in the order they were opened, so their places stay put. */
-  function listOpen(): HelmConversationRecord[] {
-    const rows = db.prepare(
-      "SELECT * FROM helm_conversations WHERE isOpen = 1 ORDER BY createdAt ASC, rowid ASC",
-    ).all() as unknown as HelmConversationRow[];
+  /** Oldest first, so their places stay put. */
+  function listByAge(): HelmConversationRecord[] {
+    const rows = db.prepare("SELECT * FROM helm_conversations ORDER BY createdAt ASC, rowid ASC").all() as unknown as HelmConversationRow[];
     return rows.map(hydrate);
   }
 
@@ -106,6 +118,16 @@ export function createHelmStore(db: DatabaseSync) {
     return rows.map((row) => row.sessionId);
   }
 
+  /** Archived chats once in Multiview, newest first. Archiving a pinned chat unpins it. */
+  function listArchivedPins(): string[] {
+    type PinRow = { sessionId: string };
+    const rows = db.prepare(`SELECT p.sessionId FROM helm_pins p JOIN bridge_session_state s USING (sessionId)
+      WHERE p.state = 'unpinned' AND s.archived = 1 ORDER BY s.archivedAt DESC, p.position DESC`).all() as PinRow[];
+    return rows.map((row) => row.sessionId);
+  }
+
+  const everPinned = db.prepare("SELECT 1 FROM helm_pins WHERE sessionId = ? AND state != 'deleted'");
+
   type PinState = "pinned" | "unpinned" | "deleted";
 
   /** A repeat keeps its place; a re-pin gets a new position at the end. */
@@ -114,7 +136,7 @@ export function createHelmStore(db: DatabaseSync) {
       type StateRow = { state: PinState };
       const row = db.prepare("SELECT state FROM helm_pins WHERE sessionId = ?").get(sessionId) as StateRow | undefined;
       if (row?.state === "deleted") return "deleted";
-      if (row?.state === state) return "unchanged";
+      if (row?.state === state || (!row && state === "unpinned")) return "unchanged";
       db.prepare("INSERT OR REPLACE INTO helm_pins (sessionId, state) VALUES (?, ?)").run(sessionId, state);
       dropHiddenUnlessShown(db, sessionId);
       return state === "pinned" || row?.state === "pinned" ? "changed" : "unchanged";
@@ -162,7 +184,7 @@ export function createHelmStore(db: DatabaseSync) {
   /** Returns false when either chat is not in Multiview. */
   function swapOrder(a: string, b: string): boolean {
     return runImmediateTransaction(db, () => {
-      const shown = [...listPins(), ...listOpen().map((record) => record.sessionId)];
+      const shown = listPins();
       const order = [...new Set([...listOrder(), ...shown])].filter((id) => shown.includes(id));
       const first = order.indexOf(a);
       const second = order.indexOf(b);
@@ -184,14 +206,19 @@ export function createHelmStore(db: DatabaseSync) {
     runImmediateTransaction(db, () => writeCurrent(db, sessionId));
   }
 
-  /** Records a new open conversation and makes it current. */
-  function create(sessionId: string, now = new Date().toISOString(), card?: HelmCard): HelmConversationRecord {
+  /** Gives a chat the Helm role. It joins Multiview only once pinned. */
+  function create(
+    sessionId: string,
+    now = new Date().toISOString(),
+    card?: HelmCard,
+    { turnCount = 0, current = true }: { turnCount?: number; current?: boolean } = {},
+  ): HelmConversationRecord {
     runImmediateTransaction(db, () => {
       db.prepare(
         `INSERT INTO helm_conversations (sessionId, createdAt, lastActiveAt, turnCount, isCurrent, isOpen, cardJson)
-         VALUES (?, ?, ?, 0, 0, 1, ?)`,
-      ).run(sessionId, now, now, card ? JSON.stringify(card) : null);
-      writeCurrent(db, sessionId);
+         VALUES (?, ?, ?, ?, 0, NOT EXISTS (SELECT 1 FROM bridge_session_state WHERE sessionId = ? AND archived = 1), ?)`,
+      ).run(sessionId, now, now, turnCount, sessionId, card ? JSON.stringify(card) : null);
+      if (current) writeCurrent(db, sessionId);
     });
     ownership.added(sessionId);
     return get(sessionId)!;
@@ -230,7 +257,7 @@ export function createHelmStore(db: DatabaseSync) {
     return !!result.changes;
   }
 
-  // Renames before delete so helm_chat_removed never retires a promoted or live chat.
+  // Renames before delete so helm_chat_removed never retires a chat that lives on.
   function deleteWithoutRetirement(sessionId: string): void {
     const sentinel = `__helm_release:${crypto.randomUUID()}`;
     db.prepare("UPDATE helm_conversations SET sessionId = ? WHERE sessionId = ?").run(sentinel, sessionId);
@@ -240,20 +267,15 @@ export function createHelmStore(db: DatabaseSync) {
     }
   }
 
-  /** Promotes a Helm chat to an ordinary pinned pane without archiving or retiring triggers. */
-  function promoteToTaskSession(
-    sessionId: string,
-  ): { promoted: boolean; pinnedPosition: number | null; wasCurrent: boolean } {
-    if (!ownership.has(sessionId)) {
-      return { promoted: false, pinnedPosition: null, wasCurrent: false };
-    }
+  /** Takes the Helm role away. The chat, its triggers and its pin stay. */
+  function release(sessionId: string): { released: boolean; wasCurrent: boolean } {
+    if (!ownership.has(sessionId)) return { released: false, wasCurrent: false };
     const result = runImmediateTransaction(db, () => {
-      type StatusRow = { isOpen: number; isCurrent: number };
-      const row = db.prepare("SELECT isOpen, isCurrent FROM helm_conversations WHERE sessionId = ?")
+      type StatusRow = { isCurrent: number };
+      const row = db.prepare("SELECT isCurrent FROM helm_conversations WHERE sessionId = ?")
         .get(sessionId) as StatusRow | undefined;
-      if (!row) return { promoted: false, pinnedPosition: null, wasCurrent: false };
+      if (!row) return { released: false, wasCurrent: false };
 
-      const wasOpen = Number(row.isOpen) === 1;
       const wasCurrent = Number(row.isCurrent) === 1;
       deleteWithoutRetirement(sessionId);
 
@@ -265,25 +287,9 @@ export function createHelmStore(db: DatabaseSync) {
         writeCurrent(db, next?.sessionId ?? null);
       }
 
-      let pinnedPosition: number | null = null;
-      if (wasOpen) {
-        type PinRow = { position: number; state: PinState };
-        const existingPin = db.prepare("SELECT position, state FROM helm_pins WHERE sessionId = ?")
-          .get(sessionId) as PinRow | undefined;
-        if (existingPin?.state === "pinned") {
-          pinnedPosition = Number(existingPin.position);
-        } else if (existingPin?.state !== "deleted") {
-          db.prepare("INSERT OR REPLACE INTO helm_pins (sessionId, state) VALUES (?, 'pinned')").run(sessionId);
-          const inserted = db.prepare("SELECT position FROM helm_pins WHERE sessionId = ?")
-            .get(sessionId) as { position: number };
-          pinnedPosition = Number(inserted.position);
-        }
-      }
-
-      dropHiddenUnlessShown(db, sessionId);
-      return { promoted: true, pinnedPosition, wasCurrent };
+      return { released: true, wasCurrent };
     });
-    if (result.promoted) ownership.removed(sessionId);
+    if (result.released) ownership.removed(sessionId);
     return result;
   }
 
@@ -318,16 +324,17 @@ export function createHelmStore(db: DatabaseSync) {
         isOpen: number;
         lastReplyAt: string | null;
         kept: number;
+        superseded: number;
       };
       const oldHelm = db.prepare(
-        `SELECT rowid, cardJson, createdAt, lastActiveAt, turnCount, isCurrent, isOpen, lastReplyAt, kept
+        `SELECT rowid, cardJson, createdAt, lastActiveAt, turnCount, isCurrent, isOpen, lastReplyAt, kept, superseded
          FROM helm_conversations WHERE sessionId = ?`,
       ).get(oldSessionId) as HelmSlotRow | undefined;
-      if (oldHelm && Number(oldHelm.isOpen) === 1) {
+      if (oldHelm && (Number(oldHelm.isOpen) === 1 || Number(oldHelm.superseded) === 1)) {
         if (db.prepare("SELECT 1 FROM helm_conversations WHERE sessionId = ?").get(newSessionId)) {
           deleteWithoutRetirement(newSessionId);
         }
-        // Reuse the open row's rowid and createdAt so listOpen keeps the exact pane position.
+        // Reuse the open row's rowid and createdAt so listByAge keeps the exact position.
         db.prepare(
           `UPDATE helm_conversations
            SET sessionId = ?, lastActiveAt = ?, turnCount = 0, isCurrent = ?, isOpen = 1,
@@ -366,12 +373,12 @@ export function createHelmStore(db: DatabaseSync) {
   return {
     isHelmSession: ownership.has,
     listPins, setPin, importPins, listHidden, setHidden, clearReturned, listOrder, swapOrder, clearOrder,
-    promoteToTaskSession, replaceSessionSlot,
+    release, replaceSessionSlot, listArchivedPins, wasEverPinned: (id: string) => !!everPinned.get(id),
     legacyArchiveIds: () => (db.prepare(`
       SELECT h.sessionId FROM helm_conversations h LEFT JOIN bridge_session_state s USING (sessionId)
       WHERE h.isOpen = COALESCE(s.archived, 0) AND h.superseded = 0
     `).all() as { sessionId: string }[]).map((row) => row.sessionId),
-    get, list, listOpen, getCurrent, setCurrent, create, recordTurn, touch, recordReply, clampReply, remove,
+    get, list, listByAge, getCurrent, setCurrent, create, recordTurn, touch, recordReply, clampReply, remove,
   };
 }
 

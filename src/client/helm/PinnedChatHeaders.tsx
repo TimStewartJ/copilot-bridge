@@ -34,7 +34,7 @@ export function usePinnedChatHeaders(
   const sessions = panes.flatMap(pane => pane.kind === "chat" ? [pane.session] : []);
   const session = sessions.find(chat => chat.sessionId === menu?.id);
   const task = session && findTaskForSession(actions.tasks, session.sessionId, session);
-  if (menu && (!session || (previewId && previewId !== menu.id) || exiting.has(menu.id))) closeMenu();
+  if (menu && (!panes.some(pane => pane.sessionId === menu.id) || (previewId && previewId !== menu.id) || exiting.has(menu.id))) closeMenu();
 
   function title(pane: HelmPane | null, children: ReactNode, expanded = false, tooltip?: string) {
     const layout = "flex min-w-0 flex-1 items-center gap-[inherit]";
@@ -49,7 +49,7 @@ export function usePinnedChatHeaders(
       "data-chat-header": sessionId,
       "data-no-swipe": "",
       className: cx(layout, DS.focus, DS.row.touch, DS.row.interactive, "select-none no-callout self-stretch rounded text-left hover:underline", (isTarget(sessionId) || menu?.id === sessionId) && "bg-bg-hover"),
-      ...(pane.kind === "chat" ? bind(sessionId, onClick) : { onClick }),
+      ...bind(sessionId, onClick),
     };
     if (!expanded) return <button type="button" aria-haspopup="dialog" {...props}>{children}</button>;
     const chat = pane.kind === "chat" ? pane.session : actions.sessions.find(row => row.sessionId === sessionId);
@@ -72,5 +72,5 @@ export function usePinnedChatHeaders(
       />
     </div>
   );
-  return { title, overlay, open: !!menu };
+  return { title, bind, overlay, open: !!menu };
 }

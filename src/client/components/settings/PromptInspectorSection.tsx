@@ -107,7 +107,7 @@ export function PromptInspectorSection() {
   const newChatModelId = roles.data?.roles.find((role) => role.role === "chat")?.model;
   const newChatModel = availableModels.find((model) => model.id === newChatModelId)?.name ?? newChatModelId;
 
-  const task = choices.chatType === "task" ? tasks.find((candidate) => candidate.id === choices.taskId) : undefined;
+  const task = tasks.find((candidate) => candidate.id === choices.taskId);
   const mcp = useDefaultMcpServers(choices.chatType, task ? taskTagIds(tasks, task.id) : []);
   const serversOn = mcp.servers.filter((server) => isServerOn(server.id, choices, mcp.defaultIds)).length;
 
@@ -144,22 +144,20 @@ export function PromptInspectorSection() {
             onChange={(chatType) => update({ chatType, serverSwitches: {} })}
             options={[{ value: "task", label: "Task chat" }, { value: "helm", label: "Helm" }]} />
         )} />
-        {choices.chatType === "task" && (
-          <SettingRow label="Task" control={(
-            <div className={DS.setting.field}>
-              <Button fullWidth className="min-w-0 justify-between" aria-haspopup="dialog" onClick={() => setPickingTask(true)}
-                aria-label={`Task: ${task?.title ?? "No task"}`}>
-                <span className="min-w-0 truncate">{task?.title ?? "No task"}</span>
-                <ChevronDown size={14} aria-hidden="true" className="shrink-0" />
-              </Button>
-            </div>
-          )}>
-            {tasksQuery.isError && !tasksQuery.data && (
-              <Notice tone="danger" title="Tasks couldn't load"
-                action={<Button size="sm" onClick={() => tasksQuery.refetch()}>Retry</Button>} />
-            )}
-          </SettingRow>
-        )}
+        <SettingRow label="Task" control={(
+          <div className={DS.setting.field}>
+            <Button fullWidth className="min-w-0 justify-between" aria-haspopup="dialog" onClick={() => setPickingTask(true)}
+              aria-label={`Task: ${task?.title ?? "No task"}`}>
+              <span className="min-w-0 truncate">{task?.title ?? "No task"}</span>
+              <ChevronDown size={14} aria-hidden="true" className="shrink-0" />
+            </Button>
+          </div>
+        )}>
+          {tasksQuery.isError && !tasksQuery.data && (
+            <Notice tone="danger" title="Tasks couldn't load"
+              action={<Button size="sm" onClick={() => tasksQuery.refetch()}>Retry</Button>} />
+          )}
+        </SettingRow>
         <SettingRow label="Model" htmlFor={`${id}-model`} control={(
           <div className={DS.setting.field}>
             <LaunchModelSelect id={`${id}-model`} ariaLabel="Model" models={availableModels} value={choices.model}

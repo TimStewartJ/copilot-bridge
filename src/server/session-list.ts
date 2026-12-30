@@ -105,10 +105,13 @@ function isShown(opts: {
   hasReadState: boolean;
   hasBridgeActivitySignal: boolean;
   hasDeferredWork: boolean;
+  /** Helm chats, and chats that have been in Multiview, may hold only a card or a draft. */
+  wasOpened: boolean;
 }): boolean {
   if (!opts.includeArchived && opts.archived) return false;
   // A session nobody named, linked, ran, read or deferred is noise.
   return opts.archived
+    || opts.wasOpened
     || opts.linkedTaskCount > 0
     || opts.hasSessionName
     || opts.hasBridgeActivitySignal
@@ -146,6 +149,7 @@ export function createSessionList(ctx: AppContext, deps: SessionListDeps): Sessi
     const id = row.sessionId;
     const meta = volatile.meta[id];
     const status = deps.getStatus(id);
+    const helm = !!ctx.helmStore?.isHelmSession(id);
     const linked = volatile.links.get(id) ?? [];
     const lastVisibleActivityAt = meta?.lastVisibleActivityAt ?? row.lastVisibleActivityAt;
     const lastAttentionAt = meta?.lastAttentionAt ?? row.lastAttentionAt;
@@ -162,8 +166,9 @@ export function createSessionList(ctx: AppContext, deps: SessionListDeps): Sessi
       hasReadState: !!volatile.readState[id],
       hasBridgeActivitySignal: !!meta?.lastVisibleActivityAt || !!meta?.lastAttentionAt,
       hasDeferredWork: triggerSummary.count > 0,
+      wasOpened: helm || !!ctx.helmStore?.wasEverPinned(id),
     });
-    return { meta, status, linked, lastVisibleActivityAt, lastAttentionAt, lastActivityAt, archived, triggerSummary, shown };
+    return { helm, meta, status, linked, lastVisibleActivityAt, lastAttentionAt, lastActivityAt, archived, triggerSummary, shown };
   }
 
   function overlay(rows: SessionListRow[], includeArchived: boolean): SessionListRow[] {
@@ -183,13 +188,14 @@ export function createSessionList(ctx: AppContext, deps: SessionListDeps): Sessi
       const current = describe(row, volatile, includeArchived);
       if (!current.shown) return [];
       if (!("workspace" in row)) withoutDetails.push(row.sessionId);
-      const { meta, status, linked, lastActivityAt } = current;
+      const { helm, meta, status, linked, lastActivityAt } = current;
       return [{
         ...row,
         summary: resolveSessionSummary(row, {
-          fallbackSummary: linked.length === 1 || status.runState !== "idle" ? "New session" : undefined,
+          fallbackSummary: helm ? ctx.helmStore?.get(row.sessionId)?.card?.title ?? "New Helm" : linked.length === 1 || status.runState !== "idle" ? "New session" : undefined,
         }),
         linkedTaskIds: linked.map((task) => task.id),
+        ...(helm ? { helm } : {}),
         lastVisibleActivityAt: current.lastVisibleActivityAt,
         lastAttentionAt: current.lastAttentionAt,
         lastActivityAt,
@@ -294,8 +300,6 @@ export function createSessionList(ctx: AppContext, deps: SessionListDeps): Sessi
 
   const isListed = (sessionId: string): boolean =>
     !isUnlistedSessionId(sessionId)
-    // Helm conversations live in Helm's own history, not in the chat lists.
-    && !ctx.helmStore?.isHelmSession(sessionId)
     && !ctx.helmThinkerStore?.isRunSession(sessionId);
 
   const fromCatalogRow = (session: CopilotCliCatalogSession): SessionListRow =>

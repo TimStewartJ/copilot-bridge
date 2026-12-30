@@ -134,7 +134,7 @@ describe("session event projection", () => {
     [{ type: "session:user-input", sessionId: "one" },
       { pendingUserInputCount: 0, needsUserInput: false }, true],
     [{ type: "session:agents", sessionId: "one", backgroundAgents: emptyBackgroundAgentsSummary() },
-      { backgroundAgents: emptyBackgroundAgentsSummary() }],
+      { backgroundAgents: emptyBackgroundAgentsSummary() }, true],
   ] satisfies [StatusEvent, Partial<Session>, boolean?][])("patches the same session in every cache: %j", (event, patch, refreshesHelm?: boolean) => {
     const { queryClient, project, effects, activeKey, allKey, pagesKey } = fixture();
     effects.isHelmSession.mockReturnValue(true);

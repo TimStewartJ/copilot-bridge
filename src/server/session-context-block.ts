@@ -220,7 +220,7 @@ export function renderBridgeContextBlock(sections: readonly BridgeContextSection
 }
 
 export interface ChatContextInput {
-  /** True for Helm's chat, which has no task and is only told its playbook. */
+  /** True for a chat with the Helm role; outside a task it is only told its playbook. */
   isHelmChat: boolean;
   task: Task | null;
   /** The chat's own playbook pick, when it has one. */
@@ -265,7 +265,7 @@ export function selectBridgeContext(
     playbookContext(input, skills, bundledFallback),
     choices.filter((skill) => input.isHelmChat || skill.id !== HELM_PLAYBOOK),
   );
-  const sections = input.isHelmChat ? all.filter((candidate) => candidate.name === "playbook") : all;
+  const sections = input.isHelmChat && !input.task ? all.filter((candidate) => candidate.name === "playbook") : all;
   const changed = sections.filter((candidate) => input.delivered.get(candidate.name) !== candidate.hash);
   const block = renderBridgeContextBlock(changed);
   return { changed, ...(block ? { block } : {}) };

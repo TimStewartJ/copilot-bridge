@@ -2,7 +2,7 @@ import { useState, useCallback, useEffect, useLayoutEffect, useRef } from "react
 import { useLocation, useNavigate } from "react-router-dom";
 import { getSessionActivityTime, getSessionRunState, type BatchAction, type Session } from "../api";
 import { timeAgo } from "../time";
-import { ChevronDown, ChevronRight, Archive, ClipboardList, Check, CheckCheck, Loader2, Trash2, Zap, Pencil, Plus, ShipWheel, Square, SquareCheckBig, Bot, Terminal, TriangleAlert } from "lucide-react";
+import { ChevronDown, ChevronRight, Archive, ClipboardList, Check, CheckCheck, Loader2, Trash2, Zap, Pencil, Plus, Pin, ShipWheel, Square, SquareCheckBig, Bot, Terminal, TriangleAlert } from "lucide-react";
 import { useHelmPins } from "../helm/helm-pins";
 import { DS } from "../design/tokens";
 import { Button, StatusIcon } from "../design/primitives";
@@ -475,8 +475,13 @@ export default function SessionList({
               {session.summary || id.slice(0, 8)}
             </span>
             {helmPins.ids.has(id) && (
-              <span className="ml-1.5 shrink-0 text-text-secondary" title="Pinned to Helm multi-view">
-                <ShipWheel size={13} aria-label="Pinned to Helm multi-view" />
+              <span className="ml-1.5 shrink-0 text-text-secondary" title="Pinned to Multiview">
+                <Pin size={12} aria-label="Pinned to Multiview" />
+              </span>
+            )}
+            {session.helm && (
+              <span className="ml-1.5 shrink-0 text-text-secondary" title="Helm is on">
+                <ShipWheel size={13} aria-label="Helm is on" />
               </span>
             )}
           </div>

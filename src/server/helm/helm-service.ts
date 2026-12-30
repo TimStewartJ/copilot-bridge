@@ -1,6 +1,6 @@
 // Helm: open conversations side by side (one current for the phone app), on Helm-profile sessions.
 import { createListedSessionId } from "../unlisted-sessions.js";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { AppContext } from "../app-context.js";
@@ -9,6 +9,7 @@ import type { SessionConfigProfile } from "../session-manager.js";
 import { parseWorkspaceYamlSessionName } from "../session-workspace-yaml.js";
 import { ensureNeutralWorkspaceDir } from "../neutral-workspace.js";
 import { pathsEqual } from "../path-utils.js";
+import { getSessionStatus } from "../session-view.js";
 import { mapWithConcurrency } from "../map-with-concurrency.js";
 import { extractLastReplyFromEvents } from "../event-transform.js";
 import { readSessionEventsTail } from "../session-disk-reader.js";
@@ -16,7 +17,7 @@ import type { HelmCard } from "../../shared/helm-card.js";
 import type { HelmPanePreview } from "../../shared/helm-preview.js";
 import { buildHelmPanePreview, formatReplyPreview } from "./helm-preview.js";
 import { buildHelmChatGuidance, HELM_CHAT_ROLE, renderHelmCard } from "./helm-prompt.js";
-import { applyHelmChatProfile, HELM_CHAT_EXCLUDED_TOOLS } from "./helm-session-profile.js";
+import { applyHelmChatProfile } from "./helm-session-profile.js";
 import { resolveSessionCreationOptions } from "../session-creation-options.js";
 import { createHelmOpenTaskChatTool } from "../tools/session-tools.js";
 import type { HelmConversationRecord, HelmStore } from "./helm-store.js";
@@ -40,18 +41,26 @@ export interface HelmConversationView {
   replying: boolean;
   /** Visible activity time of Helm's latest reply, for read state; null before any. */
   lastReplyAt: string | null;
-  /** Shown side by side in Helm on the web. */
+  /** Not archived. */
   open: boolean;
   /** Stopped to ask the user something. */
   waiting: boolean;
   /** Compact Multi-view preview, computed from live state and persisted reply history. */
   preview?: HelmPanePreview;
+  /** What a chat list row says about any chat, for one that is open or pinned. */
+  chat?: HelmChatFacts;
 }
+
+export type HelmChatFacts = Pick<ReturnType<typeof getSessionStatus>, "runState" | "backgroundAgents"> & {
+  hasPlan: boolean;
+  eventLogSizeBytes: number;
+  linkedTaskIds: string[];
+};
 
 export interface HelmStateView {
   /** The phone app's conversation; the web shows `open` instead. */
   current: HelmConversationView | null;
-  /** Conversations open side by side, oldest first. */
+  /** Conversations that are not archived, oldest first. */
   open: HelmConversationView[];
   /** Completed replies from ordinary pinned chats since this server started. */
   pinnedReplyAt: Record<string, string>;
@@ -59,7 +68,7 @@ export interface HelmStateView {
   pinnedPreviews: Record<string, HelmPanePreview>;
   /** When each hidden Multiview chat returns; a past time means back but not opened yet. */
   hidden: Record<string, string>;
-  /** The user's Multiview arrangement; empty means pins first, then open Helm chats. */
+  /** The user's Multiview arrangement; empty means the order of the pins. */
   order: string[];
   /** The conversation to offer when Helm opened fresh: the most recent one with history. */
   resumable: HelmConversationView | null;
@@ -220,6 +229,10 @@ export class HelmService {
     return this.store.listPins();
   }
 
+  listArchivedPins(): string[] {
+    return this.store.listArchivedPins();
+  }
+
   setPin(sessionId: string, pinned: boolean): void {
     const result = this.store.setPin(sessionId, pinned ? "pinned" : "unpinned");
     if (pinned && result === "deleted") throw new HelmError("Chat was deleted. Refresh the list.", 404);
@@ -287,10 +300,9 @@ export class HelmService {
   getSessionProfile(): SessionConfigProfile {
     if (!this.profile) {
       const tools = this.getTools();
-      const excluded = new Set<string>(HELM_CHAT_EXCLUDED_TOOLS);
       this.profile = {
         usesPlaybooks: true,
-        expectedToolNames: (bridgeToolNames) => [...new Set([...bridgeToolNames, ...tools.map((tool) => tool.name)])].filter((name) => !excluded.has(name)),
+        expectedToolNames: (bridgeToolNames) => [...new Set([...bridgeToolNames, ...tools.map((tool) => tool.name)])],
         configOptions: () => {
           const settings = this.ctx.settingsStore.getSettings();
           return {
@@ -314,18 +326,6 @@ export class HelmService {
     return this.profile;
   }
 
-  /** Helm conversations that pass `include`, newest first, with the title Helm shows. */
-  async listConversationTitles(
-    include: (sessionId: string) => boolean = () => true,
-  ): Promise<Array<{ sessionId: string; title: string | null; lastActiveAt: string }>> {
-    const records = this.store.list().filter((record) => include(record.sessionId));
-    return mapWithConcurrency(records, 8, async (record) => ({
-      sessionId: record.sessionId,
-      title: await this.resolveTitle(record.sessionId, !record.isOpen) ?? record.card?.title.slice(0, 160) ?? null,
-      lastActiveAt: record.lastActiveAt,
-    }));
-  }
-
   /** The session's own name, read once and then kept current by title events. */
   private async resolveTitle(sessionId: string, archived: boolean): Promise<string | null> {
     const cached = this.titles.get(sessionId);
@@ -343,8 +343,18 @@ export class HelmService {
     return this.titles.get(sessionId) ?? title;
   }
 
+  private async chatFacts(sessionId: string): Promise<HelmChatFacts> {
+    const folder = join(this.ctx.copilotHome ?? join(homedir(), ".copilot"), "session-state", sessionId);
+    const size = (name: string) => stat(join(folder, name)).then((file) => file.size, () => undefined);
+    const [plan, log] = await Promise.all([size("plan.md"), size("events.jsonl")]);
+    const { runState, backgroundAgents } = getSessionStatus(this.ctx, sessionId);
+    const linkedTaskIds = (this.ctx.taskStore.listTaskLinksBySession([sessionId]).get(sessionId) ?? []).map((task) => task.id);
+    return { runState, backgroundAgents, hasPlan: plan !== undefined, eventLogSizeBytes: log ?? 0, linkedTaskIds };
+  }
+
   private isPreviewVisible(sessionId: string): boolean {
-    return this.store.get(sessionId)?.isOpen === true || this.listPins().includes(sessionId);
+    return (this.store.isHelmSession(sessionId) && !this.ctx.sessionMetaStore.isArchived(sessionId))
+      || this.listPins().includes(sessionId);
   }
 
   private schedulePreviewBackfill(sessionId: string): void {
@@ -402,9 +412,10 @@ export class HelmService {
   }
 
   private async view(record: HelmConversationRecord, pinnedIds?: ReadonlySet<string>): Promise<HelmConversationView> {
-    const triggerActive = record.isOpen && !!this.ctx.triggerStore?.hasScheduledWork(record.sessionId);
-    const title = await this.resolveTitle(record.sessionId, !record.isOpen) ?? record.card?.title.slice(0, 160) ?? null;
-    const visible = record.isOpen || (pinnedIds?.has(record.sessionId) ?? false);
+    const open = !this.ctx.sessionMetaStore.isArchived(record.sessionId);
+    const triggerActive = open && !!this.ctx.triggerStore?.hasScheduledWork(record.sessionId);
+    const title = await this.resolveTitle(record.sessionId, !open) ?? record.card?.title.slice(0, 160) ?? null;
+    const visible = open || (pinnedIds?.has(record.sessionId) ?? false);
     const preview = visible
       ? buildHelmPanePreview(this.ctx, record.sessionId, {
         isHelm: true,
@@ -419,7 +430,7 @@ export class HelmService {
     return {
       sessionId: record.sessionId,
       title,
-      ...(record.isOpen && record.card ? { card: record.card } : {}),
+      ...(open && record.card ? { card: record.card } : {}),
       createdAt: record.createdAt,
       lastActiveAt: record.lastActiveAt,
       turnCount: record.turnCount,
@@ -428,9 +439,10 @@ export class HelmService {
       replying: this.ctx.sessionManager.hasRunInFlight(record.sessionId) && !this.ctx.sessionManager.isSessionStalled(record.sessionId)
         && this.ctx.sessionManager.getPendingUserInputCount(record.sessionId) === 0,
       lastReplyAt: record.lastReplyAt,
-      open: record.isOpen,
+      open,
       waiting: this.ctx.sessionManager.getPendingUserInputCount(record.sessionId) > 0,
       ...(preview ? { preview } : {}),
+      ...(visible ? { chat: await this.chatFacts(record.sessionId) } : {}),
     };
   }
 
@@ -440,7 +452,8 @@ export class HelmService {
     const current = records.find((record) => record.isCurrent);
     const others = records.filter((record) => record !== current);
     const resumable = current ? undefined : others.find((record) => record.turnCount > 0);
-    const open = this.store.listOpen();
+    const isOpen = (record: HelmConversationRecord) => !this.ctx.sessionMetaStore.isArchived(record.sessionId);
+    const open = this.store.listByAge().filter(isOpen);
     const pinnedPreviews: Record<string, HelmPanePreview> = {};
     for (const id of pinnedIds) {
       if (this.store.isHelmSession(id)) continue;
@@ -456,7 +469,7 @@ export class HelmService {
       hidden: this.listHidden(),
       order: this.store.listOrder(),
       resumable: resumable ? await this.view(resumable, pinnedIds) : null,
-      recent: await mapWithConcurrency(others.filter((record) => !record.isOpen), 8, (record) => this.view(record, pinnedIds)),
+      recent: await mapWithConcurrency(others.filter((record) => !isOpen(record)), 8, (record) => this.view(record, pinnedIds)),
     };
   }
 
@@ -470,7 +483,7 @@ export class HelmService {
     return this.store.get(sessionId)?.turnCount ?? 0;
   }
 
-  /** Opens a new conversation beside the others and makes it current. */
+  /** Opens a new conversation in Multiview and makes it current. */
   async createConversation(options: { model?: string; card?: HelmCard } = {}): Promise<HelmConversationView> {
     const creation = await resolveSessionCreationOptions(this.ctx, { model: options.model });
     if (creation.error) throw new HelmError(creation.error, creation.status ?? 400);
@@ -487,7 +500,10 @@ export class HelmService {
       if (failed?.isCurrent && previous && this.store.get(previous.sessionId)?.isOpen) this.store.setCurrent(previous.sessionId);
       throw error;
     }
+    // Pinned last: a pane that appeared during creation would replace the composer that is sending.
+    this.store.setPin(sessionId, "pinned");
     this.announce();
+    this.announce("pins");
     return this.view(this.store.get(sessionId)!);
   }
 
@@ -497,6 +513,7 @@ export class HelmService {
     return current ? this.archiveConversation(current.sessionId) : this.getState();
   }
 
+  /** Brings a conversation back to Multiview, unarchived. */
   async resumeConversation(sessionId: string): Promise<HelmConversationView> {
     const record = this.store.get(sessionId);
     if (!record) throw new HelmError("Helm conversation not found", 404);
@@ -507,7 +524,9 @@ export class HelmService {
       this.store.setCurrent(sessionId);
     }
     this.store.touch(sessionId, new Date(this.now()).toISOString());
+    this.store.setPin(sessionId, "pinned");
     this.announce();
+    this.announce("pins");
     return this.view(this.store.get(sessionId)!);
   }
 

@@ -1,9 +1,9 @@
-import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useCallback, useMemo, useState } from "react";
+import { useQuery, type QueryClient } from "@tanstack/react-query";
 import { HELM_PIN_IMPORT_BATCH, isHelmPinId } from "../../shared/helm-pins";
 import { API_BASE } from "../api";
 import { queryClient } from "../queryClient";
-import { fetchHelmPins, importHelmPins, putHelmPin, refreshHelmState, type HelmConversation } from "./helm-api";
+import { fetchHelmPins, helmStateQueryKey, importHelmPins, putHelmPin, refreshHelmState, upsertOpen, type HelmConversation, type HelmState } from "./helm-api";
 
 // Preview paths share an origin with production but must not import its pins.
 const PREFIX = `bridge:helm-pins:${API_BASE}:`;
@@ -11,7 +11,7 @@ const IMPORTED = `${PREFIX}imported`;
 export const helmPinsQueryKey = ["helm", "pins"] as const;
 
 export function helmPinLabel(pinned: boolean) {
-  return pinned ? "Unpin from Helm multi-view" : "Pin to Helm multi-view";
+  return pinned ? "Unpin from Multiview" : "Pin to Multiview";
 }
 
 async function importBrowserPins() {
@@ -50,7 +50,11 @@ async function loadPins({ signal }: { signal: AbortSignal }) {
     throw error;
   });
   await imported;
-  return fetchHelmPins(signal);
+  const pins = await fetchHelmPins(signal);
+  const known = queryClient.getQueryData<string[]>(helmPinsQueryKey);
+  // Another device's new Helm chat would show as unavailable until Helm's state names it.
+  if (known && pins.some((id) => !known.includes(id))) await refreshHelmState(queryClient);
+  return pins;
 }
 
 export async function refreshHelmPins() {
@@ -59,6 +63,21 @@ export async function refreshHelmPins() {
   if (!queryClient.getQueryData(helmPinsQueryKey)) await queryClient.cancelQueries(filter);
   await queryClient.invalidateQueries(filter);
   await refreshHelmState(queryClient);
+}
+
+/** Shows a Helm chat the server has just opened, without waiting for a refetch to name it. */
+export async function showInMultiview(client: QueryClient, conversation: HelmConversation) {
+  // A read that started before the chat existed must not take it out again.
+  await Promise.all([
+    client.cancelQueries({ queryKey: helmStateQueryKey }),
+    queryClient.cancelQueries({ queryKey: helmPinsQueryKey }),
+  ]);
+  // Named even if Helm's state failed to load, or the pin below would show as an unavailable chat.
+  client.setQueryData<HelmState>(helmStateQueryKey, (previous) =>
+    upsertOpen(previous ?? { current: null, open: [], resumable: null, recent: [] }, conversation));
+  queryClient.setQueryData<string[]>(helmPinsQueryKey, (previous) =>
+    previous && !previous.includes(conversation.sessionId) ? [...previous, conversation.sessionId] : previous);
+  void refreshHelmPins();
 }
 
 export function useHelmPins() {
@@ -74,7 +93,7 @@ export function useHelmPins() {
   const ready = query.data !== undefined;
   const error = query.isError ? "Couldn't refresh Helm pins. Reload to retry." : null;
 
-  const setPin = async (id: string, pinned: boolean) => {
+  const setPin = useCallback(async (id: string, pinned: boolean) => {
     setSaving(true);
     try {
       // A lost acknowledgement need not mean a lost write.
@@ -85,13 +104,6 @@ export function useHelmPins() {
     } finally {
       setSaving(false);
     }
-  };
+  }, []);
   return { ids, ready, error, disabled: !ready || saving, setPin };
-}
-
-/** Fixed pin order, then the remaining automatic panes in Helm's own order. */
-export function helmPaneIds(open: readonly HelmConversation[] | undefined, pins: ReadonlySet<string>) {
-  const ids = new Set(pins);
-  for (const conversation of open ?? []) ids.add(conversation.sessionId);
-  return ids;
 }

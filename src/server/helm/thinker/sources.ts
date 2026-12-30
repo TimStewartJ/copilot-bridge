@@ -46,8 +46,13 @@ export interface HelmSource {
 
 export class HelmSourceError extends Error {}
 
+/** A brief does not report on the user's own talks with Helm, unless they became a task's work. */
+export function isOwnTalk(chat: { helm?: unknown; linkedTaskIds?: unknown }): boolean {
+  return chat.helm === true && !(Array.isArray(chat.linkedTaskIds) && chat.linkedTaskIds.length);
+}
+
 function toSourceSession(raw: unknown): SourceSession | undefined {
-  if (!isRecord(raw) || typeof raw.sessionId !== "string") return undefined;
+  if (!isRecord(raw) || typeof raw.sessionId !== "string" || isOwnTalk(raw)) return undefined;
   return {
     sessionId: raw.sessionId,
     title: typeof raw.summary === "string" && raw.summary.trim() ? raw.summary.trim() : "Untitled conversation",
@@ -68,7 +73,8 @@ function toMessages(raw: unknown): SourceMessage[] {
     : []);
 }
 
-export function createLocalSource(ctx: AppContext, readSessions: () => Promise<unknown[]>, label: string): HelmSource {
+export function createLocalSource(ctx: AppContext, listSessions: () => Promise<unknown[]>, label: string): HelmSource {
+  const readSessions = async () => (await listSessions()).filter((raw) => !isRecord(raw) || !isOwnTalk(raw));
   const reader = createHomeReader(ctx, readSessions);
   return {
     id: "local",

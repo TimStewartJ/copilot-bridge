@@ -16,9 +16,7 @@ export default function SessionModelSummary({
   onRetry,
   onEdit,
   editDisabledReason,
-  modelOnly = false,
 }: {
-  modelOnly?: boolean;
   /** The chat's name. Left out on a phone, where the bar above the chat already shows it. */
   title?: string;
   state?: SessionModelState;
@@ -70,9 +68,9 @@ export default function SessionModelSummary({
 
   const playbookLabel = state ? playbookViewLabel(state.playbook) : undefined;
   const editTitle = editDisabledReason
-    ?? (modelOnly ? "Change model, effort, and context for this chat" : playbookLabel
-      ? `Change model, effort, context, and playbook (Playbook: ${playbookLabel})`
-      : "Change model, effort, context, and playbook for this chat");
+    ?? (playbookLabel
+      ? `Change model, effort, context, playbook and Helm (Playbook: ${playbookLabel})`
+      : "Change model, effort, context, playbook and Helm for this chat");
 
   return line(
     <span

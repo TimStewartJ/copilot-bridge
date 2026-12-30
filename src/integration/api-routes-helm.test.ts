@@ -180,19 +180,29 @@ describe("Helm routes", () => {
     expect(ctx.helmStore!.isHelmSession(body.sessionId)).toBe(true);
   });
 
-  it("keeps Helm conversations out of the chat lists", async () => {
+  it("lists Helm chats with every other chat, and archived Multiview chats of any kind in its history", async () => {
     const sessionManager = createMockSessionManager();
     sessionManager.createSession = vi.fn(async (options: { expectedSessionId?: string }) => ({ sessionId: options.expectedSessionId! }));
-    const { app } = createTestApp({ sessionManager });
+    const { app, ctx } = createTestApp({ sessionManager });
     const { body } = await request(app).post("/api/helm/conversations").send({});
+    const ordinary = "11111111-2222-4333-8444-555555555555";
     const now = new Date().toISOString();
     sessionManager.listSessionsFromDisk = async () => [
-      { sessionId: body.sessionId, summary: "Helm conversation", startTime: now, modifiedTime: now },
-      { sessionId: "11111111-2222-4333-8444-555555555555", summary: "Ordinary chat", startTime: now, modifiedTime: now },
+      { sessionId: body.sessionId, startTime: now, modifiedTime: now },
+      { sessionId: ordinary, summary: "Ordinary chat", startTime: now, modifiedTime: now },
     ];
     const res = await request(app).get("/api/sessions");
     expect(res.status).toBe(200);
-    expect(res.body.sessions.map((session: { summary: string }) => session.summary)).toEqual(["Ordinary chat"]);
+    const named = (sessions: Array<{ summary: string; helm?: boolean }>) => sessions.map(({ summary, helm }) => [summary, !!helm]).sort();
+    expect(named(res.body.sessions)).toEqual([["New Helm", true], ["Ordinary chat", false]]);
+
+    sessionManager.readSessionsFromDisk = async (ids: readonly string[]) => ids.map((sessionId) => (
+      { sessionId, summary: sessionId === ordinary ? "Ordinary chat" : "Trip ideas", startTime: now, modifiedTime: now }));
+    ctx.helm!.setPin(ordinary, true);
+    const history = async () => named((await request(app).get("/api/helm/history").expect(200)).body.sessions);
+    expect(await history()).toEqual([]);
+    for (const id of [ordinary, body.sessionId]) await request(app).patch(`/api/sessions/${id}`).send({ archived: true }).expect(200);
+    expect(await history()).toEqual([["Ordinary chat", false], ["Trip ideas", true]]);
   });
 
   it("restores a pinned legacy Helm on send even when many panes are already open", async () => {

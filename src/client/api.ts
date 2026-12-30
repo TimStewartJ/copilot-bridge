@@ -408,6 +408,8 @@ export interface Session {
   archived?: boolean;
   archivedAt?: string;
   linkedTaskIds?: string[];
+  /** Has the Helm role: Helm's instructions and tools. */
+  helm?: boolean;
   /** "schedule" means a trigger started the chat. */
   triggeredBy?: "user" | "schedule";
   triggerId?: string;
@@ -1482,6 +1484,9 @@ export async function listSessionResets(sessionId?: string): Promise<ListSession
   const qs = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : "";
   return apiFetch<ListSessionResetsResponse>(`/api/session-resets${qs}`, undefined, { reportTelemetry: false });
 }
+
+export const setSessionHelm = (id: string, enabled: boolean) =>
+  apiFetch<{ ok: true }>(`/api/sessions/${encodeURIComponent(id)}/helm`, { enabled }, { method: "PUT" });
 
 export async function startSessionFork(
   id: string,

@@ -4,8 +4,7 @@ import { MessageSquare, Newspaper, PanelLeftClose, PanelLeftOpen } from "lucide-
 import { useNavigate } from "react-router-dom";
 import { Button, SegmentedControl } from "../design/primitives";
 import { useIsMobile, useMediaQuery } from "../useIsMobile";
-import { useHelmStateQuery } from "./helm-api";
-import { helmPaneIds, useHelmPins } from "./helm-pins";
+import { useHelmPins } from "./helm-pins";
 import { useHelmHidden } from "./helm-hidden";
 import { isHelmBriefVisible, type HelmPagePane } from "./helm-layout";
 import { settingsWriter, useSettingsQuery } from "../hooks/queries/useSettings";
@@ -46,7 +45,7 @@ export default function HelmPage({ pane, brief, talk }: {
   const phone = useIsMobile();
   const navigate = useNavigate();
   const { hidden } = useHelmHidden();
-  const openCount = [...helmPaneIds(useHelmStateQuery().data?.open, useHelmPins().ids)].filter(id => !hidden.has(id)).length;
+  const openCount = [...useHelmPins().ids].filter(id => !hidden.has(id)).length;
   const { data: settings } = useSettingsQuery();
   const visible = isHelmBriefVisible({ pane, wide, openCount, mode: settings?.helmBriefMode });
   if (wide) {

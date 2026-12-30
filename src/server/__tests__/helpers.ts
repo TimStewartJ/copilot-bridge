@@ -332,6 +332,7 @@ export function createMockSessionManager() {
     evictAllCachedSessions: async () => {},
     invalidateTaskSessionConfig: () => 0,
     invalidateSessionConfig: () => false,
+    releaseHelmRole: () => false,
     requireAgentsSettled: () => {},
     awaitPendingConfigRefresh: async () => {},
     isCachedSessionConfigCurrent: () => true,

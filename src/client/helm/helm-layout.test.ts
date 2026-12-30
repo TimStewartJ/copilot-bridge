@@ -34,7 +34,7 @@ describe("helm layout", () => {
     const open = ids.map((id) => helm(id));
     const busier = ids.map((id, index) => helm(id, { lastActiveAt: `2026-09-18T0${index}:00:00.000Z`, waiting: id === "h" }));
     const split = (panes: HelmConversation[], focusedId: string | null, order?: string[]) => {
-      const { grid, overflow } = splitHelmGrid(panes, { focusedId, pins: new Set(["d"]), isUnread: (entry) => entry.sessionId === "g", order });
+      const { grid, overflow } = splitHelmGrid(panes, { focusedId, isUnread: (entry) => entry.sessionId === "g", order });
       return [grid, overflow].map((part) => part.map(({ sessionId }) => sessionId).join(""));
     };
     expect(split(open.slice(0, 6), "b")).toEqual(["abcdef", ""]);
@@ -48,15 +48,15 @@ describe("helm layout", () => {
 
   it("keeps an unsent draft's pane in the grid when a new chat or a swap would push it out", () => {
     const open = ["a", "b", "c", "d", "e", "f", "g"].map((id) => helm(id));
-    const { grid, overflow } = splitHelmGrid(open, { focusedId: null, pins: new Set(), isUnread: () => false, keep: new Set(["f"]) });
+    const { grid, overflow } = splitHelmGrid(open, { focusedId: null, isUnread: () => false, keep: new Set(["f"]) });
     expect([grid, overflow].map((part) => part.map(({ sessionId }) => sessionId).join(""))).toEqual(["abcdf", "eg"]);
   });
 
   it("offers to replace the pane the user would miss least", () => {
     const open = ["a", "b", "c", "d", "e", "f", "g"].map((id) => helm(id, { waiting: id === "d" }));
-    const target = (focusedId: string, pins: string[]) => splitHelmGrid(open, { focusedId, pins: new Set(pins), isUnread: () => false }).automaticTarget?.sessionId;
-    expect(target("e", ["c"])).toBe("b");
-    expect(target("b", ["a", "c", "d", "e"])).toBe("b");
+    const target = (focusedId: string) => splitHelmGrid(open, { focusedId, isUnread: () => false }).automaticTarget?.sessionId;
+    expect(target("e")).toBe("c");
+    expect(target("b")).toBe("e");
   });
 
   it("gives open Helms different colours, and opening another does not recolour the rest", () => {

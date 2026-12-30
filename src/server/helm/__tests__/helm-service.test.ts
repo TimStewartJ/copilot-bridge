@@ -36,7 +36,7 @@ function createHarness() {
     globalBus,
     sessionManager,
     settingsStore: { getSettings: () => ({ model: "claude-opus-5", modelRoles: { helm: { model: "gpt-6-luna" } } }) },
-    taskStore: { getTask: () => undefined, listTasks: () => [] },
+    taskStore: { getTask: () => undefined, listTasks: () => [], listTaskLinksBySession: () => new Map() },
     eventBusRegistry: { getBus: () => undefined },
     runtimePaths: { dataDir, docsDir: join(dataDir, "docs"), env: {} },
   } as unknown as AppContext;
@@ -78,12 +78,15 @@ describe("HelmService conversations", () => {
     sessionManager.createSession.mockImplementationOnce(async (options: { expectedSessionId?: string }) => {
       // The profile resolver must already recognize the id while the session is being built.
       expect(store.isHelmSession(options.expectedSessionId)).toBe(true);
+      // A pane that appeared now would replace the composer whose first message is being sent.
+      expect(helm.listPins()).toEqual([]);
       return { sessionId: options.expectedSessionId! };
     });
     const conversation = await helm.createConversation();
     // Leave the model, effort and context to the same defaults as an ordinary new chat.
     expect(sessionManager.createSession).toHaveBeenCalledWith({ expectedSessionId: conversation.sessionId });
     expect(conversation).toMatchObject({ turnCount: 0, busy: false, title: null });
+    expect(helm.listPins()).toEqual([conversation.sessionId]);
     expect((await helm.getState()).current?.sessionId).toBe(conversation.sessionId);
     helm.recordTurn(conversation.sessionId);
     const fresh = await helm.startFresh();
@@ -131,7 +134,9 @@ describe("HelmService conversations", () => {
       ...opened,
       extra.sessionId,
     ]);
+    helm.setPin(opened[1], false);
     await helm.resumeConversation(opened[1]);
+    expect(helm.listPins()).toEqual([...opened.slice(2), extra.sessionId, first.sessionId, opened[1]]);
     expect(deleted).toEqual([]);
   });
 
@@ -168,6 +173,7 @@ describe("HelmService conversations", () => {
       const { sessionId } = await helm.createConversation();
       ctx.sessionMetaStore.setArchived(sessionId, true);
     }
+    expect(helm.listPins()).toEqual([]);
     const active = await helm.createConversation();
     advance(365 * DAY);
     const state = await helm.getState();
@@ -177,7 +183,7 @@ describe("HelmService conversations", () => {
     expect(store.isHelmSession(first.sessionId)).toBe(true);
     await helm.resumeConversation(first.sessionId);
     expect(ctx.sessionMetaStore.isArchived(first.sessionId)).toBe(false);
-    expect(helm.listPins()).toEqual([]);
+    expect(helm.listPins()).toEqual([active.sessionId, first.sessionId]);
     expect((await helm.getState()).open.map((entry) => entry.sessionId)).toEqual([first.sessionId, active.sessionId]);
   });
 
@@ -300,9 +306,8 @@ describe("Helm session profiles", () => {
     ]);
     expect(expected).toEqual(expect.arrayContaining([
       "task_list", "session_set_context", "session_fork_to_task", "session_open_task_chat",
-      "session_reset_context", "playbook_select", "verify_complete", "bridge_overview", "read_bridge",
+      "session_reset_context", "playbook_select", "verify_complete", "ask_user", "bridge_overview", "read_bridge",
     ]));
-    expect(expected).not.toContain("ask_user");
     const applied = profile.apply({
       sessionId: "abc",
       tools: [
@@ -324,7 +329,7 @@ describe("Helm session profiles", () => {
     // The size-capped wrappers of Bridge tools are for looks; the chat has the originals.
     expect(names.filter((name: string) => name === "task_list")).toHaveLength(1);
     expect(new Set(names).size).toBe(names.length);
-    expect(applied.excludedTools).toEqual(["report_intent", "ask_user"]);
+    expect(applied.excludedTools).toEqual(["report_intent"]);
     expect(applied.mcpServers).toEqual({ github: {} });
     expect(applied.skillDirectories).toEqual(["/skills"]);
     expect(applied.availableTools).toBeUndefined();
@@ -376,7 +381,7 @@ describe("Helm session profiles", () => {
     const events: unknown[] = [];
     globalBus.subscribe((event) => { if (event.type === "helm:changed") events.push(event); });
 
-    store.promoteToTaskSession(conversation.sessionId);
+    store.release(conversation.sessionId);
     helm.notifyPresentationChanged(conversation.sessionId);
 
     expect(events).toEqual([
@@ -417,6 +422,8 @@ describe("Helm session profiles", () => {
     await helm.archiveConversation(archivedPinnedHelm.sessionId);
     helm.setPin(archivedPinnedHelm.sessionId, true);
 
+    ctx.taskStore.listTaskLinksBySession = () => new Map([[archivedPinnedHelm.sessionId, [{ id: "garden", status: "active" }]]]);
+
     const pinnedChat = "pinned-task-chat";
     helm.setPin(pinnedChat, true);
     ctx.sessionMetaStore.setLastReplyPreview(openHelm.sessionId, "Persisted Helm reply");
@@ -440,6 +447,7 @@ describe("Helm session profiles", () => {
       tone: "normal",
     });
     expect(first.pinnedPreviews[pinnedChat]).toBeUndefined();
+    expect(first.recent.find((entry) => entry.sessionId === archivedPinnedHelm.sessionId)?.chat?.linkedTaskIds).toEqual(["garden"]);
 
     await vi.waitFor(async () => {
       const refreshed = await helm.getState();

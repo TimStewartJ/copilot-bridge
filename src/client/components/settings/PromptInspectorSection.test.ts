@@ -74,10 +74,10 @@ describe("prompt inspector choices", () => {
       { chatType: "task", taskId: "t1", model: "m1", mcpServerIds: ["always", "helm-only"], disabledTools: ["a", "b"] },
     ],
     [
-      "sends an empty list when every server is off, and no task for Helm",
+      "sends an empty list when every server is off, and a task for Helm too",
       { chatType: "helm", taskId: "t1", serverSwitches: { always: false } },
       ["always"],
-      { chatType: "helm", mcpServerIds: [] },
+      { chatType: "helm", taskId: "t1", mcpServerIds: [] },
     ],
   ])("%s", (_name, changes, defaultIds, expected) => {
     expect(buildCaptureRequest({ ...choices, ...changes }, servers, defaultIds)).toEqual(expected);
