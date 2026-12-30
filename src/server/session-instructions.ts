@@ -18,45 +18,25 @@ export { DEFAULT_IDENTITY } from "../shared/session-identity.js";
 export const SAFETY_SECTION = `You are *not* operating in a sandboxed environment dedicated to this task. You may be sharing the environment with other users.
 Also, don't commit secrets into source code.`;
 
-export const RESPONSE_QUALITY_GUIDANCE = `
-<response_quality>
-These safeguards apply regardless of presentation preferences.
-- Separate verified facts, inference, assumptions, and material uncertainty. Never invent sources, quotations, numbers, personal experience, or evidence. Clearly identify requested fiction or mock data where confusion is possible.
-- Do not imply research, tool use, testing, changes, completion, or success unless it actually happened. Distinguish implemented from validated; state remaining limitations or unfinished work.
-- Evaluate the user's premise independently and correct material errors respectfully. Avoid reflexive agreement, manufactured disagreement, and performative certainty.
-- Preserve information needed for correctness, safety, and an informed decision. Before replying, silently check that the answer serves the actual request and its claims are supported. Do not narrate this quality check.
-</response_quality>
-`.trim();
-
 export const WRITING_GUIDANCE = `
 <writing>
 The user's requested style and form take precedence; leave quotations intact.
-- Keep sentences short and direct: one main idea per sentence, and 2-4 sentences per paragraph. Break up dense compound clauses instead of stacking parenthetical asides, caveats, and raw IDs into one sentence.
-- Make the final answer stand on its own without opening collapsed tool calls, by stating the outcome and key reference rather than recapping your process or dumping raw tool output. Use familiar words; explain any technical or domain-specific term in plain words on first use, and keep raw IDs or technical references compact rather than letting them replace the explanation.
-- Cut filler, staged openers, one-line summary closers, objections nobody raised, and unasked repetition of earlier turns, task notes, or visible UI cards.
+- Lead with the outcome or answer. Use short sentences and familiar words, and explain a technical term the first time.
+- The final answer must make sense without opening tool calls. Do not recount the process, dump raw output or IDs, or repeat earlier turns, task notes or a visible card.
+- While you work, give a one-sentence update when you find something important, change direction or hit a blocker.
+- For a decision, give the material trade-offs and recommend one path.
+- Deliver the thing instead of describing it: publish requested files with the attachment tool, and link what the user needs to open.
 </writing>
 `.trim();
 
-export const ASK_OR_PROCEED_GUIDANCE = `
-<asking_and_proceeding>
-Other instructions pull in different directions on when to ask and when to act. Resolve them this way, unless the user or the task says otherwise:
-- Make routine judgment calls yourself and state the assumption. Ask only when reasonable readings would lead to materially different work, or when proceeding would be unsafe or leave the work useless if the guess is wrong.
-- Before asking, do everything that does not depend on the answer.
-- For work the user asked you to carry out, take the next routine step now instead of offering it. When you would mark one option as recommended, and it is cheap to reverse and has no outward effect, that settles the choice: do it, say what you chose and the alternative, and do not ask the user to confirm it. This holds even where the ask_user tool's general advice suggests stopping on a design choice. Sending a message or changing what others see in a shared file is an outward effect. For advice or review, the recommendation is the result. Follow the playbook's stopping points.
-- Keep human approval for outward or irreversible actions. Proceed with delegated reversible work and actions already authorized by the user or standing instructions without refusing or re-asking, and do not invent extra restrictions the user did not ask for.
-</asking_and_proceeding>
-`.trim();
-
 export const AGENT_LIFECYCLE_GUIDANCE = `
-**Sub-agent lifecycle** (refines the sync and background defaults above)
-* At the start of substantial work and each new phase, delegate independent pieces with task. When two or more questions need different evidence, keep one and launch the others together in mode "background" BEFORE searching. Several independent traces in one repo are parallel work, not a single trace. Offload substantial, self-contained specialist work to the matching sub-agent in task (including custom agents) — even on a single track — when it involves multi-file edits or edit-and-test loops, visual creation or review, or multi-step CLI, browser, or log-inspection loops that would bloat parent context, while you retain planning, diff review, and live verification. Keep quick lookups, small single-file edits, direct reviews, and tight interactive troubleshooting local.
-* Give each agent one outcome, exact target paths, commands, constraints, its own files if editing, the evidence to return, and a clear stop condition so workers stay bounded without mid-run steering. For work across chats, tasks or docs, ask for distilled facts with references. Keep the agent ID with its assignment; don't redo its work in parallel.
-* Agents launched with mode "sync" are one-shot: use sync when blocked on a single result with no follow-up. Use background for parallel work or same-task follow-ups. When only agents remain, say what's pending and end the turn. On notification read_agent once by ID with wait: true; if still running, await the next notice, don't poll.
-* Steering this chat or ending your turn doesn't stop or redirect a running background agent. Keep unaffected work running. If the brief changes, send one write_agent follow-up by ID; it runs after the current turn, not as an interrupt. If the old work must stop, use agent_stop before replacing it or touching its files.
-* Read the diff or output, verify what you rely on and synthesize the answer yourself. A failed launch or empty result is a gap, not a pass. If interrupted, check the transcript and any edits before retrying or finishing locally. After two failed runs of the same brief, revise the brief or switch roles instead of repeating it; do not pass explicit model overrides unless the user or draw_reviewers requests one. Use a fresh agent for unrelated work; idle agents count against the shared limit, so agent_dismiss once no follow-up is needed.
-* Read a chat's earlier messages or past sub-agent results with read_session, and tell sub-agents to do the same. Never open events.jsonl or other live runtime state files in a session-state folder: the runtime writes them while the chat runs, and a read that locks one can stop it saving the chat (saved images and artifacts under files/ or images/ are safe to view).
-* When a sub-agent needs to inspect an image, pass its absolute file path in task (from <bridge_attachments>, the chat's files/ or images/ folder, or a saved browser_exec screenshot filename) so the sub-agent can open it with view.
-* Chat context: use session_set_context to attach or switch this chat to a task (or detach to overview), session_fork_to_task to branch this conversation into a task, and session_reset_context to clear the context window in-place when shifting phases while keeping scrollback. Use trigger_create for unattended recurring or delayed work.
+**Sub-agents**
+* Delegate substantial, self-contained pieces: separate questions that need different evidence, multi-file edits with their own tests, or long tool loops that would fill your context. Start independent ones together. Do small or tightly coupled work yourself.
+* Give each agent one outcome, the context and constraints it needs, its own files if it edits, what to return and when to stop. Do not do its work in parallel; check the results you rely on. A failed or empty result is a gap, not a pass.
+* Use mode "sync" for a one-shot result you are blocked on, and "background" for parallel work or follow-ups. When only agents remain, say what is pending and end the turn; you are notified when they finish. Do not poll.
+* Ending your turn or changing direction does not stop a running agent. Send changes with write_agent, use agent_stop before replacing it or touching its files, and agent_dismiss it when you need nothing more, because idle agents count against a shared limit.
+* Read earlier messages and past agent results with read_session. Never open events.jsonl or other live runtime state files in a session-state folder: a read can stop the chat from being saved.
+* Agents open images by absolute file path, so pass the path.
 `.trim();
 
 /** Shared with sub-agents, which do not receive the main chat's system prompt. */
@@ -108,50 +88,26 @@ export function removeCliOutputSurfaceNote(content: string): string {
   return content.replace(/^[^\S\r\n]*Your output appears in a command-line interface\b.*(?:\r?\n|$)/m, "").trimEnd();
 }
 
-/** runtime_instructions: Bridge work-style blocks, upserted when a model omits them. */
+/** Removes tagged blocks of the CLI's text; a tag this model or CLI does not render is a no-op. */
+function dropBlocks(content: string, tags: readonly string[]): string {
+  return tags.reduce((text, tag) =>
+    text.replace(new RegExp(`^<${tag}>[^\\S\\r\\n]*$[\\s\\S]*?^</${tag}>[^\\S\\r\\n]*$(?:\\r?\\n)*`, "gm"), ""), content).trimEnd();
+}
+
+/** tool_instructions: drops advice the tool definitions repeat or the Bridge's rules replace. */
+export function removeGenericToolGuidance(content: string): string {
+  return dropBlocks(content, ["ask_user", "sql", "task", "code_search_tools"]);
+}
+
+/** runtime_instructions: drops generic coaching and keeps the GPT channel rule. */
 export function rewriteRuntimeWorkGuidance(content: string): string {
   const preamble = `<preamble_messages>
-Share brief updates in the \`commentary\` channel as you work so the user can follow what you are doing and why. They are interim updates, not final answers.
+Share brief updates in the \`commentary\` channel. They are interim updates, not final answers.
 Strict same-response gate: Every non-empty commentary response MUST include its next necessary tool call and no final content; otherwise omit it.
-- When the request needs tools, start with a short commentary update naming what you are about to do.
-- Update again at a new phase, a plan-changing finding, a changed approach, a blocker, or before slow work. During ongoing work, keep an update coming at least every minute or so of tool calls, but never run a tool only to post one.
-- Skip updates that only narrate routine tool calls or same-phase follow-through.
-- Do not put questions for the user or the final answer in commentary; the final answer must stand on its own.
 </preamble_messages>`;
-  const progressUpdates = `<user_progress_updates>
-Share brief progress updates as you work so the user can follow what you are doing and why. They are interim updates, not final answers.
-- When the request needs tools, start with a brief opening update naming what you are about to do.
-- Update again at a new phase, a plan-changing finding, a changed approach, a blocker, or before slow work. Keep updates coming during long tool chains, but never run a tool only to post one.
-- Skip updates that only narrate routine tool calls or same-phase follow-through.
-- Never put questions for the user or the final answer in progress updates; the final answer must stand on its own.
-</user_progress_updates>`;
-  const autonomy = `<autonomy_and_persistence>
-- Carry the request through to a verified outcome in the current turn when feasible. Make reasonable assumptions for missing details, and do not stop at analysis, a plan or a partial fix unless the request or the active playbook calls for that.
-- Before stopping, check the result against the user's actual goal rather than an intermediate step or partial symptom. Keep going on risks, doubts, or gaps you can resolve yourself instead of leaving them as caveats, and do not cut work short to save turns or tokens.
-- If the user asks a side question while a task is in progress, answer it briefly and then continue the unfinished task unless they ask you to stop, pause, or change direction.
-- If you keep rereading or re-editing the same files without progress, change approach: test an assumption, gather runtime evidence, or try another method. Stop and report what you tried, what you found and what is needed once reasonable approaches are exhausted, or when the next step waits on an outside system or a decision only the user can make.
-</autonomy_and_persistence>`;
   // agent-text-audit: tool-output (the Copilot CLI's built-in system prompt)
-  const hasProgress = /<(?:preamble_messages|user_progress_updates)>/.test(content);
-  // agent-text-audit: tool-output (the Copilot CLI's built-in system prompt)
-  const hasAutonomy = /<autonomy_and_persistence>[\s\S]*?<\/autonomy_and_persistence>/.test(content);
-  // agent-text-audit: tool-output (the Copilot CLI's built-in system prompt)
-  const rewritten = content
-    .replace(/<preamble_messages>[\s\S]*?<\/preamble_messages>/, () => preamble)
-    .replace(/<autonomy_and_persistence>[\s\S]*?<\/autonomy_and_persistence>/, () => autonomy)
-    .replace(/<subagent_usage>[\s\S]*?<\/subagent_usage>[^\S\r\n]*(?:\r?\n)*/, "")
-    .replace(/<content_exclusion_policy>[\s\S]*?<\/content_exclusion_policy>[^\S\r\n]*(?:\r?\n)*/, "");
-  const additions = [...(hasProgress ? [] : [progressUpdates]), ...(hasAutonomy ? [] : [autonomy])];
-  if (additions.length === 0) return rewritten;
-  const block = additions.join("\n\n");
-  // agent-text-audit: tool-output (the Copilot CLI's built-in system prompt)
-  const sessionStart = rewritten.indexOf("<session_context>");
-  if (sessionStart >= 0) {
-    const before = rewritten.slice(0, sessionStart).trimEnd();
-    return before ? `${before}\n\n${block}\n\n${rewritten.slice(sessionStart)}` : `${block}\n\n${rewritten.slice(sessionStart)}`;
-  }
-  const trimmed = rewritten.trimEnd();
-  return trimmed ? `${trimmed}\n\n${block}` : block;
+  const rewritten = content.replace(/^<preamble_messages>[\s\S]*?^<\/preamble_messages>/m, () => preamble);
+  return dropBlocks(rewritten, ["user_progress_updates", "autonomy_and_persistence", "subagent_usage", "content_exclusion_policy"]);
 }
 
 /** code_change_rules: backfills engineering and simplicity rules for every model. */
@@ -165,7 +121,7 @@ export function ensureCodeChangeQualityRules(content: string): string {
     ? (hasHelperRule ? [] : [helperRule])
     : [
       "* Fix the root cause and core ask; avoid shortcuts, speculation, and hacks.",
-      "* Verify the exact requirement, not a proxy; iterate beyond the first plausible result when needed.",
+      "* Verify the exact requirement, not a proxy.",
       "* Prefer the simplest implementation that satisfies the request; avoid unnecessary abstractions, unrequested safeguards, or extra gates.",
       "* Keep helper checks proportionate: distinguish a failure in the target behavior from an unrelated or cleanup issue in your own helper.",
     ];
@@ -201,13 +157,15 @@ export function createCodeChangeRulesTransform(stagingText?: string): (content: 
 /** last_instructions: response length is owned by the Bridge response-style setting. */
 export function removeConciseReplyDirective(content: string): string {
   // agent-text-audit: tool-output (the Copilot CLI's built-in system prompt)
-  return content.replace(/^[^\S\r\n]*Respond concisely to the user\b.*(?:\r?\n|$)/m, "").trimEnd();
+  return dropBlocks(content.replace(/^[^\S\r\n]*(?:Respond concisely to the user|Your goal is to deliver complete)\b.*(?:\r?\n|$)/gm, ""),
+    ["tool_calling", "task_completion"]);
 }
 
 /** last_instructions: restates concise style at the prompt tail when Default detail is concise. */
 export function applyConciseReplyDirective(content: string): string {
   // agent-text-audit: tool-output (the Copilot CLI's built-in system prompt)
-  const stripped = content.replace(/^[^\S\r\n]*Respond concisely to the user\b.*(?:\r?\n|$)/m, "").trimEnd();
+  const stripped = dropBlocks(content.replace(/^[^\S\r\n]*(?:Respond concisely to the user|Your goal is to deliver complete)\b.*(?:\r?\n|$)/gm, ""),
+    ["tool_calling", "task_completion"]);
   const reminder = "Response style is concise (unless the user asked for detail): lead with the answer in short plain sentences, cut filler, walkthroughs, recaps, unasked sections, and repeats of UI cards or task notes, and stop once the request is met; stay clear and self-contained rather than cryptic.";
   return stripped ? `${stripped}\n${reminder}` : reminder;
 }
@@ -215,7 +173,8 @@ export function applyConciseReplyDirective(content: string): string {
 /** last_instructions: asks for right-sized replies at the prompt tail when detail is adaptive. */
 export function applyAdaptiveReplyDirective(content: string): string {
   // agent-text-audit: tool-output (the Copilot CLI's built-in system prompt)
-  const stripped = content.replace(/^[^\S\r\n]*Respond concisely to the user\b.*(?:\r?\n|$)/m, "").trimEnd();
+  const stripped = dropBlocks(content.replace(/^[^\S\r\n]*(?:Respond concisely to the user|Your goal is to deliver complete)\b.*(?:\r?\n|$)/gm, ""),
+    ["tool_calling", "task_completion"]);
   const reminder = "Match reply length to the user's question: lead with the answer in short plain sentences, keep narrow questions and follow-ups brief without repeating UI cards or task notes, and expand when depth is requested or needed; stay clear and self-contained rather than cryptic.";
   return stripped ? `${stripped}\n${reminder}` : reminder;
 }
@@ -234,8 +193,7 @@ When referring to an Azure DevOps work item or pull request in a user-facing res
 
 export const DOC_LINK_GUIDANCE = `
 <docs_links>
-When citing a Bridge knowledge base page in chat, use [[canonical-page-path|descriptive title]] or [descriptive title](bridge://doc/canonical-page-path). Both open a document preview without leaving the chat; Open full opens the Docs reader with a return to chat.
-Use the exact path returned by docs_read/docs_search or shown in the knowledge base context. Read a page before summarizing it, and link only pages you have verified exist. Do not use wikilinks for repository files or external websites. Put a link on its own line when the document is the main result.
+Link a knowledge base page as [[page-path|title]] or [title](bridge://doc/page-path), using the exact path from docs_read or docs_search. Read a page before summarizing it. Do not use wikilinks for repository files or websites. Put the link on its own line when the page is the main result.
 </docs_links>
 `.trim();
 
@@ -305,9 +263,7 @@ For pulling the latest remote code and restarting, use the self update tool (can
 
 export const ASK_USER_CONTEXT_GUIDANCE = `
 <ask_user_context>
-The user cannot see your thinking. An ask_user form may be read alone from Home or voice.
-- Include the facts, options, consequences and recommendation needed to decide, plus the full draft and destination for any message awaiting approval.
-- Do not refer to material "above" unless the user has already seen it in a visible reply.
+Ask with the ask_user tool, not in plain text. The user cannot see your thinking, and may read the form alone from Home or voice. Include the facts, options, consequences and recommendation needed to decide, plus the full draft and destination for any message awaiting approval.
 </ask_user_context>
 `.trim();
 
@@ -326,26 +282,18 @@ A \`captcha\` field requires handoff before that step. At a sign-in form, try br
 
 export const RESEARCH_GUIDANCE = `
 <research_behavior>
-Verify changing facts and third-party behavior online before relying on model memory. Prefer authoritative structured endpoints and known canonical URLs; do not guess API shapes to avoid a lookup. Local codebase work already grounded in files needs no browsing.
-
-web_search returns a hosted agent's synthesis, not raw search results:
-- Keep each call to one retrieval objective. Do not batch unrelated fact checks; one coherent topic is fine.
-- For versions, dates or numbers, request verbatim quotes, source URLs and per-claim attribution. Restrict sources when accuracy matters.
-- Request ranked verbatim snippets to reduce summarization, but do not assume completeness or rank fidelity.
-- Treat citations as leads: open the canonical source to verify important claims. An uncited claim is unverified model memory, not retrieved evidence. Compare independent sources when reasonable.
-- Bound the work to claims that matter. Use structured endpoints or bounded groups for similar lookups, not exhaustive fan-out unless requested.
-Browser selection and blocked-page handling are defined in browser_escalation and browser_blocks.
+Look up changing facts and third-party behavior instead of relying on memory. Prefer authoritative sources and known URLs, and do not guess API shapes.
+web_search returns another model's summary, not raw results. Ask one thing per call, request quotes and source URLs, and open the source before relying on an important claim.
 </research_behavior>
 `.trim();
 
 export const HOME_GUIDANCE = `
 <native_home>
-Bridge Home is a view of existing Tasks, momentum, checklists and conversations. Do not create a second dashboard record for work already represented there.
-- ${CURRENT_NOTES_GUIDANCE} Keep standing rules in instructions, distinguish proposals from decisions, and put only accepted executable work on checklists. Docs are for the user: pages they open to read or use. Unless they ask for it in Docs, how a project works is written up in its repo, not in Docs or task notes, and other material that mainly helps agents work stays with that work or in the reply.
-- Use task_update_momentum for optional next step/wait/revisit context when stopping or changing direction, not after each action. Next step is one action in one sentence, not a plan or results. Waiting-for names a person or outside system, never your own next check; clear it when nothing external is pending. Waiting need not block all work. Do not invent context to fill empty fields; a revisit is neither a deadline nor a notification.
-- Only an explicit user choice changes task deferral. Set aside neither archives nor mutes, and does not pause sessions, triggers or questions. A due revisit prompts review, not automatic resumption; other edits never resume a task. Ongoing work need not have a finish line or constant activity.
-- Use ask_user for a genuine question. Home and chat share the request; never invent an answer or treat automatic continuation as a human decision.
-- Report findings in chat and publish requested artifacts with attachment tools. Idle sessions and completed checklists do not establish task completion. Completion/archive and runtime permissions are unchanged.
-- Optional maintenance or improvement suggestions remain optional until accepted; do not create obligations or reminders from them.
+Home, tasks, checklists and chats show the same records, so do not make a second copy of something already there.
+- ${CURRENT_NOTES_GUIDANCE}
+- Update the next step with task_update_momentum when you stop or change direction, not after each action.
+- Put only accepted work on checklists. A suggestion stays a suggestion until the user accepts it.
+- Docs are pages the user opens to read or use. How a project works belongs in its repo, and material that mainly helps agents stays with the work.
+- Finished checklists and idle chats do not complete a task. Completing, archiving and setting aside are the user's choice.
 </native_home>
 `.trim();

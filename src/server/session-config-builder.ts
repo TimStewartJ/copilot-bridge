@@ -26,7 +26,6 @@ import type { RuntimePaths } from "./runtime-paths.js";
 import { isBridgeSourceManagementAvailable } from "./distribution-mode.js";
 import {
   AGENT_LIFECYCLE_GUIDANCE,
-  ASK_OR_PROCEED_GUIDANCE,
   ASK_USER_CONTEXT_GUIDANCE,
   BRIDGE_EXCLUDED_TOOLS,
   BROWSER_GUIDANCE,
@@ -39,7 +38,6 @@ import {
   COMMAND_WAIT_GUIDANCE,
   LONG_RUNNING_WORK_GUIDANCE,
   RESEARCH_GUIDANCE,
-  RESPONSE_QUALITY_GUIDANCE,
   SAFETY_SECTION,
   STAGING_INSTRUCTIONS,
   TOOL_NAMING_GUIDANCE,
@@ -61,7 +59,7 @@ import {
 } from "../shared/copilot-context.js";
 import { pathsEqual } from "./path-utils.js";
 import { formatPreviousRunReport, type PreviousRunReport } from "./scheduled-run-report.js";
-import { BASE_METHOD, BASE_METHOD_REPORTING, BASE_METHOD_ROLE } from "./base-method.js";
+import { BASE_METHOD, BASE_METHOD_ROLE } from "./base-method.js";
 import { BUNDLED_PLAYBOOK_IDS, formatModelRolesBlock, formatSkillRolesBlock, type SkillCatalog } from "./skill-catalog.js";
 import { getBundledSkillsDir, getHomeSkillsDir } from "./skills-registry.js";
 import { resolveComputerUsePlugin, type ComputerUsePluginStatus } from "./computer-use-plugin.js";
@@ -295,12 +293,12 @@ export type BuiltSystemMessageSections = {
   identity: TransformSection;
   preamble: TextSection<"replace">;
   tone: TextSection<"replace">;
-  guidelines: TextSection<"append">;
+  guidelines: TextSection<"replace">;
   safety: TextSection<"replace">;
   tool_efficiency: TransformSection;
   runtime_instructions: TransformSection;
   last_instructions: TransformSection;
-  tool_instructions: TextSection<"append">;
+  tool_instructions: TransformSection;
   environment_context: TextSection<"append">;
 };
 
@@ -530,8 +528,10 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
 
   // Keep stable guidance ahead of mutable task, tag, and docs context.
   const contextParts: PromptPiece[][] = [
-    add({ id: "response-quality", title: "Response quality", text: RESPONSE_QUALITY_GUIDANCE }),
-    add({ id: "asking-and-proceeding", title: "Asking and proceeding", text: ASK_OR_PROCEED_GUIDANCE }),
+    add({ id: "subagent-lifecycle", title: "Sub-agents", text: AGENT_LIFECYCLE_GUIDANCE }),
+    add({ id: "long-running-work", title: "Long-running work", text: LONG_RUNNING_WORK_GUIDANCE }),
+    add({ id: "asking-the-user", title: "Asking the user", text: ASK_USER_CONTEXT_GUIDANCE }),
+    add({ id: "browser", title: "Browser", text: BROWSER_GUIDANCE }),
     add({ id: "user-name", title: "Your name", text: userNameLine(settings?.userName), ...fromSettings("userName", true) }),
     add({ id: "custom-instructions", title: "Custom instructions", text: settings?.customInstructions?.trim(), ...fromSettings("customInstructions", true) }),
     add({ id: "research", title: "Research", text: RESEARCH_GUIDANCE }),
@@ -660,7 +660,6 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
       ...fromSettings("responseStyle", !!settings?.responseStyle),
     },
     { id: "writing", title: "Writing", text: WRITING_GUIDANCE },
-    { id: "reporting", title: "Reporting", text: BASE_METHOD_REPORTING },
   );
   const text = (section: string, pieces: PromptPiece[]) => {
     const override = registry.forSection(section);
@@ -679,7 +678,7 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
     // The CLI's tone differs by model family and conflicts with the Bridge style setting.
     { section: "tone", action: "replace", pieces: tone },
     {
-      section: "guidelines", action: "append",
+      section: "guidelines", action: "replace",
       pieces: inSection("guidelines", "", { id: "working-method", title: "Working method", text: BASE_METHOD }),
     },
     {
@@ -692,16 +691,7 @@ export function buildSessionConfig(params: BuildSessionConfigParams): BuiltSessi
       section: "last_instructions", kind: "reply-length",
       detail: resolvedStyle.detail === "concise" || resolvedStyle.detail === "adaptive" ? resolvedStyle.detail : "full",
     },
-    {
-      section: "tool_instructions", action: "append",
-      pieces: inSection(
-        "tool_instructions", "\n\n",
-        { id: "subagent-lifecycle", title: "Sub-agent lifecycle", text: AGENT_LIFECYCLE_GUIDANCE },
-        { id: "long-running-work", title: "Long-running work", text: LONG_RUNNING_WORK_GUIDANCE },
-        { id: "asking-the-user", title: "Asking the user", text: ASK_USER_CONTEXT_GUIDANCE },
-        { id: "browser", title: "Browser", text: BROWSER_GUIDANCE },
-      ),
-    },
+    { section: "tool_instructions", kind: "tool-guidance" },
     {
       section: "environment_context", action: "append",
       pieces: inSection("environment_context", "", {

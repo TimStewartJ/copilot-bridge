@@ -18,18 +18,18 @@ import {
   COMMAND_WAIT_GUIDANCE,
   createCodeChangeRulesTransform,
   DEFAULT_IDENTITY,
-  ASK_OR_PROCEED_GUIDANCE,
+  AGENT_LIFECYCLE_GUIDANCE,
   HOME_GUIDANCE,
   LONG_RUNNING_WORK_GUIDANCE,
   RESEARCH_GUIDANCE,
   removeCliOutputSurfaceNote,
   rewriteRuntimeWorkGuidance,
   removeConciseReplyDirective,
-  RESPONSE_QUALITY_GUIDANCE,
+  removeGenericToolGuidance,
   SAFETY_SECTION,
   STAGING_INSTRUCTIONS,
 } from "../session-instructions.js";
-import { BASE_METHOD, BASE_METHOD_REPORTING, BASE_METHOD_ROLE } from "../base-method.js";
+import { BASE_METHOD, BASE_METHOD_ROLE } from "../base-method.js";
 import type { ChecklistStore } from "../checklist-store.js";
 import { makeTestDir, makeTestRuntimePaths, setupTestDb } from "./helpers.js";
 import { createMcpServerStore } from "../mcp-server-store.js";
@@ -137,7 +137,7 @@ describe("prompt overrides", () => {
   // Section transforms are functions, so they are compared by what they return.
   const rendered = ({ systemMessage: { sections, content } }: ReturnType<typeof build>) => ({
     content, sections: Object.entries(sections).map(([id, section]) =>
-      [id, typeof section.action === "function" ? section.action("CLI text.") : section]),
+      [id, typeof section.action === "function" ? section.action(`CLI text of ${id}.`) : section]),
   });
 
   it("changes nothing by default or while noting sources, and lists every piece", () => {
@@ -158,7 +158,7 @@ describe("prompt overrides", () => {
     expect(provenance.candidates.map((piece) => piece.key)).toContain("piece:research");
 
     const off = (keys: readonly PromptOverrideKey[]): PromptOverrides => Object.fromEntries(keys.map((key) => [key, { mode: "off" as const }]));
-    expect(build(off(["piece:response-style", "piece:writing", "piece:reporting"])).systemMessage.sections.tone).toBeUndefined();
+    expect(build(off(["piece:response-style", "piece:writing"])).systemMessage.sections.tone).toBeUndefined();
     const all = off(provenance.candidates.filter((piece) => !piece.editedIn).map((piece) => piece.key));
     expect(build(all).systemMessage.content).toMatch(/^<task_instructions>[^]*<\/task_instructions>$/);
     expect(build(all).systemMessage.sections).not.toHaveProperty("preamble");
@@ -217,11 +217,11 @@ describe("session-config-builder base method", () => {
     const project = sectionsFor({});
     const content = sectionsFor({ forResume: true }).content;
     expect(content).toContain("<docs_links>");
-    expect(content).toContain("link only pages you have verified exist");
+    expect(content).toContain("using the exact path from docs_read or docs_search");
     expect(project.sections.preamble.content).toBe(`${DEFAULT_IDENTITY}\n\n${BASE_METHOD_ROLE}`);
     expect(project.sections.tone.content.indexOf("</response_style>"))
-      .toBeLessThan(project.sections.tone.content.indexOf(BASE_METHOD_REPORTING));
-    expect(project.sections.guidelines).toEqual({ action: "append", content: BASE_METHOD });
+      .toBeLessThan(project.sections.tone.content.indexOf("<writing>"));
+    expect(project.sections.guidelines).toEqual({ action: "replace", content: BASE_METHOD });
     expect(project.sections.safety).toEqual({
       action: "replace",
       content: "You are *not* operating in a sandboxed environment dedicated to this task. You may be sharing the environment with other users.\nAlso, don't commit secrets into source code.",
@@ -297,17 +297,13 @@ describe("session-config-builder base method", () => {
     expect(config.systemMessage.content).toContain(customInstructions);
     expect(config.systemMessage.content).toContain("The user's name is Alex Example.");
     expect(config.systemMessage.content).toContain(taskInstructions);
-    expect(config.systemMessage.content).toContain(ASK_OR_PROCEED_GUIDANCE);
-    expect(config.systemMessage.content).toContain(RESPONSE_QUALITY_GUIDANCE);
-    expect(config.systemMessage.content.match(/<response_quality>/g)).toHaveLength(1);
     expect(config.systemMessage.content).not.toContain("<response_style>");
     expect(config.systemMessage.content).toContain(HOME_GUIDANCE);
-    expect(config.systemMessage.content.match(/<asking_and_proceeding>/g)).toHaveLength(1);
     expect(config.systemMessage.content).toContain("<model_roles>");
     expect(config.systemMessage.sections.tone.content).toContain("Default detail: concise.");
     expect(config.systemMessage.sections.tone.content).toContain("Use plain language.");
     expect(config.systemMessage.sections.last_instructions).toEqual({ action: applyConciseReplyDirective });
-    expect(config.systemMessage.sections.tool_instructions.content).toContain(BROWSER_GUIDANCE);
+    expect(config.systemMessage.content).toContain(BROWSER_GUIDANCE);
   });
 
   it("uses only effective skills for roles and disabled playbooks", async () => {
@@ -401,7 +397,7 @@ describe("session-config-builder", () => {
     expect(cfg).not.toHaveProperty("subagents");
   });
 
-  it("renders default style as the tone section and quality guidance ahead of task instructions", () => {
+  it("renders default style as the tone section and stable guidance ahead of task instructions", () => {
     const cfg = buildSessionConfig({
       deps: createDeps(), callbacks: createCallbacks(), options: { task: createTask({ notes: "Mutable task notes", instructions: "Standing rule" }) },
     });
@@ -412,10 +408,9 @@ describe("session-config-builder", () => {
     expect(tone.content).toContain("Default detail: adaptive.");
     expect(tone.content.match(/<response_style>/g)).toHaveLength(1);
     expect(content).not.toContain("<response_style>");
-    expect(content.startsWith(RESPONSE_QUALITY_GUIDANCE)).toBe(true);
-    expect(content.match(/<response_quality>/g)).toHaveLength(1);
+    expect(content.startsWith(AGENT_LIFECYCLE_GUIDANCE)).toBe(true);
     expect(content).not.toContain("Mutable task notes");
-    expect(content.indexOf("<task_instructions>")).toBeGreaterThan(content.indexOf("</response_quality>"));
+    expect(content.indexOf("<task_instructions>")).toBeGreaterThan(content.indexOf("</model_roles>"));
     expect(content).toContain("Standing rule");
   });
 
@@ -463,26 +458,16 @@ describe("session-config-builder", () => {
     expect(cfg.systemMessage.sections.runtime_instructions).toEqual({ action: rewriteRuntimeWorkGuidance });
     expect(cfg.systemMessage.sections.last_instructions).toEqual({ action: applyAdaptiveReplyDirective });
     expect(cfg.systemMessage.sections.environment_context.content).toContain("Server timezone:");
-    expect(cfg.systemMessage.sections.tool_instructions).toMatchObject({
-      action: "append",
-      content: expect.stringContaining('mode "sync" are one-shot'),
-    });
-    expect(cfg.systemMessage.sections.tool_instructions.content).toContain("<browser_escalation>");
+    expect(cfg.systemMessage.sections.tool_instructions).toEqual({ action: removeGenericToolGuidance });
     // What to do about a page that blocks the browser follows how to reach for a browser.
-    const toolInstructions: string = cfg.systemMessage.sections.tool_instructions.content;
-    expect(toolInstructions).toContain(BROWSER_GUIDANCE);
-    expect(toolInstructions.indexOf("<browser_blocks>")).toBeGreaterThan(toolInstructions.indexOf("</browser_escalation>"));
-    expect(toolInstructions.match(/<browser_blocks>/g)).toHaveLength(1);
-    expect(cfg.systemMessage.sections.tool_instructions.content).toContain("<ask_user_context>");
-    expect(cfg.systemMessage.sections.tool_instructions.content).toContain("The user cannot see your thinking.");
+    expect(cfg.systemMessage.content.split(BROWSER_GUIDANCE)).toHaveLength(2);
+    expect(BROWSER_GUIDANCE.indexOf("<browser_blocks>")).toBeGreaterThan(BROWSER_GUIDANCE.indexOf("</browser_escalation>"));
+    expect(cfg.systemMessage.content).toContain("<ask_user_context>");
     // Only real SDK section IDs: unknown IDs are appended wherever the runtime chooses.
     expect(Object.keys(cfg.systemMessage.sections).every((id) => id in SYSTEM_MESSAGE_SECTIONS)).toBe(true);
     expect(cfg.coauthorEnabled).toBe(false);
-    expect(cfg.systemMessage.content.match(/<asking_and_proceeding>/g)).toHaveLength(1);
     // Sessions run with full tool permissions by design; the prompt adds no approval gates.
     expect(cfg.systemMessage.content).not.toMatch(/does not authorize|Confirm those first/);
-    expect(cfg.systemMessage.content.indexOf("<asking_and_proceeding>"))
-      .toBeGreaterThan(cfg.systemMessage.content.indexOf("</response_quality>"));
     expect(cfg.systemMessage.sections.code_change_rules).toEqual({ action: createCodeChangeRulesTransform() });
     expect(cfg.systemMessage.content).toContain("Prefer concise summaries.");
     expect(cfg.systemMessage.content).toContain("<research_behavior>");

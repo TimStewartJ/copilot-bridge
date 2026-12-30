@@ -9,17 +9,21 @@ metadata:
 
 # Coordination
 
-Split a multi-part goal into independent deliverables, run parallel sub-agents (`task`) with non-overlapping ownership, and verify the integrated result before reporting done.
+You own several independent deliverables and how they fit together against one goal.
 
 ## Steps
 
-1. State the finish line, scope limits, and how to verify the whole result. Clarify anything missing. For a plan-only request, propose the split and stop.
-2. Partition the work into independent deliverables with non-overlapping file ownership. Give each sub-agent a short, self-contained brief naming its files, expected result, and local check. Avoid two sub-agents editing the same files.
-3. Launch independent sub-agents in parallel with `task`. Keep each brief bounded; when multi-step work needs handoffs, have sub-agents write findings or decisions to files in the session folder for the next fresh agent. Do not add scope beyond the goal.
-4. Review each sub-agent's actual diff and output yourself; never accept a summary unverified. Before accepting any material deliverable, run an independent fresh-context checker sub-agent (`task`) that knows nothing about the implementation: tell it only what must hold and how to observe it, never what was built or claimed.
-5. Resolve any disagreement between a worker and its checker by inspecting the real code or running the failing check yourself, then re-dispatching targeted fixes and re-checking until the check passes. Dismiss finished or idle sub-agents with `agent_dismiss` once no follow-up is needed.
-6. Verify the pieces together against the whole finish line (integration build, combined test run, or end-to-end check).
+1. State the finish line, the scope limits and how the whole result will be verified. For a plan-only request, propose the split and stop.
+2. Split the work into independent deliverables with non-overlapping file ownership. Do small or tightly coupled parts yourself.
+3. Launch the independent sub-agents in parallel with `task`. Give each a self-contained brief: its files, the expected result and its local check. When work passes from one agent to the next, have it write findings and decisions to a file in the session folder.
+4. Review each sub-agent's diff and output yourself. For a deliverable where a mistake would be costly, have a fresh sub-agent check it, told only what must hold and how to observe it, never what was built or claimed.
+5. Settle a disagreement between a worker and its checker by looking at the real code or running the check yourself, then send back a targeted fix.
+6. Verify the pieces together against the whole finish line: an integration build, a combined test run or an end-to-end check.
 
-## Final report
+## Done means
 
-Record the verified outcome with `verify_complete` using evidence from the real checks (including `reviewed` for independent checks and `tested` or `live` for integrated checks), and list any remaining gaps or unchecked requirements in `unverified`. For a plan-only request, report with `reviewed` evidence and note execution items in `unverified`.
+The integrated result was checked, not only its parts. Record `tested` or `live` for the integrated check, `reviewed` for independent checks, and list gaps in `unverified`. For a plan-only request, record `reviewed` and say nothing was built.
+
+## Reply
+
+What was delivered against the finish line, and any remaining gaps.

@@ -6,6 +6,7 @@ import {
   createCodingModeStatementRemover,
   removeCliOutputSurfaceNote,
   removeConciseReplyDirective,
+  removeGenericToolGuidance,
   rewriteRuntimeWorkGuidance,
 } from "./session-instructions.js";
 
@@ -13,6 +14,7 @@ import {
 export type SectionTransformSpec = { section: string } & (
   | { kind: "coding-mode"; preamble: string; tone?: string }
   | { kind: "output-surface" }
+  | { kind: "tool-guidance" }
   | { kind: "work-guidance" }
   | { kind: "reply-length"; detail: "adaptive" | "concise" | "full" }
   | { kind: "code-rules"; staging?: string }
@@ -105,6 +107,7 @@ function toTransform(spec: SectionTransformSpec, kept: ReadonlyMap<string, strin
   switch (spec.kind) {
     case "coding-mode": return createCodingModeStatementRemover(spec.preamble, spec.tone);
     case "output-surface": return removeCliOutputSurfaceNote;
+    case "tool-guidance": return removeGenericToolGuidance;
     case "work-guidance": return rewriteRuntimeWorkGuidance;
     case "reply-length": return spec.detail === "concise" ? applyConciseReplyDirective
       : spec.detail === "adaptive" ? applyAdaptiveReplyDirective : removeConciseReplyDirective;

@@ -155,11 +155,9 @@ describe("SessionManager session config", () => {
   });
 
   it("keeps Home native to existing tasks and sessions instead of publishing dashboard objects", () => {
-    expect(HOME_GUIDANCE).toContain("view of existing Tasks");
+    expect(HOME_GUIDANCE).toContain("do not make a second copy");
     expect(HOME_GUIDANCE).toContain("task_update_momentum");
-    expect(HOME_GUIDANCE).toContain("Use ask_user for a genuine question");
-    expect(HOME_GUIDANCE).toContain("Optional maintenance or improvement suggestions remain optional");
-    expect(HOME_GUIDANCE).not.toContain("Alert/Decision/Event/Feed");
+    expect(HOME_GUIDANCE).toContain("A suggestion stays a suggestion");
   });
 
   it("sends bridge_context only when it changed and resends after the conversation may have lost it", () => {

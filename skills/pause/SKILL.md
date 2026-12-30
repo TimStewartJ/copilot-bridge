@@ -13,27 +13,22 @@ You own leaving the work in a state another chat can resume from what is written
 
 ## Steps
 
-1. Restate what is being paused and why, and the smallest safe stopping point. Keep the task's doneWhen as it is; pausing does not change the finish line.
-   - Load any skill that <skill_roles> lists as extending `pause` and add its steps where it says.
-2. Stop at a safe boundary: finish or cleanly back out of the current small step, and start nothing new. Let a short running command finish; stop a long one and note it.
-3. Make code durable: commit work in progress as a WIP commit on the current branch, unless the user said not to commit. Never commit on a default or shared branch; if you are on one, create a working branch named the way the user's instructions say. Never switch branches over uncommitted work you did not make.
-   - Push only if the branch already has a remote copy that is yours alone. Never push a branch that was not pushed before.
-4. Keep unfinished drafts, logs and partial results in session files. A pause is not a request for a Docs page.
-5. Decide what happens to automation in flight: triggers and background commands. Cancel what should not run while paused, keep what should, and note which.
-6. If the task state changed, replace the affected notes with what a fresh chat needs to resume: open work, constraints and the location of the working files. Leave run evidence in the files or history, not in the notes.
-7. Set the first resume action with task_update_momentum.
-8. If the chat has no task, save the handoff in a session file and give its path.
+1. Stop at a safe boundary: finish or cleanly back out of the current small step, and start nothing new. Let a short running command finish; stop a long one and note it.
+2. Commit code in progress as a WIP commit on the current branch, unless the user said not to. Never commit on a default or shared branch; create a working branch first. Never switch branches over uncommitted work you did not make.
+   - Push only if the branch already has a remote copy that is yours alone.
+3. Keep unfinished drafts, logs and partial results in session files, not Docs.
+4. Cancel triggers and background commands that should not run while paused, and note which you kept.
+5. Replace what changed in the task notes with what a fresh chat needs: open work, constraints and where the working files are. Set the resume action with task_update_momentum. With no task, save the handoff in a session file and give its path.
+6. Leave the task's doneWhen as it is, and do not mark the task done or set it aside unless the user asked.
 
-## Gates
+## Ask first
 
-WIP commits on a working branch, writing notes and drafts, and cancelling automation this chat created proceed without asking. Ask first before pushing to any branch others use, deleting anything, or cancelling automation someone else set up. Do not mark the task done or set it aside unless the user asked.
+Pushing to a branch others use, deleting anything, or cancelling automation someone else set up.
 
 ## Done means
 
-A fresh chat could resume from what is on disk. Call verify_complete with `delivered` entries for the handoff or working files actually checked and a summary that says where the work stopped and why; that is the history entry for the pause:
-
-`verify_complete({ summary, evidence: [{ kind: "delivered", claim: "resume point verified", ref: "<handoff>", result }], unverified })`
+A fresh chat could resume from what is on disk. Record `delivered` for the handoff and working files you checked, with a summary that says where the work stopped and why.
 
 ## Reply
 
-Where the work is saved (branch/commit, notes or doc link, automation kept or cancelled), anything not persisted and why, and the one resume action. When a verify_complete card is in the chat, leave the item-by-item delivery checks to the card unless asked.
+Where the work is saved, automation kept or cancelled, anything not saved and why, and the one resume action.

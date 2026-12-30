@@ -19,8 +19,7 @@ function writeSkill(dir: string, id: string, metadata: string[] = [], body = "Bo
 describe("model roles block", () => {
   it("provides static routing and review policy without duplicating live model settings", () => {
     const block = formatModelRolesBlock();
-    expect(block).toContain("Route delegated work by picking the matching agent_type");
-    expect(block).toContain("<subagent_model_preferences>");
+    expect(block).toContain("agent_type");
     expect(block).toContain("rubber-duck");
     expect(block).toContain("draw_reviewers");
     expect(block).toContain("read_session(agentModels: true)");

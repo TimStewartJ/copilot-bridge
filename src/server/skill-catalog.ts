@@ -127,10 +127,9 @@ Playbooks name roles instead of services. No installed skill fills a role on thi
 /** Static sub-agent routing policy; live role models live in tail <subagent_model_preferences>. */
 export const MODEL_ROLES_GUIDANCE = [
   "<model_roles>",
-  "Route delegated work by picking the matching agent_type in task (built-in or custom) rather than passing model; the runtime applies configured defaults from <subagent_model_preferences> automatically when present. Never pass an explicit model override unless the user explicitly asks for one or a panel draw returns one.",
-  "For one second opinion on your own work, launch rubber-duck without overrides; Bridge inserts a random eligible cross-family pick when the author model is known and an eligible candidate exists (otherwise the runtime default runs), and the runtime shows those fields as overrides too.",
-  "For a panel, another author or no rubber-duck, call draw_reviewers once (count: 1–4; authorModels: all observed author IDs if different). Never guess. Pass each returned task's model, reasoning_effort if present and context_tier exactly to an overridable role. Do not redraw; use write_agent for follow-ups.",
-  "Check read_session(agentModels: true). Count only observedModel and reported vendors for those IDs. Flag shortfalls, unknowns, fallbacks and shared makers or vendors.",
+  "Delegate to the most specific agent_type that fits, custom agents first. Use general-purpose only when none fits, because it runs on this chat's own model. Leave model unset, unless the user asks for a model or draw_reviewers returns one.",
+  "For one opinion on your own work, launch rubber-duck without overrides; the Bridge picks a reviewer from another model family when it can. Without that agent, for a panel, or for work by another author, call draw_reviewers once and pass each returned task's model, reasoning_effort and context_tier exactly.",
+  "Afterwards check read_session(agentModels: true) and report missing, unknown or duplicate reviewers.",
   "</model_roles>",
 ].join("\n");
 

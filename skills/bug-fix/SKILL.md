@@ -14,37 +14,25 @@ You own the fix from the first reproduction to before-and-after proof on the sur
 
 ## Steps
 
-1. Restate the bug as observed versus expected behavior and the smallest outcome that fixes it. For task-linked work with no doneWhen, set one with task_update as a pass/fail condition (for example "the repro command exits 0").
-   - Load any skill that <skill_roles> lists as extending `bug-fix` and add its steps where it says.
-2. Reproduce the bug yourself on the same surface the user saw it (same screen, command, API, environment and data shape) and save the failing output, log or screenshot.
-   - Ask the user only when you cannot reach that surface, and give the specific reason (missing access, hardware, a state only they have).
-   - If you cannot reproduce it, record what you tried and do not claim a fix.
-3. List hypotheses for the cause and binary-search them with runtime evidence: logs, a debugger, temporary instrumentation, a narrowed input. Each check should rule out about half of what remains.
-4. When two fixes fail on the same premise, stop fixing and test the premise itself (principles skill: Attack the premise).
-5. Revert every change a refuted hypothesis motivated, including temporary instrumentation, before you go on. Once the evidence confirms a root cause, record it and its evidence with task_history_add when the chat has a task.
-6. Make the smallest fix the evidence justifies, at the place that causes the bug rather than where the symptom shows. A guard, retry or caught error is a fix only when the state it handles is legitimate (principles skill: Fix root causes). When people misread a screen, fix its layout or names rather than adding explanatory text.
-   - When the confirmed fix spans multiple files or needs an edit-and-test loop, you may delegate that bounded change to a coding sub-agent (`coder` when listed in `task`) and verify the diff and reproduction yourself; keep small single-file fixes local.
-7. Rerun the exact reproduction from step 2 and keep the failing-then-passing output (or before and after screenshots) to paste in the reply.
-   - For a slowdown or regression, compare repeated runs before and after and report n and spread (principles skill: Explain the number).
-8. Add a regression test only where it is cheap and the repository's test rules call for one; extend an existing test before writing a new one. Run the checks for the area you touched.
-9. Check the neighbors the fix could break (other callers, the other platform, empty and error inputs) on the real surface.
-10. Leave changes uncommitted unless the user asked for commits or the repository's instructions say to commit. If you commit, stay on the current branch unless it is the default branch; then create a working branch named the way the user's instructions say. Never switch branches over uncommitted work. A commit message names the cause.
-11. For pull request mechanics, hand off to the `pr-to-merge-ready` playbook, which uses the skill that fills the `code-host` role.
+1. State the bug as observed versus expected behavior.
+2. Reproduce it on the surface the user saw it (same screen, command, API, environment and data shape) and keep the failing output, log or screenshot. If you cannot reach that surface, ask the user for what is missing.
+3. Find the cause before you edit. Follow the failure to the first place something goes wrong, using the code, logs, a debugger or temporary instrumentation. Each check should rule out about half of what remains.
+   - You have the cause when it explains every symptom and you can say what the fix will change. If a check or a fix contradicts it, test the assumption behind it (principles skill: Attack the premise).
+4. Remove temporary instrumentation and anything a wrong explanation led you to change.
+5. Make the smallest fix at the place that causes the bug, not where the symptom shows. A guard, retry or caught error is a fix only when the state it handles is legitimate (principles skill: Fix root causes). When people misread a screen, fix its layout or names rather than adding explanatory text.
+6. Rerun the exact reproduction from step 2 and keep the passing output. For a slowdown, compare repeated runs (principles skill: Explain the number).
+7. Add a regression test where the repository's test rules call for one, extending an existing test first. Run the checks for the area you touched.
+8. Check what else the fix could break: other callers, the other platform, empty and error inputs. Use the real surface where you can.
+9. Commit only if the user or the repository's instructions ask for it, on a working branch, never the default one. Do not switch branches over uncommitted work. For a pull request, continue with `pr-to-merge-ready`.
 
-## Gates
+## Ask first
 
-Proceed without asking: reading, running locally, instrumentation, edits, commits the user or repository asks for, local tests, pushing a new branch the user asked a pull request for.
-
-Ask first with ask_user: pushing to a shared or default branch, force-pushing, merging, deploying, changing production data or shared configuration, deleting anything you did not create.
+Pushing to a shared or default branch, or changing production data or shared configuration.
 
 ## Done means
 
-The same check that failed before passes after. Call verify_complete with a `reproduced` entry (the failing output from step 2) and a `fixed` entry (the same check passing), plus `tested` for automated tests and `live` for the neighbor checks:
-
-`verify_complete({ summary, evidence: [{ kind: "reproduced", claim, ref, result }, { kind: "fixed", claim, ref, result }], unverified })`
-
-A reproduction that shows the bug is `reproduced` with result "pass". If you could not reproduce the bug, record `reproduced` with result "fail", say so in the summary and do not claim it is fixed.
+The check that failed before passes after. Record `reproduced` (the failing output), `fixed` (the same check passing), `tested` for automated tests and `live` for step 8. If you could not reproduce the bug, record `reproduced` with result "fail", say what you tried and do not claim a fix.
 
 ## Reply
 
-The cause and fix in a few lines with file references, any preview, commit or pull request link, and any material gap not verified. When a verify_complete card is in the chat, leave the reproduction and test output to the card unless asked; sub-agents return their evidence directly.
+The cause and the fix in a few lines with file references, any preview, commit or pull request link, and anything not verified.

@@ -7,6 +7,7 @@ import {
   ensureCodeChangeQualityRules,
   removeCliOutputSurfaceNote,
   removeConciseReplyDirective,
+  removeGenericToolGuidance,
   rewriteRuntimeWorkGuidance,
   STAGING_INSTRUCTIONS,
 } from "../session-instructions.js";
@@ -21,49 +22,27 @@ describe("system prompt section transforms", () => {
     expect(removeCliOutputSurfaceNote(content.replace(/\n/g, "\r\n"))).toBe("# Tool usage efficiency\r\n* Batch calls.");
   });
 
-  it("rewrites existing work-style blocks and upserts missing progress or autonomy blocks", () => {
+  it("drops generic coaching blocks whole and keeps everything around them", () => {
     const content = [
       "<preamble_messages>\nStay silent while waiting.\n</preamble_messages>",
+      "<user_progress_updates>\nUpdate often.\n</user_progress_updates>",
       "<editing_constraints>\n- Keep edits small.\n</editing_constraints>",
-      "<autonomy_and_persistence>\n- Stop with a concise summary.\n</autonomy_and_persistence>",
+      "<autonomy_and_persistence>\n- Try another way.\n</autonomy_and_persistence>",
       "<subagent_usage>\n- Do it yourself.\n</subagent_usage>",
+      "<content_exclusion_policy>\nSome files are restricted.\n</content_exclusion_policy>",
       "<session_context>\nSession folder: /tmp/example\n</session_context>",
     ].join("\n\n");
     const rewritten = rewriteRuntimeWorkGuidance(content);
+    expect(rewritten).toMatch(/^<preamble_messages>\n[^]*Strict same-response gate[^]*\n<\/preamble_messages>\n\n<editing_constraints>\n- Keep edits small\.\n<\/editing_constraints>\n\n<session_context>\nSession folder: \/tmp\/example\n<\/session_context>$/);
     expect(rewritten).not.toContain("Stay silent while waiting.");
-    expect(rewritten).toContain("Strict same-response gate");
-    expect(rewritten).not.toContain("<user_progress_updates>");
-    expect(rewritten).not.toContain("Stop with a concise summary.");
-    expect(rewritten).toContain("actual goal rather than an intermediate step");
-    expect(rewritten).toContain("save turns or tokens");
-    expect(rewritten).toContain("If the user asks a side question");
-    expect(rewritten).not.toContain("subagent_usage");
-    expect(rewritten).toContain("<editing_constraints>\n- Keep edits small.\n</editing_constraints>\n\n<autonomy_and_persistence>");
-    expect(rewritten).toMatch(/<\/autonomy_and_persistence>\n\n<session_context>\nSession folder: \/tmp\/example\n<\/session_context>$/);
     expect(rewriteRuntimeWorkGuidance(rewritten)).toBe(rewritten);
-    expect(rewriteRuntimeWorkGuidance(content.replace(/\n/g, "\r\n"))).not.toContain("subagent_usage");
+    expect(rewriteRuntimeWorkGuidance(content.replace(/\n/g, "\r\n"))).not.toMatch(/Try another way|Do it yourself|Update often/);
 
-    const session = "<session_context>\nx\n</session_context>\n\n";
-    const policy = "<content_exclusion_policy>\nSome files are restricted.\n</content_exclusion_policy>\n";
-    const references = "<github_reference_formatting>\ny\n</github_reference_formatting>";
-    expect(rewriteRuntimeWorkGuidance(session + policy + references)).toBe(rewriteRuntimeWorkGuidance(session + references));
-
-    const nativeProgress = "<user_progress_updates>\nUpdate often.\n</user_progress_updates>\n<session_context>\nx\n</session_context>";
-    const upsertedAutonomy = rewriteRuntimeWorkGuidance(nativeProgress);
-    expect(upsertedAutonomy).toContain("<user_progress_updates>\nUpdate often.\n</user_progress_updates>");
-    expect(upsertedAutonomy).not.toContain("<preamble_messages>");
-    expect(upsertedAutonomy.split("<user_progress_updates>")).toHaveLength(2);
-    expect(upsertedAutonomy).toMatch(/<\/user_progress_updates>\n\n<autonomy_and_persistence>[\s\S]*<\/autonomy_and_persistence>\n\n<session_context>\nx\n<\/session_context>$/);
-    expect(rewriteRuntimeWorkGuidance(upsertedAutonomy)).toBe(upsertedAutonomy);
-
-    const fallback = "<session_context>\nx\n</session_context>";
-    const upsertedBoth = rewriteRuntimeWorkGuidance(fallback);
-    expect(upsertedBoth).not.toContain("<preamble_messages>");
-    expect(upsertedBoth).toMatch(/^<user_progress_updates>[\s\S]*<\/user_progress_updates>\n\n<autonomy_and_persistence>[\s\S]*<\/autonomy_and_persistence>\n\n<session_context>\nx\n<\/session_context>$/);
-    expect(rewriteRuntimeWorkGuidance(upsertedBoth)).toBe(upsertedBoth);
-
-    expect(rewriteRuntimeWorkGuidance("<editing_constraints>\n- Keep edits small.\n</editing_constraints>"))
-      .toMatch(/^<editing_constraints>\n- Keep edits small\.\n<\/editing_constraints>\n\n<user_progress_updates>[\s\S]*<\/autonomy_and_persistence>$/);
+    const tools = "<skill>\nA skill that mentions <task> and </task> in a sentence.\n</skill>\n"
+      + "<sql>\n```sql\nSELECT 1;\n```\n</sql>\n<grep>\nNotes.\n</grep>\n<task>\n**Delegation**\n</task>\nUse real objects.";
+    expect(removeGenericToolGuidance(tools))
+      .toBe("<skill>\nA skill that mentions <task> and </task> in a sentence.\n</skill>\n<grep>\nNotes.\n</grep>\nUse real objects.");
+    expect(removeGenericToolGuidance("<task>\nNever closed.")).toBe("<task>\nNever closed.");
   });
 
   it("backfills code-change quality rules, appends staging when requested, and fingerprints distinctly", () => {
@@ -99,24 +78,18 @@ describe("system prompt section transforms", () => {
     expect(new Set(hashes).size).toBe(2);
   });
 
-  it("removes only the concise-reply directive from last_instructions", () => {
-    const content = "<task_completion>\n* Verify.\n</task_completion>\nRespond concisely to the user, but be thorough in your work.\n";
-    expect(removeConciseReplyDirective(content)).toBe("<task_completion>\n* Verify.\n</task_completion>");
-  });
-
-  it("replaces the CLI concise-reply directive with style-specific Bridge tail reminders and fingerprints each distinctly", () => {
-    const content = "<task_completion>\n* Verify.\n</task_completion>\nRespond concisely to the user, but be thorough in your work.\n";
+  it("ends the prompt with the user's reply style instead of the CLI's closing coaching", () => {
+    const kept = "<subagent_model_preferences>\n- coder: model-a\n</subagent_model_preferences>";
+    const content = "<tool_calling>\nKeep going.\n</tool_calling>\nYour goal is to deliver complete, working solutions. Iterate.\n\n"
+      + `<task_completion>\n* Verify.\n</task_completion>\n\n${kept}\nRespond concisely to the user, but be thorough in your work.\n`;
     const conciseReminder = "Response style is concise (unless the user asked for detail): lead with the answer in short plain sentences, cut filler, walkthroughs, recaps, unasked sections, and repeats of UI cards or task notes, and stop once the request is met; stay clear and self-contained rather than cryptic.";
     const adaptiveReminder = "Match reply length to the user's question: lead with the answer in short plain sentences, keep narrow questions and follow-ups brief without repeating UI cards or task notes, and expand when depth is requested or needed; stay clear and self-contained rather than cryptic.";
 
-    expect(applyConciseReplyDirective(content)).toBe(`<task_completion>\n* Verify.\n</task_completion>\n${conciseReminder}`);
-    expect(applyConciseReplyDirective(content.replace(/\n/g, "\r\n"))).toBe(
-      `<task_completion>\r\n* Verify.\r\n</task_completion>\n${conciseReminder}`,
-    );
-    expect(applyConciseReplyDirective("<task_completion>\n* Verify.\n</task_completion>"))
-      .toBe(`<task_completion>\n* Verify.\n</task_completion>\n${conciseReminder}`);
-
-    expect(applyAdaptiveReplyDirective(content)).toBe(`<task_completion>\n* Verify.\n</task_completion>\n${adaptiveReminder}`);
+    expect(removeConciseReplyDirective(content).trim()).toBe(kept);
+    expect(applyConciseReplyDirective(content).trim()).toBe(`${kept}\n${conciseReminder}`);
+    expect(applyAdaptiveReplyDirective(content).trim()).toBe(`${kept}\n${adaptiveReminder}`);
+    expect(applyConciseReplyDirective(content.replace(/\n/g, "\r\n")).trim())
+      .toBe(`${kept.replace(/\n/g, "\r\n")}\n${conciseReminder}`);
 
     const hashes = [applyConciseReplyDirective, applyAdaptiveReplyDirective, removeConciseReplyDirective]
       .map((action) => fingerprintPromptConfig({ systemMessage: { sections: { last_instructions: { action } } } }).sections);

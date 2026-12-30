@@ -9,7 +9,7 @@ Each principle is a rule and the test that shows you applied it. Playbooks cite 
 
 ## Attack the premise
 
-When two fixes or explanations that share one assumption fail the same check, stop and test the assumption. Write it down in one sentence, then make an observation that would come out differently if it were false. Look at how the failures are spread, not only how big they are. Start the next fix only after the premise has been tested.
+When a fix or explanation fails its check, stop and test the assumption behind it. Write it down in one sentence, then make an observation that would come out differently if it were false. Look at how the failures are spread, not only how big they are. Make the next change only once the explanation fits every result.
 
 ## Fix root causes
 
