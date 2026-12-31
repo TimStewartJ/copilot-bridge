@@ -1,3 +1,4 @@
+import { queueChatMessageDelivery } from "../server/chat-message-outbox.js";
 import { describe, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import type { ApiRouteTestState } from "../test-support/api-routes.js";
@@ -309,6 +310,40 @@ describe("Session manager routes", () => {
     ]);
     expect(events[0].hold).toBe("context-compact");
     expect(events[1].hold).toBeUndefined();
+  });
+
+  it("GET /api/sessions/:id/stream stays open from a hold until the queued message's turn starts", async () => {
+    const { app, ctx } = createTestApp();
+    const sessionId = "held-then-queued";
+    ctx.unsentMessageStore!.recordQueued({ sessionId, id: "client-1", content: "next" });
+    queueChatMessageDelivery(ctx.deferredPromptStore!, sessionId, "next", "client-1");
+    let hold: "context-compact" | undefined = "context-compact";
+    ctx.sessionManager.getSessionHold = vi.fn(() => hold) as any;
+    ctx.sessionManager.subscribeSessionHold = vi.fn((_sessionId: string, listener: () => void) => {
+      setImmediate(() => {
+        hold = undefined;
+        listener();
+        ctx.globalBus.emit({ type: "session:hold", sessionId, hold: null, runState: "idle" });
+        setImmediate(() => {
+          const bus = ctx.eventBusRegistry.getOrCreateBus(sessionId);
+          bus.reset();
+          ctx.globalBus.emit({ type: "session:busy", sessionId });
+          setImmediate(() => bus.emit({ type: "done", content: "Next", sourceEventId: "terminal-1" }));
+        });
+      });
+      return () => {};
+    });
+
+    const res = await request(app).get(`/api/sessions/${sessionId}/stream`);
+
+    const events = res.text.split(/\r?\n/)
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => JSON.parse(line.slice("data:".length)));
+    expect(events.map((event) => [event.type, event.complete, event.hold])).toEqual([
+      ["snapshot", false, "context-compact"],
+      ["snapshot", false, undefined],
+      ["done", undefined, undefined],
+    ]);
   });
 
   it("POST /api/sessions/:id/fork accepts immediately and passes safe event boundaries to the session manager", async () => {

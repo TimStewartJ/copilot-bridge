@@ -8,6 +8,7 @@ import {
   mergeUserMessages,
   placeUnsentMessages,
   settlePendingSends,
+  syncQueuedSends,
   type PendingSend,
   type UserMessageEntry,
 } from "./user-message-merge";
@@ -324,6 +325,21 @@ describe("mergeUserMessages", () => {
       attachments,
     }]);
   });
+});
+
+it("follows the server's queue across reloads without touching sends it has not listed", () => {
+  const queued = (id: string) => ({ id, content: id, createdAt: T1 });
+  const sending: PendingSend = { id: "new", content: "new", delivery: SENDING };
+  const reloaded = syncQueuedSends([], [queued("a"), queued("b")]);
+  // Without a timestamp, or later history would count the message as saved.
+  expect(reloaded).toEqual(["a", "b"].map((id) => (
+    { id, content: id, delivery: { failed: false, queued: true }, listedQueued: true }
+  )));
+  expect(syncQueuedSends(reloaded, [queued("a"), queued("b")])).toBe(reloaded);
+  const accepted: PendingSend = { id: "running", content: "running" };
+  // Another device's earlier message takes its place in the server's order.
+  expect(syncQueuedSends([sending, accepted, ...reloaded], [queued("c"), queued("b")]).map((send) => send.id))
+    .toEqual(["running", "c", "b", "new"]);
 });
 
 describe("placeUnsentMessages", () => {

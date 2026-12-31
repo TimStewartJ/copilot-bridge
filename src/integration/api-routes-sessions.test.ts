@@ -670,6 +670,48 @@ describe("Session routes (mocked)", () => {
     expect(ctx.deferredPromptStore?.listDeliveriesForSession("busy-session")).toHaveLength(1);
   });
 
+  it("holds messages with files and any mode for a compacting chat, lists them, and gives one back until it starts", async () => {
+    const { app, ctx } = createTestApp();
+    const saved = [{ type: "uploaded" as const, displayName: "notes.txt", mimeType: "text/plain" }];
+    ctx.sessionManager.isSessionBusy = vi.fn().mockReturnValue(true);
+    ctx.sessionManager.getSessionHold = vi.fn(() => "context-compact" as const);
+    ctx.sessionManager.saveAttachments = vi.fn(() => saved);
+    ctx.sessionManager.steerSession = vi.fn();
+    const send = (body: object) => request(app).post("/api/chat").send({ sessionId: "test-session", ...body });
+    const queued = async () => (await request(app).get("/api/sessions/test-session/messages-fast").expect(200)).body.queuedMessages;
+    const withdraw = (id: string) => request(app).delete(`/api/sessions/test-session/unsent-messages/${id}`);
+    const mode = { kind: "custom-autopilot", minMinutes: 10 };
+    const attachments = [{ type: "blob", data: "aGk=", mimeType: "text/plain", displayName: "notes.txt" }];
+
+    for (const body of [
+      { prompt: "read this", attachments, mode: "autopilot", clientMessageId: "client-files" },
+      { prompt: "keep going", mode, clientMessageId: "client-custom" },
+      { prompt: "keep going", mode, clientMessageId: "client-custom" },
+    ]) expect((await send(body)).body).toEqual({ status: "accepted", mode: "queued" });
+    expect(ctx.sessionManager.steerSession).not.toHaveBeenCalled();
+    expect(await queued()).toEqual([
+      expect.objectContaining({ id: "client-files", content: "read this", attachments: saved, mode: "autopilot" }),
+      expect.objectContaining({ id: "client-custom", content: "keep going", mode }),
+    ]);
+
+    expect((await withdraw("client-files")).status).toBe(204);
+    expect((await queued()).map((message: { id: string }) => message.id)).toEqual(["client-custom"]);
+    // The hold just ended and its turn has not started yet: a later message must not overtake it.
+    ctx.sessionManager.isSessionBusy = vi.fn().mockReturnValue(false);
+    ctx.sessionManager.getSessionHold = vi.fn(() => undefined);
+    ctx.sessionManager.startWork = vi.fn();
+    expect((await send({ prompt: "last", clientMessageId: "client-last" })).body.mode).toBe("queued");
+    expect(ctx.sessionManager.startWork).not.toHaveBeenCalled();
+    // Once its turn is starting it can no longer be taken back.
+    ctx.deferredPromptStore!.claimDue("chat-message:client-custom", 60_000);
+    ctx.unsentMessageStore!.takeQueued("test-session", "client-custom");
+    expect((await withdraw("client-custom")).status).toBe(409);
+
+    // A file that could not be saved is refused rather than dropped from the message.
+    ctx.sessionManager.saveAttachments = vi.fn(() => []);
+    expect((await send({ prompt: "and this", attachments, clientMessageId: "client-lost" })).status).toBe(500);
+  });
+
   it("POST /api/chat still rejects what it cannot keep for later", async () => {
     const { app, ctx } = createTestApp();
     ctx.sessionManager.isSessionBusy = vi.fn().mockReturnValue(true);
@@ -681,6 +723,8 @@ describe("Session routes (mocked)", () => {
       { prompt: "adjust course", attachments: [{ type: "file", path: "D:/a.txt" }] },
       { prompt: "/goal finish" },
       { prompt: "adjust course", waitForDelivery: true },
+      { prompt: "adjust course", mode: { kind: "custom-autopilot", minMinutes: 10 }, clientMessageId: "client-custom" },
+      { prompt: "/goal finish", clientMessageId: "client-command" },
     ]) {
       const res = await request(app).post("/api/chat").send({ sessionId: "busy-session", ...body });
       expect(res.status, JSON.stringify(body)).toBe(409);

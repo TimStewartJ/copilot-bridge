@@ -29,7 +29,7 @@ import type {
   CopilotModelContextMetadata,
 } from "../shared/copilot-context.js";
 import type { TerminalCompletion } from "../shared/terminal-completion.js";
-import type { UnsentMessageState, UnsentMessageView } from "../shared/unsent-message.js";
+import type { QueuedMessageView, UnsentMessageState, UnsentMessageView } from "../shared/unsent-message.js";
 import type { RunNotice } from "../shared/session-stream.js";
 import type { ModelPresetSlot } from "../shared/model-presets.js";
 import type { ResponseStyleSettings } from "../shared/response-style.js";
@@ -1388,7 +1388,7 @@ export async function deleteSession(id: string, { ifEmpty = false } = {}): Promi
   }
 }
 
-/** Hides a message the agent never got. Resolves when it is gone, including when it already was. */
+/** Removes a not-sent or waiting message; rejects with 409 once a waiting one is being sent. */
 export async function discardUnsentMessage(sessionId: string, messageId: string): Promise<void> {
   const res = await fetch(
     `${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}/unsent-messages/${encodeURIComponent(messageId)}`,
@@ -1622,6 +1622,8 @@ export interface MessagesFastResponse {
   imageDimensions?: Record<string, ImageDimensions>;
   /** Messages the agent never got, oldest first, wherever they sit in the chat. */
   unsentMessages?: UnsentMessageView[];
+  /** Messages waiting for the chat to take them, oldest first. */
+  queuedMessages?: QueuedMessageView[];
   /** Carry-forward summary waiting to attach to the first message of a fresh successor chat. */
   pendingHandoffSummary?: string;
   runState: SessionRunState;

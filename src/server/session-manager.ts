@@ -164,6 +164,7 @@ import {
   deduplicateFilename as deduplicateAttachmentFilename,
   persistAndRouteAttachments as persistAndRouteSessionAttachments,
   persistSessionAttachments,
+  type SavedSessionAttachment,
   type RoutedSdkAttachment,
   type StartWorkAttachment,
 } from "./session-attachment-routing.js";
@@ -947,7 +948,7 @@ function routeAnnexSessions(local: SessionManager, service: AnnexService) {
     "hasRunInFlight", "getSessionRunState", "getSessionHold", "getSessionHoldStartedAt", "subscribeSessionHold", "isSessionStalled",
     "applyCustomAutopilot", "getSessionAgentMode", "getBackgroundAgentsSummary", "getRuntimeWake",
     "getSessionContinuationState", "listSessionAgents", "cancelSessionAgent", "dismissSessionAgent",
-    "getPendingUserInputCount", "unloadIdleSession", "setSessionModel", "getSessionModelState",
+    "getPendingUserInputCount", "saveAttachments", "unloadIdleSession", "setSessionModel", "getSessionModelState",
   ]);
   let offline: SessionManager | undefined;
   return new Proxy(local, {
@@ -1351,10 +1352,7 @@ export class SessionManager {
       resetTurnContext: (sessionId) => this.resetTurnContext(sessionId),
       imageHints: this.imageHints,
       persistAndRouteAttachments: (sessionId, attachments) => this.persistAndRouteAttachments(sessionId, attachments),
-      persistSessionAttachments: (sessionId, attachments) => persistSessionAttachments(sessionId, attachments, {
-        copilotHome: this.deps.remote?.uploads ?? this.deps.copilotHome,
-        logger: console,
-      }),
+      persistSessionAttachments: (sessionId, attachments) => this.persistAttachments(sessionId, attachments),
       notifySessionReleased: (sessionId) => this.notifySessionReleased(sessionId),
       resumeRuntimeSession: (backend, sessionId, resumeConfig) => this.resumeRuntimeSession(backend, sessionId, resumeConfig),
       beginSessionResume: (sessionId, sessionConfig, isCancelled) =>
@@ -6579,6 +6577,18 @@ export class SessionManager {
         throw error;
       });
     });
+  }
+
+  private persistAttachments(sessionId: string, attachments: StartWorkAttachment[] | undefined) {
+    return persistSessionAttachments(sessionId, attachments, {
+      copilotHome: this.deps.remote?.uploads ?? this.deps.copilotHome,
+      logger: console,
+    });
+  }
+
+  /** Saves a queued message's files with the chat, for its turn to pick up later. */
+  saveAttachments(sessionId: string, attachments: StartWorkAttachment[]): SavedSessionAttachment[] {
+    return this.persistAttachments(sessionId, attachments).saved;
   }
 
   async hasPersistedUserMessage(sessionId: string, prompt: string): Promise<boolean> {

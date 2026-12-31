@@ -19,22 +19,13 @@ function makeJob(overrides: Partial<SessionResetJobSummary> = {}): SessionResetJ
 }
 
 describe("SessionResetBanner and HandoffSummaryCard", () => {
-  it("renders active, moved-to-new-chat, and failed states with working actions", async () => {
+  it("renders moved-to-new-chat and failed states with working actions", async () => {
     const harness = await createReactDomHarness();
     const onOpenNewChat = vi.fn();
     const onRetry = vi.fn();
     const onDismiss = vi.fn();
 
     try {
-      await harness.render(createElement(SessionResetBanner, {
-        job: makeJob({ mode: "fresh", carryForward: true, status: "running" }),
-        onOpenNewChat,
-        onRetry,
-        onDismiss,
-      }));
-      expect(harness.dom.container.textContent).toContain("Summarizing for new chat");
-      expect(harness.dom.container.textContent).toContain("switch chats anytime");
-
       await harness.render(createElement(SessionResetBanner, {
         job: makeJob({
           mode: "fresh",

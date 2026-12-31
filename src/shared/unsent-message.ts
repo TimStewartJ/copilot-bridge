@@ -24,6 +24,9 @@ export interface UnsentMessageView {
   createdAt: string;
 }
 
+/** A user message the Bridge holds until the chat can take it, then sends by itself. */
+export type QueuedMessageView = Omit<UnsentMessageView, "state" | "error">;
+
 export function isUnsentMessageState(value: unknown): value is UnsentMessageState {
   return value === "stopped" || value === "failed" || value === "interrupted";
 }

@@ -65,6 +65,7 @@ import {
   mergeUserMessages,
   placeUnsentMessages,
   sameUnsentMessages,
+  syncQueuedSends,
   settlePendingSends,
   type PendingSend,
 } from "./chat/user-message-merge";
@@ -173,8 +174,6 @@ const SEARCH_MATCH_PAGE_SIZE = 20;
 interface PendingCompactSend {
   sessionId: string;
   composerKey: string;
-  draft: Draft;
-  jobId: string | null;
 }
 
 interface ChatViewProps {
@@ -732,6 +731,14 @@ export default function ChatView({
   }, [sessionId]);
 
   const pendingSendsRef = useRef<PendingSend[]>([]);
+  /** Ref and state move together so sync callers (a double-clicked retry) see the latest state. */
+  const updatePendingSends = useCallback((
+    updater: (current: PendingSend[]) => PendingSend[],
+  ) => {
+    const next = updater(pendingSendsRef.current);
+    pendingSendsRef.current = next;
+    setPendingSends(next);
+  }, []);
   const loadingMoreRef = useRef(false);
   const scrollActivityRef = useRef<ScrollActivity>({ movedAt: 0, touching: false });
   const touchMovedRef = useRef(false);
@@ -879,7 +886,7 @@ export default function ChatView({
   const historyEpochRef = useRef(historyEpoch);
   historyEpochRef.current = historyEpoch;
   const [pendingHandoffSummary, setPendingHandoffSummary] = useState<string | null>(null);
-  const { startReset, dismissJob, openSession, jobsById: resetJobs } = useSessionResetJobs();
+  const { startReset, dismissJob, openSession } = useSessionResetJobs();
   const [pendingCompactSend, setPendingCompactSend] = useState<PendingCompactSend | null>(null);
   const compactSendHere = !historicalMode && pendingCompactSend?.sessionId === sessionId
     && pendingCompactSend.composerKey === composerKey;
@@ -888,13 +895,12 @@ export default function ChatView({
   const activeResetJob = sessionResetJob && !isSessionResetJobTerminal(sessionResetJob.status) ? sessionResetJob : null;
   const activeResetMode = activeResetJob?.mode
     ?? (streamHold === "context-compact" ? "compact" : streamHold === "context-handoff" ? "fresh" : null);
-  const compactingLocally = compactSendHere && !activeResetJob;
-  const isCompacting = compacting
-    || streamHold === "context-compact"
-    || streamHold === "context-handoff"
-    || compactingLocally;
+  const resetMode = activeResetMode ?? (compactSendHere ? "compact" : null);
+  const isCompacting = compacting || resetMode !== null;
   const [fallbackCompactionStartedAt, setFallbackCompactionStartedAt] = useState<string | null>(null);
-  const serverCompactionStartedAt = compacting ? compactionStartedAt : (streamHold ? holdStartedAt : undefined);
+  const serverCompactionStartedAt = compacting
+    ? compactionStartedAt
+    : activeResetJob?.createdAt ?? (streamHold ? holdStartedAt : undefined);
   useEffect(() => {
     if (!isCompacting) {
       setFallbackCompactionStartedAt(null);
@@ -906,7 +912,7 @@ export default function ChatView({
   }, [isCompacting, serverCompactionStartedAt]);
   const compactionElapsed = useElapsedLabel(
     serverCompactionStartedAt ?? fallbackCompactionStartedAt ?? undefined,
-    isCompacting && !activeResetJob,
+    isCompacting,
   );
   useEffect(() => {
     retryingRunRef.current = false;
@@ -1355,13 +1361,14 @@ export default function ChatView({
         : mode === "tail" ? Math.min(HISTORY_REFRESH_MAX_LIMIT, loaded) : INITIAL_PAGE_SIZE;
       const noticeEpoch = historyEpochRef.current;
       try {
-        const { messages: fetched, runState, runNotice: savedRunNotice, total, warm, lastVisibleActivityAt, startOffset, hasNewer, agents, unsentMessages: fetchedUnsent, pendingHandoffSummary: fetchedHandoffSummary } = await fetchMessagesFast(
+        const { messages: fetched, runState, runNotice: savedRunNotice, total, warm, lastVisibleActivityAt, startOffset, hasNewer, agents, unsentMessages: fetchedUnsent, queuedMessages, pendingHandoffSummary: fetchedHandoffSummary } = await fetchMessagesFast(
           sessionId,
           targetSourceEventId ? { before: 50, after: 50, aroundEventId: targetSourceEventId } : { limit },
         );
         if (superseded()) return;
         if (!historicalMode) {
           setPendingHandoffSummary(fetchedHandoffSummary ?? null);
+          updatePendingSends((current) => syncQueuedSends(current, queuedMessages ?? []));
           const nextUnsent = fetchedUnsent ?? NO_UNSENT_MESSAGES;
           setUnsentMessages((current) => (sameUnsentMessages(current, nextUnsent) ? current : nextUnsent));
           if (nextUnsent.length > 0) {
@@ -1551,6 +1558,7 @@ export default function ChatView({
     resetForNavigation,
     sessionId,
     targetSourceEventId,
+    updatePendingSends,
   ]);
 
   // Reconnect when an external source starts work on this session
@@ -1741,15 +1749,6 @@ export default function ChatView({
     void loadOlderMessages();
   }, [entries, loadMoreError, loadOlderMessages, loading, showAttachments]);
 
-  /** Ref and state move together so sync callers (a double-clicked retry) see the latest state. */
-  const updatePendingSends = useCallback((
-    updater: (current: PendingSend[]) => PendingSend[],
-  ) => {
-    const next = updater(pendingSendsRef.current);
-    pendingSendsRef.current = next;
-    setPendingSends(next);
-  }, []);
-
   /** Unsent messages no longer shown: discarded here, or resent by a send this view holds. */
   const hiddenUnsentIds = useMemo<ReadonlySet<string>>(() => {
     const resent = pendingSends.flatMap((send) => (send.resendOf ? [send.resendOf] : []));
@@ -1885,7 +1884,7 @@ export default function ChatView({
     if (!sessionId || !originalId || !message.unsent) return;
     if (pendingSendsRef.current.some((send) => send.resendOf === originalId)) return;
     const storedMode = unsentMessages.find((unsent) => unsent.id === originalId)?.mode;
-    const mode = isStreaming && typeof storedMode !== "object"
+    const mode = isStreaming && !streamHold && typeof storedMode !== "object"
       ? undefined : storedMode ?? message.agentMode ?? DEFAULT_SEND_MODE;
     const messageId = createClientMessageId();
     historyRef.current.abandonVisibleRefresh();
@@ -1902,11 +1901,30 @@ export default function ChatView({
       },
     ]);
     void deliverOptimisticMessage(messageId, sessionId, message.content, message.attachments, mode, originalId);
-  }, [deliverOptimisticMessage, isStreaming, resumeFollowing, sessionId, unsentMessages, updatePendingSends]);
+  }, [deliverOptimisticMessage, isStreaming, resumeFollowing, sessionId, streamHold, unsentMessages, updatePendingSends]);
+
+  const { showToast } = useToast();
+  /** Takes a waiting message back; false when its turn has started, so it stays in the chat. */
+  const withdrawQueued = useCallback(async (id: string): Promise<boolean> => {
+    if (!sessionId) return false;
+    try {
+      await discardUnsentMessage(sessionId, id);
+      removeOptimisticMessage(id, sessionId);
+      return true;
+    } catch (error) {
+      haptic("error");
+      showToast({ tone: "error", title: getErrorMessage(error) });
+      return false;
+    }
+  }, [removeOptimisticMessage, sessionId, showToast]);
 
   const handleDiscardUnsent = useCallback(async (message: ChatMessage) => {
     const id = message.clientMessageId;
     if (!sessionId || !id) return;
+    if (message.delivery?.queued) {
+      await withdrawQueued(id);
+      return;
+    }
     setDiscardedUnsentIds((current) => new Set(current).add(id));
     try {
       await discardUnsentMessage(sessionId, id);
@@ -1921,19 +1939,23 @@ export default function ChatView({
         return next;
       });
     }
-  }, [sessionId]);
+  }, [sessionId, withdrawQueued]);
 
   /** Puts a not-sent message back in the composer to change it, and takes it out of the chat. */
-  const handleEditUnsent = useCallback((message: ChatMessage) => {
+  const handleEditUnsent = useCallback(async (message: ChatMessage) => {
     if (!onRestoreDraft) return;
+    if (message.delivery?.queued) {
+      // Withdrawn first: restoring the text of a message that still goes out would send it twice.
+      if (!message.clientMessageId || !await withdrawQueued(message.clientMessageId)) return;
+      if (sessionIdRef.current !== sessionId) return;
+    }
     onRestoreDraft({
       text: message.content === "(attachment)" ? "" : message.content,
       ...(message.attachments?.length ? { attachments: message.attachments } : {}),
     });
-    void handleDiscardUnsent(message);
-  }, [handleDiscardUnsent, onRestoreDraft]);
+    if (!message.delivery?.queued) void handleDiscardUnsent(message);
+  }, [handleDiscardUnsent, onRestoreDraft, sessionId, withdrawQueued]);
 
-  const { showToast } = useToast();
   const handleStop = useCallback(async () => {
     try {
       await abortSession();
@@ -1984,7 +2006,9 @@ export default function ChatView({
     historyRef.current.abandonVisibleRefresh();
     pendingLiveCarryRef.current = null;
     resumeFollowing();
-    const messageMode = isStreaming && typeof mode !== "object" ? undefined : (mode ?? DEFAULT_SEND_MODE);
+    // A held chat streams its hold but has no turn to steer: the message starts its own.
+    const steering = isStreaming && !streamHold;
+    const messageMode = steering && typeof mode !== "object" ? undefined : (mode ?? DEFAULT_SEND_MODE);
     const messageId = createClientMessageId();
     updatePendingSends((current) => [
       ...current,
@@ -2007,6 +2031,7 @@ export default function ChatView({
     onDraftClear,
     resumeFollowing,
     sessionId,
+    streamHold,
     updatePendingSends,
   ]);
 
@@ -2440,8 +2465,7 @@ export default function ChatView({
     intentText,
     hadVisibleOutput,
     compacting,
-    hold: streamHold,
-    pendingCompactSend: compactingLocally,
+    resetMode,
   }), [
     creating,
     isStreaming,
@@ -2453,8 +2477,7 @@ export default function ChatView({
     intentText,
     hadVisibleOutput,
     compacting,
-    streamHold,
-    compactingLocally,
+    resetMode,
   ]);
   // Name reconnecting only when slow, or the status blinks Reconnecting on its way to Thinking.
   const reconnectIsSlow = useSustained(runHeaderState?.phase === "reconnecting", RECONNECT_LABEL_DELAY_MS);
@@ -2655,10 +2678,10 @@ export default function ChatView({
           />
         </div>,
       );
-    } else if (showStatusLine && runHeaderState && !activeResetJob) {
+    } else if (showStatusLine && runHeaderState) {
       const attaching = runHeaderState.phase === "reconnecting" && !reconnectIsSlow;
       const compactingPhase = runHeaderState.phase === "compacting";
-      const showAutopilot = !attaching && !streamHold && !compactingLocally && isAutopilot(runMode);
+      const showAutopilot = !attaching && !streamHold && !resetMode && isAutopilot(runMode);
       parts.push(
         <div key="run-header" className={CHAT_RAIL_CLASS}>
           {waitingOnAgents && !compactingPhase ? (
@@ -2673,7 +2696,6 @@ export default function ChatView({
               label={attaching ? "Thinking" : runHeaderState.label}
               detail={compactingPhase ? undefined : (intentText || undefined)}
               elapsed={compactingPhase ? (compactionElapsed ?? undefined) : undefined}
-              working={compactingPhase}
               description={attaching ? undefined : `${runHeaderState.title}. ${runHeaderState.detail}`}
               autopilot={showAutopilot}
             />
@@ -2766,8 +2788,7 @@ export default function ChatView({
     providerRetryLabel,
     showStatusLine,
     waitingOnAgents,
-    activeResetJob,
-    compactingLocally,
+    resetMode,
     compactionElapsed,
     streamHold,
   ]);
@@ -2778,10 +2799,10 @@ export default function ChatView({
     ? `Showing messages from ${timeAgo(new Date(cachedHistoryAt).toISOString())} while checking for new ones`
     : "Showing cached messages while checking for new ones";
   const composerDisabled = newWorkDisabled || warming || loading || creating || Boolean(undoingEventId)
-    || Boolean(activeResetMode) || compactSendHere;
+    || activeResetMode === "fresh" || compactSendHere;
   const composerDisabledHint = newWorkDisabled
     ? newWorkDisabledHint
-    : activeResetMode === "compact" || compactSendHere
+    : compactSendHere
       ? "Compacting context…"
       : activeResetMode === "fresh"
         ? "Summarizing for new chat…"
@@ -2911,7 +2932,7 @@ export default function ChatView({
     const target = messageMenuTarget;
     if (!target) return;
     closeMessageMenu();
-    handleEditUnsent(target.message);
+    void handleEditUnsent(target.message);
   }, [closeMessageMenu, handleEditUnsent, messageMenuTarget]);
 
   const handleDiscardUnsentMenu = useCallback(() => {
@@ -3371,6 +3392,8 @@ export default function ChatView({
     ? tokensUsed
     : null;
   const hasDraftText = Boolean(draft?.text.trim());
+  const composerRef = useRef({ composerKey, draft });
+  composerRef.current = { composerKey, draft };
   const compactFromComposer = async () => {
     if (!sessionId || !coldCacheDismissKey || coldCacheTokens === null) return;
     if (!draft?.text.trim()) {
@@ -3378,45 +3401,25 @@ export default function ChatView({
       return;
     }
 
-    const request = { sessionId, composerKey, draft, jobId: null };
+    const request = { sessionId, composerKey };
     setPendingCompactSend(request);
-    await startReset(sessionId, { mode: "compact" }).then(({ job }) => {
-      setPendingCompactSend((current) => current === request ? { ...request, jobId: job.id } : current);
-    }).catch((error) => {
-      setPendingCompactSend((current) => current === request ? null : current);
+    try {
+      await startReset(sessionId, { mode: "compact" });
+    } catch (error) {
       showToast({ tone: "error", title: "Compaction failed", description: getErrorMessage(error) });
-    });
-  };
-  useEffect(() => {
-    if (!pendingCompactSend) return;
-    if (!compactSendHere) {
-      setPendingCompactSend(null);
       return;
+    } finally {
+      setPendingCompactSend((current) => current === request ? null : current);
     }
-    if (!pendingCompactSend.jobId) return;
-    const job = resetJobs[pendingCompactSend.jobId];
-    if (job && !isSessionResetJobTerminal(job.status)) return;
-
-    // Leaving or editing the composer cancels the send, not the reset or the draft.
-    const canSend = job?.status === "succeeded" && draft === pendingCompactSend.draft && !newWorkDisabled;
-    if (canSend && loading) return;
-    setPendingCompactSend(null);
-    if (job?.status !== "succeeded") {
-      showToast({
-        id: `session-reset-${pendingCompactSend.jobId}`,
-        tone: "error",
-        title: job ? "Compaction failed" : "Compaction not confirmed",
-        description: "Your draft was kept.",
-        haptic: false,
-      });
-    }
-    if (!canSend || !draft) return;
+    // Moving away or typing on while the request was out leaves the draft for the user to send.
+    if (composerRef.current.composerKey !== composerKey || composerRef.current.draft !== draft) return;
     for (const attachment of draft.attachments ?? []) {
       if (attachment.type === "uploaded" && attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
     }
     haptic("light");
-    void handleSend(draft.text.trim(), draft.attachments, defaultSendMode);
-  }, [compactSendHere, defaultSendMode, draft, handleSend, loading, newWorkDisabled, pendingCompactSend, resetJobs, showToast]);
+    // The Bridge holds it until compaction ends, even if this page closes.
+    await handleSend(draft.text.trim(), draft.attachments, defaultSendMode);
+  };
   const contextPanelActions = canResetContext ? (
     <>
       <Button
@@ -3584,7 +3587,7 @@ export default function ChatView({
             {returnToSearch && <Button variant="ghost" onClick={() => navigate(returnToSearch)}>Back to results</Button>}
           </div>
         </div>
-      ) : displayEntries.length === 0 && !runNotice && !isStreaming && !creating && !compactingLocally && !hasPendingInteractions ? (
+      ) : displayEntries.length === 0 && !runNotice && !isStreaming && !creating && !isCompacting && !hasPendingInteractions ? (
         showHandoffCard && pendingHandoffSummary ? (
           <div className="flex flex-1 flex-col overflow-y-auto px-3 py-4">
             <div className={`${CHAT_RAIL_CLASS} w-full space-y-4`}>
@@ -3691,7 +3694,7 @@ export default function ChatView({
           onSelectText={handleSelectMessageText}
           onFork={handleForkMessageMenu}
           onUndo={handleUndoMessageMenu}
-          {...(messageMenuTarget.message.unsent && messageMenuTarget.message.clientMessageId && sessionId && !historicalMode
+          {...((messageMenuTarget.message.unsent || messageMenuTarget.message.delivery?.queued) && messageMenuTarget.message.clientMessageId && sessionId && !historicalMode
             ? {
                 ...(onRestoreDraft ? { onEditUnsent: handleEditUnsentMenu } : {}),
                 onDiscardUnsent: handleDiscardUnsentMenu,
@@ -3710,14 +3713,13 @@ export default function ChatView({
         </div>
       )}
       {!historicalMode && sessionResetJob && (
-        <div className={`${CHAT_RAIL_CLASS} pb-2`}>
-          <SessionResetBanner
-            job={sessionResetJob}
-            onOpenNewChat={(targetId, targetTaskId) => openSession(targetId, targetTaskId)}
-            onRetry={(job) => triggerReset(job.mode)}
-            onDismiss={dismissJob}
-          />
-        </div>
+        <SessionResetBanner
+          className={`${CHAT_RAIL_CLASS} pb-2`}
+          job={sessionResetJob}
+          onOpenNewChat={(targetId, targetTaskId) => openSession(targetId, targetTaskId)}
+          onRetry={(job) => triggerReset(job.mode)}
+          onDismiss={dismissJob}
+        />
       )}
       {!historicalMode && isStreaming && isAutopilot(runMode) && (
         <AutopilotRunLine

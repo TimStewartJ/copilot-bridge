@@ -239,6 +239,10 @@ export function createDeferredPromptStore(db: DatabaseSync) {
     WHERE id = ? AND status IN ('pending', 'running')
   `);
 
+  const withdrawPendingStmt = db.prepare(`
+    UPDATE deferred_prompts SET status = 'cancelled', updatedAt = ? WHERE id = ? AND status = 'pending'
+  `);
+
   const cancelForSessionStmt = db.prepare(`
     UPDATE deferred_prompts
     SET status = 'cancelled', claimToken = NULL, leaseExpiresAt = NULL, updatedAt = ?
@@ -466,6 +470,11 @@ export function createDeferredPromptStore(db: DatabaseSync) {
     return result.changes > 0;
   }
 
+  /** Cancels a message nobody has started to deliver; false once a runner has claimed it. */
+  function withdrawPending(id: string): boolean {
+    return Number(withdrawPendingStmt.run(new Date().toISOString(), id).changes) > 0;
+  }
+
   /** Cancel all pending deferrals for a session. Returns number of rows affected. */
   function cancelForSession(sessionId: string): number {
     const result = cancelForSessionStmt.run(new Date().toISOString(), sessionId);
@@ -517,6 +526,7 @@ export function createDeferredPromptStore(db: DatabaseSync) {
     noteWait,
     renewClaim,
     cancelById,
+    withdrawPending,
     cancelForSession,
     deleteForSession,
     pruneTerminalRows,

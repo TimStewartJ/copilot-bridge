@@ -205,7 +205,8 @@ import { isBridgeRestartingError } from "./backend-availability.js";
 import { ChatMessageIdConflictError, ChatSessionHandoffBusyError, sendChatMessage } from "./chat-message-delivery.js";
 import { createApiPeerSender, PeerSendError } from "./session-peer-send.js";
 import { PeerRejectedError } from "./agent-backend/types.js";
-import type { UnsentMessageView } from "../shared/unsent-message.js";
+import { withdrawQueuedChatMessage } from "./chat-message-outbox.js";
+import type { QueuedMessageView, UnsentMessageView } from "../shared/unsent-message.js";
 import { requestRestart } from "./restart-signal.js";
 import { getRestartBlockers, readRestartStatus } from "./restart-status.js";
 import { BRIDGE_TOOLS_REPO_ROOT } from "./tools/helpers.js";
@@ -238,6 +239,8 @@ const SEARCH_SCOPES = new Set<SearchScope>(["global", "task", "session"]);
 const SEARCH_KINDS = new Set<SearchKind>(["all", "chat", "task", "doc"]);
 /** How long a read of a chat's model waits for the chat to finish being created. */
 const SESSION_CREATION_DETAIL_WAIT_MS = 30_000;
+/** How long a chat's stream stays open after a hold for a queued message's turn to start. */
+const QUEUED_TURN_START_WAIT_MS = 5_000;
 // Four-digit years only: SQLite's date functions cannot read the extended years Date.parse accepts.
 const SEARCH_INSTANT_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/;
 /** Work items a new task can be linked to in one request, as from a work map selection. */
@@ -1776,6 +1779,16 @@ export function createApiRouter(
     }
   }
 
+  /** Messages waiting for the chat; a failed read only hides them. */
+  function readQueuedMessages(sessionId: string): QueuedMessageView[] {
+    try {
+      return ctx.unsentMessageStore?.listQueued(sessionId) ?? [];
+    } catch (error) {
+      console.warn(`[chat] [${sessionId.slice(0, 8)}] Could not read queued messages:`, error);
+      return [];
+    }
+  }
+
   router.get("/sessions/:id/messages-fast", async (req, res) => {
     try {
       const aroundEventId = typeof req.query.aroundEventId === "string"
@@ -1823,6 +1836,8 @@ export function createApiRouter(
       }
       const limit = req.query.limit ? parseInt(req.query.limit as string, 10) : undefined;
       const before = req.query.before ? parseInt(req.query.before as string, 10) : undefined;
+      // Before the disk read, so a message that leaves the queue meanwhile is in one of the two.
+      const queuedMessages = readQueuedMessages(req.params.id);
       const { messages, total, hasMore, lastVisibleActivityAt, coverage, agents } = await timeRequestOperation(
         res,
         "sessions.messagesFast.diskRead",
@@ -1843,6 +1858,7 @@ export function createApiRouter(
         messages: annotateClientMessageIds(ctx.chatMessageIdStore, req.params.id, messages),
         ...(imageDimensions ? { imageDimensions } : {}),
         ...(unsentMessages.length > 0 ? { unsentMessages } : {}),
+        ...(queuedMessages.length > 0 ? { queuedMessages } : {}),
         ...(pendingHandoffSummary ? { pendingHandoffSummary } : {}),
         ...status,
         total,
@@ -2718,8 +2734,12 @@ export function createApiRouter(
     const { id: sessionId, messageId } = req.params;
     const store = ctx.unsentMessageStore;
     if (!store) return res.status(503).json({ error: "Unsent messages are unavailable" });
-    if (!store.discard(sessionId, messageId)) {
-      return res.status(404).json({ error: "This message was already sent or discarded." });
+    const withdrawn = ctx.deferredPromptStore
+      && withdrawQueuedChatMessage(ctx.deferredPromptStore, store, sessionId, messageId);
+    if (!withdrawn && !store.discard(sessionId, messageId)) {
+      // A queued message whose turn has started is the chat's now, unlike one that is long gone.
+      const starting = ["pending", "sending", "delivered"].includes(store.get(sessionId, messageId)?.storedState ?? "");
+      return res.status(starting ? 409 : 404).json({ error: "This message was already sent or discarded." });
     }
     const bus = ctx.eventBusRegistry.getBus(sessionId);
     bus?.discardPendingPrompt(messageId);
@@ -2978,11 +2998,29 @@ export function createApiRouter(
           });
           return true;
         };
+        /** A queued message is about to start a turn: the hold shows until then, never idle. */
+        const attachToQueuedTurn = () => {
+          const attachNow = () => {
+            unsub?.();
+            unsub = null;
+            void attach();
+          };
+          const timer = setTimeout(attachNow, QUEUED_TURN_START_WAIT_MS);
+          const unsubscribeBusy = ctx.globalBus.subscribe((event) => {
+            if (event.sessionId !== sessionId) return;
+            if (event.type === "session:busy" || (event.type === "session:hold" && event.hold)) attachNow();
+          });
+          unsub = () => {
+            clearTimeout(timer);
+            unsubscribeBusy();
+          };
+        };
         const unsubscribeHold = ctx.sessionManager.subscribeSessionHold(sessionId, () => {
           if (sendHold()) return;
           unsubscribeHold();
           unsub = null;
-          void attach();
+          if (!ctx.sessionManager.hasRunInFlight(sessionId) && readQueuedMessages(sessionId).length > 0) attachToQueuedTurn();
+          else void attach();
         });
         unsub = unsubscribeHold;
         if (!sendHold()) {

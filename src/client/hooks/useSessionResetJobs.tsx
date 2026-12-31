@@ -190,23 +190,25 @@ export function SessionResetJobsProvider({
 
     if (job.mode === "compact") {
       compactCompletedRef.current?.(job.sourceSessionId);
-      const viewingSource = activeSessionIdRef.current === job.sourceSessionId;
+      // The open chat already shows the divider.
+      if (activeSessionIdRef.current === job.sourceSessionId) {
+        dismissToast(toastId);
+        return;
+      }
       showToast({
         id: toastId,
         tone: "success",
         title: "Context compacted",
         description: formatCompactOutcomeDetail(job.messagesRemoved, job.tokensRemoved),
-        durationMs: viewingSource ? 6_000 : 12_000,
-        ...(!viewingSource ? {
-          action: {
-            label: "Open chat",
-            icon: "open",
-            onAction: () => {
-              openSessionRef.current(job.sourceSessionId, job.taskId);
-              dismissToast(toastId);
-            },
+        durationMs: 12_000,
+        action: {
+          label: "Open chat",
+          icon: "open",
+          onAction: () => {
+            openSessionRef.current(job.sourceSessionId, job.taskId);
+            dismissToast(toastId);
           },
-        } : {}),
+        },
       });
       return;
     }
@@ -331,7 +333,8 @@ export function SessionResetJobsProvider({
     applyJob(accepted.job, "live");
 
     const latest = jobsRef.current[accepted.job.id] ?? accepted.job;
-    if (!isSessionResetJobTerminal(latest.status)) {
+    // The open chat shows its own progress, and a toast there would cover Send.
+    if (!isSessionResetJobTerminal(latest.status) && activeSessionIdRef.current !== sessionId) {
       const toastId = `session-reset-${accepted.job.id}`;
       showToast({
         id: toastId,

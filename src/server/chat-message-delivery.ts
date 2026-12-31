@@ -85,13 +85,13 @@ function findPreviousDelivery(
     sameMessage(live.content);
     return { delivery: live.undelivered?.state === "stopped" ? "stopped" : "accepted" };
   }
-  if (kept) {
+  if (kept && kept.storedState !== "queued") {
     sameMessage(kept.content);
     return { delivery: kept.storedState === "stopped" ? "stopped" : "accepted" };
   }
   const queued = ctx.deferredPromptStore?.get(`${CHAT_MESSAGE_DELIVERY_ID_PREFIX}${clientMessageId}`);
   if (queued && queued.sessionId === sessionId) {
-    assertSameMinimums(undefined, mode);
+    assertSameMinimums(kept?.mode, mode);
     sameMessage(queued.prompt);
     return { delivery: queued.status === "completed" ? "accepted" : "queued", deliveryId: queued.id };
   }
@@ -146,9 +146,12 @@ export async function sendChatMessage(
   async function deliver(): Promise<ChatMessageDelivery> {
     const queuePolicy = options.queue ?? (waitForDelivery ? "none" : "on_failure");
     const isCommand = Boolean(parseSlashCommandPrompt(prompt));
-    const canKeep = (!Array.isArray(attachments) || attachments.length === 0)
-      && (mode === undefined || mode === DEFAULT_SEND_MODE)
-      && !isCommand;
+    const files = Array.isArray(attachments) ? attachments : [];
+    // Only a recorded message keeps its files and mode; an outbox row alone holds just text.
+    const messageRecords = keepUndelivered ? ctx.unsentMessageStore : undefined;
+    const canKeep = !isCommand && (messageRecords
+      ? files.every((file) => file.type === "blob" || file.type === "uploaded")
+      : files.length === 0 && (mode === undefined || mode === DEFAULT_SEND_MODE));
 
     function restore(): void {
       if (!ctx.sessionMetaStore.getMeta(sessionId)?.archived) return;
@@ -159,6 +162,12 @@ export async function sendChatMessage(
     function queue(reason: string): ChatMessageDelivery {
       signal?.throwIfAborted();
       if (!store || !canKeep) throw new Error(reason);
+      if (messageRecords && clientMessageId) {
+        const saved = files.length > 0 ? manager.saveAttachments(sessionId, files) : [];
+        if (saved.length !== files.length) throw new Error("An attachment could not be saved. Attach it again.");
+        const message = { sessionId, id: clientMessageId, content: prompt, attachments: saved, mode };
+        if (!messageRecords.recordQueued(message)) messageRecords.requeue(sessionId, clientMessageId);
+      }
       const deliveryId = queueChatMessageDelivery(store, sessionId, prompt, clientMessageId, peer);
       try {
         restore();
@@ -181,6 +190,8 @@ export async function sendChatMessage(
     function queueAfterFailure(error: unknown, queueEvenIfIdle: boolean): ChatMessageDelivery | undefined {
       if (
         queuePolicy === "on_failure" && store && canKeep
+        // A running chat refuses a new Autopilot mode, and that refusal has to show.
+        && typeof mode !== "object"
         && !(peer && error instanceof PeerRejectedError)
         && (queueEvenIfIdle || manager.isSessionBusy(sessionId) || isBackendUnavailableError(error))
       ) {
@@ -231,6 +242,10 @@ export async function sendChatMessage(
     if (!peer && manager.getSessionHold?.(sessionId) === "context-handoff") {
       throw new ChatSessionHandoffBusyError();
     }
+    // A held chat (compacting, say) has no turn to steer; the message goes out when the hold ends.
+    if (queuePolicy === "on_failure" && store && canKeep && manager.getSessionHold?.(sessionId)) {
+      return queue("Session is held");
+    }
     if (queuePolicy === "before_send" && !isAnnexSession(sessionId)) {
       if (peer && manager.isRunAwaitingPrompt?.(sessionId)) return queue("The recipient is starting its turn");
       const unavailable = manager.getBackendUnavailableReason()
@@ -248,6 +263,10 @@ export async function sendChatMessage(
       signal?.throwIfAborted();
     }
     let busyAtSend = manager.isSessionBusy(sessionId);
+    // Messages already waiting go first; their turn may be a moment from starting.
+    if (!busyAtSend && queuePolicy === "on_failure" && store && canKeep && messageRecords?.listQueued(sessionId).length) {
+      return queue("Earlier messages are waiting");
+    }
     try {
       if (busyAtSend) return await steer();
       const launchOptions = peer || mode || clientMessageId ? {

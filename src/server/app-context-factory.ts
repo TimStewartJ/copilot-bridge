@@ -361,6 +361,7 @@ export function createAppContext(options: CreateAppContextOptions): CreatedAppCo
     deferDeliveryGuard,
     {
       contextHygiene: ctx.contextHygiene,
+      unsentMessageStore,
       telemetryStore,
       emitSummary: (sessionId) => { if (helmStore.isHelmSession(sessionId)) emitTriggerSummary(sessionId); },
       // A trigger may be waiting for the chat a message just let go of.

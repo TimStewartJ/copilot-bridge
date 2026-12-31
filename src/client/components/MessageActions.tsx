@@ -91,9 +91,9 @@ interface MessageActionsMenuProps {
   onSelectText: () => void;
   onFork: () => void;
   onUndo: () => void;
-  /** A message the agent never got: put it back in the message box. */
+  /** A message not sent, or still waiting to be: put it back in the message box. */
   onEditUnsent?: () => void;
-  /** A message the agent never got: remove it from the chat. */
+  /** A message not sent, or still waiting to be: remove it from the chat. */
   onDiscardUnsent?: () => void;
 }
 
@@ -114,7 +114,7 @@ export function MessageActionsMenu({
   onEditUnsent,
   onDiscardUnsent,
 }: MessageActionsMenuProps) {
-  const unsent = Boolean(target.message.unsent);
+  const unsent = Boolean(target.message.unsent || target.message.delivery?.queued);
   const timestamp = formatMessageTimestamp(target.message.timestamp);
   const forkBoundaryEventId = target.message.role === "assistant"
     ? target.message.forkBoundaryEventId

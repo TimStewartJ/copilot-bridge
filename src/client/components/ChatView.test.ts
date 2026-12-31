@@ -1108,31 +1108,29 @@ describe("ChatView cached resume loading state", () => {
       }
     });
 
-    it.each(["succeeded", "failed", "edited"] as const)("sends only an unchanged draft after a successful reset: %s", async (outcome) => {
+    it.each(["accepted", "refused", "edited"] as const)("Compact & send hands the draft over as soon as compaction starts: %s", async (outcome) => {
       const draft: Draft = { text: " Draft for next turn ", attachments: [{ type: "file", path: "example.txt" }] };
       const onDraftClear = vi.fn();
       const accepted = createDeferred<StartSessionResetResponse>();
       startSessionResetMock.mockReset().mockReturnValueOnce(accepted.promise);
-      const { dom, act, cleanup, render, resetJobsBridge, sendMessageMock } = await renderChatView({
+      const { dom, act, cleanup, render, sendMessageMock } = await renderChatView({
         draft, onDraftClear, withResetJobs: true, fetchSessionContextResult: idleContext,
         streamOverrides: { isStreaming: false },
       });
       const job: SessionResetJobSummary = {
-        id: "reset-1", sourceSessionId: "session-1", mode: "compact", status: "queued",
+        id: "reset-1", sourceSessionId: "session-1", mode: "compact", status: "running",
         carryForward: false, createdAt: cacheExpiresAt, updatedAt: cacheExpiresAt,
       };
       try {
         await act(async () => clickButton(findButtonByText(dom.container, "Compact & send")));
         expect(startSessionResetMock).toHaveBeenCalledExactlyOnceWith("session-1", { mode: "compact" });
-        if (outcome !== "failed") await act(async () => resetJobsBridge.current?.onStatusResetEvent(job));
-        if (outcome === "edited") await render({ draft: { text: "Edited while compacting" } });
-        await act(async () => resetJobsBridge.current?.onStatusResetEvent({
-          ...job, status: outcome === "failed" ? "failed" : "succeeded",
-        }));
-        expect(onDraftClear).not.toHaveBeenCalled();
         expect(sendMessageMock).not.toHaveBeenCalled();
-        await act(async () => accepted.resolve({ job, reused: false }));
-        if (outcome === "succeeded") {
+        if (outcome === "edited") await render({ draft: { text: "Edited meanwhile" } });
+        await act(async () => {
+          if (outcome === "refused") accepted.reject(new Error("Chat is busy"));
+          else accepted.resolve({ job, reused: false });
+        });
+        if (outcome === "accepted") {
           expect(sendMessageMock).toHaveBeenCalledExactlyOnceWith(
             "Draft for next turn", draft.attachments, "interactive", expect.any(String),
           );
@@ -1140,11 +1138,8 @@ describe("ChatView cached resume loading state", () => {
         } else {
           expect(sendMessageMock).not.toHaveBeenCalled();
           expect(onDraftClear).not.toHaveBeenCalled();
-          expect(chatInputMock.mock.calls.at(-1)?.[0]).toMatchObject({
-            draft: outcome === "edited" ? { text: "Edited while compacting" } : draft,
-          });
-          if (outcome === "failed") expect(dom.container.textContent).toContain("Your draft was kept.");
         }
+        expect(chatInputMock.mock.calls.at(-1)?.[0]).toMatchObject({ disabled: false });
       } finally {
         await cleanup();
       }
@@ -1172,11 +1167,16 @@ describe("ChatView cached resume loading state", () => {
         },
       });
       try {
-        const status = findLiveStatus(holdView.dom.container, "Compacting context");
+        const status = findLiveStatus(holdView.dom.container, "Compacting");
         expect(status).toBeDefined();
-        expect(status?.textContent).toContain("Compacting context");
         expect(status?.textContent).toMatch(/\d+s/);
-        expect(chatInputMock.mock.calls.at(-1)?.[0]).toMatchObject({ onAbort: undefined, disabled: true });
+        expect(chatInputMock.mock.calls.at(-1)?.[0]).toMatchObject({ onAbort: undefined, disabled: false });
+        // The hold streams like a run, but there is no turn to steer, so the chosen mode stays.
+        const { onSend } = chatInputMock.mock.calls.at(-1)?.[0] as {
+          onSend: (prompt: string, attachments: undefined, mode: "autopilot") => Promise<void>;
+        };
+        await holdView.act(async () => onSend("Next up", undefined, "autopilot"));
+        expect(holdView.sendMessageMock).toHaveBeenCalledWith("Next up", undefined, "autopilot", expect.any(String));
       } finally {
         await holdView.cleanup();
       }
@@ -1213,7 +1213,7 @@ describe("ChatView cached resume loading state", () => {
         },
       });
       try {
-        const status = findLiveStatus(runtimeView.dom.container, "Compacting context");
+        const status = findLiveStatus(runtimeView.dom.container, "Compacting");
         expect(status).toBeDefined();
         expect(status?.textContent).toMatch(/\d+s/);
         expect(runtimeView.dom.container.textContent).not.toContain("Working");
@@ -1238,7 +1238,13 @@ describe("ChatView cached resume loading state", () => {
       });
       try {
         await compactSendView.act(async () => clickButton(findButtonByText(compactSendView.dom.container, "Compact & send")));
-        expect(findLiveStatus(compactSendView.dom.container, "Compacting context")).toBeDefined();
+        expect(findLiveStatus(compactSendView.dom.container, "Compacting")).toBeDefined();
+        // The same line carries on once the job reports, before the stream attaches.
+        await compactSendView.act(async () => compactSendView.resetJobsBridge.current?.onStatusResetEvent({
+          id: "reset-1", sourceSessionId: "session-1", mode: "compact", status: "running",
+          carryForward: false, createdAt: cacheExpiresAt, updatedAt: cacheExpiresAt,
+        }));
+        expect(findLiveStatus(compactSendView.dom.container, "Compacting")).toBeDefined();
       } finally {
         await compactSendView.cleanup();
       }

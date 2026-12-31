@@ -2,7 +2,7 @@ import { memo, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkBreaks from "remark-breaks";
-import { CircleAlert, Clock, RotateCcw, TextSelect } from "lucide-react";
+import { CircleAlert, RotateCcw, TextSelect } from "lucide-react";
 import type { ChatMessage, VisualArtifact } from "../api";
 import { isAutopilot } from "../../shared/send-mode.js";
 import { buildToolCallForest } from "../lib/tool-call-tree";
@@ -201,12 +201,7 @@ export default memo(function MessageBubble({
               )}
             </div>
           )}
-          {isQueued && (
-            <div className="mt-1.5 flex items-center justify-end gap-1.5 text-xs text-text-muted" role="status">
-              <Clock size={12} aria-hidden="true" />
-              <span>Waiting to send</span>
-            </div>
-          )}
+          {isQueued && <span className="sr-only" role="status">Waiting to send</span>}
           {isFailed && (
             <div
               className="mt-1.5 flex items-center justify-end gap-2 text-xs text-error"

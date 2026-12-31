@@ -1,6 +1,5 @@
 import { AlertTriangle, ArrowRight, FileText, RotateCcw, X } from "lucide-react";
-import { isSessionResetJobTerminal, type SessionResetJobSummary } from "../api";
-import { useElapsedLabel } from "../hooks/useElapsedLabel";
+import type { SessionResetJobSummary } from "../api";
 import { DS, cx } from "../design/tokens";
 import { Button, Details, IconButton, Notice, StatusIcon } from "../design/primitives";
 
@@ -12,7 +11,7 @@ interface SessionResetBannerProps {
   className?: string;
 }
 
-/** Inline status strip for active, moved, or failed context resets on the source chat. */
+/** Notice on the source chat once a reset moved or failed; the live status line shows progress. */
 export function SessionResetBanner({
   job,
   onOpenNewChat,
@@ -20,29 +19,6 @@ export function SessionResetBanner({
   onDismiss,
   className,
 }: SessionResetBannerProps) {
-  const active = !isSessionResetJobTerminal(job.status);
-  const elapsed = useElapsedLabel(job.startedAt ?? job.createdAt, active);
-
-  if (active) {
-    const label = job.mode === "compact" ? "Compacting context" : "Summarizing for new chat";
-    return (
-      <div
-        role="status"
-        aria-live="polite"
-        data-session-reset-banner="active"
-        data-reset-mode={job.mode}
-        className={cx(DS.surface.group, "flex flex-wrap items-center justify-between gap-2 px-3 py-2", className)}
-      >
-        <div className="flex min-w-0 items-center gap-2 text-xs">
-          <StatusIcon kind="working" decorative />
-          <span className={cx("font-medium text-text-primary", DS.motion.live)}>{label}</span>
-          {elapsed && <span className={cx(DS.text.meta, "shrink-0")}>{elapsed}</span>}
-        </div>
-        <span className={DS.text.meta}>Runs in background; switch chats anytime.</span>
-      </div>
-    );
-  }
-
   if (job.status === "failed") {
     const title = job.mode === "compact" ? "Compaction failed" : "Summary handoff failed";
     return (

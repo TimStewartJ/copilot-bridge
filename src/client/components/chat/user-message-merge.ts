@@ -1,5 +1,5 @@
 import type { Attachment, ChatEntry, ChatMessage, ChatMessageDelivery } from "../../api";
-import type { UnsentMessageView } from "../../../shared/unsent-message.js";
+import type { QueuedMessageView, UnsentMessageView } from "../../../shared/unsent-message.js";
 import { isAutopilot } from "../../../shared/send-mode.js";
 import { getLatestEntryActivityTimestamp } from "../../chat-cache";
 import type { LivePendingUserMessage } from "../../useSessionStream";
@@ -17,6 +17,8 @@ export interface PendingSend {
   timestamp?: string;
   /** Resends a not-sent message, which stays hidden while this one is around. */
   resendOf?: string;
+  /** A read listed it as queued, so a later read without it means it was sent or removed. */
+  listedQueued?: true;
 }
 
 /** What loaded history knows about saved user messages. */
@@ -153,6 +155,7 @@ export function mergeUserMessages({ history, live, placeholders }: {
       role: "user",
       content: send.content,
       delivery: send.delivery,
+      ...(send.delivery?.queued ? { clientMessageId: send.id } : {}),
       ...(send.attachments?.length ? { attachments: send.attachments } : {}),
       ...(send.timestamp ? { timestamp: send.timestamp } : {}),
     });
@@ -169,6 +172,38 @@ export function settlePendingSends(
   const learned = learnFromLive(placeholders, live);
   const { settledIds } = mergeUserMessages({ history, live, placeholders: learned });
   return settledIds.size === 0 ? learned : learned.filter((send) => !settledIds.has(send.id));
+}
+
+function toQueuedSend(message: QueuedMessageView): PendingSend {
+  // No timestamp: on a send that would mean history holds it.
+  return {
+    id: message.id,
+    content: message.content,
+    delivery: { failed: false, queued: true, ...(message.mode ? { mode: message.mode } : {}) },
+    listedQueued: true,
+    ...(message.attachments?.length
+      ? { attachments: message.attachments.map((attachment) => ({ ...attachment, size: attachment.size ?? 0 })) }
+      : {}),
+  };
+}
+
+/** Matches waiting sends to what the server holds, so a reload or another device agrees. */
+export function syncQueuedSends(sends: PendingSend[], queued: readonly QueuedMessageView[]): PendingSend[] {
+  const held = new Set(queued.map((message) => message.id));
+  const known = new Map(sends.map((send) => [send.id, send]));
+  const others = sends.filter((send) => !held.has(send.id) && !send.listedQueued);
+  const waiting = queued.map((message) => {
+    const send = known.get(message.id);
+    if (!send) return toQueuedSend(message);
+    return send.listedQueued || !send.delivery?.queued ? send : { ...send, listedQueued: true as const };
+  });
+  // Accepted sends are ahead of the queue; those still on their way join behind it.
+  const next = [
+    ...others.filter((send) => !send.delivery),
+    ...waiting,
+    ...others.filter((send) => send.delivery),
+  ];
+  return next.length === sends.length && next.every((send, index) => send === sends[index]) ? sends : next;
 }
 
 /** When an entry happened, to place a not-sent message among them; NaN when it has no time. */

@@ -1,5 +1,5 @@
 import { isAutopilot, type SendMode } from "../../shared/send-mode.js";
-import type { SessionHoldReason } from "../api";
+import type { SessionResetMode } from "../api";
 
 export type LiveRunPhase =
   | "idle"
@@ -22,8 +22,8 @@ export interface LiveRunPhaseInput {
   intentText: string;
   hadVisibleOutput: boolean;
   compacting?: boolean;
-  hold?: SessionHoldReason | null;
-  pendingCompactSend?: boolean;
+  /** A reset of the whole chat, which has no turn of its own to show. */
+  resetMode?: SessionResetMode | null;
 }
 
 export interface LiveRunHeaderState {
@@ -46,12 +46,22 @@ export function deriveLiveRunHeaderState(input: LiveRunPhaseInput): LiveRunHeade
     };
   }
 
-  if (input.pendingCompactSend && !input.isStreaming) {
+  if (input.resetMode === "fresh") {
     return {
       phase: "compacting",
-      label: "Compacting context",
+      label: "Summarizing",
+      title: "Summarizing for new chat",
+      detail: "Summarizing this conversation for the new chat.",
+      tone: "thinking",
+    };
+  }
+
+  if (input.resetMode === "compact" || (input.isStreaming && input.compacting && !input.streamingContent)) {
+    return {
+      phase: "compacting",
+      label: "Compacting",
       title: "Compacting context",
-      detail: "Compacting context before sending your message.",
+      detail: "Summarizing earlier conversation before continuing.",
       tone: "thinking",
     };
   }
@@ -96,26 +106,6 @@ export function deriveLiveRunHeaderState(input: LiveRunPhaseInput): LiveRunHeade
         : autopilot
           ? "Copilot is streaming visible text and may continue into the next step."
           : "The assistant is streaming visible text.",
-      tone: "thinking",
-    };
-  }
-
-  if (input.hold === "context-compact" || input.compacting) {
-    return {
-      phase: "compacting",
-      label: "Compacting context",
-      title: "Compacting context",
-      detail: "Summarizing earlier conversation before continuing.",
-      tone: "thinking",
-    };
-  }
-
-  if (input.hold === "context-handoff") {
-    return {
-      phase: "compacting",
-      label: "Summarizing for new chat",
-      title: "Summarizing for new chat",
-      detail: "Summarizing this conversation for the new chat.",
       tone: "thinking",
     };
   }

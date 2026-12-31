@@ -24,6 +24,7 @@ import { createTelemetryStore } from "../telemetry-store.js";
 import { createTriggerMessageDelivery, createTriggerResultDelivery } from "../triggers/messages.js";
 import { queueChatMessageDelivery } from "../chat-message-outbox.js";
 import { peerDelivery } from "../peer-message.js";
+import { createUnsentMessageStore } from "../unsent-message-store.js";
 import { createBackgroundCommandStore } from "../background-command-store.js";
 import { queueStoppedCommandWake } from "../background-commands.js";
 import {
@@ -121,6 +122,71 @@ describe("deferred-prompt-runner", () => {
       expect(sm._deliveryOptions[0]).toEqual({ completionAttention: true, origin: "defer", clientMessageId: "client-1" });
       expect(store.get(id)?.status).toBe("completed");
       runner.shutdown();
+    });
+
+    describe("messages queued with their files and mode", () => {
+      const attachments = [{ type: "uploaded" as const, displayName: "notes.txt", mimeType: "text/plain" }];
+
+      function setup(messages: Array<{ id: string; mode?: "autopilot" }>) {
+        const store = createDeferredPromptStore(db);
+        const unsentMessageStore = createUnsentMessageStore(db);
+        for (const { id, mode } of messages) {
+          unsentMessageStore.recordQueued({ sessionId: "session-1", id, content: id, attachments, mode });
+          queueChatMessageDelivery(store, "session-1", id, id);
+        }
+        const sm = {
+          ...makeMockDeferSessionManager({ sessions: ["session-1"], persistedUserMessage: true }),
+          startWorkAndWaitForDelivery: vi.fn(async () => {}),
+          steerSession: vi.fn(async () => {}),
+        };
+        const runner = createDeferredPromptRunner(store, sm as any, createGlobalBus(), undefined, { unsentMessageStore });
+        const status = (id: string) => store.get(`chat-message:${id}`)?.status;
+        return { store, unsentMessageStore, sm, runner, status };
+      }
+
+      it("starts one turn with the first and steers the rest into it, leaving another mode its own turn", async () => {
+        const { sm, runner, status } = setup([{ id: "first" }, { id: "second" }, { id: "third", mode: "autopilot" }]);
+        // The chat is busy with the first message's turn from the moment it is accepted.
+        sm.startWorkAndWaitForDelivery.mockImplementationOnce(async () => { sm.isSessionBusy = () => true; });
+        runner.start();
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(sm.startWorkAndWaitForDelivery).toHaveBeenCalledExactlyOnceWith("session-1", "first", attachments, {
+          completionAttention: true, clientMessageId: "first", keepUndelivered: true,
+        });
+        expect(sm.steerSession).toHaveBeenCalledExactlyOnceWith(
+          "session-1", "second", attachments, "second", { sender: { kind: "user" } },
+        );
+        expect([status("first"), status("second"), status("third")]).toEqual(["completed", "completed", "pending"]);
+
+        sm.isSessionBusy = () => false;
+        runner.poke();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sm.startWorkAndWaitForDelivery).toHaveBeenLastCalledWith(
+          "session-1", "third", attachments, expect.objectContaining({ mode: "autopilot" }),
+        );
+        runner.shutdown();
+      });
+
+      it("does not send a message again after Stop, but retries one whose turn never started", async () => {
+        const { sm, runner, status, unsentMessageStore } = setup([{ id: "message" }]);
+        sm.startWorkAndWaitForDelivery.mockRejectedValueOnce(new Error("Session is busy processing another message"));
+        runner.start();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(status("message")).toBe("pending");
+        expect(unsentMessageStore.listQueued("session-1")).toHaveLength(1);
+
+        sm.startWorkAndWaitForDelivery.mockImplementationOnce(async () => {
+          unsentMessageStore.markUndelivered("session-1", "message", "stopped");
+          throw new Error(PROMPT_DELIVERY_ABORTED_MESSAGE);
+        });
+        await vi.advanceTimersByTimeAsync(INITIAL_BACKOFF_MS);
+        expect(status("message")).toBe("completed");
+        await vi.advanceTimersByTimeAsync(DEFER_WATCHDOG_INTERVAL_MS);
+        expect(sm.startWorkAndWaitForDelivery).toHaveBeenCalledTimes(2);
+        expect(unsentMessageStore.list("session-1")).toEqual([expect.objectContaining({ id: "message", state: "stopped" })]);
+        runner.shutdown();
+      });
     });
 
     it("suppresses restart redelivery when the exact result is already persisted", async () => {

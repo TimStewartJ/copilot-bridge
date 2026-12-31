@@ -1,16 +1,18 @@
 // Accepted messages not yet saved by the runtime, so Stop, failed start or restart can't lose them.
 
 import type { DatabaseSync } from "./db.js";
+import { CHAT_MESSAGE_DELIVERY_ID_PREFIX } from "./deferred-prompt-store.js";
 import { decodeSendMode, encodeSendMode, type SendMode } from "../shared/send-mode.js";
 import {
   isUnsentMessageState,
+  type QueuedMessageView,
   type UnsentMessageAttachment,
   type UnsentMessageState,
   type UnsentMessageView,
 } from "../shared/unsent-message.js";
 
 /** Delivered/discarded rows are kept for a while so a repeated browser send is not run again. */
-type StoredState = UnsentMessageState | "pending" | "sending" | "delivered" | "resending" | "discarded";
+type StoredState = UnsentMessageState | "queued" | "pending" | "sending" | "delivered" | "resending" | "discarded";
 
 const RESOLVED_RETENTION_MS = 14 * 24 * 60 * 60_000;
 
@@ -73,8 +75,7 @@ function parseAttachments(json: string | null): UnsentMessageAttachment[] | unde
   }
 }
 
-function toView(row: Row): UnsentMessageView | undefined {
-  if (!isUnsentMessageState(row.state)) return undefined;
+function toMessage(row: Row): QueuedMessageView {
   const attachments = parseAttachments(row.attachmentsJson);
   const mode = decodeSendMode(row.mode);
   return {
@@ -82,10 +83,13 @@ function toView(row: Row): UnsentMessageView | undefined {
     content: row.content,
     ...(attachments ? { attachments } : {}),
     ...(mode ? { mode } : {}),
-    state: row.state,
-    ...(row.error ? { error: row.error } : {}),
     createdAt: row.createdAt,
   };
+}
+
+function toView(row: Row): UnsentMessageView | undefined {
+  if (!isUnsentMessageState(row.state)) return undefined;
+  return { ...toMessage(row), state: row.state, ...(row.error ? { error: row.error } : {}) };
 }
 
 const SHOWN = "('stopped', 'failed', 'interrupted')";
@@ -94,7 +98,7 @@ export function createUnsentMessageStore(db: DatabaseSync) {
   initializeUnsentMessageSchema(db);
   const insert = db.prepare(`
     INSERT INTO unsent_chat_messages (sessionId, id, content, attachmentsJson, mode, state, error, createdAt, updatedAt)
-    VALUES (?, ?, ?, ?, ?, 'pending', NULL, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?)
     ON CONFLICT(sessionId, id) DO NOTHING
   `);
   const select = db.prepare("SELECT * FROM unsent_chat_messages WHERE sessionId = ? AND id = ?");
@@ -108,6 +112,15 @@ export function createUnsentMessageStore(db: DatabaseSync) {
   const markDelivered = db.prepare(`
     UPDATE unsent_chat_messages SET state = 'delivered', error = NULL, updatedAt = ?
     WHERE sessionId = ? AND id = ? AND state <> 'delivered'
+  `);
+  // The outbox row decides whether a message still waits, so a leftover record never shows.
+  const selectWaiting = db.prepare(`
+    SELECT message.* FROM unsent_chat_messages message
+    JOIN deferred_prompts delivery
+      ON delivery.id = '${CHAT_MESSAGE_DELIVERY_ID_PREFIX}' || message.id AND delivery.sessionId = message.sessionId
+    WHERE message.sessionId = ? AND message.state IN ('queued', 'pending', 'sending')
+      AND delivery.status IN ('pending', 'running')
+    ORDER BY message.createdAt, message.rowid
   `);
   const removeSession = db.prepare("DELETE FROM unsent_chat_messages WHERE sessionId = ?");
   // Unsent messages never reached the runtime; sent ones did, since it saves before answering.
@@ -127,20 +140,45 @@ export function createUnsentMessageStore(db: DatabaseSync) {
     Number(setState.run(to, error ?? null, new Date().toISOString(), sessionId, id, from).changes) > 0
   );
 
+  const record = (message: RecordPendingMessage, state: "pending" | "queued"): boolean => {
+    const at = (message.at ?? new Date()).toISOString();
+    const result = insert.run(
+      message.sessionId,
+      message.id,
+      message.content,
+      message.attachments?.length ? JSON.stringify(message.attachments) : null,
+      message.mode ? encodeSendMode(message.mode) : null,
+      state,
+      at,
+      at,
+    );
+    return Number(result.changes) > 0;
+  };
+
   return {
     /** Records a message whose turn is starting; one already known under this id is left as is. */
-    recordPending(message: RecordPendingMessage): boolean {
-      const at = (message.at ?? new Date()).toISOString();
-      const result = insert.run(
-        message.sessionId,
-        message.id,
-        message.content,
-        message.attachments?.length ? JSON.stringify(message.attachments) : null,
-        message.mode ? encodeSendMode(message.mode) : null,
-        at,
-        at,
-      );
-      return Number(result.changes) > 0;
+    recordPending: (message: RecordPendingMessage): boolean => record(message, "pending"),
+    /** Records a message the chat cannot take yet; its outbox row sends it. */
+    recordQueued: (message: RecordPendingMessage): boolean => record(message, "queued"),
+    /** Its turn is starting, so from here it settles like any other sent message. */
+    takeQueued(sessionId: string, id: string): QueuedMessageView | undefined {
+      if (!transition(sessionId, id, "queued", "pending")) return undefined;
+      return toMessage(read(sessionId, id)!);
+    },
+    /** The turn never started; false when the chat already shows the message as not sent. */
+    requeue(sessionId: string, id: string): boolean {
+      return transition(sessionId, id, "pending", "queued");
+    },
+    /** The outbox gave up on it. */
+    failQueued(sessionId: string, id: string, error: string): boolean {
+      return transition(sessionId, id, "queued", "failed", error);
+    },
+    discardQueued(sessionId: string, id: string): boolean {
+      return transition(sessionId, id, "queued", "discarded");
+    },
+    /** Messages still waiting for the chat, oldest first. */
+    listQueued(sessionId: string): QueuedMessageView[] {
+      return (selectWaiting.all(sessionId) as unknown as Row[]).map(toMessage);
     },
     /** The agent never got a message that was waiting to be sent. */
     markUndelivered(sessionId: string, id: string, state: UnsentMessageState, error?: string): boolean {

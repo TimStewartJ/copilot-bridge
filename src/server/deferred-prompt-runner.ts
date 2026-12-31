@@ -3,6 +3,8 @@
 import type { DeferredPrompt, DeferredPromptStore } from "./deferred-prompt-store.js";
 import type { SessionManager } from "./session-manager.js";
 import type { GlobalBus } from "./global-bus.js";
+import { DEFAULT_SEND_MODE } from "../shared/send-mode.js";
+import type { QueuedMessageView } from "../shared/unsent-message.js";
 import type { ContextHygieneController } from "./context-hygiene.js";
 import { createDeferDeliveryGuard, type DeferDeliveryGuard } from "./defer-delivery-guard.js";
 import {
@@ -15,6 +17,7 @@ import {
 import { chatMessageDeliveryClientId, isChatMessageDeliveryId } from "./chat-message-outbox.js";
 import { LEGACY_DEFER_RESULT_PROMPT_PREFIX, parseTriggerMessagePrompt, triggerIdFromDeliverySource } from "./triggers/messages.js";
 import { parsePeerDelivery } from "./peer-message.js";
+import type { UnsentMessageStore } from "./unsent-message-store.js";
 
 function queuedPeer(item: DeferredPrompt) {
   if (item.peerJson === undefined) return undefined;
@@ -24,6 +27,8 @@ function queuedPeer(item: DeferredPrompt) {
 /** Optional services for automated wake delivery. */
 export interface DeferredPromptRunnerOptions extends ChatWorkOptions {
   contextHygiene?: Pick<ContextHygieneController, "maybeCompactBeforeColdWake">;
+  /** The user's queued messages with their files and mode; the outbox row holds only the text. */
+  unsentMessageStore?: Pick<UnsentMessageStore, "get" | "takeQueued" | "requeue" | "failQueued">;
 }
 
 /** Deliver due outbox messages one at a time per chat. */
@@ -36,6 +41,47 @@ export function createDeferredPromptRunner(
 ) {
   // Archive withdraws trigger mail in the store. Peer and user mail can still reach the chat.
   const isDelivery = (item: DeferredPrompt) => item.purpose === "delivery";
+  const messages = options.unsentMessageStore;
+  const userMessage = (item: DeferredPrompt) => {
+    const id = chatMessageDeliveryClientId(item.id);
+    return id === undefined ? undefined : messages?.get(item.sessionId, id);
+  };
+
+  /** Hands a queued message to the chat; false when the chat now shows it as not sent instead. */
+  async function deliverUserMessage(
+    item: DeferredPrompt,
+    send: (message: QueuedMessageView) => Promise<void>,
+  ): Promise<boolean> {
+    const message = messages?.takeQueued(item.sessionId, chatMessageDeliveryClientId(item.id)!);
+    if (!message) return false;
+    try {
+      await send(message);
+      return true;
+    } catch (error) {
+      if (messages?.requeue(item.sessionId, message.id)) throw error;
+      return false;
+    }
+  }
+
+  /** Messages queued together reach one turn, as they would when sent to a running chat. */
+  async function steerFollowUps(sessionId: string): Promise<void> {
+    for (const item of store.listDue().filter((due) => due.sessionId === sessionId)) {
+      const message = userMessage(item);
+      if (message?.storedState !== "queued" || (message.mode ?? DEFAULT_SEND_MODE) !== DEFAULT_SEND_MODE) return;
+      const claimed = store.claimDue(item.id, LEASE_MS);
+      if (!claimed) return;
+      try {
+        await deliverUserMessage(claimed.prompt, (queued) => sessionManager.steerSession(
+          sessionId, queued.content, queued.attachments, queued.id, { sender: { kind: "user" } },
+        ));
+        store.complete(item.id, { claimToken: claimed.claimToken });
+      } catch (error) {
+        // The turn is already over; this one starts its own.
+        store.release(item.id, claimed.claimToken, { error: error instanceof Error ? error.message : String(error) });
+        return;
+      }
+    }
+  }
 
   return createChatWorkRunner<DeferredPrompt>({
     sessionManager,
@@ -47,6 +93,8 @@ export function createDeferredPromptRunner(
       /** The attempt budget is used up: stop. */
       function giveUp(item: DeferredPrompt, error: string, claimToken?: string): boolean {
         const failed = store.fail(item.id, error, { claimToken });
+        const clientMessageId = chatMessageDeliveryClientId(item.id);
+        if (failed && clientMessageId) messages?.failQueued(item.sessionId, clientMessageId, error);
         console.error(`[outbox-runner] Message ${item.id} failed after ${item.attempts} attempt(s): ${error}`);
         if (failed) ctx.recordSessionAttention(item.sessionId);
         return failed;
@@ -95,8 +143,12 @@ export function createDeferredPromptRunner(
               return "waiting";
             }
           }
+          const message = userMessage(item);
+          // The record says what became of an earlier try; matching text could be an older message.
+          if (message?.storedState === "pending" || message?.storedState === "sending") return false;
+          if (message && message.storedState !== "queued") return store.complete(item.id);
           if (
-            !peer && isDelivery(item)
+            !peer && !message && isDelivery(item)
             // An untried message is not on disk yet; a short one ("yes") could match an older copy.
             && !(isChatMessageDeliveryId(item.id) && item.attempts === 0)
             && await sessionManager.hasPersistedUserMessage?.(item.sessionId, item.prompt)
@@ -145,6 +197,19 @@ export function createDeferredPromptRunner(
             }
             // Only preflight, after checking the recipient's saved ID, can retire this claim.
             store.release(item.id, claimToken, { retryAt: new Date().toISOString() });
+            return;
+          }
+          if (userMessage(item)) {
+            const delivered = await deliverUserMessage(item, (message) => sessionManager.startWorkAndWaitForDelivery(
+              item.sessionId, item.prompt, message.attachments, {
+                completionAttention: true,
+                clientMessageId: message.id,
+                keepUndelivered: true,
+                ...(message.mode ? { mode: message.mode } : {}),
+              },
+            ));
+            store.complete(item.id, { claimToken });
+            if (delivered) await steerFollowUps(item.sessionId);
             return;
           }
           const triggerId = triggerIdFromDeliverySource(item.sourceId);
