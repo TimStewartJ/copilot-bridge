@@ -13,7 +13,7 @@ export function getCopilotQuotaQueryOptions(options?: { refresh?: boolean }) {
     queryFn: ({ signal }) => fetchCopilotQuota({ refresh: options?.refresh, signal }),
     staleTime: COPILOT_QUOTA_STALE_TIME,
     refetchInterval: COPILOT_QUOTA_POLL_INTERVAL,
-    refetchOnWindowFocus: false,
+    refetchOnWindowFocus: true,
   });
 }
 
