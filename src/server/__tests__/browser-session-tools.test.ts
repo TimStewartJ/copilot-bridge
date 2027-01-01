@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PageSignals } from "../browser-page-check.js";
 import { FAKE_CDP_URL } from "../../test-support/fake-shared-tabs.js";
 import { testCopilotHome, testPath } from "./test-paths.js";
 
@@ -47,46 +46,21 @@ vi.mock("node:fs", () => ({
   unlinkSync: unlinkSyncMock,
 }));
 
-/** What the page check reads from an ordinary page: plenty of text, links and a field. */
-const ARTICLE_PAGE: PageSignals = {
-  url: "https://example.com/",
-  title: "Example Domain",
-  status: 200,
-  textLength: 9_400,
-  text: "Example Domain This domain is for use in documentation examples without needing permission.",
-  inputs: 1,
-  links: 84,
-  scripts: 6,
-  captchaSolved: false,
-  markers: [],
-};
+/** What the Bridge's look at a page reads: an ordinary page reports no text. */
+interface ShownPage {
+  url: string;
+  title: string;
+  status: number;
+  text?: string;
+}
 
-/** A page that is nothing but a check a person can pass. */
-const CHALLENGE_PAGE: PageSignals = {
+const ARTICLE_PAGE: ShownPage = { url: "https://example.com/", title: "Example Domain", status: 200 };
+
+const REFUSED_PAGE: ShownPage = {
   url: "https://www.example.com/pricing",
   title: "Just a moment...",
   status: 403,
-  textLength: 118,
-  text: "www.example.com Verifying you are human. This may take a few seconds. Performance & security by Cloudflare",
-  inputs: 0,
-  links: 1,
-  scripts: 2,
-  captchaSolved: false,
-  markers: ["cloudflare_challenge", "turnstile"],
-};
-
-/** An ordinary sign-up form with a CAPTCHA in front of its submit button. */
-const CAPTCHA_PAGE: PageSignals = {
-  url: "https://www.example.com/signup",
-  title: "Create your account – Example",
-  status: 200,
-  textLength: 2_400,
-  text: "Example Home Pricing Sign in Create your account Email Password I'm not a robot Create account",
-  inputs: 3,
-  links: 31,
-  scripts: 9,
-  captchaSolved: false,
-  markers: ["recaptcha"],
+  text: "Checking your browser",
 };
 
 type AgentBrowserReply =
@@ -97,7 +71,7 @@ type AgentBrowserReply =
 
 interface FakeAgentBrowser {
   /** What the page check reads. Tests change it to move the browser to another page. */
-  page: PageSignals;
+  page: ShownPage;
   calls: Array<{ command: string[]; session: string }>;
 }
 
@@ -306,9 +280,7 @@ describe("browser session tools", () => {
     expect(record?.browserTarget.profileDir).toBe(profileDir);
     expect(first.context).toBe("public");
     expect(first).not.toHaveProperty("blocked");
-    expect(first).not.toHaveProperty("captcha");
     expect(second).not.toHaveProperty("blocked");
-    expect(second).not.toHaveProperty("captcha");
     expect(second.state.title).toEqual({ ok: true, output: "Example Domain" });
     expect(second.state).not.toHaveProperty("url");
     // Every command, the page check included, ran in the session's own tabs.
@@ -337,68 +309,53 @@ describe("browser session tools", () => {
       return { ...loaded, browserSessionId: started.browserSessionId as string };
     }
 
-    /** One page per result field; how pages are classified is tested in browser-page-check. */
-    const blockingPages = [
-      { name: "a human check", page: CHALLENGE_PAGE, field: "blocked", other: "captcha", kind: "challenge", by: "Cloudflare" },
-      { name: "a CAPTCHA inside a usable page", page: CAPTCHA_PAGE, field: "captcha", other: "blocked", kind: "captcha", by: "reCAPTCHA" },
-    ] as const;
-
-    it.each(blockingPages)("reports $name beside the work, with what to do about it", async ({ page, field, other, kind, by }) => {
+    it("reports a refused page beside the work, and where to hand it over", async () => {
       const browser = fakeAgentBrowser();
       const { tools, browserSessionId } = await startPublicSession(browser);
-      browser.page = page;
+      browser.page = REFUSED_PAGE;
 
       const exec = await tools.browser_session_exec.handler({
         browserSessionId,
-        commands: [{ command: "open", args: [page.url] }],
+        commands: [{ command: "press", args: ["Enter"] }],
         capture: { title: true },
       }, invocation) as any;
       const state = await tools.browser_session_get_state.handler({ browserSessionId }, invocation) as any;
 
       for (const result of [exec, state]) {
         expect(result).not.toHaveProperty("resultType");
-        expect(result).not.toHaveProperty(other);
-        expect(result[field]).toEqual({ kind, by, guidance: expect.any(String) });
-        // Something a person can pass is handed over in this session.
-        expect(result[field].guidance).toContain("browser_session_handoff");
-        expect(result[field].guidance).toContain(browserSessionId);
-        expect(result[field].guidance).not.toContain("browser_session_start");
-        if (kind === "captcha") {
-          expect(result[field].guidance).toMatch(/(?:rest|other (?:parts|content)).*(?:can be used|usable|available)/i);
-        }
+        expect(result.blocked).toContain("browser_session_handoff");
+        expect(result.blocked).toContain(browserSessionId);
+        expect(result.pageText).toBe(REFUSED_PAGE.text);
       }
       // The work itself is reported as usual.
       expect(exec.steps).toHaveLength(1);
-      expect(exec.finalState.title).toEqual({ ok: true, output: page.title });
-      expect(state.state.url).toEqual({ ok: true, output: page.url });
+      expect(exec.finalState.title).toEqual({ ok: true, output: REFUSED_PAGE.title });
+      expect(state.state.url).toEqual({ ok: true, output: REFUSED_PAGE.url });
     });
 
     it("reports the page as it is at the end of each call", async () => {
       const browser = fakeAgentBrowser();
       const { tools, browserSessionId } = await startPublicSession(browser);
 
-      browser.page = CHALLENGE_PAGE;
+      browser.page = REFUSED_PAGE;
       const blocked = await tools.browser_session_get_state.handler({ browserSessionId }, invocation) as any;
       browser.page = ARTICLE_PAGE;
       const passed = await tools.browser_session_get_state.handler({ browserSessionId }, invocation) as any;
 
-      expect(blocked.blocked).toMatchObject({ kind: "challenge" });
-      expect(blocked.blocked.guidance).toMatch(/human (?:check|verification)|verify.*human/i);
-      expect(blocked.blocked.guidance).toMatch(/(?:repeat|retry)\w*[^.]*?(?:will not|won.t|cannot|does not)|(?:do not|don.t) (?:repeat|retry)/i);
-      expect(blocked.blocked.guidance).toMatch(/(?:another|different) source/i);
+      expect(blocked).toHaveProperty("blocked");
       expect(passed).not.toHaveProperty("blocked");
     });
 
     // The model sees only `textResultForLlm` of a failed tool result, not other fields or the log.
-    it.each(blockingPages)("tells the agent in the failure text about $name after a failed step", async ({ page, field, other, kind, by }) => {
+    it("tells the agent in the failure text about a refused page after a failed step", async () => {
       const browser = fakeAgentBrowser((command) => (command[0] === "click" ? { fail: "Element @e1 not found" } : undefined));
       const { tools, browserSessionId } = await startPublicSession(browser);
-      browser.page = page;
+      browser.page = REFUSED_PAGE;
 
       const result = await tools.browser_session_exec.handler({
         browserSessionId,
         commands: [
-          { command: "open", args: [page.url] },
+          { command: "press", args: ["Enter"] },
           { command: "click", args: ["@e1"] },
           { command: "get", args: ["text", "@e2"] },
         ],
@@ -414,13 +371,11 @@ describe("browser session tools", () => {
       });
       expect(result.steps).toHaveLength(2);
       expect(result).not.toHaveProperty("finalState");
-      expect(result).not.toHaveProperty(other);
-      expect(result[field]).toMatchObject({ kind, by });
       // What failed, what agent-browser said about it, then what to do about the page.
       expect(result.textResultForLlm).toContain("Command 2 failed: click");
       expect(result.textResultForLlm).toContain("Element @e1 not found");
-      expect(result.textResultForLlm).toContain(result[field].guidance);
-      expect(result.textResultForLlm).toContain("browser_session_handoff");
+      expect(result.textResultForLlm).toContain(result.blocked);
+      expect(result.textResultForLlm).toContain(REFUSED_PAGE.text);
       expect(result.textResultForLlm).toContain(browserSessionId);
     });
 
@@ -432,7 +387,7 @@ describe("browser session tools", () => {
       });
       const { tools, browserSessionId } = await startPublicSession(browser);
       // A check that could be read would report this page.
-      browser.page = CHALLENGE_PAGE;
+      browser.page = REFUSED_PAGE;
 
       const exec = await tools.browser_session_exec.handler({
         browserSessionId,
@@ -457,7 +412,6 @@ describe("browser session tools", () => {
       expect(failed.sessionLog).toContain("click failed");
       for (const result of [exec, state, failed]) {
         expect(result).not.toHaveProperty("blocked");
-        expect(result).not.toHaveProperty("captcha");
       }
     });
   });
@@ -522,7 +476,7 @@ describe("browser session tools", () => {
 
       const result = await tools.browser_sign_in.handler({ browserSessionId: await startSession(tools) }, invocation) as any;
 
-      expect(result).toMatchObject({ signIn: "submitted", username: "alex@example.com", state: { url: SIGN_IN_URL } });
+      expect(result).toMatchObject({ signIn: "submitted", username: "alex@example.com", state: { url: { ok: true, output: ARTICLE_PAGE.url } } });
       expect(authLogins(browser)).toEqual([[
         "auth", "login", LOGIN_ID, "--no-navigate",
         "--username-selector", expect.stringMatching(/^\[data-bridge-signin-user=b[0-9a-f]{16}\]$/),
@@ -597,16 +551,16 @@ describe("browser session tools", () => {
       expect(browser.calls.some((call) => script(call.command).includes("password.value = ''"))).toBe(true);
     });
 
-    it("reports a check the site put in front of the sign-in, and does not count it against the login", async () => {
+    it("does not count it against the login when the site refuses the page after the sign-in", async () => {
       saveLogin();
-      const browser = browserOnSignInPage(Infinity);
+      const browser = browserOnSignInPage(1);
       const { tools, runtime } = await loadBrowserSessionTools();
       const browserSessionId = await startSession(tools);
-      browser.page = { ...CAPTCHA_PAGE, url: SIGN_IN_URL };
+      browser.page = REFUSED_PAGE;
 
       const result = await tools.browser_sign_in.handler({ browserSessionId }, invocation) as any;
 
-      expect(result).toMatchObject({ signIn: "blocked", captcha: expect.anything(), guidance: expect.stringContaining("browser_session_handoff") });
+      expect(result).toMatchObject({ signIn: "blocked", pageText: REFUSED_PAGE.text, guidance: expect.stringContaining("browser_session_handoff") });
       expect((await runtime.logins.list())[0].failedAt).toBeUndefined();
     });
   });

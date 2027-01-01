@@ -273,10 +273,10 @@ Use web_fetch for a simple page. Escalate to browser_fetch for HTTP 403/429, emp
 Use browser_exec for multi-step work, browser_session_* for continuity or handoff, and the browser skill only for unsupported low-level workflows. Use browser_web_search if web_search fails or rendered search-engine verification is needed.
 </browser_escalation>
 <browser_blocks>
-A browser result's \`blocked\` field means a human check or refusal. Do not repeat the call:
-- For a human check, open a browser session and use browser_session_handoff so the user can pass it.
-- A refusal offers nothing to pass. Use another source and report the block.
-A \`captcha\` field requires handoff before that step. At a sign-in form, try browser_sign_in first, then hand off if no saved login works. Passwords go in the browser, never the chat.
+\`blocked\` in a browser result means the site refused the page and did not let an automatic check pass within 20 seconds. \`pageText\` is all the text of a nearly empty page. Read it, and the snapshot: a one-shot result brings one, in a session take one. It also shows a check inside a frame, except the frames listed in \`frames\`.
+- A human check, or a CAPTCHA before a step: open the page in a browser session and use browser_session_handoff so the user can pass it.
+- The site refuses access: use another source and report it. Do not repeat the call.
+At a sign-in form, try browser_sign_in first, then hand off if no saved login works. Passwords go in the browser, never the chat.
 </browser_blocks>
 `.trim();
 

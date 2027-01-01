@@ -43,20 +43,16 @@ export type {
 const DIAGNOSTICS_WINDOW_HOURS = 24;
 const DIAGNOSTICS_WINDOW_MS = DIAGNOSTICS_WINDOW_HOURS * 60 * 60 * 1000;
 const MAX_DIAGNOSTIC_SPANS = 2_000;
-/** One issue per site protection that turned a browser away, most frequent first. */
+/** One issue per site that refused a page, most frequent first. */
 function blockedPageIssues(spans: readonly TelemetrySpan[]): BrowserDiagnosticsIssue[] {
-  const byName = new Map<string, TelemetrySpan[]>();
+  const byHost = new Map<string, TelemetrySpan[]>();
   for (const span of spans) {
-    const product = getMetadataString(span, "by");
-    if (!product || getMetadataString(span, "kind") === "captcha") continue;
-    // A block no product was recognised in is the site's, so those are told apart by site.
-    // agent-text-audit: bridge-text (its own label)
-    const by = product === "This site" ? getMetadataString(span, "urlHost") ?? "an unknown site" : product;
-    byName.set(by, [...(byName.get(by) ?? []), span]);
+    const host = getMetadataString(span, "urlHost") ?? "an unknown site";
+    byHost.set(host, [...(byHost.get(host) ?? []), span]);
   }
-  return [...byName.entries()]
+  return [...byHost.entries()]
     .sort((a, b) => b[1].length - a[1].length)
-    .flatMap(([by, group]) => toIssue(`page.blocked.${by.toLowerCase().replace(/[^a-z0-9.-]+/g, "_")}`, `Blocked by ${by}`, group) ?? []);
+    .flatMap(([host, group]) => toIssue(`page.blocked.${host}`, `Blocked by ${host}`, group) ?? []);
 }
 
 export interface BrowserHeadedLaunchResponse {
@@ -171,9 +167,6 @@ function describeDiagnosticsSummary(input: {
   runtimeState: BrowserRuntimeState;
   signInRequired: boolean;
   authCheckFailed: boolean;
-  googleCaptchaCount: number;
-  bingCaptchaCount: number;
-  duckDuckGoChallengeCount: number;
   recoveryCount: number;
 }): BrowserDiagnosticsSummary {
   if (!input.agentBrowserInstalled) {
@@ -226,14 +219,6 @@ function describeDiagnosticsSummary(input: {
     };
   }
 
-  const searchChallengeCount = input.googleCaptchaCount + input.bingCaptchaCount + input.duckDuckGoChallengeCount;
-  if (searchChallengeCount > 0) {
-    return {
-      tone: "warning",
-      label: "Search challenges detected",
-      detail: `Search engines asked for a human check ${searchChallengeCount} time(s) in the last ${DIAGNOSTICS_WINDOW_HOURS} hours. Search moves on to the next engine and leaves the one that asked alone for a while.`,
-    };
-  }
   if (input.recoveryCount > 0) {
     return {
       tone: "warning",
@@ -320,19 +305,10 @@ export async function getBrowserDiagnostics(ctx: AppContext): Promise<BrowserDia
     : undefined;
   const masterProfileDirectoryExists = existsSync(target.profileDir);
 
-  const googleCaptchaSpans = recentTelemetry(ctx, "browser.tool.browser_web_search.google.failed", since)
-    .filter((span) => getMetadataString(span, "failureCode") === "search.google_captcha");
-  const bingCaptchaSpans = recentTelemetry(ctx, "browser.tool.browser_web_search.bing.failed", since)
-    .filter((span) => getMetadataString(span, "failureCode") === "search.bing_captcha");
-  const duckDuckGoChallengeSpans = recentTelemetry(ctx, "browser.tool.browser_web_search.duckduckgo.failed", since)
-    .filter((span) => getMetadataString(span, "failureCode") === "search.ddg_challenge");
   const recoverySpans = recentTelemetry(ctx, "browser.recovery.detected", since);
   const readinessFailureSpans = recentTelemetry(ctx, "browser.broker.readiness", since)
     .filter((span) => getMetadataBoolean(span, "success") === false);
   const issues = [
-    toIssue("search.google_captcha", "Google CAPTCHA during browser_web_search", googleCaptchaSpans),
-    toIssue("search.bing_captcha", "Bing CAPTCHA during browser_web_search", bingCaptchaSpans),
-    toIssue("search.ddg_challenge", "DuckDuckGo challenge during browser_web_search", duckDuckGoChallengeSpans),
     toIssue("browser.recovery.detected", "Browser recovery path invoked", recoverySpans),
     toIssue("browser.broker.readiness.failed", "Browser context readiness failed", readinessFailureSpans),
     ...blockedPageIssues(recentTelemetry(ctx, "browser.page.blocked", since)),
@@ -362,9 +338,6 @@ export async function getBrowserDiagnostics(ctx: AppContext): Promise<BrowserDia
       runtimeState,
       signInRequired: authenticatedServiceChecks.some((check) => check.state === "sign_in_required"),
       authCheckFailed: authenticatedServiceChecks.some((check) => check.state === "failed"),
-      googleCaptchaCount: googleCaptchaSpans.length,
-      bingCaptchaCount: bingCaptchaSpans.length,
-      duckDuckGoChallengeCount: duckDuckGoChallengeSpans.length,
       recoveryCount: recoverySpans.length,
     }),
     agentBrowserInstalled,

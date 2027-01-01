@@ -155,25 +155,6 @@ describe("browser diagnostics", () => {
         headed: true,
       },
     });
-    telemetryStore.recordSpan({
-      name: "browser.tool.browser_web_search.google.failed",
-      duration: 0,
-      source: "server",
-      metadata: { failureCode: "search.google_captcha" },
-    });
-    telemetryStore.recordSpan({
-      name: "browser.tool.browser_web_search.duckduckgo.failed",
-      duration: 0,
-      source: "server",
-      metadata: { failureCode: "search.ddg_challenge" },
-    });
-    telemetryStore.recordSpan({
-      name: "browser.tool.browser_web_search.bing.failed",
-      duration: 0,
-      source: "server",
-      metadata: { failureCode: "search.bing_captcha" },
-    });
-
     const mod = await import("../browser-diagnostics.js");
     const result = await mod.getBrowserDiagnostics(ctx);
 
@@ -214,11 +195,6 @@ describe("browser diagnostics", () => {
     expect(result.contexts.public.profileRoot).toBe(path.join(copilotHome, "browser-public"));
     expect(result.contexts.public.profileRoot).not.toBe(profileDir);
     expect(result.contexts.public).not.toHaveProperty("disposableProfileRoot");
-    expect(result.issues).toEqual(expect.arrayContaining([
-      expect.objectContaining({ code: "search.google_captcha", count: 1 }),
-      expect.objectContaining({ code: "search.bing_captcha", count: 1 }),
-      expect.objectContaining({ code: "search.ddg_challenge", count: 1 }),
-    ]));
   });
 
   it("surfaces an inherited agent-browser executable environment override", async () => {
@@ -441,10 +417,6 @@ describe("browser diagnostics", () => {
           telemetryStore.recordSpan({ name, duration: 0, source: "server", metadata });
         }
       };
-      record("browser.tool.browser_web_search.google.failed", { failureCode: "search.google_captcha" }, 2);
-      record("browser.tool.browser_web_search.google.failed", { failureCode: "search.no_results" });
-      record("browser.tool.browser_web_search.bing.failed", { failureCode: "search.bing_captcha" });
-      record("browser.tool.browser_web_search.duckduckgo.failed", { failureCode: "search.ddg_challenge" }, 3);
       record("browser.recovery.detected", { signature: "DevToolsActivePort" }, 2);
       record("browser.broker.readiness", { success: false, browserContext: "public" });
       record("browser.broker.readiness", { success: true, browserContext: "public" }, 4);
@@ -455,78 +427,40 @@ describe("browser diagnostics", () => {
       const result = await getBrowserDiagnostics(ctx);
 
       expect(result.issues).toEqual([
-        expect.objectContaining({ code: "search.google_captcha", label: expect.stringMatching(/Google/i), count: 2 }),
-        expect.objectContaining({ code: "search.bing_captcha", label: expect.stringMatching(/Bing/i), count: 1 }),
-        expect.objectContaining({ code: "search.ddg_challenge", label: expect.stringMatching(/DuckDuckGo/i), count: 3 }),
         expect.objectContaining({ code: "browser.recovery.detected", label: expect.stringMatching(/recover/i), count: 2 }),
         expect.objectContaining({ code: "browser.broker.readiness.failed", label: expect.stringMatching(FAILED_READINESS), count: 1 }),
       ]);
-      for (const issue of result.issues.slice(0, 3)) expect(issue.label).toMatch(/captcha|challenge|human check/i);
       for (const issue of result.issues) {
         expect(Number.isNaN(Date.parse(issue.latestAt ?? ""))).toBe(false);
       }
-      expect(result.summary.tone).toBe("warning");
-      expect(result.summary.label).toMatch(/challenge|human check|captcha/i);
-      expect(result.summary.detail).toMatch(/(?:engine|search).*?(?:challenge|human check|captcha)/i);
-      // All three engines' challenges together, and the window they were counted in.
-      expect(result.summary.detail).toMatch(/\b6\b.*\b24 hours\b/);
     });
 
-    it("groups blocked pages by the product that blocked them, or by site when none was recognised", async () => {
+    it("counts refused pages by site, most frequent first", async () => {
       vi.useFakeTimers({ toFake: ["Date"] });
       const now = new Date("2026-03-10T12:00:00.000Z").getTime();
       const { ctx, telemetryStore } = createContext();
       const hoursAgo = (hours: number) => new Date(now - hours * 3_600_000);
-      const recordBlock = (hours: number, metadata: Record<string, unknown>, source: "server" | "client" = "server") => {
+      const recordBlock = (hours: number, urlHost: string, source: "server" | "client" = "server") => {
         vi.setSystemTime(hoursAgo(hours));
-        telemetryStore.recordSpan({ name: "browser.page.blocked", duration: 0, source, metadata });
+        telemetryStore.recordSpan({ name: "browser.page.blocked", duration: 0, source, metadata: { urlHost, status: 403 } });
       };
       // Outside the 24 hours the page looks back.
-      recordBlock(30, { kind: "challenge", by: "DataDome", urlHost: "old.example.test" });
-      recordBlock(25, { kind: "challenge", by: "Cloudflare", urlHost: "shop.example.test" });
-      recordBlock(10, { kind: "denied", by: "This site", status: 403, urlHost: "api.example.test" });
-      recordBlock(9, { kind: "denied", by: "This site", status: 403, urlHost: "api.example.test" });
-      recordBlock(8, { kind: "challenge", by: "Cloudflare", status: 403, urlHost: "shop.example.test" });
-      recordBlock(7, { kind: "challenge", by: "HUMAN Security", urlHost: "tickets.example.test" });
-      recordBlock(6, { kind: "denied", by: "Cloudflare", status: 403, urlHost: "news.example.test" });
-      recordBlock(5, { kind: "challenge", by: "This site", urlHost: "forum.example.test" });
-      recordBlock(4, { kind: "challenge", by: "Cloudflare", urlHost: "shop.example.test" });
-      recordBlock(3, { kind: "denied", by: "This site" });
-      // A CAPTCHA inside a page that otherwise works did not turn the browser away.
-      recordBlock(3, { kind: "captcha", by: "reCAPTCHA", urlHost: "forms.example.test" });
-      recordBlock(2, { kind: "captcha", by: "Cloudflare", urlHost: "forms.example.test" });
-      // Nothing says who blocked it, or it is not the server's own observation.
-      recordBlock(1, { kind: "challenge" });
-      recordBlock(1, { kind: "challenge", by: "Akamai" }, "client");
+      recordBlock(25, "api.example.test");
+      recordBlock(10, "api.example.test");
+      recordBlock(8, "shop.example.test");
+      recordBlock(4, "shop.example.test");
+      // Not the server's own observation.
+      recordBlock(1, "api.example.test", "client");
       vi.setSystemTime(now);
 
       const { getBrowserDiagnostics } = await import("../browser-diagnostics.js");
       const result = await getBrowserDiagnostics(ctx);
 
-      // Most frequent first: a product across every site it protects, a site by its host.
-      expect(result.issues.slice(0, 2)).toEqual([
-        {
-          code: "page.blocked.cloudflare",
-          label: expect.stringMatching(/Cloudflare/i),
-          count: 3,
-          latestAt: hoursAgo(4).toISOString(),
-        },
-        {
-          code: "page.blocked.api.example.test",
-          label: expect.stringContaining("api.example.test"),
-          count: 2,
-          latestAt: hoursAgo(9).toISOString(),
-        },
+      expect(result.issues).toEqual([
+        { code: "page.blocked.shop.example.test", label: "Blocked by shop.example.test", count: 2, latestAt: hoursAgo(4).toISOString() },
+        { code: "page.blocked.api.example.test", label: "Blocked by api.example.test", count: 1, latestAt: hoursAgo(10).toISOString() },
       ]);
-      expect(result.issues).toHaveLength(5);
-      expect(result.issues.slice(2)).toEqual(expect.arrayContaining([
-        expect.objectContaining({ code: "page.blocked.an_unknown_site", label: expect.stringMatching(/unknown|unidentified/i), count: 1 }),
-        expect.objectContaining({ code: "page.blocked.forum.example.test", label: expect.stringContaining("forum.example.test"), count: 1 }),
-        expect.objectContaining({ code: "page.blocked.human_security", label: expect.stringMatching(/HUMAN Security/i), count: 1 }),
-      ]));
-      for (const issue of result.issues) expect(issue.label).toMatch(/block|deni(?:ed|al)|refus/i);
       // Blocked pages are listed; they do not change the verdict on the browser itself.
-      expect(result.summary.tone).toBe("warning");
       expect(result.summary.detail).toMatch(/no successful.*(?:probe|check)/i);
     });
 

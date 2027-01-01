@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AUTOMATIC_ANSWERS } from "../../shared/automatic-answer.js";
 import { BROWSER_HANDOFF_ANSWERS } from "../../shared/browser-live.js";
 import type { AgentElicitationResponse } from "../agent-backend/types.js";
-import type { PageSignals } from "../browser-page-check.js";
 import { FAKE_CDP_URL } from "../../test-support/fake-shared-tabs.js";
 import { testCopilotHome } from "./test-paths.js";
 
@@ -43,33 +42,23 @@ vi.mock("node:fs", () => ({
   unlinkSync: unlinkSyncMock,
 }));
 
+/** What the Bridge's look at a page reads: an ordinary page reports no text. */
+interface ShownPage {
+  url: string;
+  title: string;
+  status: number;
+  text?: string;
+}
+
 /** The page behind the check: what the browser shows once the user has passed it. */
-const PRICING_PAGE: PageSignals = {
+const PRICING_PAGE: ShownPage = {
   url: "https://www.example.com/pricing",
   title: "Pricing – Example",
   status: 200,
-  textLength: 6_200,
-  text: "Example Home Products Pricing Blog Sign in Pricing Starter 9 per month Team 29 per month",
-  inputs: 1,
-  links: 47,
-  scripts: 8,
-  captchaSolved: false,
-  markers: [],
 };
 
 /** A page that is nothing but a check a person can pass. */
-const CHALLENGE_PAGE: PageSignals = {
-  url: "https://www.example.com/pricing",
-  title: "Just a moment...",
-  status: 403,
-  textLength: 118,
-  text: "www.example.com Verifying you are human. This may take a few seconds. Performance & security by Cloudflare",
-  inputs: 0,
-  links: 1,
-  scripts: 2,
-  captchaSolved: false,
-  markers: ["cloudflare_challenge", "turnstile"],
-};
+const CHALLENGE_PAGE: ShownPage = { ...PRICING_PAGE, title: "Just a moment...", status: 403, text: "Checking your browser" };
 
 type AgentBrowserReply =
   /** The command succeeded and printed this JSON result. */
@@ -79,7 +68,7 @@ type AgentBrowserReply =
 
 interface FakeAgentBrowser {
   /** What the browser shows. Tests change it to stand for what the user did there. */
-  page: PageSignals;
+  page: ShownPage;
   calls: Array<{ command: string[]; session: string }>;
 }
 
@@ -382,10 +371,8 @@ describe("browser_session_handoff", () => {
         browserSessionId,
         handoff: "completed",
         state: { title: { ok: true, output: "Just a moment..." } },
-        blocked: { kind: "challenge", by: "Cloudflare" },
+        blocked: expect.stringContaining(browserSessionId),
       });
-      expect(handedBack.blocked.guidance).toContain("browser_session_handoff");
-      expect(handedBack.blocked.guidance).toContain(browserSessionId);
       await expectHandoffReleased(handoff);
     });
 
@@ -403,7 +390,7 @@ describe("browser_session_handoff", () => {
           title: { ok: true, output: "Just a moment..." },
           snapshot: { ok: true },
         },
-        blocked: { kind: "challenge", by: "Cloudflare" },
+        blocked: expect.stringContaining(browserSessionId),
       });
     });
 

@@ -73,65 +73,17 @@ interface BrowserCall {
 /** What agent-browser prints for a command, or the text it fails with. */
 type BrowserReply = string | { fails: string };
 
-/** The JSON `pageSignalsScript` returns for a page; without overrides, an ordinary page. */
-function pageSignals(overrides: Record<string, unknown> = {}): string {
-  return JSON.stringify({
-    url: "https://example.com/",
-    title: "Example Domain",
-    status: 200,
-    textLength: 4_200,
-    text: "Example Domain. This domain is for use in illustrative examples in documents.",
-    inputs: 0,
-    links: 18,
-    scripts: 4,
-    captchaSolved: false,
-    markers: [],
-    ...overrides,
-  });
-}
-
 /** agent-browser's `--json` output for an `eval` whose script returned `result`. */
 function evalOutput(result: unknown): string {
   return JSON.stringify({ success: true, data: { result }, error: null });
 }
 
-const CLOUDFLARE_CHECK = {
-  signals: {
-    url: "https://shop.example.com/cart",
-    title: "Just a moment...",
-    status: 403,
-    textLength: 96,
-    text: "shop.example.com Verifying you are human. This may take a few seconds.",
-    links: 1,
-    markers: ["cloudflare_challenge"],
-  },
-  block: { kind: "challenge", by: "Cloudflare", status: 403 },
-} as const;
+/** What the Bridge's look at a page returns; without overrides, an ordinary page. */
+function look(page: { status?: number; text?: string } = {}): string {
+  return evalOutput(JSON.stringify({ url: "https://shop.example.com/", title: "", status: 200, ...page }));
+}
 
-const SITE_REFUSAL = {
-  signals: {
-    url: "https://tickets.example.com/events",
-    title: "Access Denied",
-    status: 403,
-    textLength: 180,
-    text: "Access Denied You don't have permission to access this page. Reference #18.2f1a3b17 "
-      + "https://errors.edgesuite.net/18.2f1a3b17",
-    links: 1,
-    markers: [],
-  },
-  block: { kind: "denied", by: "This site", status: 403 },
-} as const;
-
-const FORM_WITH_CAPTCHA = {
-  signals: {
-    url: "https://forms.example.com/contact",
-    title: "Contact us",
-    inputs: 4,
-    links: 30,
-    markers: ["recaptcha"],
-  },
-  block: { kind: "captcha", by: "reCAPTCHA", status: 200 },
-} as const;
+const REFUSED = { status: 403, text: "Checking your browser" };
 
 /** Fakes the agent-browser binary and records calls; commands `reply` skips succeed. */
 function mockAgentBrowser(
@@ -163,7 +115,7 @@ function mockAgentBrowser(
 }
 
 function defaultReply(call: BrowserCall): BrowserReply {
-  if (call.command === "eval") return evalOutput(pageSignals());
+  if (call.command === "eval") return look();
   if (call.command === "get url") return "about:blank";
   if (call.command === "get cdp-url") return FAKE_CDP_URL_OUTPUT;
   if (call.command === "get title") return "";
@@ -173,9 +125,9 @@ function defaultReply(call: BrowserCall): BrowserReply {
   return "ok";
 }
 
-/** Fakes timers so the page check's 5 s human-check wait passes at once. */
+/** Fakes the clock so that waiting for a refused or blank page takes no time. */
 async function withoutWaits<T>(fetch: () => T | Promise<T>): Promise<T> {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   try {
     let settled = false;
     const outcome = Promise.resolve(fetch()).finally(() => {
@@ -190,12 +142,6 @@ async function withoutWaits<T>(fetch: () => T | Promise<T>): Promise<T> {
   } finally {
     vi.useRealTimers();
   }
-}
-
-/** The commands from the tool's `open` on, which is where the readiness handshake ends. */
-function fromOpen(calls: readonly BrowserCall[]): string[] {
-  const commands = calls.map((call) => call.command);
-  return commands.slice(commands.indexOf("open"));
 }
 
 describe("browser_fetch tool", () => {
@@ -240,9 +186,8 @@ describe("browser_fetch tool", () => {
 
   async function loadBrowserFetch(settings = {}, telemetryStore?: { recordSpan: ReturnType<typeof vi.fn> }) {
     const mod = await import("../browser-fetch-tools.js");
-    const { describePageBlock } = await import("../browser-page-check.js");
     const tool = mod.createBrowserFetchTools(createBrowserToolContext(settings, telemetryStore)).find((entry) => entry.name === "browser_fetch")!;
-    return { tool, describePageBlock };
+    return { tool };
   }
 
   it("requires a reason for authenticated fetches", async () => {
@@ -276,9 +221,10 @@ describe("browser_fetch tool", () => {
   });
 
   it("fetches an authenticated page in the signed-in browser, headed when the setting says so", async () => {
-    const calls = mockAgentBrowser((call) => (call.command === "eval"
-      ? evalOutput(pageSignals({ url: "https://dev.azure.com/acme/_git/app", title: "app - Repos" }))
-      : undefined));
+    const calls = mockAgentBrowser((call) => {
+      if (call.command === "get url") return "https://dev.azure.com/acme/_git/app";
+      return call.command === "get title" ? "app - Repos" : undefined;
+    });
     const { tool } = await loadBrowserFetch({ browser: { headed: true } });
 
     const result = await tool.handler({
@@ -323,7 +269,7 @@ describe("browser_fetch tool", () => {
     // A refusal without a body fails the navigation; the browser still shows a page for it.
     mockAgentBrowser((call) => {
       if (call.command === "open") return { fails: "Navigation failed: net::ERR_HTTP_RESPONSE_CODE_FAILURE" };
-      if (call.command === "eval") return evalOutput(pageSignals(SITE_REFUSAL.signals));
+      if (call.command === "eval") return look(REFUSED);
       return undefined;
     });
     const { tool } = await loadBrowserFetch();
@@ -331,21 +277,21 @@ describe("browser_fetch tool", () => {
     const result = await tool.handler({ url: "https://shop.example.com/" }, {} as any) as any;
 
     expect(result.resultType).toBe("failure");
-    expect(result.blocked).toMatchObject({ kind: "denied" });
+    // The model reads only the text of a failure.
     expect(result.textResultForLlm).toContain("Failed to open URL");
-    expect(result.textResultForLlm).toContain("refused this request");
+    expect(result.textResultForLlm).toContain(result.blocked);
+    expect(result.textResultForLlm).toContain(REFUSED.text);
   });
 
   it("closes its tabs after each fetch and uses the same public browser for the next", async () => {
-    const calls = mockAgentBrowser((call) => (call.command === "eval"
-      ? evalOutput(pageSignals({ url: "https://example.com/articles/42", title: "Article 42" }))
-      : undefined));
+    const calls = mockAgentBrowser((call) => {
+      if (call.command === "get url") return "https://example.com/articles/42";
+      return call.command === "get title" ? "Article 42" : undefined;
+    });
     const { tool } = await loadBrowserFetch();
 
     const first = await tool.handler({ url: "https://example.com/first" }, {} as any);
     expect(first).toEqual({ url: "https://example.com/articles/42", title: "Article 42", snapshot: "snapshot", context: "public" });
-    expect(fromOpen(calls)).not.toContain("get url");
-    expect(fromOpen(calls)).not.toContain("get title");
     const firstFetchCalls = calls.length;
     await tool.handler({ url: "https://example.com/second" }, {} as any);
 
@@ -362,96 +308,43 @@ describe("browser_fetch tool", () => {
     expect(rmSyncMock).not.toHaveBeenCalled();
   });
 
-  describe("page check", () => {
-    it("asks the browser for the address and title when the page cannot be checked", async () => {
-      let opened = false;
-      mockAgentBrowser((call) => {
-        if (call.command === "open") opened = true;
-        if (call.command === "eval") return { fails: "Execution context was destroyed" };
-        if (opened && call.command === "get url") return "https://example.com/landing";
-        if (opened && call.command === "get title") return "Landing";
-        return undefined;
-      });
-      const { tool } = await loadBrowserFetch();
-
-      const result = await tool.handler({ url: "https://example.com/start" }, {} as any) as any;
-
-      expect(result).toEqual({
-        url: "https://example.com/landing",
-        title: "Landing",
-        snapshot: "snapshot",
-        context: "public",
-      });
+  it("returns the requested address and no title when the browser cannot tell", async () => {
+    let opened = false;
+    mockAgentBrowser((call) => {
+      if (call.command === "open") opened = true;
+      if (call.command === "eval") return { fails: "Execution context was destroyed" };
+      return opened && call.command.startsWith("get ") ? { fails: "No page" } : undefined;
     });
+    const { tool } = await loadBrowserFetch();
 
-    it("returns the requested address and no title when neither the page check nor the browser can tell", async () => {
-      let opened = false;
-      mockAgentBrowser((call) => {
-        if (call.command === "open") opened = true;
-        if (call.command === "eval") return { fails: "Execution context was destroyed" };
-        if (opened && call.command.startsWith("get ")) return { fails: "No page" };
-        return undefined;
-      });
-      const { tool } = await loadBrowserFetch();
-
-      const result = await tool.handler({ url: "https://example.com/start" }, {} as any) as any;
-
-      expect(result).toEqual({
-        url: "https://example.com/start",
-        title: undefined,
-        snapshot: "snapshot",
-        context: "public",
-      });
+    await expect(tool.handler({ url: "https://example.com/start" }, {} as any)).resolves.toEqual({
+      url: "https://example.com/start",
+      title: undefined,
+      snapshot: "snapshot",
+      context: "public",
     });
+  });
 
-    // One page per result field; which pages are blocked is covered by the page check's own tests.
-    it.each([
-      ["a human check", { page: CLOUDFLARE_CHECK, field: "blocked", otherField: "captcha" }],
-      ["a CAPTCHA inside an ordinary page", { page: FORM_WITH_CAPTCHA, field: "captcha", otherField: "blocked" }],
-    ] as const)("reports %s with what to do in a call that has no browser session", async (_name, { page, field, otherField }) => {
-      mockAgentBrowser((call) => (call.command === "eval" ? evalOutput(pageSignals(page.signals)) : undefined));
-      const { tool, describePageBlock } = await loadBrowserFetch();
+  it("returns the text of a page that says next to nothing, which its snapshot leaves out", async () => {
+    mockAgentBrowser((call) => (call.command === "eval" ? look({ text: "Automated agents may not use this site." }) : undefined));
+    const { tool } = await loadBrowserFetch();
 
-      const result = await withoutWaits(() => tool.handler({ url: page.signals.url }, {} as any)) as any;
-
-      // The page is still returned: a block is told to the agent, it is not a failed fetch.
-      expect(result).toEqual({
-        [field]: describePageBlock(page.block),
-        url: page.signals.url,
-        title: page.signals.title,
-        snapshot: "snapshot",
-        context: "public",
-      });
-      expect(result).not.toHaveProperty(otherField);
-      const notice = result[field];
-      expect(notice).toMatchObject({ kind: page.block.kind, by: page.block.by });
-      // This call's browser is gone by the time the agent reads it, so no session to name.
-      expect(notice.guidance).not.toContain("browserSessionId");
-      for (const sessionTool of ["browser_session_start", "browser_session_handoff"]) {
-        expect(notice.guidance).toContain(sessionTool);
-      }
+    await expect(tool.handler({ url: "https://shop.example.com/" }, {} as any)).resolves.toMatchObject({
+      pageText: "Automated agents may not use this site.",
+      snapshot: "snapshot",
     });
+  });
 
-    it("returns the page behind a human check that passes by itself within a moment", async () => {
-      const telemetryStore = { recordSpan: vi.fn() };
-      const behindTheCheck = { url: "https://shop.example.com/cart", title: "Your cart – Example Shop" };
-      mockAgentBrowser((call, earlier) => {
-        if (call.command === "snapshot") {
-          return `snapshot after ${earlier.filter((other) => other.command === "eval").length} checks`;
-        }
-        if (call.command !== "eval") return undefined;
-        const firstRead = !earlier.some((other) => other.command === "eval");
-        return evalOutput(pageSignals(firstRead ? CLOUDFLARE_CHECK.signals : behindTheCheck));
-      });
-      const { tool } = await loadBrowserFetch({}, telemetryStore);
+  it("returns the page behind a refusal that passes by itself, and counts no block", async () => {
+    const telemetryStore = { recordSpan: vi.fn() };
+    let looks = 0;
+    mockAgentBrowser((call) => (call.command === "eval" ? look(looks++ < 3 ? REFUSED : {}) : undefined));
+    const { tool } = await loadBrowserFetch({}, telemetryStore);
 
-      const result = await withoutWaits(() => tool.handler({ url: CLOUDFLARE_CHECK.signals.url }, {} as any)) as any;
+    const result = await withoutWaits(() => tool.handler({ url: "https://shop.example.com/cart" }, {} as any)) as any;
 
-      // The snapshot is taken after the second read, so it shows the page and not the check.
-      expect(result).toEqual({ ...behindTheCheck, snapshot: "snapshot after 2 checks", context: "public" });
-      // Diagnostics counts blocked pages by this span: a check that passed is not one.
-      const recorded = telemetryStore.recordSpan.mock.calls.map(([span]: any[]) => span);
-      expect(recorded.filter((span: any) => span.name === "browser.page.blocked")).toEqual([]);
-    });
+    expect(result).toEqual({ url: "about:blank", title: "", snapshot: "snapshot", context: "public" });
+    const recorded = telemetryStore.recordSpan.mock.calls.map(([span]: any[]) => span.name);
+    expect(recorded).not.toContain("browser.page.blocked");
   });
 });

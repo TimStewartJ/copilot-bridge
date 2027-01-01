@@ -3,7 +3,7 @@
 import type { BrowserCommand, BrowserCommandResult } from "./agent-browser.js";
 import { ab, browserFailureAdvice, isAgentBrowserInstalled } from "./agent-browser.js";
 import { saveDownload } from "./browser-download.js";
-import type { PageBlockFields } from "./browser-page-check.js";
+import { openPage, pageReportText, type PageReport } from "./browser-page-check.js";
 import { takeScreenshot, type BrowserStepFiles, type BrowserStepImage } from "./browser-step-files.js";
 import type { BrowserAutomationCaptureInput, BrowserAutomationCommand } from "./browser-steps.js";
 import { uploadFiles } from "./browser-upload.js";
@@ -30,7 +30,7 @@ export interface BrowserAutomationRunFailure extends BrowserAutomationRunSuccess
 }
 
 /** The steps that are run again after the Bridge revived a browser that would not start. */
-const RERUN_AFTER_RECOVERY = new Set(["open", "wait", "snapshot", "click", "fill", "type", "select", "check", "press", "scroll", "get"]);
+const RERUN_AFTER_RECOVERY = new Set(["wait", "snapshot", "click", "fill", "type", "select", "check", "press", "scroll", "get"]);
 /** A call's pictures all land in one tool result, which a chat cannot compact away. */
 const MAX_SCREENSHOT_CHARS_PER_CALL = 8_000_000;
 /** A page's markup or console can be megabytes; a step's result is for reading. */
@@ -42,6 +42,8 @@ async function runStep(
   files: BrowserStepFiles | undefined,
 ): Promise<BrowserCommandResult & { image?: BrowserStepImage }> {
   switch (command.command) {
+    case "open":
+      return openPage(command.args[0], command.timeoutMs, commandOptions);
     case "upload":
       return uploadFiles(command.args[0], command.args.slice(1), command.timeoutMs, commandOptions, files);
     case "download":
@@ -159,7 +161,7 @@ export async function agentBrowserMissingFailure(): Promise<ReturnType<typeof to
 export function browserStepFailure<T extends object>(
   failure: BrowserAutomationRunFailure,
   fields: T,
-  pageBlock: PageBlockFields,
+  page: PageReport,
   logLines: readonly string[],
 ) {
   const stepOutput = truncateBrowserFailureText(failure.failedStep.output);
@@ -167,10 +169,10 @@ export function browserStepFailure<T extends object>(
   const detail = joinFailureSections(
     failure.error,
     stepOutput && stepOutput !== failure.error ? stepOutput : undefined,
-    (pageBlock.blocked ?? pageBlock.captcha)?.guidance ?? browserFailureAdvice(failure.failedStep.output),
+    pageReportText(page) ?? browserFailureAdvice(failure.failedStep.output),
   ) ?? failure.error;
   return toolFailureWithContext(failure.error, {
-    ...pageBlock,
+    ...page,
     ...fields,
     failedStep: failure.failedStep,
     steps: failure.steps,

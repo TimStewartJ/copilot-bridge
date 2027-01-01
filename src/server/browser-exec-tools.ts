@@ -20,7 +20,7 @@ import {
   type BrowserAutomationCaptureInput,
   type BrowserAutomationCommand,
 } from "./browser-steps.js";
-import { checkPage, pageBlockFields } from "./browser-page-check.js";
+import { reportPage } from "./browser-page-check.js";
 import { chatStepFiles } from "./browser-step-files.js";
 import { err, ok, toolFailure, type Result } from "./tool-results.js";
 import { defineBridgeTool, registerBridgeToolDefinitions } from "./agent-tools-mcp/adapter.js";
@@ -103,7 +103,7 @@ export function createBrowserExecTools(ctx: AppContext): BridgeToolDefinition[] 
         "Run browser steps when browser_fetch is too narrow; the Bridge handles profiles, readiness and recovery. " +
         "Public (default) is signed out, shares cookies and carts with other agents, and closes its tabs after the call. Use authenticated only when the task explicitly needs " +
         "the dedicated signed-in Bridge profile; reason is required and calls are serialized. " +
-        "blocked reports human checks/refusals and next steps. Snapshot refs work only in the same commands array; use browser_session_* across calls.",
+        "blocked means the site refused the page; pageText is all a nearly empty page says, for you to judge. Snapshot refs work only in the same commands array; use browser_session_* across calls.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -164,12 +164,12 @@ export function createBrowserExecTools(ctx: AppContext): BridgeToolDefinition[] 
             return withScreenshots(browserStepFailure(
               execution.error,
               { context },
-              pageBlockFields(await checkPage(commandOptions)),
+              await reportPage(commandOptions),
               [`Browser context: ${context}`],
             ), execution.error.images);
           }
           const finalState = await captureFinalBrowserState(normalizedInput.capture, commandOptions);
-          const pageBlock = pageBlockFields(await checkPage(commandOptions));
+          const page = await reportPage(commandOptions);
           if (context === "authenticated" && normalizedInput.allowedOrigins?.length) {
             const currentUrl = await ab(["get", "url"], undefined, commandOptions);
             if (!currentUrl.ok) {
@@ -182,7 +182,7 @@ export function createBrowserExecTools(ctx: AppContext): BridgeToolDefinition[] 
           }
           success = true;
           return withScreenshots({
-            ...pageBlock,
+            ...page,
             context,
             steps: execution.value.steps,
             finalState,

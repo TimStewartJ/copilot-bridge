@@ -2,24 +2,15 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import type { AppContext } from "./app-context.js";
-import type { BrowserCommand } from "./agent-browser.js";
-import { ab, safeRecordBrowserSpan } from "./agent-browser.js";
-import { agentBrowserMissingFailure } from "./browser-automation.js";
+import { safeRecordBrowserSpan } from "./agent-browser.js";
+import { agentBrowserMissingFailure, captureFinalBrowserState } from "./browser-automation.js";
 import type { BrowserBrokerLease } from "./browser-broker.js";
 import { getBrowserRuntime } from "./browser-runtime.js";
-import { checkPage } from "./browser-page-check.js";
+import { openPage, pageReportText, reportPage, waitUntilStill } from "./browser-page-check.js";
 import { joinFailureSections, toolFailure } from "./tool-results.js";
 import { defineBridgeTool, registerBridgeToolDefinitions } from "./agent-tools-mcp/adapter.js";
 import type { BridgeToolDefinition } from "./agent-tools-mcp/server.js";
 import type { BridgeToolsMcpServer } from "./agent-tools-mcp/server.js";
-
-async function takeSnapshot(
-  selector: string | undefined,
-  commandOptions: Parameters<typeof ab>[2],
-): Promise<{ ok: boolean; output: string }> {
-  const command: BrowserCommand = selector ? ["snapshot", "-i", "-s", selector] : ["snapshot", "-i"];
-  return ab(command, undefined, commandOptions);
-}
 
 function hasResults(snapshot: string): boolean {
   const linkCount = (snapshot.match(/^- link /gm) || []).length;
@@ -27,53 +18,22 @@ function hasResults(snapshot: string): boolean {
   return linkCount >= 3 && headingCount >= 2;
 }
 
-function isGoogleCaptchaUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    return /(^|\.)google\./i.test(parsed.hostname) && parsed.pathname.startsWith("/sorry");
-  } catch {
-    return /google\.[^/\s]+\/sorry/i.test(url);
-  }
-}
-
-function isBingCaptchaUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    const hostname = parsed.hostname.toLowerCase();
-    const pathname = parsed.pathname.toLowerCase();
-    return /(^|\.)bing\.com$/.test(hostname)
-      && (pathname.includes("captcha") || pathname.includes("challenge") || pathname.includes("turing"));
-  } catch {
-    return /bing\.[^/\s]+\/[^\s]*(?:captcha|challenge|turing)/i.test(url);
-  }
-}
-
 function queryFingerprint(query: string): string {
   return createHash("sha256").update(query).digest("hex").slice(0, 12);
 }
 
-const PROVIDER_CAPTCHA_COOLDOWN_MS = 15 * 60 * 1000;
+const PROVIDER_COOLDOWN_MS = 15 * 60 * 1000;
 const ALL_PROVIDERS_EXHAUSTED_GUIDANCE =
   "All browser web search providers failed to return usable results. Do not retry browser_web_search with the same or alternate queries; use a different research tool/source or ask the user for guidance.";
 const ALL_PROVIDERS_COOLDOWN_GUIDANCE =
-  "All browser web search providers are blocked by challenge verification or cooling down. Do not retry browser_web_search until the cooldown expires; use a different research tool/source or ask the user to resolve the browser challenges.";
-
-type SearchProviderId = "google" | "bing" | "duckduckgo";
-type SearchProviderTelemetryKey = "google" | "bing" | "duckduckgo";
+  "All browser web search providers refused this browser or are cooling down after they did. Do not retry browser_web_search until the cooldown expires; use a different research tool/source.";
 
 interface SearchProvider {
-  id: SearchProviderId;
-  telemetryKey: SearchProviderTelemetryKey;
-  source: string;
+  /** Names the provider in results and telemetry. */
+  id: "google" | "bing" | "duckduckgo";
   label: string;
   resultsSelector?: string;
-  openFailureCode: string;
-  challengeFailureCode: string;
-  noResultsFailureCode: string;
   getUrl: (query: string) => string;
-  isCaptchaUrl?: (url: string) => boolean;
-  challengeFailure: string;
-  noResultsFailure: string;
 }
 
 interface SearchProviderSuccess {
@@ -87,71 +47,48 @@ interface SearchProviderSuccess {
 interface SearchProviderFailure {
   ok: false;
   summary: string;
-  challenge: boolean;
+  refused: boolean;
 }
 
 const SEARCH_PROVIDERS: readonly SearchProvider[] = [
   {
     id: "google",
-    telemetryKey: "google",
-    source: "google",
     label: "Google",
     resultsSelector: "#rso",
-    openFailureCode: "navigation.open_failed",
-    challengeFailureCode: "search.google_captcha",
-    noResultsFailureCode: "search.google_no_results",
     getUrl: (query) => `https://www.google.com/search?q=${encodeURIComponent(query)}`,
-    isCaptchaUrl: isGoogleCaptchaUrl,
-    challengeFailure: "Google requires captcha verification before search results can be returned.",
-    noResultsFailure: "Google did not return recognizable search results.",
   },
   {
     id: "bing",
-    telemetryKey: "bing",
-    source: "bing",
     label: "Bing",
     resultsSelector: "#b_results",
-    openFailureCode: "search.bing_failed",
-    challengeFailureCode: "search.bing_captcha",
-    noResultsFailureCode: "search.bing_no_results",
     getUrl: (query) => `https://www.bing.com/search?q=${encodeURIComponent(query)}`,
-    isCaptchaUrl: isBingCaptchaUrl,
-    challengeFailure: "Bing requires captcha verification before search results can be returned.",
-    noResultsFailure: "Bing did not return recognizable search results.",
   },
   {
     id: "duckduckgo",
-    telemetryKey: "duckduckgo",
-    source: "duckduckgo",
     label: "DuckDuckGo",
-    openFailureCode: "search.ddg_failed",
-    challengeFailureCode: "search.ddg_challenge",
-    noResultsFailureCode: "search.ddg_no_results",
     getUrl: (query) => `https://duck.com/?q=${encodeURIComponent(query)}&ia=web`,
-    challengeFailure: "DuckDuckGo requires challenge verification before search results can be returned.",
-    noResultsFailure: "DuckDuckGo did not return recognizable search results.",
   },
 ];
 
-const providerCaptchaCooldowns = new Map<SearchProviderId, number>();
+const providerCooldowns = new Map<SearchProvider["id"], number>();
 
 function providerSpanName(provider: SearchProvider, suffix?: "failed" | "skipped"): string {
-  return `browser.tool.browser_web_search.${provider.telemetryKey}${suffix ? `.${suffix}` : ""}`;
+  return `browser.tool.browser_web_search.${provider.id}${suffix ? `.${suffix}` : ""}`;
 }
 
 function getProviderCooldownUntil(provider: SearchProvider, now = Date.now()): number | undefined {
-  const cooldownUntil = providerCaptchaCooldowns.get(provider.id);
+  const cooldownUntil = providerCooldowns.get(provider.id);
   if (cooldownUntil === undefined) return undefined;
   if (cooldownUntil <= now) {
-    providerCaptchaCooldowns.delete(provider.id);
+    providerCooldowns.delete(provider.id);
     return undefined;
   }
   return cooldownUntil;
 }
 
 function startProviderCooldown(provider: SearchProvider, now = Date.now()): number {
-  const cooldownUntil = now + PROVIDER_CAPTCHA_COOLDOWN_MS;
-  providerCaptchaCooldowns.set(provider.id, cooldownUntil);
+  const cooldownUntil = now + PROVIDER_COOLDOWN_MS;
+  providerCooldowns.set(provider.id, cooldownUntil);
   return cooldownUntil;
 }
 
@@ -162,7 +99,7 @@ function formatCooldownRemaining(cooldownUntil: number, now = Date.now()): strin
 }
 
 function cooldownSummary(provider: SearchProvider, cooldownUntil: number, now = Date.now()): string {
-  return `${provider.label} is cooling down after a recent captcha/challenge. It will be skipped for ${formatCooldownRemaining(cooldownUntil, now)}.`;
+  return `${provider.label} is cooling down after it refused this browser. It will be skipped for ${formatCooldownRemaining(cooldownUntil, now)}.`;
 }
 
 function webSearchFailure(
@@ -243,8 +180,8 @@ export function createWebSearchTools(ctx: AppContext): BridgeToolDefinition[] {
               browserSession: lease.browserTarget.sessionName,
               browserContext: "public",
               publicSlot: lease.publicSlot,
-              from: fromProvider.source,
-              to: toProvider.source,
+              from: fromProvider.id,
+              to: toProvider.id,
               queryHash,
               queryLength,
             })}`);
@@ -253,8 +190,8 @@ export function createWebSearchTools(ctx: AppContext): BridgeToolDefinition[] {
               browserSession: lease.browserTarget.sessionName,
               browserContext: "public",
               publicSlot: lease.publicSlot,
-              from: fromProvider.source,
-              to: toProvider.source,
+              from: fromProvider.id,
+              to: toProvider.id,
               queryHash,
             });
           };
@@ -274,32 +211,22 @@ export function createWebSearchTools(ctx: AppContext): BridgeToolDefinition[] {
           const searchProvider = async (provider: SearchProvider): Promise<SearchProviderSuccess | SearchProviderFailure> => {
             const providerUrl = provider.getUrl(query);
             const providerStart = Date.now();
-            const open = await ab(["open", providerUrl], undefined, commandOptions);
+            const open = await openPage(providerUrl, undefined, commandOptions);
             if (!open.ok) {
-              recordFailure(provider, Date.now() - providerStart, provider.openFailureCode);
+              const refused = open.refused === true;
+              recordFailure(provider, Date.now() - providerStart, refused ? "search.refused" : "navigation.open_failed");
               return {
                 ok: false,
-                challenge: false,
-                summary: open.output
-                  ? `Failed to open ${provider.label}: ${open.output.slice(0, 200)}`
-                  : `Failed to open ${provider.label}.`,
+                refused,
+                summary: joinFailureSections(
+                  `Failed to open ${provider.label}: ${open.output.slice(0, 200)}`,
+                  refused ? pageReportText(await reportPage(commandOptions)) : undefined,
+                )!,
               };
             }
 
-            // Waits for the results to stop changing and reads whether the page is a check instead.
-            const pageCheck = await checkPage(commandOptions, { settle: true });
-            const isChallenge = (pageCheck.block && pageCheck.block.kind !== "captcha")
-              || (!!pageCheck.signals && provider.isCaptchaUrl?.(pageCheck.signals.url) === true);
-            if (isChallenge) {
-              recordFailure(provider, Date.now() - providerStart, provider.challengeFailureCode);
-              return {
-                ok: false,
-                challenge: true,
-                summary: provider.challengeFailure,
-              };
-            }
-
-            const snapshot = await takeSnapshot(provider.resultsSelector, commandOptions);
+            await waitUntilStill(commandOptions);
+            const { snapshot } = await captureFinalBrowserState({ snapshot: true, selector: provider.resultsSelector }, commandOptions);
             const providerDuration = Date.now() - providerStart;
             safeRecordBrowserSpan(ctx.telemetryStore, providerSpanName(provider), providerDuration, providerTelemetry(provider, {
               success: snapshot.ok && hasResults(snapshot.output),
@@ -309,23 +236,23 @@ export function createWebSearchTools(ctx: AppContext): BridgeToolDefinition[] {
               recordFailure(provider, providerDuration, "extraction.snapshot_failed");
               return {
                 ok: false,
-                challenge: false,
+                refused: false,
                 summary: `Failed to capture ${provider.label} results: ${snapshot.output.slice(0, 200)}`,
               };
             }
 
             if (!hasResults(snapshot.output)) {
-              recordFailure(provider, providerDuration, provider.noResultsFailureCode);
+              recordFailure(provider, providerDuration, "search.no_results");
               return {
                 ok: false,
-                challenge: false,
-                summary: provider.noResultsFailure,
+                refused: false,
+                summary: `${provider.label} did not return recognizable search results.`,
               };
             }
 
             return {
               ok: true,
-              source: provider.source,
+              source: provider.id,
               query,
               url: providerUrl,
               snapshot: snapshot.output,
@@ -336,7 +263,7 @@ export function createWebSearchTools(ctx: AppContext): BridgeToolDefinition[] {
           let lastFailure: string | undefined;
           let lastAttemptedProvider: SearchProvider | undefined;
           let attemptedProviderCount = 0;
-          let challengeFailureCount = 0;
+          let refusedCount = 0;
           let cooldownSkipCount = 0;
 
           const rememberFailure = (provider: SearchProvider, summary: string) => {
@@ -350,7 +277,7 @@ export function createWebSearchTools(ctx: AppContext): BridgeToolDefinition[] {
               cooldownSkipCount += 1;
               const summary = cooldownSummary(provider, cooldownUntil);
               safeRecordBrowserSpan(ctx.telemetryStore, providerSpanName(provider, "skipped"), 0, providerTelemetry(provider, {
-                reason: "captcha_cooldown",
+                reason: "cooldown",
                 cooldownUntil: new Date(cooldownUntil).toISOString(),
                 cooldownRemainingMs: Math.max(0, cooldownUntil - Date.now()),
               }));
@@ -368,8 +295,8 @@ export function createWebSearchTools(ctx: AppContext): BridgeToolDefinition[] {
             }
 
             let summary = result.summary;
-            if (result.challenge) {
-              challengeFailureCount += 1;
+            if (result.refused) {
+              refusedCount += 1;
               const cooldownUntil = startProviderCooldown(provider);
               summary = `${summary} ${provider.label} will be skipped for ${formatCooldownRemaining(cooldownUntil)}.`;
             }
@@ -385,7 +312,7 @@ export function createWebSearchTools(ctx: AppContext): BridgeToolDefinition[] {
           }
           if (
             attemptedProviderCount > 0
-            && challengeFailureCount === attemptedProviderCount
+            && refusedCount === attemptedProviderCount
             && attemptedProviderCount + cooldownSkipCount === SEARCH_PROVIDERS.length
           ) {
             return webSearchFailure(ALL_PROVIDERS_COOLDOWN_GUIDANCE, {

@@ -73,51 +73,17 @@ interface BrowserCall {
 /** What agent-browser prints for a command, or the text it fails with. */
 type BrowserReply = string | { fails: string };
 
-/** The JSON `pageSignalsScript` returns for a page; without overrides, an ordinary page. */
-function pageSignals(overrides: Record<string, unknown> = {}): string {
-  return JSON.stringify({
-    url: "https://example.com/",
-    title: "Example Domain",
-    status: 200,
-    textLength: 4_200,
-    text: "Example Domain. This domain is for use in illustrative examples in documents.",
-    inputs: 0,
-    links: 18,
-    scripts: 4,
-    captchaSolved: false,
-    markers: [],
-    ...overrides,
-  });
-}
-
 /** agent-browser's `--json` output for an `eval` whose script returned `result`. */
 function evalOutput(result: unknown): string {
   return JSON.stringify({ success: true, data: { result }, error: null });
 }
 
-const CLOUDFLARE_CHECK = {
-  signals: {
-    url: "https://shop.example.com/cart",
-    title: "Just a moment...",
-    status: 403,
-    textLength: 96,
-    text: "shop.example.com Verifying you are human. This may take a few seconds.",
-    links: 1,
-    markers: ["cloudflare_challenge"],
-  },
-  block: { kind: "challenge", by: "Cloudflare", status: 403 },
-} as const;
+/** What the Bridge's look at a page returns; without overrides, an ordinary page. */
+function look(page: { status?: number; text?: string } = {}): string {
+  return evalOutput(JSON.stringify({ url: "https://shop.example.com/", title: "", status: 200, ...page }));
+}
 
-const FORM_WITH_CAPTCHA = {
-  signals: {
-    url: "https://forms.example.com/contact",
-    title: "Contact us",
-    inputs: 4,
-    links: 30,
-    markers: ["recaptcha"],
-  },
-  block: { kind: "captcha", by: "reCAPTCHA", status: 200 },
-} as const;
+const REFUSED = { status: 403, text: "Checking your browser" };
 
 /** Fake agent-browser recording calls; `reply` answers some, the rest succeed on a plain page. */
 function mockAgentBrowser(
@@ -148,7 +114,7 @@ function mockAgentBrowser(
 }
 
 function defaultReply(call: BrowserCall): BrowserReply {
-  if (call.command === "eval") return evalOutput(pageSignals());
+  if (call.command === "eval") return look();
   if (call.command === "get cdp-url") return FAKE_CDP_URL_OUTPUT;
   return "ok";
 }
@@ -195,9 +161,8 @@ describe("browser_exec tool", () => {
 
   async function loadBrowserExec() {
     const mod = await import("../browser-exec-tools.js");
-    const { describePageBlock } = await import("../browser-page-check.js");
     const tool = mod.createBrowserExecTools(createBrowserToolContext()).find((entry) => entry.name === "browser_exec")!;
-    return { tool, describePageBlock };
+    return { tool };
   }
 
   it.each([
@@ -267,7 +232,7 @@ describe("browser_exec tool", () => {
   it("uses the signed-in browser only when explicitly requested, and checks the page there too", async () => {
     const calls = mockAgentBrowser((call) => {
       if (call.command === "get title") return "Just a moment...";
-      if (call.command === "eval") return evalOutput(pageSignals(CLOUDFLARE_CHECK.signals));
+      if (call.command === "eval") return look(REFUSED);
       return undefined;
     });
     const { tool } = await loadBrowserExec();
@@ -282,11 +247,7 @@ describe("browser_exec tool", () => {
     expect(result.context).toBe("authenticated");
     expect(result.finalState.title).toEqual({ ok: true, output: "Just a moment..." });
     expect(result.steps).toMatchObject([{ command: "fill", ok: true }]);
-    expect(result.blocked).toEqual({ kind: "challenge", by: "Cloudflare", guidance: expect.any(String) });
-    expect(result).not.toHaveProperty("captcha");
-    expect(result.blocked.guidance).toContain("browser_session_start");
-    expect(result.blocked.guidance).toContain("browser_session_handoff");
-    expect(result.blocked.guidance).not.toContain("browserSessionId");
+    expect(result.blocked).toContain("browser_session_handoff");
     expect(calls.length).toBeGreaterThan(0);
     expect(calls.every((call) => call.profile === join(COPILOT_HOME, "browser-profile"))).toBe(true);
     expect(calls.every((call) => !call.session?.includes("copilot-bridge-public-"))).toBe(true);
@@ -326,42 +287,44 @@ describe("browser_exec tool", () => {
   });
 
   describe("page check", () => {
-    // One page per result field; which pages are blocked is covered by the page check's own tests.
-    const blockingPages = [
-      ["a human check", { page: CLOUDFLARE_CHECK, field: "blocked", otherField: "captcha" }],
-      ["a CAPTCHA inside an ordinary page", { page: FORM_WITH_CAPTCHA, field: "captcha", otherField: "blocked" }],
-    ] as const;
-
-    it("reports a CAPTCHA inside an ordinary page after commands that all succeeded", async () => {
-      const page = FORM_WITH_CAPTCHA;
-      mockAgentBrowser((call) => {
-        if (call.command === "eval") return evalOutput(pageSignals(page.signals));
-        if (call.command === "open") return "opened";
-        if (call.command === "snapshot") return "snapshot-output";
-        return undefined;
+    it("waits for a refused page at an open in the middle, and runs no further step when it stays", async () => {
+      const calls = mockAgentBrowser((call, earlier) => {
+        if (call.command !== "eval") return undefined;
+        return look(earlier.filter((other) => other.command === "open").length === 2 ? REFUSED : {});
       });
-      const { tool, describePageBlock } = await loadBrowserExec();
+      const { tool } = await loadBrowserExec();
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
 
-      const result = await tool.handler({
-        commands: [{ command: "open", args: [page.signals.url] }],
-        capture: { snapshot: true },
-      }, invocation) as any;
-
-      // The call did what it was asked; the block is told alongside its results.
-      expect(result).toEqual({
-        captcha: describePageBlock(page.block),
-        context: "public",
-        steps: [{ index: 0, command: "open", args: [page.signals.url], timeoutMs: undefined, ok: true, output: "opened" }],
-        finalState: { snapshot: { ok: true, output: "snapshot-output", selector: undefined } },
+      const running = tool.handler({
+        commands: [
+          { command: "open", args: ["https://www.example.com/"] },
+          { command: "open", args: ["https://shop.example.com/"] },
+          { command: "click", args: ["@e1"] },
+        ],
+      }, invocation) as Promise<any>;
+      await vi.waitFor(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(calls.at(-1)?.command).toBe("close");
       });
+      vi.useRealTimers();
+      const result = await running;
+
+      expect(result.resultType).toBe("failure");
+      expect(result.steps.map((step: any) => `${step.command}:${step.ok}`)).toEqual(["open:true", "open:false"]);
+      expect(result.textResultForLlm).toContain("Command 2 failed: open");
+      expect(result.textResultForLlm).toContain(result.blocked);
+      expect(result.textResultForLlm).toContain(REFUSED.text);
+      expect(calls.map((call) => call.command)).not.toContain("click");
+    });
+
+    it("returns the text of a nearly empty page beside steps that all succeeded", async () => {
+      mockAgentBrowser((call) => (call.command === "eval" ? look({ text: "Automated agents may not use this site." }) : undefined));
+      const { tool } = await loadBrowserExec();
+
+      const result = await tool.handler({ commands: [{ command: "open", args: ["https://shop.example.com/"] }] }, invocation) as any;
+
+      expect(result).toMatchObject({ pageText: "Automated agents may not use this site.", steps: [{ command: "open", ok: true }] });
       expect(result).not.toHaveProperty("blocked");
-      const notice = result.captcha;
-      expect(notice).toMatchObject({ kind: page.block.kind, by: page.block.by });
-      // This call's browser is gone by the time the agent reads it, so no session to name.
-      expect(notice.guidance).not.toContain("browserSessionId");
-      for (const sessionTool of ["browser_session_start", "browser_session_handoff"]) {
-        expect(notice.guidance).toContain(sessionTool);
-      }
     });
 
     it("leaves a successful call as it is when the page cannot be checked", async () => {
@@ -403,32 +366,8 @@ describe("browser_exec tool", () => {
         };
       }
 
-      // The model reads only textResultForLlm of a failure, never the `blocked` field.
-      it.each(blockingPages)("reports the failed step, and says in the text the agent reads that the page is %s", async (_name, { page, field, otherField }) => {
-        const calls = mockAgentBrowser(replyWithFailedClick(evalOutput(pageSignals(page.signals))));
-        const { tool, describePageBlock } = await loadBrowserExec();
-
-        const result = await tool.handler(failedClick, invocation) as any;
-
-        const notice = describePageBlock(page.block);
-        expect(result).toMatchObject({
-          resultType: "failure",
-          context: "public",
-          [field]: notice,
-          failedStep: { index: 1, command: "click", ok: false, output: "Element @e7 not found" },
-        });
-        expect(result).not.toHaveProperty(otherField);
-        // What failed, what agent-browser said about it, then what to do about the page.
-        expect(result.textResultForLlm).toContain("Command 2 failed: click");
-        expect(result.textResultForLlm).toContain("Element @e7 not found");
-        expect(result.textResultForLlm).toContain(notice.guidance);
-        // No later step and no capture runs after the failure.
-        expect(result.steps.map((step: any) => `${step.command}:${step.ok}`)).toEqual(["open:true", "click:false"]);
-        expect(calls.map((call) => call.command)).not.toContain("snapshot");
-      });
-
       it("reports only the failed step when the page check reads an ordinary page", async () => {
-        mockAgentBrowser(replyWithFailedClick(evalOutput(pageSignals())));
+        mockAgentBrowser(replyWithFailedClick(look()));
         const { tool } = await loadBrowserExec();
 
         const result = await tool.handler(failedClick, invocation) as any;
@@ -442,7 +381,6 @@ describe("browser_exec tool", () => {
           failedStep: { index: 1, command: "click", ok: false, output: "Element @e7 not found" },
         });
         expect(result).not.toHaveProperty("blocked");
-        expect(result).not.toHaveProperty("captcha");
         // The session log, which the user can open, is the record of the steps.
         expect(result.sessionLog).toContain("1. open ok");
         expect(result.sessionLog).toContain("2. click failed");

@@ -62,18 +62,15 @@ type BrowserReply = string | { fails: string };
 
 /** What a search engine answers a query with, as far as the browser can tell. */
 interface EnginePage {
-  /** What the page check reads, as changes to an ordinary results page at the opened address. */
-  signals?: Record<string, unknown>;
-  /** The answer to the page check when it does not get to read the page; wins over `signals`. */
-  pageCheck?: BrowserReply;
+  /** What a look at the page reads; an ordinary page reports no text. */
+  look?: { status: number; text?: string };
   /** The snapshot of the results area. Recognisable results unless a test says otherwise. */
   snapshot?: BrowserReply;
 }
 
-const ALL_PROVIDERS_BLOCKED = "All browser web search providers are blocked by challenge verification or cooling down. Do not retry browser_web_search";
+const ALL_PROVIDERS_BLOCKED = "All browser web search providers refused this browser or are cooling down after they did. Do not retry browser_web_search";
 
-const GOOGLE_SORRY_URL = "https://www.google.com/sorry/index?continue=https://www.google.com/search";
-const BING_CAPTCHA_URL = "https://www.bing.com/turing/captcha?foo=bar";
+const REFUSED = { look: { status: 429, text: "You have sent too many requests." } };
 
 function resultsSnapshot(engine: string): string {
   return [
@@ -87,23 +84,6 @@ function resultsSnapshot(engine: string): string {
 
 /** A results area with too little in it to be search results. */
 const NO_RESULTS_SNAPSHOT = "heading No results\n- link Search help";
-
-/** The JSON `pageSignalsScript` returns for a page; without overrides, a page of search results. */
-function pageSignals(url: string, overrides: Record<string, unknown> = {}): string {
-  return JSON.stringify({
-    url,
-    title: "copilot bridge - Search",
-    status: 200,
-    textLength: 5_200,
-    text: "All Images Videos News Maps About 1,230,000 results Copilot Bridge Run agent sessions from your browser.",
-    inputs: 1,
-    links: 46,
-    scripts: 12,
-    captchaSolved: false,
-    markers: [],
-    ...overrides,
-  });
-}
 
 /** agent-browser's `--json` output for an `eval` whose script returned `result`. */
 function evalOutput(result: unknown): string {
@@ -122,7 +102,6 @@ function engineOf(url: string): Engine | undefined {
 function mockSearchEngines(pages: Partial<Record<Engine, EnginePage>> = {}): BrowserCall[] {
   const calls: BrowserCall[] = [];
   let engine: Engine | undefined;
-  let openedUrl = "about:blank";
   execFileMock.mockImplementation((_file: string, rawArgs: string[], options: any, cb: (err: any, result?: { stdout: string; stderr: string }) => void) => {
     // The Bridge also lists processes through execFile; every agent-browser command ends in --json.
     if (rawArgs.at(-1) !== "--json") {
@@ -131,10 +110,7 @@ function mockSearchEngines(pages: Partial<Record<Engine, EnginePage>> = {}): Bro
     }
     const args = rawArgs.slice(0, -1);
     const command = args[0] === "get" ? `get ${args[1]}` : args[0];
-    if (command === "open") {
-      openedUrl = args[1];
-      engine = engineOf(openedUrl);
-    }
+    if (command === "open") engine = engineOf(args[1]);
     if (command === "close") engine = undefined;
     calls.push({ command, args, session: options?.env?.AGENT_BROWSER_SESSION, tabs: options?.env?.AGENT_BROWSER_CDP, engine });
 
@@ -143,7 +119,7 @@ function mockSearchEngines(pages: Partial<Record<Engine, EnginePage>> = {}): Bro
     if (command === "open") answer = "opened";
     else if (command === "close") answer = "closed";
     else if (command === "get cdp-url") answer = FAKE_CDP_URL_OUTPUT;
-    else if (command === "eval") answer = page.pageCheck ?? evalOutput(pageSignals(openedUrl, page.signals));
+    else if (command === "eval") answer = evalOutput(JSON.stringify({ url: "https://search.example.com/", title: "", ...(page.look ?? { status: 200 }) }));
     else if (command === "snapshot") answer = page.snapshot ?? resultsSnapshot(engine ?? "");
 
     if (typeof answer === "string") cb(null, { stdout: answer, stderr: "" });
@@ -153,10 +129,10 @@ function mockSearchEngines(pages: Partial<Record<Engine, EnginePage>> = {}): Bro
   return calls;
 }
 
-/** Skips the 5 s human-check wait with fake timers; a test's own fake clock is kept. */
+/** Skips the wait for a refused page with a fake clock; a test's own fake clock is kept. */
 async function withoutWaits<T>(search: () => T | Promise<T>): Promise<T> {
   const ownClock = vi.isFakeTimers();
-  if (!ownClock) vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  if (!ownClock) vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   try {
     let settled = false;
     const outcome = Promise.resolve(search()).finally(() => {
@@ -223,7 +199,7 @@ describe("browser_web_search tool", () => {
     return (query = "copilot bridge"): Promise<any> => withoutWaits(() => tool.handler({ query }, {} as any));
   }
 
-  /** A provider's recorded failure codes; diagnostics counts challenges by them. */
+  /** A provider's recorded failure codes. */
   function failureCodes(telemetryStore: { recordSpan: ReturnType<typeof vi.fn> }, engine: Engine): string[] {
     return spans(telemetryStore, `browser.tool.browser_web_search.${engine}.failed`)
       .map((span) => span.metadata.failureCode);
@@ -248,7 +224,7 @@ describe("browser_web_search tool", () => {
   });
 
   it.each([
-    ["has no recognisable results", { snapshot: NO_RESULTS_SNAPSHOT }, "search.google_no_results"],
+    ["has no recognisable results", { snapshot: NO_RESULTS_SNAPSHOT }, "search.no_results"],
     ["cannot be captured", { snapshot: { fails: "snapshot failed" } }, "extraction.snapshot_failed"],
   ] as const)("falls through to the next provider, without a cooldown, when a results page %s", async (_name, page, failureCode) => {
     const telemetryStore = { recordSpan: vi.fn() };
@@ -268,163 +244,58 @@ describe("browser_web_search tool", () => {
     expect(openedEngines(calls)).toEqual(["google", "bing"]);
   });
 
-  describe("a provider that asks for a human", () => {
-    it.each([
-      ["a human check the page check finds", 2, {
-        title: "Verification",
-        textLength: 140,
-        text: "Please verify you are a human to continue. Complete the security check below.",
-        links: 2,
-      }],
-      ["a refusal with nothing to pass", 1, {
-        title: "Error 429 (Too Many Requests)",
-        status: 429,
-        textLength: 110,
-        text: "429. That's an error. We're sorry, but you have sent too many requests to us recently.",
-        links: 1,
-        scripts: 0,
-      }],
-      // The provider's own challenge address, on a page that otherwise reads like any other.
-      ["a redirect to Google's sorry page", 1, { url: GOOGLE_SORRY_URL }],
-    ] as const)("treats %s as that provider's challenge: next provider now, cooldown afterwards", async (_name, pageReads, signals) => {
-      const telemetryStore = { recordSpan: vi.fn() };
-      const calls = mockSearchEngines({ google: { signals } });
-      const search = await loadWebSearch(telemetryStore);
-
-      const firstResult = await search();
-
-      expect(firstResult).toMatchObject({ source: "bing", url: "https://www.bing.com/search?q=copilot%20bridge" });
-      expect(openedEngines(calls)).toEqual(["google", "bing"]);
-      // A blocked page is not captured; a check (not a refusal) is re-read once in case it clears.
-      expect(calls.filter((call) => call.engine === "google").map((call) => call.command))
-        .toEqual(["open", ...Array.from({ length: pageReads }, () => "eval")]);
-      expect(failureCodes(telemetryStore, "google")).toEqual(["search.google_captcha"]);
-
-      calls.length = 0;
-      const secondResult = await search();
-
-      expect(secondResult).toMatchObject({ source: "bing" });
-      expect(openedEngines(calls)).toEqual(["bing"]);
-    });
-
-    it("skips only the provider that is cooling down", async () => {
-      const calls = mockSearchEngines({
-        google: { snapshot: NO_RESULTS_SNAPSHOT },
-        bing: { signals: { url: BING_CAPTCHA_URL } },
-      });
-      const search = await loadWebSearch();
-
-      await expect(search()).resolves.toMatchObject({ source: "duckduckgo", url: "https://duck.com/?q=copilot%20bridge&ia=web" });
-      expect(openedEngines(calls)).toEqual(["google", "bing", "duckduckgo"]);
-      calls.length = 0;
-
-      await expect(search()).resolves.toMatchObject({ source: "duckduckgo" });
-      expect(openedEngines(calls)).toEqual(["google", "duckduckgo"]);
-    });
-
-    it("returns a provider's results when its human check passes by itself within a moment", async () => {
-      const telemetryStore = { recordSpan: vi.fn() };
-      let pageReads = 0;
-      const calls = mockSearchEngines({
-        google: {
-          // The check on the first read, the results page it gave way to on the second.
-          get signals() {
-            pageReads += 1;
-            return pageReads === 1
-              ? {
-                title: "Just a moment...",
-                status: 403,
-                textLength: 96,
-                text: "www.google.com Verifying you are human. This may take a few seconds.",
-                links: 1,
-                markers: ["cloudflare_challenge"],
-              }
-              : {};
-          },
-        },
-      });
-      const search = await loadWebSearch(telemetryStore);
-
-      const result = await search();
-
-      expect(result).toMatchObject({ source: "google", url: "https://www.google.com/search?q=copilot%20bridge" });
-      expect(failureCodes(telemetryStore, "google")).toEqual([]);
-      expect(spans(telemetryStore, "browser.page.blocked")).toEqual([]);
-
-      // No cooldown either: the next search asks Google again.
-      calls.length = 0;
-      await search();
-      expect(openedEngines(calls)).toEqual(["google"]);
-    });
-
-    it("tries a challenged provider again once its cooldown is over", async () => {
+  describe("a provider that refuses the browser", () => {
+    it("is skipped for the next one, now and until its 15 minutes are over", async () => {
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-      vi.setSystemTime(new Date("2026-03-10T08:59:55.000Z"));
-      const pages: Partial<Record<Engine, EnginePage>> = {
-        google: {
-          signals: {
-            title: "Verification",
-            textLength: 140,
-            text: "Please verify you are a human to continue. Complete the security check below.",
-            links: 2,
-          },
-        },
-      };
+      const telemetryStore = { recordSpan: vi.fn() };
+      const pages: Partial<Record<Engine, EnginePage>> = { google: REFUSED };
       const calls = mockSearchEngines(pages);
-      const search = await loadWebSearch();
+      const search = await loadWebSearch(telemetryStore);
 
-      await search();
+      await expect(search()).resolves.toMatchObject({ source: "bing", url: "https://www.bing.com/search?q=copilot%20bridge" });
       expect(openedEngines(calls)).toEqual(["google", "bing"]);
-      // The cooldown counts from when the check was still there after its five seconds.
-      expect(new Date().toISOString()).toBe("2026-03-10T09:00:00.000Z");
+      expect(failureCodes(telemetryStore, "google")).toEqual(["search.refused"]);
+      expect(spans(telemetryStore, "browser.page.blocked")).toHaveLength(1);
+      const refusedAt = Date.now();
 
       // Google would answer again, but it is not asked while it cools down.
       delete pages.google;
       calls.length = 0;
-      vi.setSystemTime(new Date("2026-03-10T09:14:59.000Z"));
+      vi.setSystemTime(refusedAt + 14 * 60_000);
       await expect(search()).resolves.toMatchObject({ source: "bing" });
       expect(openedEngines(calls)).toEqual(["bing"]);
 
       calls.length = 0;
-      vi.setSystemTime(new Date("2026-03-10T09:15:00.000Z"));
+      vi.setSystemTime(refusedAt + 15 * 60_000);
       await expect(search()).resolves.toMatchObject({ source: "google" });
       expect(openedEngines(calls)).toEqual(["google"]);
     });
 
-    it("says that every provider is blocked when each is challenged, and opens none while they cool down", async () => {
-      const telemetryStore = { recordSpan: vi.fn() };
+    it("is used when the refusal passes by itself", async () => {
+      let looks = 0;
       const calls = mockSearchEngines({
-        google: { signals: { url: GOOGLE_SORRY_URL } },
-        bing: {
-          signals: {
-            title: "Bing",
-            textLength: 150,
-            text: "One last step. Please solve the challenge below to continue. Verify you are a human.",
-            links: 3,
-          },
-        },
-        duckduckgo: {
-          signals: {
-            title: "DuckDuckGo",
-            status: 403,
-            textLength: 60,
-            text: "Unfortunately, bots use DuckDuckGo too.",
-            links: 0,
+        google: {
+          get look() {
+            return looks++ < 3 ? REFUSED.look : { status: 200 };
           },
         },
       });
-      const search = await loadWebSearch(telemetryStore);
+      const search = await loadWebSearch();
+
+      await expect(search()).resolves.toMatchObject({ source: "google", snapshot: resultsSnapshot("google") });
+      await search();
+      expect(openedEngines(calls)).toEqual(["google", "google"]);
+    });
+
+    it("says so when every provider did, and opens none while they cool down", async () => {
+      const calls = mockSearchEngines({ google: REFUSED, bing: REFUSED, duckduckgo: REFUSED });
+      const search = await loadWebSearch();
 
       const result = await search();
 
       expect(result.resultType).toBe("failure");
       expect(result.textResultForLlm).toContain(ALL_PROVIDERS_BLOCKED);
       expect(openedEngines(calls)).toEqual(["google", "bing", "duckduckgo"]);
-      expect(calls.map((call) => call.command)).not.toContain("snapshot");
-      // The codes diagnostics counts each provider's challenges by.
-      expect(failureCodes(telemetryStore, "google")).toEqual(["search.google_captcha"]);
-      expect(failureCodes(telemetryStore, "bing")).toEqual(["search.bing_captcha"]);
-      expect(failureCodes(telemetryStore, "duckduckgo")).toEqual(["search.ddg_challenge"]);
 
       calls.length = 0;
       const nextResult = await search("something else");
@@ -437,33 +308,16 @@ describe("browser_web_search tool", () => {
       }
     });
 
-    it("tells the agent that no provider returned results when only some were challenged", async () => {
-      const calls = mockSearchEngines({
-        google: { signals: { url: GOOGLE_SORRY_URL } },
-        bing: { snapshot: NO_RESULTS_SNAPSHOT },
-        duckduckgo: { signals: { status: 403, textLength: 60, text: "Unfortunately, bots use DuckDuckGo too.", links: 0 } },
-      });
+    it("tells the agent that no provider returned results when only some refused", async () => {
+      const calls = mockSearchEngines({ google: REFUSED, bing: { snapshot: NO_RESULTS_SNAPSHOT }, duckduckgo: REFUSED });
       const search = await loadWebSearch();
 
       const result = await search();
 
       expect(result.resultType).toBe("failure");
-      expect(result.textResultForLlm).toMatch(/failed to return (?:usable )?results|\bno (?:search engine returned )?(?:usable )?results\b/i);
-      expect(result.textResultForLlm).toMatch(/(?:do not|don.t) retry browser_web_search/i);
-      expect(result.textResultForLlm).toMatch(/(?:different|another) (?:research tool|source)/i);
+      expect(result.textResultForLlm).toMatch(/failed to return usable results/i);
       expect(openedEngines(calls)).toEqual(["google", "bing", "duckduckgo"]);
       for (const provider of ["Google", "Bing", "DuckDuckGo"]) expect(result.sessionLog).toContain(provider);
-    });
-
-    it.each([
-      ["finds a CAPTCHA widget inside the page", { signals: { markers: ["recaptcha"] } }],
-      ["cannot read the page", { pageCheck: { fails: "Execution context was destroyed" } }],
-    ] as const)("returns recognisable results when the page check %s", async (_name, page) => {
-      const calls = mockSearchEngines({ google: page });
-      const search = await loadWebSearch();
-
-      await expect(search()).resolves.toMatchObject({ source: "google", snapshot: resultsSnapshot("google") });
-      expect(openedEngines(calls)).toEqual(["google"]);
     });
   });
 });

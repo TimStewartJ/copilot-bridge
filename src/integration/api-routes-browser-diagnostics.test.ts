@@ -159,12 +159,12 @@ describe("Browser diagnostics routes", () => {
     vi.spyOn(runtime.live, "getLastCheck").mockReturnValue(check);
     const lease = await runtime.broker.createSessionTarget("public");
     local.ctx.telemetryStore!.recordSpan({ name: "browser.recovery.detected", duration: 0, source: "server" });
-    for (const by of ["Cloudflare", "DataDome", "Cloudflare"]) {
+    for (const urlHost of ["shop.example.test", "api.example.test", "shop.example.test"]) {
       local.ctx.telemetryStore!.recordSpan({
         name: "browser.page.blocked",
         duration: 0,
         source: "server",
-        metadata: { kind: "challenge", by },
+        metadata: { urlHost },
       });
     }
 
@@ -194,8 +194,8 @@ describe("Browser diagnostics routes", () => {
     expect(res.body.issues).toHaveLength(3);
     expect(res.body.issues).toEqual(expect.arrayContaining([
       { code: "browser.recovery.detected", label: expect.stringMatching(/recover/i), count: 1, latestAt: expect.any(String) },
-      { code: "page.blocked.cloudflare", label: expect.stringMatching(/Cloudflare/i), count: 2, latestAt: expect.any(String) },
-      { code: "page.blocked.datadome", label: expect.stringMatching(/DataDome/i), count: 1, latestAt: expect.any(String) },
+      { code: "page.blocked.shop.example.test", label: "Blocked by shop.example.test", count: 2, latestAt: expect.any(String) },
+      { code: "page.blocked.api.example.test", label: "Blocked by api.example.test", count: 1, latestAt: expect.any(String) },
     ]));
     await runtime.broker.disposeSessionTarget(lease, { toolName: "test", browserOpId: "op-1" });
   });

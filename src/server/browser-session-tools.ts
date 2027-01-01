@@ -13,7 +13,7 @@ import {
 import { BrowserLiveUnavailableError } from "./browser-live.js";
 import { CLEAR_PASSWORD_SCRIPT, SIGN_IN_PAGE_SCRIPT } from "./browser-login-watch.js";
 import { loginHost } from "./browser-logins.js";
-import { checkPage, pageBlockFields } from "./browser-page-check.js";
+import { reportPage, waitUntilStill } from "./browser-page-check.js";
 import {
   BROWSER_CAPTURE_PARAMETER,
   BROWSER_COMMANDS_PARAMETER,
@@ -189,7 +189,7 @@ export function createBrowserSessionToolDefinitions(ctx: AppContext): BridgeTool
       description:
         "Run steps in a browser_session_start handle across turns. Use public for signed-out work, authenticated only if " +
         "the task explicitly needs the dedicated signed-in profile (requires purpose at start). Reuse snapshot refs " +
-        "across browser_session_* calls on that handle. blocked reports human checks/refusals and next steps.",
+        "across browser_session_* calls on that handle. blocked means the site refused the page; pageText is all a nearly empty page says, for you to judge.",
       parameters: {
         type: "object" as const,
         properties: {
@@ -223,13 +223,13 @@ export function createBrowserSessionToolDefinitions(ctx: AppContext): BridgeTool
               return withScreenshots(browserStepFailure(
                 execution.error,
                 session,
-                pageBlockFields(await checkPage(commandOptions), record.id),
+                await reportPage(commandOptions, record.id),
                 [`Browser session: ${record.id}`, `Browser context: ${record.context}`],
               ), execution.error.images);
             }
             const finalState = await captureFinalBrowserState(capture.value, commandOptions);
             return withScreenshots({
-              ...pageBlockFields(await checkPage(commandOptions), record.id),
+              ...await reportPage(commandOptions, record.id),
               ...session,
               steps: execution.value.steps,
               finalState,
@@ -271,7 +271,7 @@ export function createBrowserSessionToolDefinitions(ctx: AppContext): BridgeTool
           async (record, commandOptions) => {
             const state = await captureFinalBrowserState(capture.value, commandOptions);
             return {
-              ...pageBlockFields(await checkPage(commandOptions), record.id),
+              ...await reportPage(commandOptions, record.id),
               browserSessionId: record.id,
               context: record.context,
               state,
@@ -322,31 +322,32 @@ export function createBrowserSessionToolDefinitions(ctx: AppContext): BridgeTool
               return answer("failed", `The saved login could not be filled in. ${HAND_OFF_SIGN_IN}`, { detail: filled.output.slice(0, 300) });
             }
 
-            let check = await checkPage(commandOptions, { settle: true });
-            let after = await readSignInPage(commandOptions);
-            for (let looks = 1; after?.form && !check.block && looks < SIGN_IN_LOOKS; looks++) {
-              await new Promise((resolve) => setTimeout(resolve, SIGN_IN_LOOK_AGAIN_MS));
-              check = await checkPage(commandOptions);
+            let after: Awaited<ReturnType<typeof readSignInPage>>;
+            for (let looks = 0; looks < SIGN_IN_LOOKS && (!after || after.form); looks++) {
+              if (looks > 0) await new Promise((resolve) => setTimeout(resolve, SIGN_IN_LOOK_AGAIN_MS));
+              await waitUntilStill(commandOptions);
               after = await readSignInPage(commandOptions);
             }
-            const state = { url: after?.url ?? check.signals?.url, title: check.signals?.title };
-            if (after?.form && check.block) {
-              // The site put a check in front of the sign-in. That says nothing about the login.
-              await clearPassword();
-              return answer("blocked", "The site asks for a check only a person can pass before it signs anyone in. "
-                + "Hand off with browser_session_handoff.", { ...pageBlockFields(check, record.id), state });
+            if (after?.form) await clearPassword();
+            const shown = {
+              ...await reportPage(commandOptions, record.id),
+              state: await captureFinalBrowserState({ url: true, title: true, snapshot: true }, commandOptions),
+            };
+            if (shown.blocked) {
+              // That says nothing about the login.
+              return answer("blocked", "The site refused the page after the sign-in. Hand off with browser_session_handoff.", shown);
             }
             if (after?.form) {
               // The form stayed, so the site refused it; not retried until the user saves it anew.
-              await clearPassword();
               await logins.markFailed(login.id);
-              return answer("rejected", `${host} still shows its sign-in form, so it did not accept the saved login. ${HAND_OFF_SIGN_IN}`, { state });
+              return answer("rejected", `${host} still shows its sign-in form: it did not accept the saved login, or it asks for a check first. `
+                + `Read the page before you say which. ${HAND_OFF_SIGN_IN}`, shown);
             }
             return answer(
               "submitted",
               "The saved login was submitted and the sign-in form is gone. Carry on with the task. If the page "
                 + "now asks for a code or another step only the user can do, hand off with browser_session_handoff.",
-              { ...pageBlockFields(check, record.id), username: login.username, state },
+              { ...shown, username: login.username },
             );
           });
         } finally {
@@ -449,7 +450,7 @@ export function createBrowserSessionToolDefinitions(ctx: AppContext): BridgeTool
             return browserBroker.withTarget(lease, operation, async () => {
               const state = await captureFinalBrowserState({ url: true, title: true, snapshot: true }, commandOptions);
               return {
-                ...pageBlockFields(await checkPage(commandOptions), record.id),
+                ...await reportPage(commandOptions, record.id),
                 browserSessionId: record.id,
                 handoff: outcome,
                 ...(outcome === "not_completed"
